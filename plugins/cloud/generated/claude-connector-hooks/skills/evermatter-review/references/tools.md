@@ -65,15 +65,21 @@ on Evermatter Cloud.
    in a message. Send within fifteen minutes; each token works once.
 5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`
    (CLI only); for a batch, list the files in the order of `tickets`. A sandbox can install it with
-   `pip install evermatter==0.231.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
+   `pip install evermatter==0.233.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
-   at `<file N>`. Add no other field: the service refuses it. A refusal that says the upload still works
+   at `<file N>`. A batch with a file larger than one request has no batch line: each ticket carries its own steps. Add no other field: the service refuses it. A refusal that says the upload still works
    means nothing was kept and the ticket came back: fix the cause and send again, up to five sends. A
    refusal that says the upload is used, or any send after the file arrived, needs a new `upload_files`
    call.
-6. Check that each send reply says `held`, with the digest and size of the file. Then pass its `file`
+   A file larger than one request gets `open`, `send` and `check` steps instead, which send it in
+   parts: run their `shell` lines in order. Proof with `scope` and `category`, and a Source without
+   `hold`, is saved as its last part arrives: read the `status` step until it says `saved`, or
+   `check` until it says `committed`, and skip step 6. Otherwise the committed `receipt` stands for
+   the send reply, and the step 6 save of a large file can take a while.
+6. Check that each send reply says `held`, with the digest and size of the file, or that the committed
+   receipt carries the same digest and size. Then pass its `file`
    object unchanged, in the same session and within the hour:
    `save_source(title="<title>", source_kind="<kind>", files=[file], options={"expected_sha256": "<digest>"})`,
    or `save_evidence(scope="<scope>", category="<category>", files=[file])`, where `file` is that object.
@@ -93,6 +99,28 @@ image pasted inline does not. A local client with a local token can run
 A chat app often sends a re-encoded copy of a photo without its camera metadata. Send the original
 file when the capture time or place matters.
 
+## Save a page, document or audio file by its address
+
+`save_source(title, url)` with no `content`, `files` or `options` fetches a public address and files
+what it finds. Never retype what a link holds, and never fetch it yourself.
+
+1. Find the item's `https` address with your own web search first. Evermatter fetches an address; it
+   does not search. An address over 2048 characters is refused: remove its tracking parameters.
+2. Call `save_source(title="<title>", url="<address>")`. Add `source_kind` only to replace the
+   default kind.
+3. Repeat the reply's `user_summary` to the person, then follow its `outcome`.
+4. `saved`: the original is kept, and `text` is `ready`, `pending` (extraction runs later) or `none`.
+   Tell the person which.
+5. `saved_link_only`: only the link and the note are kept, for the reason in `reason`. Never say the
+   content was saved.
+6. `already_saved`: a Source already holds the content, and nothing was fetched.
+7. `still_working`: the fetch continues after the call ends. Call `read_page(page="<ref>")` later, once.
+   Never poll it in a loop.
+8. `refused`, `failed` or `unclassified`: nothing was saved. Follow `next_step`. A feed's reply lists up to
+   five `episodes`; save one with its `enclosure_url`.
+9. A page that needs the person's login is never fetched here. Save it with the person's own browser
+   (the next section), or save the text with `content` and keep `url`.
+
 ## Save the media behind a link
 
 A post that needs the person's own login is fetched by the person's own machine, never by the service
@@ -101,7 +129,7 @@ and never by you. A link that no provider row covers saves the link and the pers
 1. Ask the person to run `evermatter save <link> --browser <browser>` where they are signed in to the
    site. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.231.0'`.
+   `pip install 'evermatter[link]==0.233.0'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds

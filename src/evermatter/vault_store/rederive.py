@@ -54,8 +54,8 @@ SCOPE_ROWS = "vault_store_scope_rows"
 #: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
 #: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
-#: conflicts, version 11 adds the stored scope sets of page visibility, and version 12 adds the durable
-#: name-mention walks.
+#: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds the durable
+#: name-mention walks, and version 13 adds canonicity rows.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -74,7 +74,8 @@ REFERRER_REVIEW_OWNER_VERSION = 9
 BLOCK_CONFLICTS_OWNER_VERSION = 10
 SCOPE_SETS_OWNER_VERSION = 11
 NAME_MENTIONS_OWNER_VERSION = 12
-OWNER_SCHEMA_VERSION = NAME_MENTIONS_OWNER_VERSION
+CANONICITY_OWNER_VERSION = 13
+OWNER_SCHEMA_VERSION = CANONICITY_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (
@@ -439,13 +440,16 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     derives the stored pages; the files that the store does not own get their link rows here, once,
     from the disk that holds them, as migration derives them.
     """
+    from . import canonicity
     from .migrate import create_owner_schema
 
     created = dict(item for group in create_owner_schema(tx) for item in group.items())
+    if canonicity.TABLE in created or canonicity.fill_pending(tx):
+        canonicity.converge(tx, origin="unknown")
     _record_objects(tx, created)
     # These are schema tables an earlier pass may not have created.
     if created.keys() & {
-        "page_admission", "prior_paths", "graph_unit_links",
+        "page_admission", "prior_paths", "graph_unit_links", canonicity.TABLE,
         block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
     }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.

@@ -1,8 +1,10 @@
 """Task discovery reaches evidence and revisions outside an anchor's neighborhood."""
 
+import logging
 import threading
 import time
 from contextlib import contextmanager
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -21,7 +23,7 @@ from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
     call_spans, commands, context_catalogue, find, freshness, lexstore, memory_refs, page_names,
-    request_budget, working_set, working_set_runtime,
+    context_fit, context_task, request_budget, working_set, working_set_index, working_set_runtime,
 )
 from evermatter.governance import principal
 from evermatter.vault import WikilinkResolver
@@ -1452,3 +1454,49 @@ def test_a_manifest_read_the_deadline_cut_stops_discovery_as_a_budget_stop(
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
     assert task["methods"]["reset"] is False
     assert "advice" not in task["methods"]
+
+
+def test_a_manifest_cut_in_method_fit_carriers_keeps_the_skills_and_names_budget(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A deadline in the collection half of carrier discovery is not a failed judgment: the skill
+    carriers already held still reach the judgment, the block names `budget`, and nothing warns."""
+    caplog.set_level(logging.INFO)
+    skill_path = "Knowledge Base/Skills/kiln-firing/SKILL.md"
+    entry = SimpleNamespace(path=skill_path, skill="kiln-firing", lifecycle_class="live")
+    catalogue = SimpleNamespace(
+        pending=lambda: (),
+        skill_ids=lambda: ["skill"],
+        entries_by_id=lambda _ids: (entry,),
+    )
+    monkeypatch.setattr(context_fit, "configured", lambda *args, **kwargs: object())
+    monkeypatch.setattr(context_task, "_skill_description", lambda _source: "Fire the kiln safely.")
+    offered = []
+
+    def select_methods(_root, *, carriers, **_kwargs):
+        offered.extend(carriers)
+        return [], {"state": "ready"}
+
+    def cut(*args, **kwargs):
+        raise working_set_index.ManifestReadBudgetExhausted("working_set.collection_manifests")
+
+    monkeypatch.setattr(context_fit, "select_methods", select_methods)
+    monkeypatch.setattr(working_set_index, "records_manifests", cut)
+    block = {"missing": []}
+
+    methods, state = context_task._selected_methods(
+        vault,
+        caller=SimpleNamespace(restricted=False),
+        catalogue=catalogue,
+        turn="How do I fire the kiln?",
+        conversation=SimpleNamespace(),
+        sources={},
+        contract_chars=1000,
+        index_token=(0, 1, 0),
+        block=block,
+    )
+
+    assert methods == [] and state == {"state": "ready"}
+    assert [carrier["path"] for carrier in offered] == [skill_path]
+    assert block["missing"] == [{"role": "task_context", "reason": "budget"}]
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]

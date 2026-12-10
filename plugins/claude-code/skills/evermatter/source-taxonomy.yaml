@@ -27,7 +27,7 @@
 #     project-alpha-ops:
 #       label: Project Alpha operations
 #
-# Shipped kinds include article, session, book, paper, video, research-report,
+# Shipped kinds include article, session, book, paper, video, audio, research-report,
 # official-guidance, correspondence, invoice-receipt, contract-legal-document,
 # dataset-export, manual-documentation, webpage-snapshot, episode, and
 # unclassified.

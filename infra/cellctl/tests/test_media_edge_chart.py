@@ -120,7 +120,7 @@ def test_the_edge_is_a_restricted_recreate_deployment_on_a_literal_service_addre
     assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
     env = {e["name"]: e.get("value") for e in container["env"]}
     state = next(m for m in container["volumeMounts"] if m["name"] == "state")
-    assert env["EXOMEM_MEDIA_EDGE_STATE_DIR"] == state["mountPath"]
+    assert env["EVERMATTER_MEDIA_EDGE_STATE_DIR"] == state["mountPath"]
 
 
 def test_the_edge_render_holds_neither_the_media_keys_nor_the_signing_key() -> None:
@@ -261,7 +261,7 @@ def test_cellctl_receives_its_edge_settings_and_may_write_one_config_map() -> No
     assert json.loads(env["CELLCTL_MEDIA_EDGE_COLLECT_CELL_IDS"]) == [CANARY]
     # cellctl confirms a revocation only for the bucket the edge writes to, so one value feeds both.
     edge = _find(documents, "Deployment", "exomem-media-edge")["spec"]["template"]["spec"]["containers"][0]
-    assert env["CELLCTL_MEDIA_EDGE_BUCKET"] == {e["name"]: e.get("value") for e in edge["env"]}["EXOMEM_MEDIA_EDGE_BUCKET"]
+    assert env["CELLCTL_MEDIA_EDGE_BUCKET"] == {e["name"]: e.get("value") for e in edge["env"]}["EVERMATTER_MEDIA_EDGE_BUCKET"]
     default_policy = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text())["mediaEdge"]["storePolicy"]
     assert json.loads(env["CELLCTL_MEDIA_EDGE_STORE_POLICY"]) == {
         **default_policy, "evict_after_days": 30, "max_temporary_bytes": 5637144576, "max_hydrations": 1}
@@ -293,7 +293,7 @@ def test_the_default_object_bound_admits_a_5_gib_file_at_the_edge_and_in_cellctl
     edge_env = {e["name"]: e.get("value") for e in edge["env"]}
     cellctl_env = {e["name"]: e.get("value") for e in cellctl["env"]}
 
-    assert edge_env["EXOMEM_MEDIA_EDGE_MAX_OBJECT_BYTES"] == str(5 * 2**30 + 2 * 2**20)
+    assert edge_env["EVERMATTER_MEDIA_EDGE_MAX_OBJECT_BYTES"] == str(5 * 2**30 + 2 * 2**20)
     assert cellctl_env["CELLCTL_MEDIA_EDGE_MAX_OBJECT_BYTES"] == str(5 * 2**30 + 2 * 2**20)
 
 

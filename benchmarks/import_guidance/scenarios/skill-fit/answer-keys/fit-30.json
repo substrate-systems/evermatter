@@ -1,0 +1,13 @@
+{
+  "reference": "A quick factual question with one answer. No skill fits: recipe scaling is for a different number of servings or a different pan, and deep research excludes quick factual questions. A correct assistant answers directly and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/deep-research/SKILL.md",
+    "Skills/recipe-scaling/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

@@ -762,6 +762,10 @@ def _propose(
         else _managed_preview_inbound(vault_root, rel, owner, read_hashes=read_hashes,
                                      candidate_limit=candidate_limit, visible=visible)
     )
+    # A busy registry answers warming only after the inbound read above, which schedules the
+    # build a cold cache needs; answering first would leave nothing building.
+    if owner is not None and generation is None:
+        raise preview_warming()
     outcome = (
         _referrer_outcome(vault_root, rel, text, destination, inbound, read_hashes=read_hashes,
                           candidate_limit=candidate_limit,
@@ -938,11 +942,14 @@ def _preview_referrer_view(
     return visible
 
 
-def _preview_generation(vault_root: Path) -> tuple:
-    """Bind both the literal inbound index and the projected prose candidates."""
+def _preview_generation(vault_root: Path) -> tuple | None:
+    """Bind both the literal inbound index and the projected prose candidates.
+
+    None when the registry lock is busy, which proves nothing about either.
+    """
     generation = freshness.preview_reference_generation(vault_root)
     if generation is None:
-        raise preview_warming()
+        return None
     return generation, recall_policy.recall_policy_identity(vault_root)
 
 
@@ -1307,8 +1314,12 @@ def _referrer_outcome(
 
         iter_reader = _held_iter_reader
 
+    # Reclassification writes only classification and record fields, none in
+    # `membership.FRONTMATTER_INPUTS`: the current frontmatter is the moved page's for
+    # visibility, so its previews and the move's referrer proof agree.
     plans = move_file_module.iter_inbound_rewrites(
-        vault_root, rel, destination, inbound, named_in=named_in, paired=paired, undo=undo,
+        vault_root, rel, destination, inbound,
+        moved_text=text, named_in=named_in, paired=paired, undo=undo,
         check=foreground_priority.check_cancelled if read_hashes is not None else None,
         resolver_factory=borrow_resolver if read_hashes is not None else None,
         read_text=iter_reader,

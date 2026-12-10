@@ -311,13 +311,13 @@ def test_emailed_secrets_are_seeded_as_sha256_digests_only() -> None:
 
 def test_the_consent_form_parser_reads_substrates_hidden_fields() -> None:
     page = (
-        '<form action="/api/exomem/oauth/authorize/complete" class="mt-8" method="post">'
+        '<form action="/api/evermatter/oauth/authorize/complete" class="mt-8" method="post">'
         '<input name="nonce" type="hidden" value="n1"/>'
         '<input name="confirmation" type="hidden" value="c1"/></form>'
     )
     parser = _HiddenInputs()
     parser.feed(page)
-    assert parser.form_action == "/api/exomem/oauth/authorize/complete"
+    assert parser.form_action == "/api/evermatter/oauth/authorize/complete"
     assert parser.fields == {"nonce": "n1", "confirmation": "c1"}
 
 
@@ -325,6 +325,17 @@ def test_a_gateway_missing_required_environment_is_named_not_patched() -> None:
     container = {"env": [{"name": name} for name in platform.GATEWAY_REQUIRED_ENV if name != "EXOMEM_CLOUD_MCP_PATH"]}
     assert platform.missing_gateway_env(container) == ["EXOMEM_CLOUD_MCP_PATH"]
     assert len(container["env"]) == len(platform.GATEWAY_REQUIRED_ENV) - 1
+
+
+def test_a_gateway_with_evermatter_names_meets_the_gateways_startup_list() -> None:
+    """The failure: the chart writes the gateway's settings under EVERMATTER_ names, which the pinned gateway adopts
+    as EXOMEM_ names, and the rehearsal refuses the platform before it starts."""
+    renamed = [name.replace("EXOMEM_", "EVERMATTER_", 1) for name in platform.GATEWAY_REQUIRED_ENV]
+    assert platform.missing_gateway_env({"env": [{"name": name} for name in renamed]}) == []
+    # The gateway adopts no KB_MCP_ name.
+    legacy = [name.replace("EXOMEM_", "KB_MCP_", 1) for name in platform.GATEWAY_REQUIRED_ENV]
+    assert platform.missing_gateway_env({"env": [{"name": name} for name in legacy]}) == [
+        name for name in platform.GATEWAY_REQUIRED_ENV if name.startswith("EXOMEM_")]
 
 
 def test_the_broken_canary_still_runs_cell_init() -> None:
@@ -343,6 +354,13 @@ def test_pki_signs_both_names(tmp_path: Path) -> None:
     pki = tls.make_pki(tmp_path)
     assert set(pki.leaves) == {tls.SUBSTRATE_HOST, tls.MCP_HOST}
     assert pki.ca_path.read_text(encoding="utf-8").startswith("-----BEGIN CERTIFICATE-----")
+
+
+def test_the_mcp_host_pairs_with_the_substrate_app_origin() -> None:
+    """The pinned gateway refuses an accepted MCP resource whose host is neither an app origin nor below one."""
+    assert tls.MCP_HOST == tls.SUBSTRATE_HOST or tls.MCP_HOST.endswith(f".{tls.SUBSTRATE_HOST}")
+    assert substrate.PUBLIC_BASE_URL == f"https://{tls.SUBSTRATE_HOST}"
+    assert substrate.MCP_URL == f"https://{tls.MCP_HOST}{substrate.MCP_PATH}"
 
 
 @pytest.mark.parametrize("path", ["Dockerfile", "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"])
@@ -402,7 +420,7 @@ def test_the_token_request_observer_records_the_verifier_shape_not_the_verifier(
     client.verifier_seen = None
     verifier = "a" * 40 + ".b~" + "c" * 40
     request = httpx.Request(
-        "POST", "https://substrate.rehearsal.test/api/exomem/oauth/token",
+        "POST", f"{substrate.PUBLIC_BASE_URL}/api/evermatter/oauth/token",
         data={"grant_type": "authorization_code", "code_verifier": verifier},
     )
     asyncio.run(client._observe_token_request(request))

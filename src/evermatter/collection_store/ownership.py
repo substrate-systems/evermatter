@@ -184,8 +184,6 @@ def _declarations(root, sid, rows, generation, planning_values, *, check=None):
         entries.append(authority.marker_entry(cid, path, sid, manifest.semantic_profile, source, layout))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
-    if not entries:
-        return None, ()
     marker = authority.parse_marker(root, json.dumps({
         "version": 2, "mode": "store", "default_authority": "file", "store_id": sid,
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",
@@ -287,6 +285,11 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
             raise unavailable()
         return Proof((placement, None), None)
     entries = marker["collections"]
+    if (not entries and not active and intent is None and restored is None
+            and not (recorded & state_migration._COLLECTION_STORE_COMPATIBILITY_IDS)):
+        # Only a collection-store enrolment backs an empty store; the page store's enrolment does not,
+        # and a private read of an incidental empty file stays file-only.
+        return Proof((placement, None), None)
     admitted = {entry["collection_id"] for entry in entries} if active or private else set()
     transition = None
     if intent is not None:
@@ -527,8 +530,9 @@ class ReadScope:
                 refusal = error
         writer = bound_writer(self.root)
         if writer is not None:
-            # A projection decision kept in this scope rests on the binding that it could not prove again.
-            writer.handle.release_cache.projections.clear()
+            # A projection decision kept in this scope, here or for the tenure's other readers, rests on the
+            # binding that it could not prove again.
+            writer.handle.release_cache.forget_projections()
         from ..governance import egress
 
         collector = egress._collector()

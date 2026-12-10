@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from cellctl.setting_alias import CANONICAL_PREFIX, EMITTED_PREFIX
 from cellctl.storage_config import LocalStorage
 
 from . import cellctl_seccomp, images, tls
@@ -58,7 +59,9 @@ from .shell import run, wait_for
 
 PLATFORM_CHART = images.REPO_ROOT / "infra/helm/platform"
 # The role that each break-glass opening binds, named once in the chart's values.
-BREAK_GLASS_ROLE = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))["breakGlass"]["role"]
+CHART_DEFAULT_VALUES = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))
+BREAK_GLASS_ROLE = CHART_DEFAULT_VALUES["breakGlass"]["role"]
+CHART_JOB_EGRESS_EXCEPT = CHART_DEFAULT_VALUES["cells"]["jobEgressExcept"]
 CLOUD_NAMESPACE = "exomem-cloud"
 CUSTODY_NAMESPACE = "exomem-key-custody"
 PLATFORM_NAMESPACE = "exomem-platform"
@@ -165,7 +168,13 @@ def cell_data_values(stack: Stack) -> dict[str, Any]:
     }
 
 
-def _render(stack: Stack, config: PlatformConfig) -> Platform:
+def chart_values(stack: Stack, config: PlatformConfig) -> dict[str, Any]:
+    """The complete platform values the normal rehearsal renders, before template selection.
+
+    A partial render starts here rather than copying the tree, so a schema-required value
+    cannot drift away from the path that installs the platform.
+    """
+
     pg_cidr = f"{stack.postgres.ip}/32"
     cellctl = cellctl_values(stack, image=config.cellctl_image, cell_repository=config.cell_repository)
     # cellctl's whole loop runs under the static profile; `apply` installs the file and the node label.
@@ -213,6 +222,11 @@ def _render(stack: Stack, config: PlatformConfig) -> Platform:
     }
     if config.gateway_hold_budget_seconds is not None:
         values["cloudGateway"]["hold"] = {"budgetSeconds": config.gateway_hold_budget_seconds}
+    return values
+
+
+def _render(stack: Stack, config: PlatformConfig) -> Platform:
+    values = chart_values(stack, config)
     show_only = (
         "templates/cellctl.yaml", "templates/cloud-gateway.yaml", "templates/cloud-storage-class.yaml",
         "templates/namespaces.yaml",
@@ -346,7 +360,7 @@ def _find(documents: list[dict[str, Any]], kind: str, name: str) -> dict[str, An
 
 
 # What the pinned Substrate gateway requires at startup: REQUIRED_GATEWAY_ENV
-# (validateGatewayEnvironment) and what loadExomemCloudConfig reads.
+# (validateGatewayEnvironment) and what loadExomemCloudConfig reads, under the gateway's own names.
 GATEWAY_REQUIRED_ENV = (
     "DATABASE_URL",
     "EXOMEM_PUBLIC_BASE_URL",
@@ -362,8 +376,17 @@ GATEWAY_REQUIRED_ENV = (
 )
 
 
+def _gateway_reads(name: str) -> str:
+    """The name the gateway reads a rendered setting as."""
+    # Substrate #352 (env-aliases.ts) adopts EVERMATTER_X as EXOMEM_X before the check above; KB_MCP_ is no
+    # gateway alias. Reading names this way holds whichever prefix the chart writes.
+    if name.startswith(EMITTED_PREFIX):
+        return CANONICAL_PREFIX + name[len(EMITTED_PREFIX):]
+    return name
+
+
 def missing_gateway_env(container: dict[str, Any]) -> list[str]:
-    present = {entry["name"] for entry in container.get("env", [])}
+    present = {_gateway_reads(entry["name"]) for entry in container.get("env", [])}
     return [name for name in GATEWAY_REQUIRED_ENV if name not in present]
 
 
@@ -403,7 +426,8 @@ def apply(stack: Stack, config: PlatformConfig, *, cellctl_secrets: dict[str, di
     if missing:
         raise RuntimeError(
             "infra/helm/platform/templates/cloud-gateway.yaml renders a gateway without environment the pinned "
-            f"Substrate gateway requires at startup: {', '.join(missing)}"
+            f"Substrate gateway requires at startup, under its {CANONICAL_PREFIX} or {EMITTED_PREFIX} name: "
+            f"{', '.join(missing)}"
         )
 
     # Namespaces and the policy first, then Secrets, then workloads.

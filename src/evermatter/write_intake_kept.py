@@ -95,8 +95,7 @@ _COLUMNS = (
     # `_failed_by_call` reads it on queued failures, and `keep` writes it on every kept row so the target
     # supersession can tell a resend of the row's own call from a different save of its target even after a
     # cap dropped the input (`_settle_resend`). It is not `argument_digest`, which marks a row that holds its
-    # input for a redeem. A store that predates it takes the column without a recount of the kept rows
-    # (`_add_resend_digest`).
+    # input for a redeem. A kept write adds the column to a store that predates it.
     ("resend_digest", "TEXT"),
 )
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
@@ -202,6 +201,25 @@ def _unknown(row: str | None = None) -> str:
 
     column = f"{row}." if row else ""
     return f"({column}state = '{FAILED}' AND {column}error_code IS '{OUTCOME_UNKNOWN}')"
+
+
+#: The sweep's read of redeems that ended with an unknown outcome (`write_intake_redeem._sweep_unknown`).
+UNKNOWN_REDEEM_INDEX = "intake_unknown_redeem"
+
+
+def unknown_redeem_sql() -> str:
+    """A row that a redeem's claim left failed with an unknown outcome, which that claim can still settle."""
+    return f"{_unknown()} AND redeem_key IS NOT NULL"
+
+
+def unknown_redeems_indexed(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
+                        (UNKNOWN_REDEEM_INDEX,)).fetchone() is not None
+
+
+def _install_unknown_redeems(conn: sqlite3.Connection) -> None:
+    if not unknown_redeems_indexed(conn):
+        conn.execute(f"CREATE INDEX {UNKNOWN_REDEEM_INDEX} ON intake(seq) WHERE {unknown_redeem_sql()}")
 
 
 def _resendable_target_sql() -> str:
@@ -352,8 +370,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     current = ready(conn)
     if current and write_intake_capacity.formula_current(conn):
         # Added after the kept formula: idempotent installs upgrade a current store, where a rebuild would recount.
-        _add_resend_digest(conn)
         _install_later_save(conn)
+        _install_unknown_redeems(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     for name, declaration in _COLUMNS:
@@ -387,6 +405,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     # column it adds later).
     conn.execute("CREATE INDEX IF NOT EXISTS intake_redeem_key ON intake(redeem_key) "
                  "WHERE redeem_key IS NOT NULL")
+    _install_unknown_redeems(conn)
     if "replay_key" in present:
         conn.execute(REPLAY_KEY_INDEX)
     if not current:
@@ -589,6 +608,8 @@ def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) ->
             # An empty store needs its scope index before the first retained row makes it non-empty.
             if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None and not write_intake_access.indexed(conn):
                 write_intake_access.ensure_index(conn)
+        # Every kept write may name the column, and a store from an older release lacks it.
+        _add_resend_digest(conn)
         yield conn
         if time.monotonic() >= deadline:
             raise TimeoutError
@@ -599,7 +620,6 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
     from . import write_intake, write_intake_pins
 
     with _transaction(vault_root, deadline, prepare=True) as conn:
-        _add_resend_digest(conn)
         now = time.time()
         if attempt.claim_key is not None:
             # A claim has one row: a sweep cut short after its write resumes here and writes no
@@ -820,6 +840,25 @@ def _committed(refusal: Mapping[str, Any]) -> bool | None:
     if isinstance(outcome, Mapping) and "committed" in outcome:
         return outcome["committed"]
     return refusal.get("committed", False)
+
+
+def commit_answer(error: BaseException) -> bool | None:
+    """What a refusal proves about its save, read the same way by a redeem, the drainer and a receipt's settlement.
+
+    `True`: the save committed and only its reply was lost (`writer_lease._PostCommitOutcomeUncertain` carries
+    `committed: true` at the top; a committed cleanup failure carries it in its outcome, and is not this). `False`:
+    a coded refusal that proves nothing was written, raised as an `OpError` or as a "CODE: reason" error. `None`:
+    a fault, an unknown outcome, a committed failure, or a commit that may have left parts unapplied (it carries
+    `unapplied`, even as null when no result said which).
+    """
+    from . import cli_ops
+
+    refusal = cli_ops.public_refusal(error) if isinstance(error, Exception) else None
+    if refusal is None or refusal.get("code") == OUTCOME_UNKNOWN:
+        return None
+    if refusal.get("committed") is True:
+        return None if "unapplied" in refusal else True
+    return False if _committed(refusal) is False else None
 
 
 def _personal() -> bool:
@@ -1167,7 +1206,7 @@ _FAILED_CALL_INDEX = "intake_failed_call"
 _SUPERSEDE_LIMIT = 64
 
 
-def record_failed_call(vault_root: Path, arguments: Mapping[str, Any], intake_id: str) -> None:
+def record_failed_call(vault_root: Path, command: str, arguments: Mapping[str, Any], intake_id: str) -> None:
     """Record the digest of the call of a queued save that ended failed with no effect.
 
     The same call sent again and applied then clears the row from the notice. A corrected call clears nothing: only
@@ -1178,7 +1217,6 @@ def record_failed_call(vault_root: Path, arguments: Mapping[str, Any], intake_id
 
     try:
         with _transaction(vault_root, time.monotonic() + WRITE_BOUND_SECONDS, prepare=True) as conn:
-            _add_resend_digest(conn)
             conn.execute(
                 f"CREATE INDEX IF NOT EXISTS {_FAILED_CALL_INDEX} ON intake(resend_digest) "
                 f"WHERE state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
@@ -1189,7 +1227,8 @@ def record_failed_call(vault_root: Path, arguments: Mapping[str, Any], intake_id
                 (digest(arguments), intake_id, write_intake.FAILED),
             )
     except Exception:  # noqa: BLE001 - an unrecorded row stays open for its owner, as it did before
-        log.debug("a failed queued save's call could not be recorded", exc_info=True)
+        log.warning("a failed queued save's call could not be recorded: command %s, intake %s",
+                    command, intake_id, exc_info=True)
 
 
 def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
@@ -1261,10 +1300,14 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     it stays failed and listed, and its entry names the later save. Each lookup is an indexed seek, and only a hit
     takes the write. A miss leaves the row open for the owner.
     """
+    context: dict[str, Any] = {}
     try:
-        _settle_resend(Path(vault_root), command, leaf, result)
+        _settle_resend(Path(vault_root), command, leaf, result, context)
     except Exception:  # noqa: BLE001 - settling never changes the save that committed
-        log.debug("a resent save's kept row could not be settled", exc_info=True)
+        command_name = getattr(command, "name", str(command))
+        intake_ids = ",".join(context.get("intake_ids", ())) or "unknown"
+        log.warning("a resent save's kept row could not be settled: command %s, intake %s",
+                    command_name, intake_ids, exc_info=True)
 
 
 def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: str, scope: str,
@@ -1298,7 +1341,8 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: 
 
 
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
-                   result: Mapping[str, Any] | None) -> None:
+                   result: Mapping[str, Any] | None,
+                   context: dict[str, Any] | None = None) -> None:
     from . import write_intake, write_intake_access, write_intake_pins, write_intake_target
     from .commands import save_custody
     from .governance import principal as principal_module
@@ -1351,11 +1395,13 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     ):
         # Another login's failure is the caller's to clear only where the caller may read what the notice names.
         failed = [(row, scope) for row, scope in failed if scope == captured.scope]
+    if context is not None:
+        rows = ([found["id"]] if found is not None else []) + [row for row, _scope in failed]
+        context["intake_ids"] = tuple(rows)
     if found is None and not superseding and not failed and not answering:
         return
     pins: tuple[str, ...] = ()
     with _transaction(vault_root, deadline) as conn:
-        _add_resend_digest(conn)
         now = time.time()
         if found is not None:
             settled = write_intake._json({"settled_by_resend": True})  # noqa: SLF001
@@ -1379,11 +1425,11 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 f"WHERE {same_target} AND command = ? AND (resend_digest = ? OR argument_digest = ?)",
                 (now, KEPT, now, *target_values, captured.command, argument_digest, argument_digest),
             )
+            # The own call's rows are superseded already, so `same_target` leaves them out here.
             conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
-                f"updated_at = ? WHERE {same_target} "
-                "AND (command IS NOT ? OR (resend_digest IS NOT ? AND argument_digest IS NOT ?))",
-                (now, KEPT, now, *target_values, captured.command, argument_digest, argument_digest),
+                f"updated_at = ? WHERE {same_target}",
+                (now, KEPT, now, *target_values),
             )
         if failed:
             # The same call has landed, so its failure is closed. A row that another process dismissed or settled

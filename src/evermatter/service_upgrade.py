@@ -569,6 +569,15 @@ def _serves_target(status: dict[str, Any], target: dict[str, Any]) -> bool:
     )
 
 
+def _store_migration_pending(result: dict[str, Any]) -> dict[str, Any] | None:
+    """The store migration figures of a pending transition in that step, when recorded."""
+    pending = result.get("pending")
+    if not isinstance(pending, dict) or pending.get("phase") != "migrating":
+        return None
+    migration = pending.get("store_migration")
+    return migration if isinstance(migration, dict) else None
+
+
 def _wait_for_target(
     runtime_dir: Path,
     target: dict[str, Any],
@@ -576,6 +585,7 @@ def _wait_for_target(
     *,
     budget: float | None = None,
     interval: float = 1.0,
+    progress_interval: float = 30.0,
 ) -> dict[str, Any]:
     """Poll an accepted transition to its outcome.
 
@@ -587,7 +597,32 @@ def _wait_for_target(
     transition = initial.get("transition") if initial.get("accepted") else None
     result = initial if not transition else control(runtime_dir, {"command": "status"})
     deadline = time.monotonic() + (_transition_budget() if budget is None else budget)
+    migration_seen = False
+    migration_deadlines: dict[tuple[float, float], float] = {}
+    next_progress = time.monotonic()
     while time.monotonic() < deadline:
+        migration = _store_migration_pending(result)
+        if migration is not None:
+            migration_seen = True
+            from .service_manager import cold_start_window
+
+            started_at = float(migration.get("started_at") or time.time())
+            bound = float(migration.get("bound_seconds") or 0.0)
+            remaining = started_at + bound - time.time()
+            key = (started_at, bound)
+            if key not in migration_deadlines:
+                migration_deadlines[key] = time.monotonic() + max(0.0, remaining) + cold_start_window() + 120.0
+            deadline = max(deadline, migration_deadlines[key])
+            if time.monotonic() >= next_progress:
+                elapsed = max(0.0, time.time() - started_at)
+                expected = float(migration.get("expected_seconds") or 0.0)
+                print(
+                    "managed upgrade: migrating the vault to store mode, "
+                    f"{elapsed:.0f} s elapsed of an estimated {expected:g} s for the migration step "
+                    f"alone (planning rate, not a measurement; upper bound {bound:g} s)",
+                    file=sys.stderr,
+                )
+                next_progress = time.monotonic() + progress_interval
         recorded = result.get("last_transition")
         if isinstance(recorded, dict) and (
             transition is None or recorded.get("transition") == transition
@@ -603,6 +638,11 @@ def _wait_for_target(
         time.sleep(interval)
         result = control(runtime_dir, {"command": "status"})
     if not _serves_target(result, target):
+        if migration_seen:
+            raise RuntimeError(
+                "managed upgrade did not reach the staged release; the store migration may still be running. "
+                "Inspect --status, and run --resume once it reports no transition in progress."
+            )
         raise RuntimeError("managed upgrade did not reach the staged release; inspect --status")
     return result
 
@@ -798,6 +838,11 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--wheel", type=Path, help="stage an immutable local Evermatter wheel")
     parser.add_argument("--source-revision", default="", help="full source revision for a local wheel")
     parser.add_argument("--profile", choices=PROFILES, default="standard")
+    parser.add_argument(
+        "--decline-store-migration",
+        action="store_true",
+        help="keep a file-mode vault in file mode during this managed upgrade",
+    )
     args = parser.parse_args(argv)
     try:
         if sys.platform != "linux":
@@ -846,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
                     result = control(args.runtime_dir, {
                         "command": "upgrade", "target": target,
                         "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
+                        "decline_store_migration": args.decline_store_migration,
                     })
                     result = _wait_for_target(args.runtime_dir, target, result)
                     result = {

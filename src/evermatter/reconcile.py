@@ -28,6 +28,7 @@ Idempotent; `dry_run=True` reports without writing.
 
 from __future__ import annotations
 
+import enum
 import hashlib
 import json
 import logging
@@ -340,6 +341,7 @@ def _phase_holds(
     apply: Callable[[Sequence[Any]], bool | None],
     *,
     dry_run: bool,
+    phase: str | None = None,
 ) -> None:
     """`_phase_hold` for a phase whose work grows with the vault: `apply` takes `items` in short holds.
 
@@ -354,7 +356,44 @@ def _phase_holds(
     if dry_run or active_mutation_request_id() is None:
         apply(items)
         return
-    maintenance_jobs.apply_in_holds(vault_root, operation, items, apply)
+    maintenance_jobs.apply_in_holds(vault_root, operation, items, apply, phase=phase)
+
+
+def _unheld_steps(phase: str, items: Sequence[Any], step: Callable[[Any], bool]) -> None:
+    """Run one item per step with no vault boundary held, publishing progress between them."""
+    from . import foreground_priority
+
+    if not items:
+        return
+    done = 0
+    for item in items:
+        foreground_priority.yield_to_foreground()
+        maintenance_jobs.checkpoint(phase, done=done, total=len(items))
+        if step(item):
+            done += 1
+    maintenance_jobs.checkpoint(phase, done=done, total=len(items))
+
+
+def _settle_reference_sidecar(vault_root: Path) -> int:
+    """Rebuild an unavailable reference sidecar before the holds that refresh its rows.
+
+    Each hold that writes a page refreshes that page's identity row, and a sidecar that is absent or at
+    another schema version first rebuilds from every page: a whole-corpus read under the vault boundary,
+    which kept a waiting save out for as long as the read ran. The read runs here on the job's thread
+    with no boundary held, with a check for a stop before each page read, and one short hold publishes
+    it unless a writer rebuilt the sidecar since. Returns the number of sidecars it rebuilt, which the
+    report counts as references refreshed, as the drift check of phase 3 would have.
+    """
+    from . import memory_refs
+
+    index = memory_refs.ReferenceIndex(vault_root)
+    rows = index.scan_if_unavailable(between=maintenance_jobs.raise_if_stopped)
+    if rows is None:
+        return 0
+    published = _phase_hold(
+        vault_root, "reconcile_references", lambda: index.publish_if_unavailable(rows), dry_run=False
+    )
+    return int(published)
 
 
 def _current_hash(vault_root: Path, rel: str) -> str | None:
@@ -376,6 +415,13 @@ def _read_hashes(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
         if current is not None:
             hashes[rel] = current
     return hashes
+
+
+class _Encoded(enum.Enum):
+    PUBLISHED = enum.auto()
+    CURRENT = enum.auto()
+    MOVED = enum.auto()
+    DEFERRED = enum.auto()
 
 
 def _corpus_hashes(pages: Mapping[str, Any], paths: Iterable[str]) -> dict[str, str]:
@@ -400,6 +446,21 @@ def _moved_since_read(vault_root: Path, read: Mapping[str, str], paths: Iterable
         if current != read.get(rel):
             moved.append(rel)
     return moved
+
+
+def _encode_unheld(vault_root: Path, rel: str) -> _Encoded:
+    """Encode one page outside the boundary, clearing only the receipts this encode worked off."""
+    from . import deferred_index, index_sync
+
+    read = _read_hashes(vault_root, [rel])
+    receipts = deferred_index.snapshot(vault_root, paths={rel})
+    outcome = index_sync.refresh_embeddings(vault_root, [vault_root / rel], semantic_edited=False)
+    if outcome.outcome in ("completed", "accepted"):  # nosemgrep: ep-word-membership -- closed outcome set
+        deferred_index.clear_receipts(vault_root, receipts)
+        return _Encoded.PUBLISHED if outcome.outcome == "completed" else _Encoded.CURRENT
+    if _moved_since_read(vault_root, read, [rel]):
+        return _Encoded.MOVED
+    return _Encoded.DEFERRED
 
 
 def _against_plan(
@@ -831,6 +892,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     suppressed_paths, missing_clip_orphans = _phase_hold(vault_root, "reconcile_purging", purge, dry_run=dry_run)
 
     maintenance_jobs.checkpoint("units")
+    references_settled = 0 if dry_run else _settle_reference_sidecar(vault_root)
     from .vault_store import mode as store_mode
 
     # A store-mode vault's commits write its lexical and graph rows with each page (design D9), so
@@ -877,7 +939,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     if unit_drift:
         report.semantic_unit_indexes_status = "drifted" if dry_run else "repairing"
     if unit_drift and not dry_run:
-        from . import index_sync
+        from . import index_sync, mode
 
         affected = sorted(
             {
@@ -930,6 +992,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 index_sync.upsert_after_write(
                     vault_root,
                     [vault_root / path for path in kept],
+                    defer_semantic=True,
                     semantic_states={
                         path: semantic_index.from_semantic_page_state(corpus_pages[path])
                         for path in kept
@@ -939,8 +1002,18 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
 
         # The fan-out costs each parent its own sidecar writes, so a vault with many drifted parents runs
         # it for minutes: in short holds, with a waiting writer let in between them.
-        _phase_holds(vault_root, "reconcile_units", orphans, remove_orphans, dry_run=dry_run)
-        _phase_holds(vault_root, "reconcile_units", affected, refresh_parents, dry_run=dry_run)
+        _phase_holds(vault_root, "reconcile_units", orphans, remove_orphans, dry_run=dry_run, phase="unit_orphans")
+        _phase_holds(vault_root, "reconcile_units", affected, refresh_parents, dry_run=dry_run, phase="units")
+        if not mode.service_profile_enabled():
+            def encode(rel: str) -> bool:
+                return _encode_unheld(vault_root, rel) in (_Encoded.PUBLISHED, _Encoded.CURRENT)
+
+            # Encoding changes no canonical byte, so it takes no vault boundary. The store's
+            # publication transaction re-checks signature, admission and policy identity and
+            # publishes nothing for a moved page; its drift purge keeps rows a newer publication
+            # wrote. A moved page is left to the write that moved it, the phase continues, and a
+            # failed page records durable deferred work.
+            _unheld_steps("unit_vectors", refreshed, encode)
         report.semantic_unit_parents_moved = sorted(moved)
         report.semantic_unit_parents_refreshed = len(refreshed)
         report.semantic_unit_orphans_removed = len(removed)
@@ -1046,50 +1119,48 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 drifted[rel] = candidate
             else:
                 missing_rels.append(rel)
-        drifted_abs = list(drifted.values())
-        refresh_succeeded = True
-        if not dry_run and (missing_rels or drifted_abs):
-            from . import embeddings, index_sync, mode, semantic_drain
+        if not dry_run and (missing_rels or drifted):
+            from . import index_sync
 
             # Found with no hold, then checked again inside each: a file that came back, or went,
-            # since the drift check belongs to the write that moved it. A refresh reads the
-            # current bytes, so a page edited since then is embedded as it is now.
+            # since the drift check belongs to the write that moved it.
             def remove_missing(batch: Sequence[str]) -> None:
                 gone = [rel for rel in batch if audit_module._no_follow_regular_markdown_path(vault_root, rel) is None]
                 if gone:
                     index_sync.delete_after_remove(vault_root, gone)
 
-            refreshed_paths: list[Path] = []
+            published = 0
+            deferred = False
 
-            def refresh_drifted(batch: Sequence[str]) -> bool:
-                nonlocal refresh_succeeded
-                present = [
-                    drifted[rel] for rel in batch
-                    if audit_module._no_follow_regular_markdown_path(vault_root, rel) is not None
-                ]
-                if not present:
-                    return True
-                if mode.service_profile_enabled():
-                    semantic_drain.request(vault_root, present, edited=False)
-                    refresh_succeeded = False
-                    return True
-                refresh_succeeded = embeddings.upsert_after_write(vault_root, present) is not False
-                if refresh_succeeded:
-                    index_sync.clear_deferred_work(vault_root, paths=present)
-                    refreshed_paths.extend(present)
-                return refresh_succeeded
+            def refresh_drifted(rel: str) -> bool:
+                nonlocal published, deferred
+                if audit_module._no_follow_regular_markdown_path(vault_root, rel) is None:
+                    return False
+                encoded = _encode_unheld(vault_root, rel)
+                if encoded is _Encoded.PUBLISHED:
+                    published += 1
+                elif encoded is _Encoded.DEFERRED:
+                    deferred = True
+                return encoded in (_Encoded.PUBLISHED, _Encoded.CURRENT)
 
-            # Encoding every drifted page took one hold for as long as the model ran, minutes on a vault
-            # that an import had just filled. Short holds let a waiting writer in between batches.
-            _phase_holds(vault_root, "reconcile_embeddings", missing_rels, remove_missing, dry_run=dry_run)
-            _phase_holds(vault_root, "reconcile_embeddings", list(drifted), refresh_drifted, dry_run=dry_run)
-            drifted_abs = refreshed_paths
-        # The pages refreshed so far, also when a later batch failed and the rest stays deferred.
-        report.embeddings_refreshed = len(drifted_abs)
-        if not refresh_succeeded:
+            # Encoding changes no canonical byte, so it takes no vault boundary: one page per step.
+            # The store's publication transaction re-checks signature, admission and policy identity
+            # and publishes nothing for a moved page; its drift purge keeps rows a newer publication
+            # wrote. A moved page is left to the write that moved it, the phase continues, and a
+            # failed page records durable deferred work.
+            _phase_holds(
+                vault_root, "reconcile_embeddings", missing_rels, remove_missing, dry_run=dry_run, phase="embedding_removals"
+            )
+            _unheld_steps("embeddings", list(drifted), refresh_drifted)
+        else:
+            # A preview counts the drifted pages a run would refresh; a run with nothing to do counts none.
+            published = len(drifted)
+            deferred = False
+        report.embeddings_refreshed = published
+        if deferred:
             report.embeddings_status = "deferred"
         else:
-            report.embeddings_status = "refreshed" if drifted_abs else "current"
+            report.embeddings_status = "refreshed" if published else "current"
 
     # ---- 2b. Lexical sidecar (count/mtime reconcile against the walk) ----
     maintenance_jobs.checkpoint("lexical")
@@ -1317,8 +1388,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
             lambda: memory_refs.ReferenceIndex(vault_root).rebuild_all(),
             dry_run=dry_run,
         )
-    report.references_refreshed = len(reference_drift)
-    report.references_status = "refreshed" if reference_drift else "current"
+    report.references_refreshed = references_settled + len(reference_drift)
+    report.references_status = "refreshed" if report.references_refreshed else "current"
 
     remaining_unit_drift = semantic_index.audit_semantic_unit_sidecars(
         vault_root,
@@ -1430,6 +1501,7 @@ def _job_summary(report: ReconcileReport) -> dict[str, Any]:
         "graph_status": "pending" if report._graph_reconcile_registered is not None or report._graph_rebuild_handoff is not None else report.graph_status,
         "graph_rebuild_status": report.graph_rebuild_status,
         "references_refreshed": report.references_refreshed,
+        "semantic_unit_parents_refreshed": report.semantic_unit_parents_refreshed,
         "clip_orphans_removed": report.clip_orphans_removed,
         "frame_orphans_removed": report.frame_orphans_removed,
         "frame_orphans_kept": len(report.frame_orphans_kept),

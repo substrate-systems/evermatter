@@ -21,6 +21,7 @@ from .conftest import (
     COMMIT,
     DIGEST,
     FAMILY,
+    NEXT_PREDICATE,
     PREDICATE,
     REPOSITORY,
     WORKFLOW,
@@ -53,7 +54,7 @@ class FakeApi:
 
 
 def _settings(gh: FakeGh) -> Settings:
-    return Settings(WORKFLOW, FAMILY, PREDICATE, str(gh.path))
+    return Settings(WORKFLOW, FAMILY, (PREDICATE, NEXT_PREDICATE), str(gh.path))
 
 
 def _world(*tags: str) -> FakeWorld:
@@ -78,6 +79,36 @@ def test_a_verified_release_is_appended_to_the_record_by_merge_patch(gh: FakeGh)
 
     assert api.patches == [{"spec": {"images": {KEY: "1.2.3"}}}]
     assert (summary.verified, summary.exit_code) == (1, 0)
+
+
+def test_an_image_attested_under_either_accepted_predicate_type_is_verified_with_the_type_it_carries(gh: FakeGh) -> None:
+    """Defect: the verifier insists on one type, so a release signed under the new type never joins the record."""
+    for predicate in (PREDICATE, NEXT_PREDICATE):
+        world = FakeWorld()
+        world.advertisement = advertisement({"refs/tags/v1.2.3": COMMIT})
+        world.publish("1.2.3-cloud", DIGEST, b'{"bundle":"1.2.3"}', predicate=predicate)
+        gh.say(stdout=statement_json())
+        api = FakeApi()
+
+        summary = _run(world, api, gh)
+
+        assert (summary.verified, summary.exit_code) == (1, 0)
+        argv = gh.call()["argv"]
+        assert argv[argv.index("--predicate-type") + 1] == predicate
+
+
+def test_an_image_attested_under_neither_accepted_predicate_type_is_never_qualified(gh: FakeGh) -> None:
+    """Defect: a bundle of some other type, or none, is taken for the family proof and the image joins the record."""
+    world = FakeWorld()
+    world.advertisement = advertisement({"refs/tags/v1.2.3": COMMIT})
+    world.publish("1.2.3-cloud", DIGEST, b'{"bundle":"1.2.3"}', predicate="https://example.test/other/v1")
+    gh.say(stdout=statement_json())
+    api = FakeApi()
+
+    summary = _run(world, api, gh)
+
+    assert api.patches == [] and not gh.was_called()
+    assert (summary.verified, summary.pending) == (0, 1)
 
 
 def test_a_release_whose_gh_verification_fails_is_named_refused_and_nothing_is_patched(gh: FakeGh) -> None:
@@ -248,8 +279,8 @@ def test_a_candidate_that_keeps_timing_out_cannot_hold_back_the_releases_behind_
         summary = run_once(record, Registry(client), client, PAIRS[:1], _settings(gh),
                            deadline=time.monotonic() + 1.2)
 
-    # Both candidates got their own slice; the run spent no more than one gh timeout on each.
-    assert (summary.refused, summary.verified) == (2, 0)
+    # Both candidates got their own slice; each timeout is unknown work for the next run, never proof failure.
+    assert (summary.pending, summary.refused, summary.verified) == (2, 0, 0)
 
 
 def test_a_run_past_its_deadline_leaves_every_candidate_pending(gh: FakeGh) -> None:

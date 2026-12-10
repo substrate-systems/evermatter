@@ -9,7 +9,7 @@
 
 param(
     [switch]$Force,
-    [string]$ServiceName = "exomem",
+    [string]$ServiceName = "",
     [ValidateSet("lean", "hybrid", "standard", "media")]
     [string]$Profile = "hybrid"
 )
@@ -34,16 +34,17 @@ function Wait-ServiceState {
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 # --- Resolve the service and the venv it ACTUALLY runs -------------------------
-# Back-compat with the kb-mcp -> exomem rename: boxes provisioned before the
-# rename still run the service under the OLD name, so fall back before doing
-# anything else (the venv lookup below is keyed on the resolved name). See
-# docs/deployment.md "Renaming an existing kb-mcp service".
+# Back-compat with the kb-mcp -> exomem rename: boxes provisioned before that
+# rename still run the service under the oldest name. Resolution tries the
+# install names in order before doing anything else (the venv lookup below is
+# keyed on the resolved name). See docs/deployment.md "Renaming an existing kb-mcp service".
 $resolved = Resolve-ExomemServiceName -ServiceName $ServiceName
 if (-not $resolved) {
-    throw "No exomem service is registered (looked for: $ServiceName, kb-mcp). Install one with scripts/install-service.ps1."
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:ExomemServiceNames -join ", " }
+    throw "No exomem service is registered (looked for: $lookedFor). Install one with scripts/install-service.ps1."
 }
-if ($resolved -ne $ServiceName) {
-    Write-Warning "Service '$ServiceName' not found; falling back to legacy '$resolved'. Re-register under the new name with scripts/install-service.ps1 (see docs/deployment.md)."
+if ($ServiceName -and $resolved -ne $ServiceName) {
+    Write-Warning "Service '$ServiceName' not found; falling back to '$resolved'."
 }
 $ServiceName = $resolved
 

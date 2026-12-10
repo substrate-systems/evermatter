@@ -1909,13 +1909,47 @@ def _may_share_collection(written, read):
     return written_id is None or read_id is None or written_id == read_id
 
 
+# The longest one wait of a reply's snapshot open (a lock or an admission) may last before the reply
+# queues for the store thread; it bounds waiting, not the open's own work. A coordinator status read under
+# it that fails queues the same way, with its own fallback reason.
 _TERMINAL_SNAPSHOT_OPEN_SECONDS = 0.1
 
 
+class _RollingAllowance(request_budget.RequestBudget):
+    """A deadline that stays ``seconds`` ahead of now and never passes ``until``.
+
+    Each wait sized from it lasts at most ``seconds``; only ``until`` ends work that keeps running.
+    Wall time is the wrong measure of an open that runs beside the store thread: a store unit that
+    keeps the interpreter lock busy stretches every statement of the open, and a fallback would queue
+    behind that same unit. A loop must not use ``deadline`` as its exit test, because it keeps moving
+    until ``until`` (``_admitted_receipt_writer`` in governance/receipts.py re-reads it in such a loop;
+    the open reaches no such loop today).
+    """
+
+    __slots__ = ("until",)
+
+    def __init__(self, *, seconds: float, until: float) -> None:
+        self.until = until
+        super().__init__(seconds=seconds)
+
+    @property
+    def deadline(self) -> float:
+        return min(self.until, time.monotonic() + self.seconds)
+
+    @deadline.setter
+    def deadline(self, _fixed: float) -> None:
+        """``RequestBudget`` sets a fixed deadline; this one rolls."""
+
+    def remaining(self) -> float:
+        # One clock read: a thread that loses the interpreter lock between two reads would see none left.
+        now = time.monotonic()
+        return max(0.0, min(self.until, now + self.seconds) - now)
+
+
 class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
-    def __init__(self) -> None:
+    def __init__(self, until: float) -> None:
         super().__init__(
-            request_budget.RequestBudget(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS),
+            _RollingAllowance(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS, until=until),
             bound_store_reads=True,
         )
         self.opened = False
@@ -1929,9 +1963,11 @@ class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
 class TerminalReadUnavailable(Exception):
     """The store could not release a write's reply. The write owns its own outcome."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, fallback: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        # Why the reply's snapshot open fell back to the store thread, when the fallback is what failed.
+        self.fallback = fallback
 
 
 class _Call:
@@ -2116,7 +2152,19 @@ class StoreServer:
         from ..cli_ops import OpError
         from . import capability
 
-        allowance = _TerminalSnapshotOpen()
+        # The open's own work runs to the reply's acceptance deadline, or past it to the request's;
+        # a wait that outlasts the allowance, or an open that reaches that deadline, queues the work
+        # as before.
+        now = time.monotonic()
+        until = self._deadlines(now, None)[2]
+        if until < now + _TERMINAL_SNAPSHOT_OPEN_SECONDS:
+            # A reply past its acceptance deadline cannot queue, so its open may use the delivery
+            # reserve rather than be cut.
+            budget = request_budget.current()
+            until = (budget.deadline if budget is not None
+                     else now + self.manager._mutation_timeout_seconds)
+        until = max(until, now + _TERMINAL_SNAPSHOT_OPEN_SECONDS)
+        allowance = _TerminalSnapshotOpen(until)
 
         def release():
             allowance()
@@ -2126,15 +2174,19 @@ class StoreServer:
 
         try:
             with request_budget.checking(allowance):
-                return self.read_beside(release, initial=None, progress=False, queue=False)
+                return self.read_beside(release, initial=None, progress=False, queue=False, trust_fresh_grant=True)
         except request_budget.ReadBudgetExhausted:
             if allowance.opened:
                 raise
             fallback_reason = "snapshot_open_timeout"
         except OpError as error:
-            if allowance.opened or error.code != "COLLECTION_STORE_BUSY":
+            # nosemgrep: ep-word-membership -- OpError codes are closed protocol tokens, not caller values.
+            if allowance.opened or error.code not in ("COLLECTION_STORE_BUSY", "WRITER_COORDINATOR_UNAVAILABLE"):
                 raise
-            fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
+            if error.code == "WRITER_COORDINATOR_UNAVAILABLE":
+                fallback_reason = "coordinator_unavailable"
+            else:
+                fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
             if self._closed or self._stopping():
                 raise TerminalReadUnavailable("store_closed") from None
         except connection.CollectionStoreError as error:
@@ -2150,10 +2202,13 @@ class StoreServer:
                 return self.call(
                     work, wake_maintenance=False, read_only=True, _execution="terminal"
                 )
+            except TerminalReadUnavailable as refusal:
+                refusal.fallback = fallback_reason
+                raise
             except connection.CollectionStoreError as error:
                 if error.code != capability.DISABLED:
                     raise
-                raise TerminalReadUnavailable("store_disabled") from None
+                raise TerminalReadUnavailable("store_disabled", fallback=fallback_reason) from None
 
     def _deadlines(self, entry, checkpoint, *, record_request=False):
         """A request's deadlines from ``entry``: whether it is an accepted unit, its completion deadline, and
@@ -2392,7 +2447,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
-                    row_list=False, borrow=True, title_preflight=None, slot=True):
+                    row_list=False, borrow=True, title_preflight=None, slot=True, trust_fresh_grant=False):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
         For import status, which must answer while a batch keeps the store thread busy. The
@@ -2422,6 +2477,7 @@ class StoreServer:
         An ambiguity names its candidates in the reply and checks their release before emitting a receipt.
         A write's title preflight passes ``slot`` False: it is one bounded catalogue read for a
         write, so it takes no store-read slot and never waits behind its client's reads (design D6).
+        ``trust_fresh_grant`` lets a write's reply admit beside the writer on a fresh local grant.
         """
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
@@ -2494,7 +2550,7 @@ class StoreServer:
                 kept_changing = "the collection kept changing until this read's deadline"
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                            queue=queue, records_query=records_query, records_read=records_query,
-                                           exits=exits, borrow=borrow,
+                                           exits=exits, borrow=borrow, trust_fresh_grant=trust_fresh_grant,
                                            refreshed=refreshed, title_preflight=title_preflight,
                                            accept_until=acceptance, lock_waits=lock_waits)
                 attempt = sent = 0
@@ -2570,7 +2626,7 @@ class StoreServer:
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
                             records_query=False if moved else answer.records_query, records_read=records_query,
                             exits=exits,
-                            borrow=borrowed,
+                            borrow=borrowed, trust_fresh_grant=trust_fresh_grant,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
                             accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran,
                             reached=reached)
@@ -2714,8 +2770,8 @@ class StoreServer:
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
-                     accept_until, lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None,
-                     unit_ran=False, reached=None):
+                     accept_until, lock_waits, borrow=True, trust_fresh_grant=False, refreshing=False, refreshed,
+                     title_preflight=None, unit_ran=False, reached=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
@@ -2876,7 +2932,10 @@ class StoreServer:
                     return None
                 try:
                     if borrow:
-                        runtime._admit(token, reads=True)
+                        # A write's reply trusts a fresh grant: its leaf just committed under this token after a
+                        # fence check that asked the coordinator, and its snapshot refuses every store write.
+                        with progress_check() if trust_fresh_grant else nullcontext():
+                            runtime._admit(token, reads=True)
                     else:
                         # A snapshot read bounds its waits for the lease's lock. Its admission
                         # trusts a fresh local grant: its release asks the coordinator before the

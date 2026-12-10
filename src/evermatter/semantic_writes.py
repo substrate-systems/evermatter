@@ -57,6 +57,7 @@ from . import (
 from . import (
     find as find_module,
 )
+from .cli_ops import target_unavailable
 from .kbdir import managed_form, managed_relative, managed_split
 from .mutation_timings import MutationTimings, mutation_timing_span
 from .vault_store import read
@@ -2773,7 +2774,7 @@ def _commit_existing_locked(
                 "committed replay does not match the prepared transition",
             )
         if admission is not None and not admission(prepared.reference):
-            raise ValueError("WRITE_REFUSED: target is unavailable")
+            raise target_unavailable()
         return ExistingCommit(
             preflight.applicability,
             preflight.operation,
@@ -2922,7 +2923,7 @@ def _commit_existing_locked(
                 # Files publish before this call; the store publishes every after-image atomically later.
                 source, _ = vault.read_guarded_text(root, root / preflight.path)
                 if vault.content_hash(source) != vault.content_hash(preflight.after_source):
-                    raise ValueError("WRITE_REFUSED: target is unavailable")
+                    raise target_unavailable()
         publication_entered = True
 
     try:
@@ -4643,7 +4644,7 @@ def _carry_lifecycle(
 ) -> relation_review.LifecycleTransitionPlan:
     """Plan the lifecycle record that binds a page's next bytes, for a write that moves it on.
 
-    A pending or stale record for the page refuses, as it does for every write of that page.
+    A pending record for the page refuses. A stale record on a live page is replaced by this transition.
     """
     try:
         prepared = relation_review.build_lifecycle_prepared_transition(
@@ -5045,7 +5046,7 @@ def _recheck_lifecycle_admission(
     with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
         check_path = admission.prepare()
         if not all(check_path(path) for path in paths):
-            raise ValueError("WRITE_REFUSED: target is unavailable")
+            raise target_unavailable()
         for guard in guards:
             relation_review._recheck_stored_lifecycle_census(root, guard, check_path)
 

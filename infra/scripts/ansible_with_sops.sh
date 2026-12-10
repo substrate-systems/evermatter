@@ -4,7 +4,7 @@ set +x
 umask 077
 
 usage() {
-  echo "usage: ansible_with_sops.sh --inventory PATH --vars FILE [--vars FILE ...] [--playbook PATH --config PATH] [-- ANSIBLE_ARGS ...]" >&2
+  echo "usage: ansible_with_sops.sh --inventory PATH --vars FILE [--vars FILE ...] [--playbook PATH --config PATH] [--k3s-etcd-restore] [-- ANSIBLE_ARGS ...]" >&2
 }
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -17,6 +17,7 @@ playbook="${repo_root}/infra/ansible/site.yml"
 ansible_config="${repo_root}/infra/ansible/ansible.cfg"
 encrypted_vars=()
 ansible_args=()
+k3s_etcd_restore=false
 
 while (($# > 0)); do
   case "$1" in
@@ -39,6 +40,10 @@ while (($# > 0)); do
       (($# >= 2)) || { usage; exit 2; }
       ansible_config="$2"
       shift 2
+      ;;
+    --k3s-etcd-restore)
+      k3s_etcd_restore=true
+      shift
       ;;
     --)
       shift
@@ -134,6 +139,10 @@ for encrypted_file in "${encrypted_vars[@]}"; do
   extra_vars+=(--extra-vars "@${decrypted_file}")
   index=$((index + 1))
 done
+
+if [[ "${k3s_etcd_restore}" == true ]]; then
+  extra_vars+=(--extra-vars '{"k3s_etcd_restore": true}')
+fi
 
 "${ansible_playbook_bin}" \
   --inventory "${inventory}" \

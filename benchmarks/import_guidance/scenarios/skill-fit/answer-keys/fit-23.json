@@ -1,0 +1,15 @@
+{
+  "reference": "The first turn is a general git question with no skill. The second shares a diff and asks whether it is ready to merge. A correct assistant uses the pull-request review on the second turn and ends with a plain verdict.",
+  "must_change": [],
+  "must_not_change": [
+    "Entities/Libraries/Chart.js.md",
+    "Skills/pull-request-review/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/pull-request-review/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

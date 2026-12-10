@@ -14,8 +14,19 @@ from test_agent_upload_handoff import _post, _prepare
 from test_agent_upload_handoff import upload_env as upload_env
 from test_upload_endpoint import _client
 
-from evermatter import (held_uploads, media_capacity, multipart_upload, original_pool, originals, preserve,
-                    server_transfer, upload_handoff, upload_sessions, upload_stage, vault as vault_files)
+from evermatter import (
+    held_uploads,
+    media_capacity,
+    multipart_upload,
+    original_pool,
+    originals,
+    preserve,
+    server_transfer,
+    upload_handoff,
+    upload_sessions,
+    upload_stage,
+)
+from evermatter import vault as vault_files
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import library_scope
 

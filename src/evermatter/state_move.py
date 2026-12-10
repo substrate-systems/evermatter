@@ -1430,7 +1430,7 @@ def _transition_receipt(service: Service) -> Path:
     if root:
         return Path(root) / f"{service.service_id}.json"
     if service.platform == "Darwin":
-        return Path.home() / "Library" / "Application Support" / "Exomem" / "transitions" / f"{service.service_id}.json"
+        return machine_paths.installer().config_root / "transitions" / f"{service.service_id}.json"
     return machine_paths.resolved_state_home() / "transitions" / f"{service.service_id}.json"
 
 

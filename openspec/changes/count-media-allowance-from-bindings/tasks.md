@@ -53,5 +53,5 @@
 ## 4. Closure
 
 - [x] 4.1 Add a pointer to this change, with the code pull request, to `add-cloud-media-store` design D10 and tasks 4.5.1 and 5.4.9.
-- [ ] 4.2 After the release is live on a vault in store mode, the mutation lock's `mutation_lock_released` events for media operations show no hold above 0.5 s for the allowance, and `media_offload_wait` shows no wait above one hour. This check covers media holds only; other long holds, such as capture commits, belong to write-admission work outside this change.
+- [x] 4.2 After the release is live on a vault in store mode, the mutation lock's `mutation_lock_released` events for media operations show no hold above 0.5 s for the allowance, and `media_offload_wait` shows no wait above one hour. This check covers media holds only; other long holds, such as capture commits, belong to write-admission work outside this change.
 - [ ] 4.3 Archive this change with `openspec archive count-media-allowance-from-bindings` after `add-cloud-media-store` is archived, and run the strict gate before and after.

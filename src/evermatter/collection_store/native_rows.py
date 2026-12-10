@@ -235,6 +235,24 @@ def _selected_masks(layout, masks, values):
     return result
 
 
+def _json_bytes(value) -> int:
+    """Canonical JSON bytes of one decoded selected value; a TemporalView counts its full spelling."""
+    kind = type(value)
+    if kind is int:
+        return len(str(value))
+    if kind is native_temporal.TemporalView:
+        return value.text_bytes + 2
+    if kind is str:
+        # The canonical serializer uses this same non-ASCII JSON string encoder; ASCII JSON is a byte a character.
+        encoded = _json_string(value)
+        return len(encoded) if encoded.isascii() else len(encoded.encode("utf-8"))
+    if value is None:
+        return 4
+    if kind is bool:
+        return 4 if value else 5
+    return len(canonical_json(value).encode("utf-8"))
+
+
 def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_bytes: int, check,
                             semantic_fields=frozenset(), bound_selected=False,
                             page_metadata: ScalarPageMetadata | None = None, include_whole_json=False):
@@ -294,7 +312,7 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
                       (codec, field, selection[name], semantic, accept)))
         if page_metadata is not None and field is not None:
             metadata_slots.append((mask_at, missing_bit, at, codec, field))
-    plain, prefix, view_type = native_numbers.plain, ESCAPE_PREFIX, native_temporal.TemporalView
+    plain, prefix = native_numbers.plain, ESCAPE_PREFIX
     single_mask = mask_bounds[0][1] if len(mask_bounds) == 1 else 0
 
     def decode(row):
@@ -312,20 +330,25 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
                     raise TypedStorageError("invalid native missing mask")
         if (bound_selected and row[-1]) or (not bound_selected and extent > max_bytes):
             return None
-        result, remaining = {}, min(extent, max_bytes) - 1
+        # min(extent, max_bytes), without a builtin call per row.
+        result, remaining = {}, (extent if extent < max_bytes else max_bytes) - 1
         for name, mask_at, missing_bit, name_bytes, at, number, text, inline, shared in slots:
             cell = row[at]
             if row[mask_at] & missing_bit:
                 if cell is not None:
                     raise TypedStorageError("missing native field has a payload")
                 continue
-            # Each shortcut runs the owner's own rule for its common cell; everything else goes to the shared decoders.
+            # Each shortcut runs the owner's own rule for its common cell and charges that value's canonical JSON
+            # bytes in place; everything else goes to the shared decoders and the shared charge.
             if inline is not None and type(cell) is not str and (value := inline(cell, extent)) is not None:
-                pass  # an instant whose format this scan accepted; an escape has no frame's version byte
+                # An instant whose format this scan accepted; an escape has no frame's version byte.
+                size = value.text_bytes + 2  # a TemporalView counts its full spelling
             elif number and plain(cell):
                 value = cell  # native_numbers.decode returns a plain cell itself
+                size = len(str(cell)) if type(cell) is int else _json_bytes(cell)
             elif text and type(cell) is str and cell.isascii():
                 value = _text(cell, extent)  # ASCII cannot fail to encode, so decode_cell's UnicodeError wrap never applies
+                size = len(_json_string(value))  # JSON escapes of ASCII are ASCII: a byte a character
             else:
                 codec, field_metadata, tree, semantic, accept = shared
                 escaped = type(cell) is bytes and cell.startswith(prefix)
@@ -346,22 +369,7 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
                     if len(cell) - len(prefix) > extent:
                         raise TypedStorageError("native JSON exceeds its measured values extent")
                     value = selected_cell(codec, cell, field_metadata, tree, max_bytes=max_bytes, check=check)
-            # Canonical JSON bytes of the value; a TemporalView counts its full spelling.
-            kind = type(value)
-            if kind is int:
-                size = len(str(value))
-            elif kind is view_type:
-                size = value.text_bytes + 2
-            elif kind is str:
-                # The canonical serializer uses this same non-ASCII JSON string encoder; ASCII JSON is a byte a character.
-                encoded = _json_string(value)
-                size = len(encoded) if encoded.isascii() else len(encoded.encode("utf-8"))
-            elif value is None:
-                size = 4
-            elif kind is bool:
-                size = 4 if value else 5
-            else:
-                size = len(canonical_json(value).encode("utf-8"))
+                size = _json_bytes(value)
             remaining -= name_bytes + size
             if remaining < 0:
                 if bound_selected and extent > max_bytes:

@@ -39,6 +39,7 @@ from . import (
     cli_sign_in,
     client_artifacts,
     client_config,
+    document_forms,
     guards,
     link_providers,
     link_record,
@@ -527,15 +528,18 @@ async def run(
             {"operation": "sources.by_url", "arguments": {"url": canonical}},
         )
         notes: list[str] = []
-        if found.get("state") == "found" and found.get("sources"):
-            first = found["sources"][0]
-            _discard_cache(
-                canonical
-            )  # an earlier interrupted run's download is not needed any more
-            return Outcome(
-                f"Already saved: {first.get('title') or canonical} is a Source here; nothing was downloaded.",
-                [f"source: {first.get('path')}", f"address: {found.get('url')}"],
-            )
+        if found.get("state") == "found":
+            # Only a Source that holds the content stops the download; a service older than this
+            # change sends no `holds_content`, and a missing field keeps the old stop.
+            holding = next((s for s in found.get("sources", []) if s.get("holds_content", True)), None)
+            if holding is not None:
+                _discard_cache(
+                    canonical
+                )  # an earlier interrupted run's download is not needed any more
+                return Outcome(
+                    f"Already saved: {holding.get('title') or canonical} is a Source here; nothing was downloaded.",
+                    [f"source: {holding.get('path')}", f"address: {found.get('url')}"],
+                )
         if found.get("state") == "unknown":
             notes.append("the service could not say whether this link is saved; the save continues")
         if not keeps_original:
@@ -548,6 +552,7 @@ async def run(
                     "source_kind": link_providers.source_kind(key),
                     "content": text,
                     "url": link,
+                    "document_form": document_forms.CITATION_RECORD,
                     "detail": "full",
                 },
             )

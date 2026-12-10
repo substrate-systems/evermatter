@@ -12,8 +12,10 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+from evermatter import cloud_cell, cloud_storage_binding
 from evermatter import cloud_export_protocol as export_protocol
 from evermatter import cloud_import_registration as registration
+from keycustodian.cells import CELL_ID_RE
 
 from cellctl import export_layout, manifests
 from cellctl.exports import ExportRow, ExportSize
@@ -332,6 +334,17 @@ def test_a_protected_export_job_is_the_pod_that_the_executor_admits(step: str) -
     assert "--part-url" not in container["command"] and secret_refs <= {("cell-credentials", "backed-up")}
 
 
+def test_the_executors_cell_namespace_label_is_the_one_cellctl_renders() -> None:
+    """Defect: the executor reads its own copy of the label, so a rename in cellctl makes it refuse every cell's
+    storage binding as "not the cell's namespace"."""
+    assert cloud_storage_binding._CELL_LABEL == manifests.CLOUD_CELL_LABEL
+
+
+def test_the_products_cell_id_pattern_is_the_custodians() -> None:
+    """Defect: the two copies drift, so the custodian mints ids that the product's cell code refuses, or the reverse."""
+    assert cloud_cell.CELL_ID_PATTERN == CELL_ID_RE.pattern
+
+
 def test_the_layouts_part_bound_is_the_protocols() -> None:
     """Defect: cellctl's bound drifts above the protocol's, so it plans packs the upload and the executor refuse."""
     assert export_layout.MAX_PARTS == export_protocol.MAX_PARTS
@@ -412,6 +425,29 @@ def test_cell_init_runs_in_cloud_mode_like_the_server() -> None:
     env = {e["name"]: e.get("value") for e in init["env"]}
     assert env["EXOMEM_CLOUD_CELL"] == "1"
     assert env["EXOMEM_CLOUD_CELL_ID"] == _spec().cell_id
+
+
+@pytest.mark.parametrize(("release", "prefix"), [
+    ("v0.206.0", "EVERMATTER_"),  # settings release S1: the first cell image that reads EVERMATTER_ names
+    ("v0.205.9", "EXOMEM_"),
+    (None, "EXOMEM_"),  # the history does not map the image, which may predate S1
+])
+def test_a_cell_gets_the_setting_names_its_image_reads(release: str | None, prefix: str) -> None:
+    # Catches a cell given names its image cannot read: it would start outside Cloud mode, with no cell ID.
+    digest = "sha256:" + "1" * 64
+    spec = _spec(image="registry.example/exomem-cell@" + digest, image_releases={digest: release} if release else {},
+                 model_env={"EXOMEM_EMBED_BACKEND": "onnx"}, faces_hosted=True, local_volume=True)
+    item = ImportRow(str(uuid.uuid4()), spec.cell_id, "adopt", 23, 1, "uploaded", datetime(2026, 1, 1, tzinfo=UTC),
+                     ciphertext_sha256="a" * 64, ciphertext_bytes=256)
+    pods = [render_statefulset(spec)["spec"]["template"]["spec"],
+            render_import_job(spec, item, "import", deadline_seconds=120, url="https://storage.example/c")["spec"]["template"]["spec"]]
+    names = {e["name"] for pod in pods for c in pod.get("initContainers", []) + pod["containers"] for e in c["env"]}
+    settings = {name for name in names if name.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_"))}
+
+    assert {prefix + "CLOUD_CELL_ID", prefix + "CLOUD_CELL", prefix + "CLOUD_CELL_BACKED_UP"} <= settings
+    # The operator's model setting keeps the name the operator gave it, and the face-search CLIP override is written
+    # under EVERMATTER_ for every image (manifests.DISABLE_CLIP_ENV).
+    assert {name for name in settings if not name.startswith(prefix)} <= {"EXOMEM_EMBED_BACKEND", "EVERMATTER_DISABLE_CLIP"}
 
 
 def test_no_container_sets_governance_session_env_vars() -> None:
@@ -772,3 +808,18 @@ def test_only_the_jobs_that_run_a_target_image_ask_for_the_release_image_check()
     for job in cell_image:
         assert JOB_IMAGE_CHECK_LABEL not in job["metadata"]["labels"]
 
+
+
+def test_a_clone_restore_receives_no_bucket_key_because_it_never_reads_the_object_store() -> None:
+    """Defect: the clone restore's shared Job template hands it the cell-data key, so a local copy job can read
+    or delete backup objects it never needs."""
+    storage = dict(bucket_name="b", endpoint="https://s3.example")
+    spec = _spec(hold_started_at="2026-01-01T00:00:00+00:00", hold_kind="restore")
+    clone = manifests.render_clone_restore_job(spec, snapshot_claim="claim")
+    restic = manifests.render_restore_job(spec, snapshot_id="a" * 64, **storage)
+
+    def key_names(job: dict) -> set[str]:
+        return {entry["name"] for entry in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+    assert {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}.isdisjoint(key_names(clone))
+    assert {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} <= key_names(restic)

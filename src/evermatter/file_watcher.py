@@ -1943,7 +1943,7 @@ class FileWatcher:
         worse. Seed is NOT drift: the boot pass dispatches nothing (it must not
         re-embed the whole vault)."""
         if self._importer is not None:
-            return self._sweep_store()
+            return self._sweep_store(seed=seed)
         if seed and not self._stop.is_set():
             self._raw_witness.activate()
             self._raw_witness.withdraw()
@@ -2071,18 +2071,26 @@ class FileWatcher:
                 log.exception("file watcher: reconcile bm25 warm failed (scope=%s)", scope)
         return baselines_current
 
-    def _sweep_store(self) -> bool:
+    def _sweep_store(self, *, seed: bool = False) -> bool:
         """Store mode's reconcile pass: hash every owned file against the store, then the census.
 
         The first pass also settles what changed while the service was down (git, a restore). True
         means that the sweep ran to its end; a failed sweep is retried at the next interval. After a
         later pass's import, the media binding projection follows the trail and checks the pages that
         the store does not own; the first pass leaves that to `_run_reconcile`, after the seed.
+
+        A later sweep is bulk work, as the file-mode walk is: hashing every owned file is CPU-bound
+        Python, and without yields it slowed every request in the process (GIL contention). The
+        first pass never yields, as the seed never does. No request waits on what a parked sweep
+        holds: only the watcher's own threads take the importer's lock (an event import waits
+        behind the sweep, within the progress floor), and the held filesystem is no lock.
         """
         importer = self._importer
         assert importer is not None
         try:
-            self._after_import(importer.sweep())
+            with contextlib.nullcontext() if seed else foreground_priority.bulk():
+                report = importer.sweep()
+            self._after_import(report)
         except Exception:  # noqa: BLE001 - a failed sweep is retried at the next interval
             log.exception("file watcher: the store sweep failed")
             return False

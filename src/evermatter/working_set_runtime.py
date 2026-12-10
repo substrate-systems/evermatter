@@ -66,6 +66,7 @@ from . import (
     freshness,
     lifecycle_statuses,
     procedure_approval,
+    request_budget,
     sidecar_store,
     view_lag,
     working_set,
@@ -3220,8 +3221,13 @@ def serve(
     if any(entry.get("reason") in {"lane_failed", "task_lookup_unavailable", "task_lookup_budget"}
            for entry in packet.get("missing", ())):
         return packet
-    # A carry that the request budget refused is this call's clock, not the vault's: a later call has its own.
-    if working_set.ANCHORS_BUDGET_GAP in packet.get("missing", ()):
+    # A stage the request budget skipped or cut left this packet reduced by this call's clock, not by the vault: a later
+    # call has its own. The budget records every such cut, so one rule covers the soft skips that carry no marker; the
+    # named marker stays as the packet's own statement of the same cut.
+    cut_by_budget = request_budget.current()
+    if working_set.ANCHORS_BUDGET_GAP in packet.get("missing", ()) or (
+        cut_by_budget is not None and cut_by_budget.yielded()
+    ):
         return packet
     if not cacheable:
         return packet

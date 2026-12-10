@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -24,6 +25,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastmcp import Client
 
@@ -31,12 +33,18 @@ from evermatter import (
     activation_manifest,
     capabilities,
     commands,
+    embedding_index,
     embeddings,
+    epistemic_graph,
+    index_paths,
+    lexstore,
     maintenance_jobs,
     memory_refs,
     mutation_lock,
     query_data,
+    readiness,
     request_budget,
+    semantic_index,
     writer_lease,
 )
 from evermatter import server as server_module
@@ -317,7 +325,7 @@ def test_a_source_preview_that_refuses_after_its_stop_ends_interrupted(server, v
     }
 
 
-def test_a_source_preview_claim_does_not_wait_for_a_busy_job_store(server, vault):
+def test_a_source_preview_claim_on_a_held_job_store_answers_busy_within_its_budget(server, vault):
     def unexpected_build(_stop):
         pytest.fail("the busy store must leave the worker unstarted")
 
@@ -426,6 +434,8 @@ def _session(server, scenario):
 #: The door operation that carries each maintenance kind, on the read door and on the write door.
 _DOOR_OPERATIONS = {
     "backfill-ids": "maintenance.backfill_ids",
+    "rewrite-identity": "maintenance.rewrite_identity",
+    "rollback-identity": "maintenance.rollback_identity",
     "capture-metadata": "maintenance.capture_metadata",
     "convert-originals": "maintenance.convert_originals",
     "markdown-originals": "maintenance.markdown_originals",
@@ -1558,6 +1568,283 @@ def test_an_ordinary_write_commits_between_two_holds_of_a_reconcile_job(server, 
     assert not (vault / _ORPHAN_FRAMES).exists()
 
 
+def _seed_drifted_unit_parents(vault: Path, count: int) -> list[str]:
+    """Several parents with complete unit sidecars, then vector rows stamped by an older parser."""
+    rels = []
+    for index in range(count):
+        rel = f"Knowledge Base/Sources/reconcile-unit-drift-{index}.md"
+        rels.append(rel)
+        path = vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "---\n"
+            "type: source\n"
+            f"title: Reconcile unit drift {index}\n"
+            f"exomem_id: 66666666-6666-4666-8666-{index:012d}\n"
+            "---\n"
+            "# Reconcile unit drift\n\n"
+            "- [config] first observation ^first\n"
+            "- [rule] second observation ^second\n",
+            encoding="utf-8",
+        )
+        assert lexstore.search_semantic_units(vault, "observation", k=10, scope="kb")
+        state = semantic_index.build_parent_index_state(vault, path)
+        embedding_index.EmbeddingIndex(vault).upsert_semantic_units(
+            state,
+            np.zeros((2, embedding_index.VECTOR_DIM), dtype=np.float32),
+            path.stat().st_mtime,
+        )
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    conn = sqlite3.connect(embedding_index.index_paths.sidecar_path(vault))
+    try:
+        conn.execute(
+            "UPDATE semantic_unit_vectors SET parser_version = ? WHERE parent_path LIKE ?",
+            (semantic_index.PARSER_VERSION - 1, "Knowledge Base/Sources/reconcile-unit-drift-%"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return rels
+
+
+def test_a_reconcile_job_encodes_refreshed_unit_embeddings_outside_the_vault_boundary(
+    server, vault, monkeypatch
+) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1.0")
+    writer_lease.reset_managers_for_tests()
+    rels = _seed_drifted_unit_parents(vault, 3)
+    encoding, write_returned = threading.Event(), threading.Event()
+
+    def blocked_zeros(chunks):
+        encoding.set()
+        assert write_returned.wait(_DEADLINE_SECONDS)
+        return np.zeros((len(chunks), embedding_index.VECTOR_DIM), dtype=np.float32)
+
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    monkeypatch.setattr(embeddings, "_load_model", lambda: None)
+    monkeypatch.setattr(readiness, "should_defer", lambda *_args: False)
+    monkeypatch.setattr(embeddings, "_embed_live_chunks", blocked_zeros)
+    write_rel = "Knowledge Base/Records/written-during-unit-reconcile.md"
+    write = _ordinary_write(vault, write_rel)
+
+    async def scenario(client):
+        preview = await _reconcile_preview(client)
+        handle = await _reconcile_start(client, preview["plan_id"])
+        assert await asyncio.to_thread(encoding.wait, _DEADLINE_SECONDS)
+        blocked = await _status(client, handle["run_id"])
+        outcome = []
+
+        def attempt_write() -> None:
+            try:
+                outcome.append(write())
+            except OpError as error:
+                outcome.append(error)
+            finally:
+                write_returned.set()
+
+        writer = threading.Thread(target=attempt_write)
+        writer.start()
+        await asyncio.to_thread(writer.join, _DEADLINE_SECONDS)
+        if writer.is_alive():
+            write_returned.set()
+        assert not writer.is_alive()
+        final = await _until_terminal(client, handle["run_id"])
+        return preview, blocked, outcome[0], final
+
+    preview, blocked, written, final = _session(server, scenario)
+
+    assert isinstance(written, dict), written
+    assert written["diagnostics"]["operational"]["status"] == "committed"
+    assert (vault / write_rel).is_file()
+    assert (final["state"], final["error_code"]) == ("completed", None)
+    summary = final["receipt"]["notes"]["summary"]
+    assert summary["plan_id"] == preview["plan_id"]
+    assert summary["semantic_unit_parents_refreshed"] == len(rels)
+    assert blocked["phase"] == "unit_vectors"
+    assert blocked["progress"]["total"] == len(rels)
+
+
+def test_a_reconcile_encode_that_loses_to_a_save_keeps_the_save_rows_and_refreshes_the_rest(
+    server, vault, monkeypatch
+) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1.0")
+    writer_lease.reset_managers_for_tests()
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    monkeypatch.setattr(embeddings, "_load_model", lambda: None)
+    monkeypatch.setattr(readiness, "should_defer", lambda *_args: False)
+    monkeypatch.setattr(
+        embeddings,
+        "_embed_live_chunks",
+        lambda chunks: np.zeros((len(chunks), embedding_index.VECTOR_DIM), dtype=np.float32),
+    )
+
+    rels = []
+    for index in range(6):
+        rel = f"Knowledge Base/Sources/reconcile-embedding-drift-{index}.md"
+        rels.append(rel)
+        path = vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "---\n"
+            "type: source\n"
+            f"title: Reconcile embedding drift {index}\n"
+            f"exomem_id: 77777777-7777-4777-8777-{index:012d}\n"
+            "---\n"
+            f"# Reconcile embedding drift {index}\n\n"
+            f"Original reconcile embedding drift {index} text.\n",
+            encoding="utf-8",
+        )
+    candidates = [
+        path for path in index_paths.iter_index_markdown(vault)
+        if index_paths.is_embeddable_path(path)
+    ]
+    assert embeddings.upsert_after_write(vault, candidates) is not False
+    conn = sqlite3.connect(embedding_index.index_paths.sidecar_path(vault))
+    try:
+        conn.executemany(
+            "UPDATE chunks SET file_mtime = file_mtime - 100, chunk_text = chunk_text || ' stale' "
+            "WHERE file_path = ?",
+            ((rel,) for rel in rels),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    target = sorted(rels)[0]
+    target_index = rels.index(target)
+    original_marker = f"Original reconcile embedding drift {target_index} text."
+    replacement_marker = "The save that landed during the reconcile encode."
+    encode_started, release_encode = threading.Event(), threading.Event()
+    real_encode = embeddings._embed_live_chunks
+
+    def gated_encode(chunks):
+        if any(original_marker in chunk for chunk in chunks) and not encode_started.is_set():
+            encode_started.set()
+            assert release_encode.wait(_DEADLINE_SECONDS)
+        return real_encode(chunks)
+
+    monkeypatch.setattr(embeddings, "_embed_live_chunks", gated_encode)
+
+    def save_target() -> object:
+        def leaf(vault_root: Path) -> dict[str, str]:
+            vault_module.batch_atomic_write(
+                [vault_module.PlannedWrite(
+                    vault_root / target,
+                    "---\n"
+                    "type: source\n"
+                    "title: Saved during reconcile encode\n"
+                    f"exomem_id: 77777777-7777-4777-8777-{target_index:012d}\n"
+                    "---\n"
+                    "# Saved during reconcile encode\n\n"
+                    f"{replacement_marker}\n",
+                )],
+                vault_root=vault_root,
+            )
+            return {"status": "committed"}
+
+        command = SimpleNamespace(name="canonical_mutation", read_only=False, leaf=leaf)
+        try:
+            return writer_lease.get_manager().invoke(command, (vault,), {"response_detail": "full"})
+        except OpError as error:
+            return error
+
+    async def scenario(client):
+        preview = await _reconcile_preview(client)
+        handle = await _reconcile_start(client, preview["plan_id"])
+        assert await asyncio.to_thread(encode_started.wait, _DEADLINE_SECONDS)
+        outcome = []
+
+        def attempt_save() -> None:
+            try:
+                outcome.append(save_target())
+            finally:
+                release_encode.set()
+
+        writer = threading.Thread(target=attempt_save)
+        writer.start()
+        await asyncio.to_thread(writer.join, _DEADLINE_SECONDS)
+        release_encode.set()
+        assert not writer.is_alive()
+        final = await _until_terminal(client, handle["run_id"])
+        return preview, outcome[0], final
+
+    preview, written, final = _session(server, scenario)
+
+    assert isinstance(written, dict), written
+    assert written["diagnostics"]["operational"]["status"] == "committed"
+    assert (final["state"], final["error_code"]) == ("completed", None)
+    conn = sqlite3.connect(embedding_index.index_paths.sidecar_path(vault))
+    try:
+        stored = {
+            rel: conn.execute(
+                "SELECT chunk_text, file_mtime FROM chunks WHERE file_path = ? ORDER BY chunk_idx",
+                (rel,),
+            ).fetchall()
+            for rel in rels
+        }
+    finally:
+        conn.close()
+    current_mtime = (vault / target).stat().st_mtime
+    assert stored[target], "the save's rows were purged by the losing reconcile encode"
+    assert any(replacement_marker in text for text, _mtime in stored[target])
+    assert all(mtime == pytest.approx(current_mtime) for _text, mtime in stored[target])
+    others = [rel for rel in rels if rel != target]
+    for rel in others:
+        assert stored[rel], rel
+        assert all(
+            mtime == pytest.approx((vault / rel).stat().st_mtime)
+            for _text, mtime in stored[rel]
+        ), rel
+    summary = final["receipt"]["notes"]["summary"]
+    assert summary["plan_id"] == preview["plan_id"]
+    assert summary["embeddings_status"] == "refreshed"
+    assert summary["embeddings_refreshed"] == len(others)
+
+
+def test_a_reconcile_job_reads_an_unavailable_reference_sidecar_outside_the_vault_boundary(
+    server, vault, monkeypatch
+) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    writer_lease.reset_managers_for_tests()
+    rels = _seed_drifted_unit_parents(vault, 3)
+    memory_refs.sidecar_path(vault).unlink(missing_ok=True)
+
+    def zeros(chunks):
+        return np.zeros((len(chunks), embedding_index.VECTOR_DIM), dtype=np.float32)
+
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    monkeypatch.setattr(embeddings, "_load_model", lambda: None)
+    monkeypatch.setattr(readiness, "should_defer", lambda *_args: False)
+    monkeypatch.setattr(embeddings, "_embed_live_chunks", zeros)
+    held_during_scan = []
+    real_scan_rows = memory_refs._scan_rows
+
+    def observing_scan_rows(*args, **kwargs):
+        held_during_scan.append(mutation_lock.current_thread_holds_boundary())
+        return real_scan_rows(*args, **kwargs)
+
+    monkeypatch.setattr(memory_refs, "_scan_rows", observing_scan_rows)
+
+    async def scenario(client):
+        preview = await _reconcile_preview(client)
+        handle = await _reconcile_start(client, preview["plan_id"])
+        final = await _until_terminal(client, handle["run_id"])
+        return preview, final
+
+    preview, final = _session(server, scenario)
+
+    assert (final["state"], final["error_code"]) == ("completed", None)
+    summary = final["receipt"]["notes"]["summary"]
+    assert summary["plan_id"] == preview["plan_id"]
+    assert summary["semantic_unit_parents_refreshed"] == len(rels)
+    assert held_during_scan and not any(held_during_scan)
+    assert memory_refs.ReferenceIndex(vault).available()
+    # The rebuild before the units is the run's reference repair, as the drift check would report it.
+    assert summary["references_refreshed"] == 1
+
+
 def test_the_wide_boundary_switch_makes_a_reconcile_job_hold_the_boundary_for_its_run(
     server, vault, monkeypatch
 ) -> None:
@@ -1865,3 +2152,28 @@ def test_a_cancelled_preview_lists_no_planned_pages(server, vault, monkeypatch) 
     assert cancel["cancel_requested"] is True
     assert final["state"] == "cancelled"
     assert (final["planned"], final["receipt"]["next_cursor"]) == (0, None)
+
+
+def test_checkpoint_starts_each_phase_with_its_own_count(vault) -> None:
+    run_id = "checkpoint-progress"
+    mine, _state_dir = maintenance_jobs._owner()
+    with maintenance_jobs._write(vault) as conn:
+        conn.execute(
+            "INSERT INTO jobs (run_id, mode, flags, plan_id, why, surface, audience, owner, state, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, "reconcile", "{}", "", "", "library", "owner", mine, maintenance_jobs.RUNNING, time.time()),
+        )
+    live = maintenance_jobs._Live(run_id=run_id, vault_root=vault, mode="reconcile")
+    token = maintenance_jobs._JOB.set(live)
+    try:
+        maintenance_jobs.checkpoint("a", 3, 3)
+        maintenance_jobs.checkpoint("a")
+        with principal_module.library_scope():
+            assert maintenance_jobs.job_status(vault, run_id)["progress"] == {"done": 3, "total": 3}
+
+        maintenance_jobs.checkpoint("b")
+
+        with principal_module.library_scope():
+            assert maintenance_jobs.job_status(vault, run_id)["progress"] == {"done": 0, "total": None}
+    finally:
+        maintenance_jobs._JOB.reset(token)
