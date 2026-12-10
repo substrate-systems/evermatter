@@ -17,10 +17,9 @@ import binascii
 import hashlib
 import json
 import mimetypes
-import re
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,12 +41,12 @@ from . import (
     served_context,
     skill_block,
     skill_files,
+    skill_serving,
     skills_context,
-    vault,
     vault_skills,
 )
 from .collection_store import ownership
-from .governance import connector_boundary, egress, lifecycle, principal, scrubber
+from .governance import connector_boundary, egress, lifecycle, principal
 from .governance import policy as policy_module
 from .working_set_runtime import READY
 
@@ -63,8 +62,8 @@ PAGE_SIZE = skill_files.SKILLS_PER_PAGE
 TRAILER_BEGIN = "<!-- evermatter:skill-notes:begin -->"
 TRAILER_END = "<!-- evermatter:skill-notes:end -->"
 
-#: The cached offers and skills are rebuilt on demand, so a full cache of them is emptied; the file digests evict their
-#: least recently used entry instead.
+#: The cached offers and skills are rebuilt on demand, so a full cache of them is emptied (`skill_serving` keeps the
+#: file digests).
 _CACHE_MAX = 4096
 _LOCK = threading.Lock()
 
@@ -129,9 +128,6 @@ class _Held:
 _HELD: dict[tuple[str, str, str | None, str], _Held] = {}
 #: `(root, audience, purpose) -> offer`: a list, a get and every read after them reuse one offer while its token holds.
 _OFFERS: dict[tuple[str, str, str | None], _Offer] = {}
-#: `(root, ref) -> (size on disk, modified, digest of the served bytes, length of the served bytes)`. The least recently
-#: used entry leaves first, so a list of more files than the cache holds no longer drops every digest at once.
-_DIGESTS: OrderedDict[tuple[str, str], tuple[int, float, str, int]] = OrderedDict()
 
 
 def uri(name: str, path: str = vault_skills.SKILL_FILE) -> str:
@@ -197,51 +193,6 @@ def _offered(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, conte
     return offer, view
 
 
-def _text(raw: bytes) -> str | None:
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-
-
-def _served_bytes(raw: bytes) -> bytes:
-    """A file as it is served: text goes through the credential scrubber that every other read passes, bytes that are no text do not."""
-    text = _text(raw)
-    if text is None:
-        return raw
-    cleaned, _hit = scrubber.scrub_text(text)
-    return raw if cleaned == text else cleaned.encode("utf-8")
-
-
-def _read(root: Path, ref: str) -> bytes | None:
-    try:
-        return reserved_paths.read_generic_bytes(root, ref).data
-    except reserved_paths.ReservedPathLeafError:
-        return None
-
-
-def _file_digest(root: Path, file: skill_files.FolderFile) -> tuple[str, int] | None:
-    """The digest and length of a file's served bytes, read again only when its size or modification time moved."""
-    key = (str(root), file.ref)
-    with _LOCK:
-        known = _DIGESTS.get(key)
-        if known is not None:
-            _DIGESTS.move_to_end(key)
-    if known is not None and known[:2] == (file.size, file.modified):
-        return known[2], known[3]
-    raw = _read(root, file.ref)
-    if raw is None:
-        return None
-    data = _served_bytes(raw)
-    digest = "sha256:" + hashlib.sha256(data).hexdigest()
-    with _LOCK:
-        _DIGESTS[key] = (file.size, file.modified, digest, len(data))
-        _DIGESTS.move_to_end(key)
-        if len(_DIGESTS) > _CACHE_MAX:
-            _DIGESTS.popitem(last=False)
-    return digest, len(data)
-
-
 def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
     """The `skill` block of a read, as the delimited text that ends a served `SKILL.md`.
 
@@ -258,99 +209,24 @@ def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
     return "\n\n" + "\n".join(lines) + "\n"
 
 
-#: The characters YAML does not take raw or reads as a line break (YAML 1.2.2, sections 5.1 and 5.4; YAML 1.1 adds
-#: U+0085): a closed set the specification fixes. JSON leaves them raw, so they are escaped inside its strings.
-_YAML_UNSAFE = re.compile("[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]")
-
-
-def _yaml_json(value: Any) -> str:
-    """A value as JSON that every YAML reader reads back unchanged. Escaping all non-ASCII would split a character
-    past U+FFFF into a surrogate pair, which libyaml refuses, so only the unsafe set is escaped."""
-    return _YAML_UNSAFE.sub(lambda match: f"\\u{ord(match.group()):04x}", _json_text(value))
-
-
-def _json_text(value: Any) -> str:
-    """`json.dumps`, except that a float's mantissa always has a dot: YAML 1.1 reads `1e-07` as text, `1.0e-07` as the
-    number, and JSON reads both as the number. `json.dumps` has no hook for floats, so maps and lists are walked here."""
-    if isinstance(value, dict):
-        return "{" + ", ".join(f"{_json_text(key)}: {_json_text(item)}" for key, item in value.items()) + "}"
-    if isinstance(value, list):
-        return "[" + ", ".join(_json_text(item) for item in value) + "]"
-    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
-    if isinstance(value, float):
-        mantissa, exponent, power = text.partition("e")
-        if exponent and "." not in mantissa:
-            return f"{mantissa}.0e{power}"
-    return text
-
-
-def _served_frontmatter(frontmatter: dict[str, Any]) -> str:
-    """The served page's frontmatter, written from the listed values, each as JSON.
-
-    The client reads the served `SKILL.md` and compares its frontmatter with the list field by field, and YAML readers
-    differ: a YAML 1.1 reader takes an unquoted `2026-03-14T08:30:00Z` as a date and `yes` as true, the 1.2 core
-    schema takes both as text. A JSON value reads the same in all of them, so the check holds whatever the client's
-    reader.
-    """
-    # Keys too: a bare `on` is a boolean to YAML 1.1.
-    lines = [f"{_yaml_json(key)}: {_yaml_json(value)}" for key, value in frontmatter.items()]
-    return "---\n" + "\n".join(lines) + "\n---\n"
-
-
-def _json_safe(value: Any) -> Any:
-    """A frontmatter value as JSON carries it: a date is its ISO text, and every map key is text.
-
-    The vault's YAML 1.1 reader makes a date of a key such as `2026-03-14:`, and `json.dumps` converts values only,
-    never keys, so the keys are converted here.
-    """
-    if isinstance(value, dict):
-        return {_json_key(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    if value is None or isinstance(value, (str, bool, int, float)):
-        return value
-    return value.isoformat() if hasattr(value, "isoformat") else str(value)
-
-
-def _json_key(key: Any) -> str:
-    if isinstance(key, str):
-        return key
-    return key.isoformat() if hasattr(key, "isoformat") else json.dumps(key)
-
-
 def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderFiles) -> _Served | None:
-    raw = _read(root, skill.path)
-    page = None if raw is None else _text(raw)
-    if page is None:
+    # The audit explains each skill that `serve` withholds; a name the page no longer carries is a page edited since the offer.
+    served = skill_serving.serve(root, skill.path, listed.files)
+    if isinstance(served, skill_serving.Withheld):
         return None
-    page = scrubber.scrub_text(page)[0]
-    parsed, body, _ = vault.parse_frontmatter(page)
-    try:
-        frontmatter = _json_safe(parsed)
-        head = _served_frontmatter(frontmatter)
-    except (ValueError, TypeError, RecursionError):
-        # A NaN or infinite float has no JSON spelling, a binary key has no text, and an anchor that refers to itself
-        # never ends: this skill drops out alone, not the whole page.
+    page = served.page
+    if page.frontmatter.get("name") != skill.name or not isinstance(page.frontmatter.get("description"), str):
         return None
-    if frontmatter.get("name") != skill.name or not isinstance(frontmatter.get("description"), str):
-        return None
-    if scrubber.scrub_text(head)[0] != head:
-        # The page was scrubbed as written, and a YAML escape such as `\x41` spells a credential only once decoded.
-        # A scrubbed head would no longer match the list, so the skill is withheld, which keeps it out of the list too.
-        return None
-    data = (head + "\n" + body + _trailer(root, offer, skill, body)).encode("utf-8")
+    data = (page.head + "\n" + page.body + _trailer(root, offer, skill, page.body)).encode("utf-8")
     resources = [{"uri": uri(skill.name), "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data)}]
-    total = len(data)
-    for file in listed.files:
-        digested = _file_digest(root, file)
-        if digested is None:
-            return None
-        total += digested[1]
-        resources.append({"uri": uri(skill.name, file.path), "digest": digested[0], "size": digested[1]})
-    if total > skill_files.SERVED_MAX_BYTES:
+    resources += [
+        {"uri": uri(skill.name, file.path), "digest": digest, "size": size}
+        for file, (digest, size) in zip(listed.files, served.digests, strict=True)
+    ]
+    if sum(resource["size"] for resource in resources) > skill_files.SERVED_MAX_BYTES:
         return None
     return _Served(
-        (skill.signature, offer.skillset), data, frontmatter, tuple(resources),
+        (skill.signature, offer.skillset), data, page.frontmatter, tuple(resources),
         {file.path: file for file in listed.files},
     )
 
@@ -502,7 +378,7 @@ def read_skill_file(root: Path, who: principal.RequestPrincipal, name: str, path
             raise NotFoundError(f"Skill file not found: {uri(name, path)!r}")
         if path == vault_skills.SKILL_FILE:
             served_context.record_invocation(root, ref=skill.ref, audience=who.audience_id, binding=offer.view.binding)
-    text = _text(data)
+    text = skill_serving.text(data)
     return ResourceResult([ResourceContent(data if text is None else text, mime_type=mime if text is not None else "application/octet-stream")])
 
 
@@ -517,7 +393,7 @@ def _current_file(root: Path, who: principal.RequestPrincipal, name: str, path: 
         if file is None or snapshot is None:
             break
         if (len(snapshot.data), snapshot.mtime) == (file.size, file.modified):
-            return file.ref, _served_bytes(snapshot.data)
+            return file.ref, skill_serving.served_bytes(snapshot.data)
         if attempt == 0:
             with _LOCK:
                 if _OFFERS.get(offer.key) is offer:

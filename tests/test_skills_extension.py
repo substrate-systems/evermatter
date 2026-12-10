@@ -238,17 +238,38 @@ def test_a_credential_in_a_skill_file_is_scrubbed_and_the_digest_covers_the_scru
     assert resource["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def test_a_skill_whose_frontmatter_spells_a_credential_only_once_decoded_is_withheld(trip_vault):
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        (f'token: "\\x41{KEY[1:]}"', KEY),  # a key the scrubber finds in the served head, written decoded
+        ('password: "\\x68unter2hunter2hunter2"', "hunter2hunter2hunter2"),  # found only beside a bare key
+    ],
+)
+def test_a_skill_whose_frontmatter_spells_a_credential_only_once_decoded_is_withheld(trip_vault, line, secret):
     # The scrubber reads the page as written; the served front matter is written from the decoded values.
-    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\n"
-           f'token: "\\x41{KEY[1:]}"\n---\n\n# Plan a trip\n')
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\n{line}\n---\n\n# Plan a trip\n")
     _refresh(trip_vault)
 
     listed = _list(trip_vault)
 
     names = [entry["frontmatter"]["name"] for entry in listed["skills"]]
     assert "plan-a-trip" not in names and "book-a-hotel" in names
-    assert KEY not in json.dumps(listed)
+    assert secret not in json.dumps(listed)
+
+
+def test_a_skill_with_a_frontmatter_key_past_yamls_key_limit_is_withheld_and_one_at_the_limit_is_served(trip_vault):
+    # YAML refuses an implicit key longer than 1,024 characters as written, its quotes included: a page served with
+    # one was listed, and no reader could load it.
+    at_limit, past_limit = "k" * 1022, "k" * 1023
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\n{at_limit}: 1\n---\n\n# Plan a trip\n")
+    _write(trip_vault, HOTEL, f"---\nname: book-a-hotel\ndescription: Use when a room is needed.\nnotes:\n  {past_limit}: 1\n---\n\n# Book\n")
+    _refresh(trip_vault)
+
+    names = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+    page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
+
+    assert "plan-a-trip" in names and "book-a-hotel" not in names
+    assert yaml.safe_load(page.split("---\n")[1])[at_limit] == 1
 
 
 def test_a_file_whose_name_needs_escaping_is_read_by_the_uri_its_manifest_gives(trip_vault):

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,8 @@ from evermatter import (
     set_frontmatter_field,
     skill_files,
     skill_findings,
+    skill_serving,
+    skills_extension,
     vault_skills,
 )
 from evermatter.governance import principal
@@ -338,6 +341,57 @@ def test_a_skill_the_extension_never_lists_does_not_count_toward_a_clients_per_s
 
     assert [finding.meta["name"] for finding in _of(skills_vault, skill_findings.INVALID_NAME)] == ["Odd_Name"]
     assert _client(skills_vault, "skills_per_server") == []
+
+
+def _listed(root: Path) -> list[str]:
+    listed = skills_extension.list_skills(root, principal.owner_principal(surface="library"), None)
+    return [entry["frontmatter"]["name"] for entry in listed["skills"]]
+
+
+@pytest.mark.parametrize(
+    ("line", "reason", "secret"),
+    [
+        ("ratio: .nan", skill_serving.NO_JSON, None),
+        ("k" * 1023 + ": long", skill_serving.LONG_KEY, None),
+        ('password: "\\x68unter2hunter2hunter2"', skill_serving.CREDENTIAL, "hunter2hunter2hunter2"),
+        # The scrubber replaces this line of the page as written, which breaks the front matter and its name.
+        ("password: hunter2hunter2hunter2", skill_serving.CREDENTIAL, "hunter2hunter2hunter2"),
+    ],
+    ids=["number-with-no-json-spelling", "key-past-the-yaml-limit", "escaped-credential", "plain-credential"],
+)
+def test_a_skill_the_extension_withholds_is_one_finding_that_says_why_and_takes_no_place_in_a_clients_list(
+    skills_vault, monkeypatch, line, reason, secret,
+):
+    """The fixture's three listed skills fill the client's places; the withheld fourth takes none."""
+    _client_limits(monkeypatch, skills_per_server=3)
+    odd = f"{KB}/Skills/odd/SKILL.md"
+    _write(skills_vault, odd, f"---\nname: odd\ndescription: Use when odd.\n{line}\n---\n\n# Odd\n")
+    _refresh(skills_vault)
+
+    found = [finding for finding in _findings(skills_vault) if finding.path == odd]
+
+    assert [finding.meta for finding in found] == [{"class": skill_findings.WITHHELD, "reason": reason}]
+    assert "does not show it" in found[0].detail and found[0].proposed_fix
+    assert secret is None or secret not in json.dumps(found[0].as_dict())
+    assert _client(skills_vault, "skills_per_server") == []
+    assert "odd" not in _listed(skills_vault)
+
+
+def test_a_skill_with_a_file_the_server_cannot_read_is_withheld_and_its_finding_names_the_file(skills_vault, monkeypatch):
+    """The folder walk leaves out a file the file layer refuses, so a refused read is a file that changed after the walk.
+    The stubbed read stands in for that change."""
+    steps = f"{KB}/Skills/zeta/references/steps.md"
+    _put_file(skills_vault, steps, b"# Steps\n")
+    _refresh(skills_vault)
+    read = skill_serving.read
+    monkeypatch.setattr(skill_serving, "read", lambda root, ref: None if ref == steps else read(root, ref))
+
+    (found,) = _of(skills_vault, skill_findings.WITHHELD)
+
+    assert (found.path, found.meta["reason"], found.paths) == (
+        f"{KB}/Skills/zeta/SKILL.md", skill_serving.UNREADABLE, ["references/steps.md"],
+    )
+    assert "zeta" not in _listed(skills_vault) and "alpha" in _listed(skills_vault)
 
 
 def test_more_live_skills_than_a_client_lists_is_one_finding(skills_vault, monkeypatch):

@@ -1,6 +1,6 @@
 """Owner findings about vault skills: a broken link, a shared name, a name or description outside the Agent Skills format,
-a folder past the skills extension's or a Claude client's limits and a page that is no skill; and the skills the status
-filter hides.
+a folder past the skills extension's or a Claude client's limits, a skill the extension cannot serve exactly and a page
+that is no skill; and the skills the status filter hides.
 
 An audit reads the catalogue's rows of `SKILL.md` pages in one native filter that opens no page (it scans the
 catalogue's rows once, so that read grows with the catalogue), and opens only the live skills' pages, to read their
@@ -26,6 +26,7 @@ from . import (
     find_corpus,
     request_budget,
     skill_files,
+    skill_serving,
     vault_skills,
 )
 from .audit import AuditFinding
@@ -43,6 +44,7 @@ MISSING_FIELDS = "missing_fields"
 INVALID_NAME = "invalid_name"
 LONG_DESCRIPTION = "long_description"
 LARGE_FOLDER = "large_folder"
+WITHHELD = "withheld"
 CLIENT_LIMIT = "client_limit"
 OMITTED = "omitted"
 NOT_CHECKED = "not_checked"
@@ -185,19 +187,21 @@ def _long_descriptions(root: Path, live: list[tuple[str, str]]) -> list[AuditFin
 
 
 def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[AuditFinding]]:
-    """The folder findings of the live skills: one per skill the skills extension's limits keep unlisted, one per
-    Claude client limit a served skill breaks, and one when more skills are live than a client lists per server.
+    """The folder findings of the live skills: one per skill the skills extension's limits keep unlisted, one per skill
+    it withholds because it cannot serve the skill exactly, one per Claude client limit a served skill breaks, and one
+    when this server lists more skills than a client lists per server.
 
     The per-server count leaves out the live skills the extension never lists for a name outside the format, a name
-    two skills share or a folder past its limits. It still counts a skill that egress would withhold: that needs each
-    skill's egress verdict and built manifest, which the audit does not compute, so the count may run high.
+    two skills share, a folder past its limits, or a page or file it cannot serve exactly. It still counts a skill that
+    egress would withhold: that needs each skill's egress verdict, which the audit does not compute, so the count may
+    run high.
 
     What they prevent: an owner who sees a skill in recall and never in the client's skill list. They only report.
     The folders are walked and released in chunks of the extension's page size, with the budget checked between
     chunks, so a long audit ends inside its deadline instead of after one pass over every skill.
     """
     limits = claude_skill_limits.load()
-    found = {LARGE_FOLDER: [], CLIENT_LIMIT: []}
+    found = {LARGE_FOLDER: [], WITHHELD: [], CLIENT_LIMIT: []}
     shared = {name for name, count in Counter(name for _path, name in live).items() if count > 1}
     unlisted = {path for path, name in live if name in shared or not vault_skills.name_fits_format(name)}
     downloadable = egress.release_download_filter(root)
@@ -225,6 +229,12 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
                     meta={"class": LARGE_FOLDER},
                 ))
                 continue
+            # The extension's own check, so the audit explains exactly the skills it withholds.
+            served = skill_serving.serve(root, path, listed.files)
+            if isinstance(served, skill_serving.Withheld):
+                unlisted.add(path)
+                found[WITHHELD].append(_withheld(path, served))
+                continue
             _client_findings(root, path, listed.files, limits, found[CLIENT_LIMIT])
     listable = [path for path, _name in live if path not in unlisted]
     if len(listable) > limits.skills_per_server:
@@ -239,6 +249,44 @@ def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[Au
             meta={"class": CLIENT_LIMIT, "limit": "skills_per_server"},
         ))
     return found
+
+
+#: What the owner reads for each reason `skill_serving.serve` withholds a skill: the closed set it returns. No text
+#: quotes the front matter, so a finding never repeats a credential it found there.
+_WITHHELD_TEXT = {
+    skill_serving.NO_JSON: (
+        "The skill's front matter holds a value the skills extension cannot write exactly, such as a number that is "
+        "not finite or a value that refers to itself",
+        "Quote the value as text, or remove it.",
+    ),
+    skill_serving.CREDENTIAL: (
+        "The skill's front matter holds what reads as a credential, so the skills extension does not send it",
+        "Remove the credential from the front matter.",
+    ),
+    skill_serving.LONG_KEY: (
+        f"A key in the skill's front matter, written with its quotes, is longer than the {skill_serving.KEY_MAX_CHARS:,} "
+        "characters YAML allows a key",
+        "Shorten the key.",
+    ),
+    skill_serving.UNREADABLE: (
+        "The server cannot read one of the skill's files",
+        "Make the file readable to the server, or move it out of the skill's folder.",
+    ),
+}
+
+
+def _withheld(path: str, withheld: skill_serving.Withheld) -> AuditFinding:
+    """The one finding for a live skill that the skills extension withholds, naming why and what to change."""
+    detail, fix = _WITHHELD_TEXT[withheld.reason]
+    return AuditFinding(
+        category=CATEGORY, severity="warn", path=path,
+        detail=(
+            f"{detail}, so a client that lists skills over MCP does not show it. Recall and read_page still offer it."
+        ),
+        proposed_fix=fix,
+        paths=[withheld.path] if withheld.path else None,
+        meta={"class": WITHHELD, "reason": withheld.reason},
+    )
 
 
 def _client_findings(
