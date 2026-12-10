@@ -80,12 +80,13 @@ procedure instead of `kubectl`.
    cellctl re-applies a changed render digest only when the cell is due in its one-hour UTC upgrade window,
    controlled by `cellctl.upgradeWindow.*`. A cell with no MCP request since startup never counts as idle.
    It re-renders only during the window's last `forceMinutes`, so the wait can reach one day.
-   Set `CANARY_CELL_ID` to the ID from step 1, then read the StatefulSet's `exomem.io/upgrade-window` annotation:
-   `kubectl -n "exo-cell-$CANARY_CELL_ID" get statefulset -o 'jsonpath={.items[*].metadata.annotations.exomem\.io/upgrade-window}'`
+   Set `CANARY_CELL_ID` to the ID from step 1. Set `CELL_ID` to the same ID and `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says.
+   Then read the StatefulSet's `exomem.io/upgrade-window` annotation:
+   `kubectl -n "$NS" get statefulset -o 'jsonpath={.items[*].metadata.annotations.exomem\.io/upgrade-window}'`
    After the render, expect the keys
    `media-edge-credential`, `media-age-identity`, `media-name-key` and `media-store.json`.
 7. Check that the canary's namespace carries the label that opens the network to the edge:
-   `kubectl get namespace exo-cell-<canary> -o jsonpath='{.metadata.labels.exomem\.io/media-edge-access}'`
+   `kubectl get namespace "$NS" -o jsonpath='{.metadata.labels.exomem\.io/media-edge-access}'`
    Expect `true`.
 8. Read `/v1/generation` on the edge. `loaded` must equal the generation in the ConfigMap, and `set_sha256` must equal
    the SHA-256 of the ConfigMap's `active-set.json` value. `bucket` must equal `mediaEdge.bucket`.
@@ -222,7 +223,7 @@ Before you start:
     Expect `deleteFiles` in `capabilities` and the media bucket's ID in `buckets`. A rescue needs both.
 14. Add the canary to `mediaEdge.collectCells` in the private values file. Deploy the chart as in step 1.
 15. Check that the canary holds the collector credential:
-    `kubectl -n exo-cell-<canary> get secret cell-credentials -o jsonpath='{.data.media-edge-collector-credential}'`
+    `kubectl -n "$NS" get secret cell-credentials -o jsonpath='{.data.media-edge-collector-credential}'`
     Expect output.
 16. Read the active set as in step 2 of "Turn the edge off". Expect the canary under `"collectors"`.
 17. After the canary's next backup that prunes, read the collection result in cellctl's log:
@@ -369,14 +370,14 @@ render after it removed the edge access.
    `helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform --values "$EXOMEM_PLATFORM_VALUES" ${EXOMEM_KEY_RETENTION_VALUES:+--values "$EXOMEM_KEY_RETENTION_VALUES"} --atomic --wait --timeout 10m`
 3. Wait for cellctl to re-render the cell. Its pod restarts once. As in step 6 of the turn-on, the
    re-render waits for the cell's upgrade window, so it can take up to one day.
-4. Read the cell's store settings:
-   `kubectl -n exo-cell-<cell> get secret cell-credentials -o jsonpath='{.data.media-store\.json}' | base64 -d`
+4. Set `CELL_ID` to the cell's ID and `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says. Read the cell's store settings:
+   `kubectl -n "$NS" get secret cell-credentials -o jsonpath='{.data.media-store\.json}' | base64 -d`
    Expect `"enabled":false` beside the cell's `key_version` and `recipient`.
 5. Check that the credential stays:
-   `kubectl -n exo-cell-<cell> get secret cell-credentials -o jsonpath='{.data.media-edge-credential}'`
+   `kubectl -n "$NS" get secret cell-credentials -o jsonpath='{.data.media-edge-credential}'`
    Expect output.
 6. List the runtime's egress ports:
-   `kubectl -n exo-cell-<cell> get networkpolicy runtime-ingress -o jsonpath='{.spec.egress[*].ports[*].port}'`
+   `kubectl -n "$NS" get networkpolicy runtime-ingress -o jsonpath='{.spec.egress[*].ports[*].port}'`
    Expect `8769`.
 7. Read the cell's drain record:
    `psql "$EXOMEM_CELLCTL_DSN" -At -c "SELECT custody_observation->'media_store' FROM exomem_cloud_cells WHERE cell_id='<cell>'"`
@@ -386,7 +387,7 @@ render after it removed the edge access.
 9. When the cell has drained, wait for cellctl to re-render it. Repeat steps 5 and 6.
    Expect no credential and no `8769`.
 10. Read the namespace label:
-    `kubectl get namespace exo-cell-<cell> -o jsonpath='{.metadata.labels.exomem\.io/media-edge-access}'`
+    `kubectl get namespace "$NS" -o jsonpath='{.metadata.labels.exomem\.io/media-edge-access}'`
     Expect no output.
 11. Check that the ConfigMap no longer lists the cell under `"cells"` and that `/v1/generation`
     reports the new number and the digest of the published set. A cell on `mediaEdge.collectCells`

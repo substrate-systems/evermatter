@@ -231,7 +231,7 @@ Run these steps on the K3s server, as root, in `/var/lib/exomem-restore/<run ID>
 
 1. If the log has a `serving again at` line, do not roll back: the restored cell already served. Resume cellctl with `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`, then go to step 7.
 2. Mint a break-glass identity for the cell and set up `kubectl` and `opening` as the import runbook's step 5 does.
-3. Set `CELL_ID` and `RUN_ID`, the failed run's ID, then run the first block below. It stops the cell and deletes the run's restore Job and helper pod.
+3. Set `CELL_ID`, `RUN_ID` (the failed run's ID) and `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says, then run the first block below. It stops the cell and deletes the run's restore Job and helper pod.
 4. Read the pod list that the block prints. Expect only pods in phase `Succeeded` or `Failed`. If another pod remains, wait and list again with `kubectl -n "$NS" get pods`.
 5. Run the second block. It starts a helper pod where the cell runs and moves the prior contents back. Expect `rolled back; continue`.
 6. Start the cell and cellctl as the import runbook's step 7 does. Expect the cell Ready and cellctl running.
@@ -241,7 +241,7 @@ Run these steps on the K3s server, as root, in `/var/lib/exomem-restore/<run ID>
 : "${CELL_ID:?the cell ID}"
 : "${RUN_ID:?the ID of the failed run}"
 cd "/var/lib/exomem-restore/$RUN_ID" || echo 'no such run directory; stop' >&2
-NS="exo-cell-$CELL_ID"
+: "${NS:?set NS to the cell's namespace}"
 manifests() { python3 -I infra/scripts/cloud_restore_manifests.py "$@"; }
 kubectl -n "$NS" scale statefulset cell --replicas=0
 kubectl -n "$NS" delete job -l "$(manifests restore-job-selector)" --cascade=foreground --wait=true
@@ -291,8 +291,8 @@ The kind decides what the expected SHA-256 covers:
 1. Get the original's vault-relative path, kind and expected SHA-256 from the owner. Keep them out of every record.
 2. Set up `kubectl` and `ADMIN_KUBECONFIG` as the export runbook's setup block does.
 3. Set `CELLCTL_PYTHON` as the export runbook does, and run every block from the reviewed release's checkout root.
-4. Set `CELL_ID`, `SNAPSHOT`, `ORIGINAL` (the vault-relative path), `KIND` (`file` or `blob`) and `EXPECTED` (the SHA-256). Choose a snapshot that holds the original.
-5. Read the cell's `originals.unresolved` and note it: `kubectl get --raw "/api/v1/namespaces/exo-cell-$CELL_ID/pods/cell-0:8766/proxy/health/ready" | "$CELLCTL_PYTHON" -I -c 'import json, sys; print("originals", json.dumps(json.load(sys.stdin).get("originals")))'`. Expect `originals` with an `unresolved` count.
+4. Set `CELL_ID`, `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says, `SNAPSHOT`, `ORIGINAL` (the vault-relative path), `KIND` (`file` or `blob`) and `EXPECTED` (the SHA-256). Choose a snapshot that holds the original.
+5. Read the cell's `originals.unresolved` and note it: `kubectl get --raw "/api/v1/namespaces/$NS/pods/cell-0:8766/proxy/health/ready" | "$CELLCTL_PYTHON" -I -c 'import json, sys; print("originals", json.dumps(json.load(sys.stdin).get("originals")))'`. Expect `originals` with an `unresolved` count.
 6. Run the first block. Expect `offer ready`. The block refuses inside cellctl's backup window, because the backup's prune takes restic's exclusive lock.
 7. Wait for the cell's next fixity pass, up to one hour. A pass that was already running can miss the offer, so allow a second pass.
 8. Run the second block. It removes the Job and its Secret, then prints the cell's `originals` readiness. Expect `unresolved` lower by at least one than the reading in step 5, because a shared pool object lowers it by each filing that reads it.
@@ -305,7 +305,7 @@ The kind decides what the expected SHA-256 covers:
 
 The first block stores the request in a Secret, so the Job's spec and log never name the path.
 The Job tries the snapshot's pool object for the digest first, then the file at the path. It keeps the first copy that hashes to the expected SHA-256.
-It prints one line: `offer ready`, or `offer refused: <code>`. Read it with `kubectl -n "exo-cell-$CELL_ID" logs job/original-offer`.
+It prints one line: `offer ready`, or `offer refused: <code>`. Read it with `kubectl -n "$NS" logs job/original-offer`.
 
 - `no_matching_copy`: the snapshot holds no copy that matches. Run the second block, choose another snapshot, and run again.
 - `snapshot_unreadable`: restic cannot read the snapshot. Check `SNAPSHOT`, then check that no prune or other exclusive lock holds the repository.
@@ -315,8 +315,7 @@ It prints one line: `offer ready`, or `offer refused: <code>`. Read it with `kub
 
 ```bash
 : "${CELLCTL_PYTHON:?reviewed cellctl Python required}"
-: "${CELL_ID:?}" "${SNAPSHOT:?}" "${ORIGINAL:?}" "${KIND:?}" "${EXPECTED:?}"
-NS="exo-cell-$CELL_ID"
+: "${CELL_ID:?}" "${NS:?}" "${SNAPSHOT:?}" "${ORIGINAL:?}" "${KIND:?}" "${EXPECTED:?}"
 manifests() { "$CELLCTL_PYTHON" -I infra/scripts/cloud_restore_manifests.py "$@"; }
 wait_for_offer() {
   local state
@@ -344,8 +343,7 @@ If the proxy read times out, read the count on the cell's node as [cloud dedicat
 
 ```bash
 : "${CELLCTL_PYTHON:?reviewed cellctl Python required}"
-: "${CELL_ID:?}"
-NS="exo-cell-$CELL_ID"
+: "${CELL_ID:?}" "${NS:?}"
 kubectl -n "$NS" delete job/original-offer secret/original-offer --ignore-not-found --wait=true \
   && kubectl get --raw "/api/v1/namespaces/$NS/pods/cell-0:8766/proxy/health/ready" \
   | "$CELLCTL_PYTHON" -I -c 'import json, sys; print("originals", json.dumps(json.load(sys.stdin).get("originals")))'

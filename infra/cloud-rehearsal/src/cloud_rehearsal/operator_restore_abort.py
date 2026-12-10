@@ -20,7 +20,6 @@ from cellctl.manifests import (
     JOB_KIND_LABEL,
     JOB_KIND_RESTORE,
     RESTORE_HELPER_LABELS,
-    namespace_name,
 )
 
 from . import build, images
@@ -254,7 +253,7 @@ def _runtime(ctx: Context, script: str, *args: str) -> dict:
     pod = ctx.runtime_pod(ctx.a.cell_id)
     if pod is None:
         raise StepFailure("the runtime is absent during a restore abort probe")
-    result = ctx.exec_in(namespace_name(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", script, *args)
+    result = ctx.exec_in(ctx.namespace(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", script, *args)
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
@@ -300,7 +299,7 @@ async def run_abort(ctx: Context) -> None:
                                   for path in files if path.is_file()}
     if not ctx.a.cell_id or not ctx.pod_ready(ctx.a.cell_id):
         raise StepFailure("operator restore abort requires the provisioned cell to be Ready")
-    namespace = namespace_name(ctx.a.cell_id)
+    namespace = ctx.namespace(ctx.a.cell_id)
     before = ctx.kube_json("get", "deployment", "cellctl", "-n", CLOUD_NAMESPACE)
     replicas = before["spec"]["replicas"]
     _mcp(ctx, f"Before snapshot {stack.run_id}", "write")

@@ -4196,7 +4196,7 @@ def test_the_operator_access_runbook_on_real_k3s(
     cell = edge_platform.cell_namespace
     cell_id = cell.removeprefix("exo-cell-")
     scratch = f"exo-scratch-{cell_id}-{'0' * 8}"
-    environment["CELL_ID"], environment["SCRATCH"] = cell_id, scratch
+    environment["CELL_ID"], environment["SCRATCH"], environment["NS"] = cell_id, scratch, cell
     _apply_server_side(k3s.name, [
         _probe_pod("runbook-probe", cell, edge_platform.image),
         {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": scratch}},

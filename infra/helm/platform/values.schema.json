@@ -833,6 +833,7 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "cellId": {"type": "string"},
+        "namespace": {"type": "string", "pattern": "^((exo|evm)-cell-[a-z2-7]{16})?$", "$comment": "The stored name is one of the two cell prefixes and a cell ID, as the control database's CHECK fixes; empty means the legacy name."},
         "databaseSecretName": {"type": "string"},
         "databaseSecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
         "bearerSecretName": {"type": "string"},

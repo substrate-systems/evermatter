@@ -302,7 +302,7 @@ that explains the alert.
    If the count is 0, set `cellDeletion.grantPublicKeys`, as "Turn on the purge" says.
 6. Read the custodian's log: `kubectl -n exomem-key-custody logs deployment/key-custodian --since=24h | grep -e "<cell_id>" -e "deletion grants" -e "hold list" -e "done marks"`
    `deletion grants: <n> relayed entries refused` means that no pinned key verifies a grant. A line for the cell
-   names the provider error. No line for the cell means that its namespace `exo-cell-<cell_id>` still exists.
+   names the provider error. No line for the cell means that its namespace, `exo-cell-<cell_id>` or `evm-cell-<cell_id>`, still exists.
 7. If the cell used the media store, read the edge's log: `kubectl -n exomem-cloud logs deployment/exomem-media-edge --since=24h | grep -e "purge" -e "deletion grants" -e "stay pending" -e "still unknown"`
    `the purge pass is off` means that the edge has no list key: create its Secret as [Cloud media edge](cloud-media-edge.md) says.
    `write intents stay pending` with the cell means that a write for it is still unknown, and the edge waits.

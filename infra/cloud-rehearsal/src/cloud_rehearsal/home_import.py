@@ -34,7 +34,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
-from cellctl.manifests import namespace_name
 
 from .large_import import STAGE_SCRIPT, Agent, exec_json
 from .mcp_client import TenantClient
@@ -353,7 +352,7 @@ async def restart_cell(ctx: Context) -> str:
     if pod is None:
         raise StepFailure("the cell has no runtime pod to restart")
     name, old_uid = pod["metadata"]["name"], pod["metadata"]["uid"]
-    ctx.kubectl("delete", "pod", "--namespace", namespace_name(ctx.a.cell_id), name, "--wait=false")
+    ctx.kubectl("delete", "pod", "--namespace", ctx.namespace(ctx.a.cell_id), name, "--wait=false")
     deadline = time.monotonic() + 300
     while True:
         current = ctx.runtime_pod(ctx.a.cell_id)

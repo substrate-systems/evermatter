@@ -28,7 +28,6 @@ from cellctl.cell_readiness import (
     ORIGINALS_MEASURED,
     originals_verdict,
 )
-from cellctl.manifests import namespace_name
 
 from . import images
 from .report import StepFailure
@@ -296,7 +295,7 @@ def _in_cell(ctx: Context, cell_id: str, script: str, *args: str, what: str) -> 
     pod = ctx.runtime_pod(cell_id)
     if pod is None:
         raise StepFailure(f"the runtime is absent during {what}")
-    result = ctx.exec_in(namespace_name(cell_id), pod["metadata"]["name"], "python3", "-c", script, *args,
+    result = ctx.exec_in(ctx.namespace(cell_id), pod["metadata"]["name"], "python3", "-c", script, *args,
                          check=False)
     if result.returncode != 0:
         raise StepFailure(f"{what} exited {result.returncode}: {_last_line(result.stderr)}")
@@ -377,7 +376,7 @@ def _pod_identity(ctx: Context, cell_id: str) -> dict[str, Any]:
 def _shorten_pass_interval(ctx: Context, cell_id: str) -> None:
     """Set the cell's pass interval on its StatefulSet and wait for the one restart that this causes."""
 
-    namespace = namespace_name(cell_id)
+    namespace = ctx.namespace(cell_id)
     ctx.kubectl("set", "env", "statefulset/cell", "--namespace", namespace,
                 f"EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS={PASS_SECONDS}")
     ctx.kubectl("rollout", "status", "statefulset/cell", "--namespace", namespace, f"--timeout={ROLLOUT_TIMEOUT}s")

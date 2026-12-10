@@ -82,10 +82,10 @@ The cell's volume holds the new vault and the prior one until step 9, plus rebui
 UPDATE exomem_cloud_cells SET storage_gib = :new_gib WHERE cell_id = :'cell_id';
 ```
 
-cellctl renders the new size into the PVC and the quota, and the storage class expands the volume online. Confirm before going on:
+cellctl renders the new size into the PVC and the quota, and the storage class expands the volume online. Set `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says, then confirm before going on:
 
 ```bash
-kubectl -n "exo-cell-$CELL_ID" get pvc cell-data -o jsonpath='{.status.capacity.storage}{"\n"}'
+kubectl -n "$NS" get pvc cell-data -o jsonpath='{.status.capacity.storage}{"\n"}'
 ```
 
 ## 3. Mint the one-time key
@@ -161,7 +161,8 @@ export PATH="$IMPORT_BIN:$PATH"
 kubectl() { command kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
 opening() { command kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" "$@"; }
 opening auth whoami | grep -qF "exomem-break-glass:$CELL_ID:"
-NS="exo-cell-$CELL_ID"
+# NS is set as the platform runbook's "Find a cell's namespace" says.
+: "${NS:?set NS to the cell's namespace}"
 test "$(kubectl get namespace "$NS" -o jsonpath='{.metadata.labels.exomem\.io/cloud-cell}')" = "$CELL_ID"
 IMAGE=$(kubectl -n "$NS" get statefulset cell -o jsonpath='{.spec.template.spec.containers[0].image}')
 [[ "$IMAGE" =~ @sha256:[a-f0-9]{64}$ ]] || echo 'image is not pinned by digest; stop' >&2

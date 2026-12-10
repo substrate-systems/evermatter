@@ -33,7 +33,7 @@ from botocore.config import Config
 from cellctl.manifests import (
     OBJECT_STORE_KEY_SECRET,
     CellManifestSpec,
-    namespace_name,
+    namespace_of,
     render_cell_manifests,
     render_restore_job,
     render_scratch_namespace,
@@ -175,6 +175,9 @@ class Context:
     c: Tenant = field(default_factory=lambda: Tenant("C", f"neighbour-{secrets.token_hex(3)}@rehearsal.test", paid=False))
     # The release mode: run the rollout proofs after provisioning (release_rollout.py).
     release_rollout: bool = False
+    # Each cell's namespace as its row stores it, kept whenever the harness reads the row (`cell`). A cell whose row
+    # stores none, or that the harness has not read yet, is addressed by the legacy name.
+    namespaces: dict[str, str] = field(default_factory=dict)
     browser: HeadlessBrowser = field(init=False)
     log_snapshots: list[str] = field(default_factory=list)
 
@@ -206,7 +209,12 @@ class Context:
         row = await self.fetchrow("SELECT * FROM exomem_cloud_cells WHERE cell_id = $1", cell_id)
         if row is None:
             raise StepFailure(f"no exomem_cloud_cells row for {cell_id}")
+        if row.get("namespace") is not None:
+            self.namespaces[cell_id] = row["namespace"]
         return row
+
+    def namespace(self, cell_id: str) -> str:
+        return namespace_of(cell_id, self.namespaces.get(cell_id))
 
     async def rollout(self) -> dict[str, Any]:
         return await self.fetchrow("SELECT * FROM exomem_cloud_rollout WHERE id = 1") or {}
@@ -361,7 +369,7 @@ class Context:
         return json.loads(self.kubectl(*args, "--output=json").stdout)
 
     def runtime_pod(self, cell_id: str) -> dict[str, Any] | None:
-        pods = self.kube_json("get", "pods", "--namespace", namespace_name(cell_id), "--selector=!exomem.io/cell-job")["items"]
+        pods = self.kube_json("get", "pods", "--namespace", self.namespace(cell_id), "--selector=!exomem.io/cell-job")["items"]
         live = [p for p in pods if not p["metadata"].get("deletionTimestamp")]
         return live[0] if live else None
 
@@ -375,7 +383,7 @@ class Context:
         if pod is None:
             return {"pod": None}
         probe = self.exec_in(
-            namespace_name(cell_id), pod["metadata"]["name"], "python3", "-c", HEALTH_READY_PROBE,
+            self.namespace(cell_id), pod["metadata"]["name"], "python3", "-c", HEALTH_READY_PROBE,
             check=False,
         )
         return _json_or_text(probe.stdout)
@@ -621,7 +629,7 @@ async def step_2_provision(ctx: Context, record: StepRecord) -> None:
     provision = time.monotonic() - started
     ctx.report.single["provision_seconds"] = provision
     pod = ctx.runtime_pod(ctx.a.cell_id)
-    namespace = namespace_name(ctx.a.cell_id)
+    namespace = ctx.namespace(ctx.a.cell_id)
     pvc = ctx.kube_json("get", "pvc", "cell-data", "--namespace", namespace)
     platform_stage = ctx.report.stages["platform"]
     expected_class = platform_stage.get("cell_class", platform_stage["hetzner_class"])
@@ -668,7 +676,7 @@ async def step_3_oauth_mcp(ctx: Context, record: StepRecord) -> None:
     # The stable workload and existing retry allow normal Pod replacement.
     policy = wait_for(
         lambda: ctx.exec_in(
-            namespace_name(ctx.a.cell_id), "statefulset/cell", "python3", "-c",
+            ctx.namespace(ctx.a.cell_id), "statefulset/cell", "python3", "-c",
             CLOUD_DISCOVERY_POLICY_COMMAND,
         ).stdout,
         timeout=120, description="tenant A's runtime policy to be readable",
@@ -773,7 +781,7 @@ async def step_5_cited_recall(ctx: Context, record: StepRecord) -> None:
 
 async def step_6_write_after_pod_kill(ctx: Context, record: StepRecord) -> None:
     _require(ctx.a.client and ctx.a.cell_id)
-    namespace = namespace_name(ctx.a.cell_id)
+    namespace = ctx.namespace(ctx.a.cell_id)
     pod = ctx.runtime_pod(ctx.a.cell_id)
     if pod is None:
         raise StepFailure("tenant A has no runtime pod")
@@ -1089,10 +1097,10 @@ async def _step_10(ctx: Context, record: StepRecord) -> None:
     anonymous = await raw_mcp_post(ctx.resolver, token=None, observation=denials["anonymous"])
     record.evidence["phase"] = "cross-cell network denial"
     # Network: B's cell pod cannot open A's Service (NetworkPolicy, D5).
-    a_service_ip = ctx.kube_json("get", "service", "cell", "--namespace", namespace_name(ctx.a.cell_id))["spec"]["clusterIP"]
+    a_service_ip = ctx.kube_json("get", "service", "cell", "--namespace", ctx.namespace(ctx.a.cell_id))["spec"]["clusterIP"]
     b_pod = ctx.runtime_pod(ctx.b.cell_id)
     probe = ctx.exec_in(
-        namespace_name(ctx.b.cell_id), b_pod["metadata"]["name"],  # type: ignore[index]
+        ctx.namespace(ctx.b.cell_id), b_pod["metadata"]["name"],  # type: ignore[index]
         "python3", "-c",
         f"import socket,sys;s=socket.socket();s.settimeout(3);sys.exit(0 if s.connect_ex(('{a_service_ip}',8765))==0 else 1)",
         check=False,
@@ -1134,11 +1142,11 @@ def restore_into_scratch(ctx: Context, cell_id: str, snapshot: str, scratch: str
     `label` names the caller in the report's overlay.
     """
 
-    secret = ctx.kube_json("get", "secret", "cell-credentials", "--namespace", namespace_name(cell_id))["data"]
+    secret = ctx.kube_json("get", "secret", "cell-credentials", "--namespace", ctx.namespace(cell_id))["data"]
     decoded = {key: base64.b64decode(value).decode() for key, value in secret.items()}
     # D9: a new cell's object-store key lives in the Secret the custodian minted, which the custodian
     # writes only in cell namespaces; the operator copies it into the scratch namespace.
-    object_store_key = ctx.kube_json("get", "secret", OBJECT_STORE_KEY_SECRET, "--namespace", namespace_name(cell_id))
+    object_store_key = ctx.kube_json("get", "secret", OBJECT_STORE_KEY_SECRET, "--namespace", ctx.namespace(cell_id))
     source_pod = ctx.runtime_pod(cell_id)
     image = source_pod["spec"]["containers"][0]["image"]  # type: ignore[index]
     scratch_bearer = secrets.token_urlsafe(32)
@@ -1209,7 +1217,7 @@ async def step_11_backup_and_scratch_restore(ctx: Context, record: StepRecord) -
     # vault reports a stable refusal code here, and the restore must report
     # exactly what its source does.
     status_cmd = ("exomem", "governance-schema", "status", "--vault", "/data/vault", "--json")
-    source_run = ctx.exec_in(namespace_name(ctx.b.cell_id), source_pod["metadata"]["name"], *status_cmd, check=False)  # type: ignore[index]
+    source_run = ctx.exec_in(ctx.namespace(ctx.b.cell_id), source_pod["metadata"]["name"], *status_cmd, check=False)  # type: ignore[index]
     scratch_run = ctx.exec_in(scratch, "cell-0", *status_cmd, check=False)
     source_status = (source_run.returncode, _json_or_text(source_run.stdout))
     scratch_status = (scratch_run.returncode, _json_or_text(scratch_run.stdout))
@@ -1233,7 +1241,7 @@ async def step_11_backup_and_scratch_restore(ctx: Context, record: StepRecord) -
 async def step_12_deletion(ctx: Context, record: StepRecord) -> None:
     _require(ctx.a.cell_id and ctx.a.session and ctx.a.user_id and ctx.a.tenant_id and ctx.a.client)
     cell_id = ctx.a.cell_id
-    namespace = namespace_name(cell_id)
+    namespace = ctx.namespace(cell_id)
     pv_names = [
         pv["metadata"]["name"]
         for pv in ctx.kube_json("get", "pv")["items"]
@@ -1502,7 +1510,7 @@ def snapshot_logs(ctx: Context) -> None:
     for namespace, selector in [
         (CLOUD_NAMESPACE, "app.kubernetes.io/name=exomem-cloud-gateway"),
         (CLOUD_NAMESPACE, "app.kubernetes.io/name=cellctl"),
-        *[(namespace_name(t.cell_id), "app.kubernetes.io/name=exomem-cell") for t in ctx.tenants if t.cell_id],
+        *[(ctx.namespace(t.cell_id), "app.kubernetes.io/name=exomem-cell") for t in ctx.tenants if t.cell_id],
     ]:
         for previous in ((), ("--previous",)):
             try:

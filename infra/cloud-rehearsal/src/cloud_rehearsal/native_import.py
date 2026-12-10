@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import boto3
 from botocore.config import Config
 from cellctl.imports import ImportRow
-from cellctl.manifests import JOB_KIND_LABEL, namespace_name
+from cellctl.manifests import JOB_KIND_LABEL
 
 from .infra import BACKUP_BUCKET, STAGING_BUCKET, ObjectStore, docker_labels
 from .report import StepFailure, guarded
@@ -288,7 +288,7 @@ async def _import_folder(ctx: Context, image: str) -> dict:
     pod = ctx.runtime_pod(ctx.a.cell_id)
     if not pod or not ctx.pod_ready(ctx.a.cell_id):
         raise StepFailure("the imported cell has no Ready runtime Pod")
-    namespace = namespace_name(ctx.a.cell_id)
+    namespace = ctx.namespace(ctx.a.cell_id)
     observed = json.loads(ctx.exec_in(namespace, pod["metadata"]["name"], "python3", "-c", CELL_PROBE, import_id).stdout)
     if observed["files"] != truth or observed["receipt"]["request"] != item.request():
         raise StepFailure("the staged files or immutable receipt differ from source/C5 truth")

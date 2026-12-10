@@ -8,6 +8,8 @@ This applies to cells on local storage (the `exomem-cloud-local` class, TopoLVM)
 
 Run the `kubectl` steps as the node's admin kubeconfig, set up as the [import runbook's step 5](cloud-operator-import.md#5-stop-the-cell) does, and the host steps as root on the agent. Break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) serves only the `opening` exec steps into a cell.
 
+A step that names `$NS` takes the cell's namespace from [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace). After an etcd restore drops a namespace, that step reads the name from the cell's row.
+
 ## Relocate the cells of a lost agent
 
 Relocation restores each cell on the lost agent from its last hourly backup onto other capacity. It loses the writes since that backup, at most an hour's. Never start it for a node that is only unreachable: a cell still running there would keep writing to a volume nobody reads again. To take cells off a healthy node, move them instead ([move a cell](cloud-dedicated-host.md#move-a-cell-to-a-new-claim)): a move backs the cell up when it stops, so it loses no write.
@@ -23,7 +25,7 @@ Relocation restores each cell on the lost agent from its last hourly backup onto
    The taint also makes Kubernetes delete the node's pods. A Node deleted from the cluster is the other trigger, five minutes after it disappears: only `remove-agent.yml` deletes one, after the same confirmation. A Node deleted by mistake re-registers within seconds and relocates nothing.
 4. cellctl then relocates each cell whose volume is on that node. The owner's cell goes alone first. Once its restore has ended, the rest follow by rollout priority, at most four at a time. For each cell, cellctl sets the old volume's reclaim policy to Retain, deletes the claim, restores the last backup into a new claim on another node, and starts the cell only after the restore succeeds. The row shows hold `restore` until the cell is back. Accept each cell with recall, governance status and a governed write.
 5. A cell whose row shows `RELOCATION_NO_BACKUP` has no backup to restore from. It stays as it is; decide with its owner.
-6. A cell whose row shows `RESTORE_FAILED` stays stopped. Its failed restore Job expires five minutes after it fails and the next pass runs the restore again, so a restore that keeps failing needs its cause fixed (`kubectl -n exo-cell-<cell id> logs job/<job>` while it exists). The other cells do not wait for it.
+6. A cell whose row shows `RESTORE_FAILED` stays stopped. Its failed restore Job expires five minutes after it fails and the next pass runs the restore again, so a restore that keeps failing needs its cause fixed (`kubectl -n "$NS" logs job/<job>` while it exists). The other cells do not wait for it.
 7. A cell whose row shows `RELOCATION_REFUSED` stays stopped: admission refused its Retain patch or its claim delete. Find the refusal in cellctl's log, fix its cause, and cellctl retries the step on the next pass. The other cells do not wait for it.
 8. Once every cell is accepted, remove the agent with `remove-agent.yml` ([node pool](cloud-node-pool.md#remove-a-node)). Its retained volumes do not block the removal. A deleted cell's volume on that node counts as gone only five minutes after the Node is gone from the cluster, so the removal also completes those deletions.
 9. Never let the agent rejoin with its `cells` volume group. If the server comes back, keep it out of the cluster and erase its cells device (below) before it is reused. A rejoined node would bring back volumes whose cells now run elsewhere, and volumes of deleted cells.
@@ -162,18 +164,18 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
 
       TopoLVM's published capacity for that node counts the removed volume until lvmd next acts there. The node admits one volume fewer meanwhile, which is safe.
 
-   3. If the namespace `exo-cell-<cell id>` still has a `cell-data` claim bound to another volume, that claim is from before the snapshot. Retire it without deleting its volume. Stop the cell's pod first, or the claim stays in use; cellctl starts the pod again when it resumes:
+   3. If the namespace `$NS` still has a `cell-data` claim bound to another volume, that claim is from before the snapshot. Retire it without deleting its volume. Stop the cell's pod first, or the claim stays in use; cellctl starts the pod again when it resumes:
 
       ```bash
-      kubectl -n "exo-cell-$CELL_ID" scale statefulset --all --replicas=0
+      kubectl -n "$NS" scale statefulset --all --replicas=0
       kubectl patch persistentvolume "$STALE_PV" --type=merge --patch '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
-      kubectl -n "exo-cell-$CELL_ID" delete persistentvolumeclaim cell-data
+      kubectl -n "$NS" delete persistentvolumeclaim cell-data
       ```
 
       Expect the delete to return once no pod mounts the claim. A finished restore Job's pod mounts it too, until
       its Job expires five minutes after finishing.
 
-      Then create the PersistentVolume, copying the spec of a surviving cell's PV: the PV name from step 1, `capacity`, `csi.volumeHandle: $NEW_ID`, the node in its node affinity, and `claimRef` set to namespace `exo-cell-<cell id>`, name `cell-data`.
+      Then create the PersistentVolume, copying the spec of a surviving cell's PV: the PV name from step 1, `capacity`, `csi.volumeHandle: $NEW_ID`, the node in its node affinity, and `claimRef` set to namespace `$NS`, name `cell-data`.
    4. Release the row's old identity, so cellctl records the new one under its usual class and claim checks:
 
       ```sql
@@ -187,7 +189,7 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
    2. Mark the volume lost, with the row's `volume_id`:
 
       ```bash
-      kubectl annotate namespace "exo-cell-$CELL_ID" "exomem.io/volume-lost=$VOLUME_ID"
+      kubectl annotate namespace "$NS" "exomem.io/volume-lost=$VOLUME_ID"
       ```
 
    3. Leave the row's `volume_id` as it is. After cellctl resumes, it relocates the cell from its backup.
@@ -239,7 +241,7 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
    kubectl -n exomem-cloud scale deployment cellctl --replicas=1
    ```
 
-   A re-adopted cell starts on its own volume, and a cell with a recorded backup never initialises an empty one. Accept each cell with recall, governance status and a governed write. Then remove the `exomem.io/volume-lost` marks: `kubectl annotate namespace "exo-cell-$CELL_ID" exomem.io/volume-lost-`.
+   A re-adopted cell starts on its own volume, and a cell with a recorded backup never initialises an empty one. Accept each cell with recall, governance status and a governed write. Then remove the `exomem.io/volume-lost` marks: `kubectl annotate namespace "$NS" exomem.io/volume-lost-`.
 
 ## Row error codes
 
@@ -254,17 +256,17 @@ The usual cause on Hetzner is an etcd restore that drops a cell created after th
 1. Pause cellctl as in "Restore etcd" step 6.
 2. Check the volume exists: `hcloud volume describe "$VOLUME_ID"`. Expect its size and location.
 3. If it shows a server, check on that host that nothing mounts it (`findmnt | grep "$VOLUME_ID"` prints nothing). Then detach it: `hcloud volume detach "$VOLUME_ID"`.
-4. Create its PersistentVolume, copying the spec of a surviving Hetzner cell's PV: driver `csi.hetzner.cloud`, `volumeHandle: $VOLUME_ID`, the volume's size as `capacity`, and the same class, reclaim policy and node affinity. Set `claimRef` to namespace `exo-cell-<cell id>`, name `cell-data`.
+4. Create its PersistentVolume, copying the spec of a surviving Hetzner cell's PV: driver `csi.hetzner.cloud`, `volumeHandle: $VOLUME_ID`, the volume's size as `capacity`, and the same class, reclaim policy and node affinity. Set `claimRef` to namespace `$NS`, name `cell-data`.
 5. Release the row's identity by compare-and-set, as in "After restoring etcd" step 4.4. It must report `UPDATE 1`.
 6. Resume cellctl. It recreates the namespace if it is gone, and creates the claim, which binds to the PV that names it.
-7. Check that `kubectl -n "exo-cell-$CELL_ID" get persistentvolumeclaim cell-data` shows `Bound` to that PV, and that the row records `$VOLUME_ID` again. Accept the cell with recall, governance status and a governed write.
+7. Check that `kubectl -n "$NS" get persistentvolumeclaim cell-data` shows `Bound` to that PV, and that the row records `$VOLUME_ID` again. Accept the cell with recall, governance status and a governed write.
 
 `CELL_INIT_EMPTY_VOLUME_REFUSED`: the cell has a recorded backup, and it started on a volume that holds no vault. It refused to create an empty vault, and stays not ready.
 
 1. Find the claim's volume ID, the value a row's `volume_id` holds:
 
    ```bash
-   CLAIM_VOLUME=$(kubectl get pv "$(kubectl -n "exo-cell-$CELL_ID" get persistentvolumeclaim cell-data -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')
+   CLAIM_VOLUME=$(kubectl get pv "$(kubectl -n "$NS" get persistentvolumeclaim cell-data -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')
    ```
 
 2. Check whether the row's `volume_id` matches `$CLAIM_VOLUME`. If not, the cell's real volume may still exist: look for it as for `VOLUME_MISSING`, and re-adopt it.
@@ -278,7 +280,7 @@ Never clear the backup record to get past this refusal: the cell would then serv
 
 `MANIFEST_IMMUTABLE` on a local cell that grew: cellctl renders a local cell's claim at the larger of `storage_gib` and `grown_storage_gib`. Restoring the control database to before a growth, or rolling cellctl back past the release that grows cells, renders a claim smaller than the volume. Kubernetes refuses a smaller claim, and the cell's hourly backups then fail.
 
-1. Read the claim's actual size: `kubectl -n "exo-cell-$CELL_ID" get persistentvolumeclaim cell-data --output=jsonpath='{.spec.resources.requests.storage}'`. Expect whole GiB, such as `14Gi`.
+1. Read the claim's actual size: `kubectl -n "$NS" get persistentvolumeclaim cell-data --output=jsonpath='{.spec.resources.requests.storage}'`. Expect whole GiB, such as `14Gi`.
 2. After a control-database restore, set the row's grown size to that number, as the control database owner: `UPDATE exomem_cloud_cells SET grown_storage_gib = 14 WHERE cell_id = '<cell id>';`. It must report `UPDATE 1`.
 3. After a cellctl rollback, roll cellctl forward again. A cellctl from before this change ignores `grown_storage_gib`.
 4. If cellctl must stay rolled back, set the row's `storage_gib` to that number, as the control database owner. The cell restarts once.

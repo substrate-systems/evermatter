@@ -62,7 +62,7 @@ from cellctl.manifests import (
     JOB_KIND_RESTORE,
     SNAPSHOT_NAME,
     hold_job_name,
-    namespace_name,
+    namespace_of,
     render_backup_family_secret,
     snapshot_backup_name,
 )
@@ -236,10 +236,12 @@ class Cell:
     cell_id: str
     # label -> marker written into the vault
     markers: dict[str, str] = field(default_factory=dict)
+    # The namespace the cell's row stores, kept by `Drill.row`; None until the row has stored one.
+    stored_namespace: str | None = None
 
     @property
     def namespace(self) -> str:
-        return namespace_name(self.cell_id)
+        return namespace_of(self.cell_id, self.stored_namespace)
 
 
 @dataclass
@@ -450,6 +452,7 @@ class Drill:
 
     async def row(self, cell: Cell) -> dict[str, Any]:
         rows = await self.fetch("SELECT * FROM exomem_cloud_cells WHERE cell_id = $1", cell.cell_id)
+        cell.stored_namespace = rows[0].get("namespace")
         return rows[0]
 
     async def wait_row(
