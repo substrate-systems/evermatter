@@ -337,7 +337,7 @@ def _held(vault: Path) -> int:
     return (vault / _OBSERVATION["path"]).read_text(encoding="utf-8").count(_OBSERVATION["content"])
 
 
-@pytest.mark.parametrize("first", ["the-sweep", "a-resend", "agent-settlement"])
+@pytest.mark.parametrize("first", ["the-sweep", "a-resend", "agent-settlement", "settlement-after-sweep"])
 def test_a_give_up_whose_request_committed_ends_applied_by_its_claim(
     vault: Path, managers, drainer, monkeypatch, first: str,
 ) -> None:
@@ -350,15 +350,17 @@ def test_a_give_up_whose_request_committed_ends_applied_by_its_claim(
     ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=True)
     assert _held(vault) == 1
 
-    if first == "the-sweep":
+    if first in ("the-sweep", "settlement-after-sweep"):
         assert write_intake_unknown.sweep_claims(vault) == 1
-    elif first == "a-resend":
+    if first == "a-resend":
         resent = _send(_command("observe_memory"), vault, _OBSERVATION)
         assert resent.get("state") == "applied" or resent.get("committed") is True, resent
-    else:
+    if first in ("agent-settlement", "settlement-after-sweep"):
         with request_scope(local_owner_principal(surface="mcp")):
             settled = write_intake_settle.prepare(vault, ref, "settle", "landed", "The page holds the observation.")
+            unchanged = write_intake_settle.prepare(vault, ref, "settle", "superseded", "The person asked again.")
         assert settled["settled"] == {"ref": ref, "outcome": "landed"}
+        assert unchanged["settled"] == {"ref": ref, "outcome": "landed"}
     assert _wait_for_state(vault, ref, "applied")
     assert _held(vault) == 1
 

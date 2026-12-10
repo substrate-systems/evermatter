@@ -371,19 +371,15 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
         with write_intake._write(vault_root) as conn:  # noqa: SLF001
             # The read-first mark below names the late columns, which a store of an earlier release lacks.
             write_intake_kept._add_late_columns(conn)  # noqa: SLF001
-            named = write_intake_redeem.reaches(conn, intake_id, caller)
-            row = _row(conn, intake_id, queued=True) if named else None
-            if named and observed is not None:
-                # Claim settlement may have applied the same authorised row before this transaction.
-                applied = conn.execute(
-                    "SELECT 1 FROM intake WHERE id = ? AND generation = ? AND state = ?",
-                    (intake_id, observed["generation"], write_intake.APPLIED),
-                ).fetchone()
-                if applied:
-                    return {"user_summary": "Already settled: the earlier save landed.",
-                            "settled": {"ref": ref, "outcome": LANDED}}
+            if not write_intake_redeem.reaches(conn, intake_id, caller):
+                raise write_intake.reference_unavailable(caller.started_at, lookup=False)
+            row = _row(conn, intake_id, applied=True)
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
+            # A claim or sweep may already have settled the receipt before the first read.
+            if row["state"] == write_intake.APPLIED:
+                return {"user_summary": "Already settled: the earlier save landed.",
+                        "settled": {"ref": ref, "outcome": LANDED}}
             _check_open(row, SETTLE)
             if not row["kept_custody"]:
                 current = write_intake_unknown.read_unknown_row(conn, intake_id)
@@ -437,8 +433,8 @@ def _not_read_first(ref: str, title: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- the row
 
 
-def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = True) -> Any:
-    """The kept row `intake_id`; a failed queued save too when `queued`, which only a `dismiss` takes."""
+def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = True, applied: bool = False) -> Any:
+    """Read a kept row and any failed or applied queued row that the caller handles."""
     from . import write_intake, write_intake_access
 
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
@@ -453,8 +449,8 @@ def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = Tru
         f"target_item IS NOT NULL AS targeted, {title} AS title, "
         f"{preview_columns}{write_intake_access.unresolved_effect_sql()} AS unresolved, "
         f"{_VERSION_COLUMNS} "
-        f"FROM intake WHERE id = ? AND (kept_custody = 1 OR ({int(queued)} AND state = 'failed'))",
-        (intake_id,),
+        "FROM intake WHERE id = ? AND (kept_custody = 1 OR (? AND state = 'failed') OR (? AND state = 'applied'))",
+        (intake_id, queued, applied),
     ).fetchone()
 
 
