@@ -8791,7 +8791,8 @@ def resolver_path_check(
     if memo is None:
         memo = {}
     held = memo.get("check")
-    if held is not None and held[0] is visible:
+    # `==`, not `is`: a bound method such as `GraphView.allowed` is a new object on each attribute read.
+    if held is not None and held[0] == visible:
         return held[1]
 
     def folders() -> Mapping[str, Iterable[str]]:

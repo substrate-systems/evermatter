@@ -109,7 +109,7 @@ ENTITY_CANDIDATE_GUIDANCE = (
 #: re-emits this constant, so a replayed older leaf without it still projects the sentence.
 REFERENTS_GUIDANCE = (
     "Resolve each name before you create its Entity; create it when the identity is "
-    "stable and central to this text or recurring, and otherwise dismiss the name."
+    "stable and central to this text or recurring, and otherwise leave the name open."
 )
 #: Bounded rather than unbounded: a long-lived server must not accumulate one
 #: entry per caller it has ever seen. Evicting the least recently written costs

@@ -663,8 +663,9 @@ CLI_REST_POINTER = (
 #: is certain to read. One sentence, read by the `remember` and `replace_memory` `content`
 #: parameters and by the listed `create_note.content` and `add_observation.text` descriptions.
 #: The leaf `observe_memory` `content` and `edit_memory` `operation` do not read it.
+#: It names no entity types: those live in the vocabulary registry, which an owner extends.
 LINK_NAMED_IDENTITIES_GUIDANCE = (
-    "Wikilink each person, organisation, place, product or equipment the text names, "
+    "Wikilink each person or thing the text names that could have an Entity page, "
     "even with no page yet; if the text is about one with no page, resolve it and "
     "create its Entity, as capture allows."
 )

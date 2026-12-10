@@ -133,7 +133,8 @@ qualifying relation is refused.
 
 When a write lists `undeclared_referents`, each name is a link to nothing. Resolve it first, then
 create the entity when the name is a durable referent: stable, and central to the text or recurring.
-Otherwise dismiss it with `decide_review_item` and a reason.
+Otherwise leave it open, so a later mention can still offer it; dismissing a name with
+`decide_review_item` mutes it for every page, so dismiss only a name that is no identity.
 
 ### Held Record candidates
 
