@@ -17,6 +17,7 @@ never parses a note itself.
     python arm_side.py read VAULT TOOL          # calls TOOL on this vault; prints its result text (arguments JSON on stdin)
     python arm_side.py seed_dir VAULT DIR...    # lays each seed directory's pages into the vault, in argument order
     python arm_side.py build_embeddings VAULT   # builds the arm's embedding index; prints the vectors built
+    python arm_side.py prepare_intake VAULT     # prepares an empty intake for unknown-save cases
     python arm_side.py withhold                 # prints what the transport needs to withhold one write's acknowledgement
     python arm_side.py probe VAULT PATH         # prints the note at the vault-relative PATH
     python arm_side.py sources VAULT            # prints every Source page and every page citing Sources
@@ -306,6 +307,17 @@ def build_indexes(vault: Path) -> dict:
     context_catalogue.ContextCatalogue(vault).rebuild()
     lexstore.ensure_fresh(vault)
     return {"seconds": round(time.perf_counter() - started, 2)}
+
+
+def prepare_intake(vault: Path) -> dict:
+    """Prepare the arm's empty save inbox before a case exercises a retained outcome."""
+    from evermatter import write_intake, write_intake_kept
+
+    # Creating the schema for a fresh fixture can exceed the product's reply budget.
+    deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS
+    with write_intake_kept._transaction(vault, deadline, prepare=True) as conn:
+        write_intake._add_titles(conn)
+    return {"prepared": True}
 
 
 def build_embeddings(vault: Path) -> dict:
@@ -871,6 +883,8 @@ if __name__ == "__main__":
         result = seed_collections(Path(args[0]), json.load(sys.stdin))
     elif command == "build_indexes":
         result = build_indexes(Path(args[0]))
+    elif command == "prepare_intake":
+        result = prepare_intake(Path(args[0]))
     elif command == "build_embeddings":
         result = build_embeddings(Path(args[0]))
     elif command == "prominence":
