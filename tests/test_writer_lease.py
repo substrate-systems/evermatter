@@ -3615,6 +3615,46 @@ def test_a_no_write_result_whose_completed_terminal_is_lost_never_reads_as_saved
     assert calls == 1
 
 
+def test_a_committed_failure_whose_terminal_is_lost_keeps_its_code_on_every_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a leaf committed and then failed its cleanup, and recording that failure failed twice. The retry that
+    resumed the stored failure answered a generic unknown outcome instead of the failure's own code."""
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    target = tmp_path / "vault" / "Knowledge Base" / "Notes" / "note.md"
+    target.parent.mkdir(parents=True)
+    calls = 0
+
+    def commits_then_fails_its_cleanup(vault: Path) -> None:
+        nonlocal calls
+        calls += 1
+        batch_atomic_write([PlannedWrite(target, "committed\n")], vault_root=vault)
+        raise _committed_error(tmp_path, targets=("Knowledge Base/Notes/note.md",))
+
+    persist = IdempotencyStore._persist_committed_failure  # noqa: SLF001
+    failures = 0
+
+    def lose_the_failure_twice(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        nonlocal failures
+        failures += 1
+        if failures <= 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(IdempotencyStore, "_persist_committed_failure", lose_the_failure_twice)
+    command = _command(writes=True, leaf=commits_then_fails_its_cleanup)
+
+    codes = []
+    for _ in range(3):  # the call, a retry whose resume also fails to record it, then one that records it
+        with pytest.raises(Exception) as failed:  # noqa: PT011 - the first send raises the leaf's own error type
+            manager.invoke(command, (tmp_path / "vault",), {}, idempotency_key="cleanup-lost",
+                           idempotency_principal_scope="principal:alice")
+        codes.append(getattr(failed.value, "code", None))
+
+    assert codes == ["BATCH_CLEANUP_INCOMPLETE"] * 3
+    assert calls == 1
+
+
 def test_empty_batch_does_not_mark_a_commit(tmp_path: Path) -> None:
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
     calls = 0

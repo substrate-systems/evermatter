@@ -4226,8 +4226,8 @@ class IdempotencyStore:
                     try:
                         self._persist_completed_from_canonical(key, digest, terminal_result)
                     except Exception as storage_error:
-                        # The terminal to record says unknown, so its loss proves no commit either.
-                        raise _lost_terminal_error(False) from storage_error
+                        # The canonical row still holds this unknown terminal, so every retry answers it.
+                        raise _mutation_outcome_unknown_error() from storage_error
                     self._notify_waiters()
                     self._after_terminal_persisted()
                     raise _mutation_outcome_unknown_error()
@@ -4242,7 +4242,10 @@ class IdempotencyStore:
                     try:
                         self._persist_committed_failure(key, digest, terminal_result.payload)
                     except Exception as storage_error:
-                        raise _lost_terminal_error(requested_commit) from storage_error
+                        # The canonical row keeps this committed failure, so a retry answers it too.
+                        raise _CachedCommittedFailure(
+                            terminal_result.payload, requested_commit=requested_commit
+                        ) from storage_error
                     self._notify_waiters()
                     self._after_terminal_persisted()
                     raise _CachedCommittedFailure(terminal_result.payload, requested_commit=requested_commit)
