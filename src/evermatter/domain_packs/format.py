@@ -12,6 +12,7 @@ import io
 import os
 import re
 import stat
+import tarfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -344,7 +345,7 @@ def _check_files(files: Mapping[str, bytes], headers: list[_Header]) -> None:
     for name, content in files.items():
         if name == PACK_FILE or name in named:
             continue
-        if content[:4] in {b"PK\x03\x04", b"PK\x05\x06"} or content[:2] == b"\x1f\x8b":
+        if _is_archive(content):
             raise PackError("PACK_SOURCE_INVALID", f"{name} is an archive inside the pack.", "Remove it; a pack holds no nested archives.", member=name)
         if name == README:
             continue
@@ -352,6 +353,17 @@ def _check_files(files: Mapping[str, bytes], headers: list[_Header]) -> None:
             raise PackError("PACK_SOURCE_INVALID", f"{name} is a SKILL.md outside a skill part.", "Declare it as a skill part or remove it.", member=name)
         raise PackError("PACK_SOURCE_INVALID", f"{name} is not named by any part.",
                         f"Declare it as a part or remove it; only {README} may stand outside the parts.", member=name)
+
+
+def _is_archive(content: bytes) -> bool:
+    if content[:4] in {b"PK\x03\x04", b"PK\x05\x06"} or content[:2] == b"\x1f\x8b":
+        return True
+    try:
+        # Read a TAR header without decompressing or extracting anything.
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:"):
+            return True
+    except tarfile.TarError:
+        return False
 
 
 def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:

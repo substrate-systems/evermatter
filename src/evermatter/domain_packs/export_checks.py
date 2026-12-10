@@ -16,8 +16,10 @@ from typing import Any
 from linkify_it import LinkifyIt
 
 from .. import (
+    activation_conventions,
     entity_recurrence,
     epistemic_graph,
+    freshness,
     kbdir,
     markdown_regions,
     name_mentions,
@@ -25,6 +27,8 @@ from .. import (
     page_fields,
     semantic_contract,
     vault,
+    working_set_index,
+    working_set_runtime,
 )
 
 REFUSED, LISTED = "refused", "listed"
@@ -44,6 +48,11 @@ NOT_COVERED = (
 # A drive-absolute Windows path: the grammar (a drive letter, a colon, a separator) is fixed by the operating system, and the
 # lookbehind keeps a URL scheme such as `http://` from matching.
 _DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]")
+
+# Bound both indexed seeks and name facts read, even for a long pack or a common alias.
+_MAX_NAME_PREFIXES = 2048
+_MAX_PATHS_PER_PREFIX = 16
+_MAX_NAME_PAGES = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,29 +102,63 @@ class NameCheck:
     owner_path: str | None
     owner_index: name_mentions.NameIndex
     index: name_mentions.NameIndex | None
+    index_complete: bool
 
 
-def name_check(root: Path) -> NameCheck:
-    """Read the identified owner's names directly and borrow the graph's indexed names."""
+def name_check(root: Path, texts: list[Text]) -> NameCheck:
+    """Read the owner's names directly and look up candidate names in published indexes."""
     root = Path(root)
-    types = semantic_contract.entity_type_registry(root)
     owner = owner_identity.resolve(root)
-    index = epistemic_graph.published_entity_name_index(root, types)
+    index, complete = _indexed_names(root, texts)
     empty = name_mentions.index_spellings(())
     if owner.state != owner_identity.IDENTIFIED:
-        return NameCheck(owner.state, None, empty, index)
+        return NameCheck(owner.state, None, empty, index, complete)
     page = owner.pages[0]
     try:
         raw, _ = vault.read_guarded_bytes(root, root / page.path)
         front = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)[0]
         if not any(front.get(field) is True for field in page_fields.identity_fields(root)):
-            return NameCheck(owner_identity.UNKNOWN, None, empty, index)
-    except (OSError, UnicodeError, vault.PathGuardError, vault.FrontmatterError):
-        return NameCheck(owner_identity.UNKNOWN, None, empty, index)
+            return NameCheck(owner_identity.UNKNOWN, None, empty, index, complete)
+    except (OSError, UnicodeError, vault.PathGuardError, vault.FrontmatterError, vault.VaultPathError):
+        return NameCheck(owner_identity.UNKNOWN, None, empty, index, complete)
     current_title = vault.display_title_from_bytes(raw, page.path)
     names = (page.title, current_title or "", Path(page.path).stem, *entity_recurrence.alias_values(front.get("aliases")))
     owner_index = name_mentions.index_spellings(((page.path, names),))
-    return NameCheck(owner.state, page.path, owner_index, index)
+    return NameCheck(owner.state, page.path, owner_index, index, complete)
+
+
+def _indexed_names(root: Path, texts: list[Text]) -> tuple[name_mentions.NameIndex | None, bool]:
+    checkpoint = freshness.live_recall_checkpoint(root, "kb")
+    if checkpoint is None:
+        return None, False
+    prefixes: set[str] = set()
+    reached_end = False
+    words = (word for text in texts for word in name_mentions.lookup_words(text.value))
+    for word in words:
+        if prefix := working_set_index.normalize(word).split()[:1]:
+            if prefix[0] not in prefixes and len(prefixes) == _MAX_NAME_PREFIXES:
+                break
+            prefixes.add(prefix[0])
+    else:
+        reached_end = True
+    convention = activation_conventions.load_conventions(root)
+    paths, complete = working_set_index.WorkingSetIndex(root).paths_for_name_prefixes(
+        prefixes, stamp=working_set_runtime.name_lookup_stamp(checkpoint), conventions_hash=convention.conventions_hash,
+        limit=_MAX_PATHS_PER_PREFIX,
+    )
+    entity_prefix = entity_recurrence.entities_prefix()
+    candidates = sorted(path for path in paths if path.startswith(entity_prefix))
+    types = semantic_contract.entity_type_registry(root)
+    index = (epistemic_graph.published_entity_name_index(root, candidates[:_MAX_NAME_PAGES], types)
+             if candidates else name_mentions.index_spellings(()))
+    skipped = convention.conventions.skip_folders
+    # A vault can exclude entity pages from activation even while the graph keeps their names.
+    entity_folders = {part for definition in types.active_definitions for part in Path(definition.folder).parts}
+    entity_folders.add(Path(entity_prefix).name)
+    exclusions = skipped - activation_conventions.shipped_conventions().conventions.skip_folders
+    coverage = not (entity_folders & skipped or exclusions or convention.findings)
+    return index, (index is not None and reached_end and complete and len(candidates) <= _MAX_NAME_PAGES
+                   and coverage and freshness.recall_checkpoint_is_current(root, "kb", checkpoint))
 
 
 def frontmatter_texts(part: str, front: Mapping[str, Any]) -> Iterator[Text]:
@@ -198,11 +241,11 @@ def _mentions(value: str, index: name_mentions.NameIndex | None) -> list[name_me
 def owner_unchecked(names: NameCheck) -> Finding | None:
     """The listed finding for an owner page that could not be named: the owner's own name was not checked."""
     if names.owner_state == owner_identity.IDENTIFIED:
-        if names.index is not None:
+        if names.index_complete:
             return None
-        return Finding(LISTED, "names_unchecked", "pack.yaml", "name index", "unavailable",
-                       "The indexed name check could not run. Read every exported text for other people's names before accepting.")
-    indexed = " The indexed name check also could not run." if names.index is None else ""
+        return Finding(LISTED, "names_unchecked", "pack.yaml", "name index", "incomplete",
+                       "The indexed name check could not finish. Read every exported text for other people's names before accepting.")
+    indexed = " The indexed name check was also incomplete." if not names.index_complete else ""
     return Finding(LISTED, "owner_unchecked", "pack.yaml", "owner page", names.owner_state,
                    f"The owner page is {names.owner_state}, so the owner's name was not checked.{indexed} Read every exported text for names before accepting.")
 

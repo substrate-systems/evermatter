@@ -72,6 +72,10 @@ class PackRecord:
     #: The install or upgrade that settled the parts and still needs to finish switching skills.
     switch_pending: str | None = None
 
+    def part_pages(self) -> dict[str, str]:
+        """The landing paths recorded in the confirmed plan, keyed by part id."""
+        return {part["id"]: part["page"] for part in self.plan.get("parts", []) if part.get("page")}
+
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
 

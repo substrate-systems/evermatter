@@ -187,6 +187,9 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     with pytest.raises(PackError) as refusal:
         install(service, source, None, plan_id)
     assert refusal.value.code == "PACK_PLAN_INCOMPLETE"
+    skill.write_bytes(b"---\nname: [unclosed\n---\n")
+    malformed = preview(service, source)
+    assert malformed["plan_id"] is None and SKILL_PAGE in malformed["needs"][0]["fix"]
     skill.write_bytes(original)
 
     first = next(part for part in unfinished.parts.values() if part.kind == "collection")

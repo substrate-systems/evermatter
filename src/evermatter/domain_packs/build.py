@@ -193,7 +193,7 @@ def symbols_from_record(root: Path, pack: Pack, entry: record_mod.PackRecord) ->
     methods: dict[str, str] = {}
     links: dict[str, str] = {}
     # The plan that install recorded names each part's page, so a caller outside the store thread needs no store read.
-    pages = {item["id"]: item["page"] for item in entry.plan.get("parts", []) if item.get("page")}
+    pages = entry.part_pages()
     for part_record in entry.parts.values():
         if part_record.target is None or part_record.disposition == record_mod.SKIPPED:
             continue

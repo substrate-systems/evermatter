@@ -13,14 +13,19 @@ from conftest import _drain_background_threads
 from domain_pack_support import files_of, in_store, settled, write_folder  # noqa: F401
 from starlette.testclient import TestClient
 from test_collection_store_service import service as service  # noqa: F401
+from test_latency_gate import _seed_freshness_live
 
 from evermatter import (
+    activation_conventions,
     commands,
     context_catalogue,
     epistemic_graph,
+    freshness,
     server,
+    structured_collections,
     upload_tokens,
     working_set_index,
+    working_set_runtime,
 )
 from evermatter.domain_packs import export as pack_export
 from evermatter.domain_packs import format as pack_format
@@ -103,16 +108,21 @@ def identify_owner(vault_root: Path, rel: str = ADA) -> None:
 def fold_catalogue(vault_root: Path) -> None:
     """Fold the vault into the context catalogue, as the background upkeep does after a write: the owner check reads it."""
     _drain_background_threads()
+    _seed_freshness_live(vault_root)
     epistemic_graph.EpistemicGraphIndex(vault_root).rebuild_all()
-    working_set_index.WorkingSetIndex(vault_root).rebuild()
+    checkpoint = freshness.live_recall_checkpoint(vault_root, "kb")
+    assert checkpoint is not None
+    working_set_index.WorkingSetIndex(vault_root).rebuild(freshness_stamp=working_set_runtime.name_lookup_stamp(checkpoint))
     context_catalogue.ContextCatalogue(vault_root).rebuild()
 
 
 def test_an_installed_pack_exports_as_the_pack_it_came_from_without_identity_storage_status_or_rows(vault, tmp_path):
     installed = installed_notes(vault, tmp_path)
-    identify_owner(vault)
+    person(vault, ADA)
+    mark_owner(vault, ADA)
     collection = next(part["target"] for part in installed["parts"] if part["part"] == "notes")
     commands.op_record_memory(vault, action="append", collection=collection, item={"note_key": "first", "mood": "row-only-mood"}, why="test")
+    fold_catalogue(vault)
 
     result = export(vault)
 
@@ -129,6 +139,25 @@ def test_an_installed_pack_exports_as_the_pack_it_came_from_without_identity_sto
     page_text = (vault / NOTES_PAGE).read_text(encoding="utf-8")
     assert "storage:" in page_text and "status: active" in (vault / SKILL_PAGE).read_text(encoding="utf-8")
     assert b"row-only-mood" not in b"".join(pack.files.values())
+
+
+def test_upgrade_preview_reads_a_file_collection_by_its_recorded_path(vault, tmp_path, monkeypatch):
+    installed_notes(vault, tmp_path)
+    upgraded = {
+        **NOTE_PACK,
+        "pack.yaml": NOTE_PACK["pack.yaml"].replace(b"1.0.0", b"2.0.0"),
+        "collections/notes.md": NOTE_PACK["collections/notes.md"].replace(b"Small notes", b"Daily notes"),
+    }
+    source = write_folder(tmp_path, upgraded, "v2")
+
+    def unexpected_discovery(*_args, **_kwargs):
+        pytest.fail("A file-backed upgrade preview must use the installed manifest path.")
+
+    monkeypatch.setattr(structured_collections, "discover_collections", unexpected_discovery)
+    shown = pack_plan.preview(vault, source, None, surface="local")
+
+    assert shown["plan_id"]
+    assert next(item["action"] for item in shown["parts"] if item["part"] == "notes") == "apply"
 
 
 def plain_collection(vault_root: Path, *, method: str = "", body: str = "A few notes.") -> str:
@@ -205,8 +234,8 @@ def test_another_persons_name_in_prose_is_listed_and_a_page_of_a_type_without_se
     concept = vault / "Knowledge Base/Entities/Concepts/Rolling Review.md"
     concept.parent.mkdir(parents=True, exist_ok=True)
     concept.write_text("---\ntype: entity\nentity_type: concept\nstatus: active\n---\n\n# Rolling Review\n\n## Summary\n\nA habit.\n", encoding="utf-8")
-    fold_catalogue(vault)
     write_skill(vault, "note-keeper", "Use when a note is kept.", "Ask Grace Hopper. Run the Rolling Review weekly.")
+    fold_catalogue(vault)
 
     result = export(vault, collections=[])
 
@@ -217,14 +246,31 @@ def test_another_persons_name_in_prose_is_listed_and_a_page_of_a_type_without_se
 
 def test_an_owner_page_that_is_not_identified_is_listed_because_the_owner_check_did_not_run(vault):
     person(vault, GRACE)
-    fold_catalogue(vault)
     write_skill(vault, "note-keeper", "Use when a note is kept.", "Keep it.")
+    fold_catalogue(vault)
 
     result = export(vault, collections=[])
 
     (unchecked,) = result["listed"]
     assert unchecked["kind"] == "owner_unchecked" and unchecked["found"] == "unidentified" and "owner" in unchecked["fix"]
     assert result["status"] == "needs_acceptance"
+
+
+def test_an_activation_skip_leaves_a_listed_gap_in_an_export(vault):
+    person(vault, ADA)
+    mark_owner(vault, ADA)
+    person(vault, GRACE)
+    write_skill(vault, "note-keeper", "Use when a note is kept.", "Ask Grace Hopper.")
+    override = activation_conventions.override_path(vault)
+    override.parent.mkdir(parents=True, exist_ok=True)
+    override.write_text("anchors:\n  add_skip_folders: [Grace Hopper.md]\n", encoding="utf-8")
+    fold_catalogue(vault)
+
+    result = export(vault, collections=[])
+
+    (gap,) = result["listed"]
+    assert gap["kind"] == "names_unchecked"
+    assert result["status"] == "needs_acceptance" and not (vault / EXPORT_ZIP).exists()
 
 
 # The backslash path is built with chr(92): a doubled backslash in the source reads as a network share to the privacy scan.

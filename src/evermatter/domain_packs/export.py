@@ -299,7 +299,6 @@ def _vocabulary_findings(root: Path, parts: list[_Part]) -> list[Finding]:
 
 
 def _checks(root: Path, parts: list[_Part], manifest: Mapping[str, Any]) -> list[Finding]:
-    names = export_checks.name_check(root)
     texts = list(export_checks.frontmatter_texts(PACK_PART, manifest))
     found: list[Finding] = []
     for part in parts:
@@ -310,6 +309,7 @@ def _checks(root: Path, parts: list[_Part], manifest: Mapping[str, Any]) -> list
         texts.append(Text(part.id, "body", part.body))
         if part.kind == pack_format.KIND_COLLECTION:
             found += export_checks.view_literals(part.id, part.front)
+    names = export_checks.name_check(root, texts)
     found += export_checks.check_texts(root, texts, names)
     unchecked = export_checks.owner_unchecked(names)
     return [*found, *([unchecked] if unchecked else [])]

@@ -22,7 +22,7 @@ import threading
 import time
 import weakref
 from bisect import bisect_right
-from collections import Counter, OrderedDict
+from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -2963,52 +2963,47 @@ def _file_pass_entity_names(
     return name_mentions.index_frontmatter(vault_root, pages)
 
 
-def _indexed_entity_name_spellings(
-    conn: sqlite3.Connection, *, self_identity: entity_types.EntityTypeRegistry | None = None,
-) -> dict[str, frozenset[str]]:
+def _indexed_entity_name_spellings(conn: sqlite3.Connection) -> dict[str, frozenset[str]]:
     prefix = f"file:{entity_recurrence.entities_prefix()}"
-    type_field = "json_extract(metadata, '$.entity_type_raw')" if self_identity is not None else "NULL"
     return {
         path: frozenset(json.loads(spellings))
-        for path, spellings, entity_type in conn.execute(
-            f"SELECT path, json_extract(metadata, ?), {type_field} FROM "
+        for path, spellings in conn.execute(
+            "SELECT path, json_extract(metadata, ?) FROM "
             f"{trusted_source(conn, 'graph_node_rows')} "
             "WHERE node_key >= ? AND node_key < ?",
             (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", prefix, prefix[:-1] + "0"),
-        ) if spellings is not None and (self_identity is None or self_identity.carries_self_mark(str(entity_type or "")))
+        ) if spellings is not None
     }
 
 
-_NAME_INDEX_CACHE: OrderedDict[tuple, name_mentions.NameIndex] = OrderedDict()
-_NAME_INDEX_LOCK = threading.Lock()
-
-
-def published_entity_name_index(vault_root: Path, types: entity_types.EntityTypeRegistry) -> name_mentions.NameIndex | None:
-    """Borrow the graph's derived name spellings without opening entity pages or warming a cold graph."""
-    root = Path(vault_root)
-    graph = EpistemicGraphIndex(root)
-    conn = graph._open_read_snapshot(prove=False, allow_cold_projection=False)
+def published_entity_name_index(
+    vault_root: Path, paths: Collection[str], types: entity_types.EntityTypeRegistry,
+) -> name_mentions.NameIndex | None:
+    """Read the name facts for the candidates a bounded lookup found."""
+    graph = EpistemicGraphIndex(vault_root)
+    conn = graph._open_read_snapshot(prove=False, live_only=True)
     if conn is None:
         return None
     try:
-        token = snapshot_cache_token(conn)
-        if token is None:
-            return None
-        key = (root.resolve(), token, types.fingerprint)
-        with _NAME_INDEX_LOCK:
-            if key in _NAME_INDEX_CACHE:
-                _NAME_INDEX_CACHE.move_to_end(key)
-                return _NAME_INDEX_CACHE[key]
-        names = name_mentions.index_spellings(_indexed_entity_name_spellings(conn, self_identity=types).items())
+        # Every candidate is a node primary-key lookup in the published snapshot.
+        rows = conn.execute(
+            "SELECT path, json_extract(metadata, ?), json_extract(metadata, '$.entity_type_raw') "
+            "FROM "
+            f"{trusted_source(conn, 'graph_node_rows')} "
+            "WHERE node_key IN (SELECT value FROM json_each(?))",
+            (
+                f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}",
+                json.dumps([_file_key(path) for path in paths]),
+            ),
+        ).fetchall()
     except sqlite3.Error:
         return None
     finally:
         conn.close()
-    with _NAME_INDEX_LOCK:
-        _NAME_INDEX_CACHE[key] = names
-        if len(_NAME_INDEX_CACHE) > 8:
-            _NAME_INDEX_CACHE.popitem(last=False)
-    return names
+    return name_mentions.index_spellings(
+        (path, json.loads(spellings)) for path, spellings, kind in rows
+        if spellings is not None and types.carries_self_mark(str(kind or ""))
+    )
 
 
 def _refresh_entity_name_spellings(

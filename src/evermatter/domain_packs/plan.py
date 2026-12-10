@@ -192,7 +192,10 @@ def recorded_plan(root: Path, pack: Pack, entry: record_mod.PackRecord, resolved
 def _matches_landed(root: Path, landed: record_mod.PartRecord, page: str) -> bool:
     if landed.kind == KIND_SKILL:
         text = page_text(root, page)
-        return text is not None and canonical.skill(*build.page_parts(text)) == landed.base_hash
+        try:
+            return text is not None and canonical.skill(*build.page_parts(text)) == landed.base_hash
+        except vault.FrontmatterError:
+            return False
     try:
         manifest, text = record_memory.collection_manifest(root, page)
     except (CollectionError, OpError):
@@ -467,6 +470,8 @@ def _plan_held(root: Path, plan: Plan, held: record_mod.PackRecord, resolved: di
     if resolved and held.plan.get("source_digest") != plan.pack.digest:
         raise PackError("PACK_SOURCE_CHANGED", "this source differs from the installed pack.",
                         f"Use the installed source of {held.id} {held.version}, or upgrade to a higher version.")
+    pages = held.part_pages()
+    inventory = collisions.Inventory(root)
     for item in plan.pack.parts:
         landed = held.parts.get(item.id)
         verb = resolved.get(item.id)
@@ -476,31 +481,34 @@ def _plan_held(root: Path, plan: Plan, held: record_mod.PackRecord, resolved: di
         if landed is None:
             plan.parts.append(PartPlan(item.id, item.kind, SKIP_ACTION, None, None, {"note": "not part of the installed record"}))
             continue
+        page = landed.target if landed.kind == KIND_SKILL else pages.get(item.id)
         action, detail = PRESENT, {}
         if verb is not None:
             if landed.held is None:
                 raise PackError("PACK_RESOLUTION_INVALID", f"{item.id!r} is not held, so {verb[0]} has nothing to resolve.",
                                 f"Remove {item.id!r} from the resolutions.", part=item.id)
             action = RESOLVE
-            detail = resolution_detail(root, plan, item, landed, verb[0])
+            detail = resolution_detail(root, plan, item, landed, verb[0], inventory, page)
         elif landed.held is not None:
             detail = {"held": landed.held, "note": "still held; resolve it with take_pack, keep_mine or accept_differences"}
-        page = landed.target if landed.kind == KIND_SKILL else None
         plan.parts.append(PartPlan(item.id, item.kind, action, landed.target, page, detail))
     if not any(item.action == RESOLVE for item in plan.parts):
         plan.notes.append(f"{plan.pack.id} {plan.pack.version} is already installed; nothing to apply.")
 
 
-def resolution_detail(root: Path, plan: Plan, part: Part, landed: record_mod.PartRecord, verb: str) -> dict[str, Any]:
-    apply.require_resolvable(root, landed, verb, TAKE_PACK)
+def resolution_detail(root: Path, plan: Plan, part: Part, landed: record_mod.PartRecord, verb: str,
+                      inventory: collisions.Inventory, page: str | None) -> dict[str, Any]:
+    if verb == TAKE_PACK and landed.disposition == record_mod.MAPPED and landed.kind == KIND_SKILL:
+        raise PackError("PACK_RESOLUTION_INVALID", f"take_pack never changes a skill that you mapped, which {landed.id!r} is.",
+                        "Use keep_mine to record the pack's new text as the base and keep your skill.", part=landed.id)
     detail: dict[str, Any] = {"resolution": verb, "held": landed.held}
     if verb == ACCEPT:
-        accepted = blocking_keys(root, part, landed)
+        accepted = blocking_keys(part, landed, inventory, page)
         if landed.disposition != record_mod.MAPPED or not accepted:
             raise PackError("PACK_RESOLUTION_INVALID", f"{part.id!r} has no blocking mapped difference to accept.",
                             "Use take_pack or keep_mine for it.", part=part.id)
         detail["accepted"] = accepted
-    before_hash = apply.part_content_hash(root, landed)
+    before_hash = apply.part_content_hash(root, landed, inventory=inventory, page=page)
     if verb == TAKE_PACK and before_hash is None:
         raise PackError("PACK_RESOLUTION_INVALID", f"the current {part.id!r} part cannot be read.",
                         "Restore the part or use keep_mine, then preview again.", part=part.id)
@@ -511,12 +519,12 @@ def resolution_detail(root: Path, plan: Plan, part: Part, landed: record_mod.Par
     return detail
 
 
-def blocking_keys(root: Path, part: Part, landed: record_mod.PartRecord) -> list[str]:
+def blocking_keys(part: Part, landed: record_mod.PartRecord, inventory: collisions.Inventory, page: str | None) -> list[str]:
     """The blocking differences the pack's manifest has with the mapped collection now, each keyed by field and kind."""
     if landed.kind != KIND_COLLECTION or landed.target is None:
         return []
     try:
-        _manifest, text = record_memory.collection_manifest(root, landed.target)
+        _manifest, text = inventory.resolve(landed.target, recorded_page=page)
     except (CollectionError, OpError):
         return []
     return [item.key for item in mapped.differences(part.frontmatter, _current_front(text)) if item.blocking]

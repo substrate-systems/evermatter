@@ -230,7 +230,7 @@ An agent that tries procedure revocation on a skill page now gets a refusal that
 
 ### D11. Export lists or refuses what must not leave the vault
 
-`pack.export` takes the selected collections, skills and vocabulary keys plus the pack metadata. It reads those parts, the identified owner page and published name spellings. It reads no rows.
+`pack.export` takes the selected collections, skills and vocabulary keys plus the pack metadata. It reads those parts, the identified owner page and bounded matches from published name spellings. It reads no rows.
 
 It builds the pack as follows:
 
@@ -254,7 +254,7 @@ It then checks every text it would write:
 
 The name findings reuse `name_mentions.py`. Export runs it over prose and over every string value in frontmatter and manifest YAML, because a skill's `description` is the text that the catalogue serves and the most visible text of a shared pack. It matches the vault's own titles and aliases, which is data, not a word list. Entity types are selected by their `self_identity` registry attribute, never by entry keys. The server judges no meaning, which keeps the pure-substrate boundary.
 
-A refused finding writes nothing and names the part, the field or line, and the fix. A listed finding has an id, and export writes only when the caller accepts every listed id. Export checks the identified owner's title and aliases directly, including names shared with other pages. It matches other names against the graph's published name spellings. An unavailable check appears as a finding. The agent reads the exported text before the user shares the pack.
+A refused finding writes nothing and names the part, the field or line, and the fix. A listed finding has an id, and export writes only when the caller accepts every listed id. Export checks the identified owner's title and aliases directly, including names shared with other pages. It matches other names against bounded candidates from published indexes. A partial or unavailable check appears as a finding. The agent reads the exported text before the user shares the pack.
 
 On a self-hosted vault, export writes one zip at `<managed root>/_Packs/exports/<id>-<version>.zip` and names its path. The file download serves it, and the CLI can also write it to a local path. Cloud download and `transfer_artifact` serve only recorded originals. A Cloud cell refuses `pack.export` before writing and names the supported route for parts held in a self-hosted vault.
 
@@ -294,7 +294,7 @@ Records records its load target: a store collection of up to 100,000 rows on one
 - Preview uses keyed lookups for paths, identities, skill names, and collection titles. It reads the provenance record and shares the serving store's ownership proof over collection declarations. It reads no collection rows and does not walk vault pages.
 - Install writes one create or one page per part, and one kept source. A collection created empty costs no row work.
 - A guarded revise or its dry run revalidates every existing row, as every revise does. Upgrade adds no row work beyond that existing cost.
-- Export reads the selected parts and the identified owner page. It loads the graph's derived name dictionary once per published generation. Matching uses the exported text and reads no further entity pages.
+- Export reads the selected parts and the identified owner page. It caps the indexed spelling lookups and reads the name facts for those candidates by key. Cold or stale indexes, configured skips, and lookup limits leave a listed finding.
 - Disable and enable edit one page per skill part.
 
 Pack operations run only when called. The switched-off check is the one change on a request path: it adds one status read for the resolved method page on the write-advisory path. A before-and-after on that route, on production-sized generated data, proves that the route stays within its budget.

@@ -36,7 +36,7 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
         if item.action != RESOLVE:
             continue
         said.append(resolve_part(root, pack, entry, entry.parts[item.id], item.detail["resolution"], item.detail.get("accepted"),
-                                 before_hash=item.detail.get("before_hash"), why=f"pack {pack.id} {pack.version}"))
+                                 before_hash=item.detail.get("before_hash"), page=item.page, why=f"pack {pack.id} {pack.version}"))
     summary = switch.apply(root, record, pack, why=f"pack {pack.id} {pack.version}: resolve held parts")
     record_mod.write(root, record)
     held = summary["held"]
@@ -45,11 +45,11 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
 
 
 def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, verb: str,
-                 accepted: list[str] | None, *, before_hash: str | None, why: str) -> str:
+                 accepted: list[str] | None, *, before_hash: str | None, page: str | None, why: str) -> str:
     """Apply one resolution to a held part and say what it did. A change that the part's own rules refuse leaves the part held."""
     part = pack.part(landed.id)
     mapped_part = landed.disposition == record_mod.MAPPED
-    if verb in (TAKE_PACK, ACCEPT) and (before_hash is None or apply.part_content_hash(root, landed) != before_hash):
+    if verb in (TAKE_PACK, ACCEPT) and (before_hash is None or apply.part_content_hash(root, landed, page=page) != before_hash):
         return f"Your {landed.id} part changed after preview and stays held. Preview the resolution again."
     if verb == ACCEPT:
         landed.accepted_differences = sorted({*landed.accepted_differences, *(accepted or [])})
@@ -182,7 +182,7 @@ def _how_to_resolve(part_record: record_mod.PartRecord, held: Mapping[str, Any])
 
 def _page_of(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> str:
     """The page that the held part stands on, as the recorded plan names it."""
-    pages = {item["id"]: item["page"] for item in entry.plan.get("parts", []) if item.get("page")}
+    pages = entry.part_pages()
     return str(pages.get(part_record.id) or part_record.target)
 
 

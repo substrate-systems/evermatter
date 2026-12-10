@@ -3279,15 +3279,18 @@ def name_lookup(vault_root: Path) -> NameLookup:
     checkpoint = freshness.live_recall_checkpoint(root, "kb")
     if checkpoint is None:
         return NameLookup(LOOKUP_UNAVAILABLE, None, "", "")
-    stamp = _key_text(
-        (checkpoint.triple, checkpoint.policy_version, checkpoint.access_policy_fingerprint)
-    )
+    stamp = name_lookup_stamp(checkpoint)
     index = working_set_index.WorkingSetIndex(root)
     if not index.available():
         return NameLookup(LOOKUP_UNAVAILABLE, checkpoint, stamp, "")
     index_stamp = index.freshness_stamp()
     current = index_stamp == stamp and freshness.recall_checkpoint_is_current(root, "kb", checkpoint)
     return NameLookup(LOOKUP_CURRENT if current else LOOKUP_STALE, checkpoint, stamp, index_stamp)
+
+
+def name_lookup_stamp(checkpoint: freshness.RecallFreshnessCheckpoint) -> str:
+    """The freshness key shared by the name-map publisher and its readers."""
+    return _key_text((checkpoint.triple, checkpoint.policy_version, checkpoint.access_policy_fingerprint))
 
 
 def has_build_owner() -> bool:

@@ -69,12 +69,12 @@ class Assessment:
         self.decision, self.current, self.new = decision, current, new
 
 
-def assess(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings,
-           kept: dict[str, Pack | None]) -> Assessment:
+def assess(root: Path, pack: Pack, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings,
+           kept: dict[str, Pack | None], inventory: collisions.Inventory, page: str | None) -> Assessment:
     """Compare the part's base, its page or collection now, and the new version's text, each resolved with the record's bindings."""
     new = _hashes(root, part, bindings)
     mapped_part = landed.disposition == record_mod.MAPPED
-    current = None if mapped_part else _current(root, landed)
+    current = None if mapped_part else _current(root, landed, inventory, page)
     return Assessment(compare.decide(_bases(root, pack, landed, bindings, kept), current, new, mapped=mapped_part), current, new)
 
 
@@ -107,15 +107,18 @@ def _kept_pack(root: Path, pack_id: str, version: str | None, kept: dict[str, Pa
     return kept[version]
 
 
-def _current(root: Path, landed: record_mod.PartRecord) -> str | None:
+def _current(root: Path, landed: record_mod.PartRecord, inventory: collisions.Inventory, page: str | None) -> str | None:
     """The canonical hash of the user's part now; None when the user deleted it."""
-    if not apply.exists(root, landed):
-        return None
     try:
         if landed.kind == KIND_SKILL:
+            if not (root / str(landed.target)).is_file():
+                return None
             return canonical.skill(*build.page_parts(vault.read_guarded_text(root, root / str(landed.target))[0]))
-        return apply.stored_collection_hash(root, str(landed.target))
-    except (ValueError, OSError, OpError, CollectionError):
+        _manifest, source = inventory.resolve(str(landed.target), recorded_page=page)
+        return canonical.collection(*build.page_parts(source))
+    except (OpError, CollectionError) as error:
+        return None if error.code == "COLLECTION_NOT_FOUND" else UNREADABLE
+    except (ValueError, OSError, vault.VaultPathError):
         return UNREADABLE
 
 
@@ -137,13 +140,13 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
                                                if part.kind == KIND_SKILL and part.id not in entry.parts])
     plan.observed["skill_names_checked"] = skills.checked
     kept: dict[str, Pack | None] = {}
-    pages = _recorded_pages(entry)
+    pages = entry.part_pages()
     for part in pack.parts:
         landed = entry.parts.get(part.id)
         if landed is None:
             plan.parts.append(plan_mod.plan_new_part(root, plan, part, resolved.get(part.id), inventory, skills))
         else:
-            plan.parts.append(_plan_existing(root, plan, entry, landed, part, resolved.get(part.id), bindings, kept, pages))
+            plan.parts.append(_plan_existing(root, plan, landed, part, resolved.get(part.id), bindings, kept, pages, inventory))
     for landed in entry.parts.values():
         if landed.in_pack and pack.find(landed.id) is None:
             plan.parts.append(PartPlan(landed.id, landed.kind, GONE, landed.target, pages.get(landed.id),
@@ -163,12 +166,9 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     return plan
 
 
-def _recorded_pages(entry: record_mod.PackRecord) -> dict[str, str]:
-    return {item["id"]: item["page"] for item in entry.plan.get("parts", []) if item.get("page")}
-
-
-def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Part,
-                   resolution: tuple[str, Any] | None, bindings: apply.Bindings, kept: dict[str, Pack | None], pages: dict[str, str]) -> PartPlan:
+def _plan_existing(root: Path, plan: Plan, landed: record_mod.PartRecord, part: Part,
+                   resolution: tuple[str, Any] | None, bindings: apply.Bindings, kept: dict[str, Pack | None],
+                   pages: dict[str, str], inventory: collisions.Inventory) -> PartPlan:
     """What the upgrade does with a part that the vault holds already."""
     if resolution is not None and resolution[0] in plan_mod.COLLISION_VERBS:
         raise PackError("PACK_RESOLUTION_INVALID", f"{resolution[0]} resolves a collision, and {part.id!r} is already installed.",
@@ -180,8 +180,8 @@ def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed:
         _refuse_resolution(landed, resolution, "it was skipped when the pack was installed")
         return PartPlan(part.id, part.kind, SKIP_ACTION, None, page, {"note": "you skipped it when the pack was installed, and it stays skipped"})
     if resolution is not None:
-        return _plan_resolution(root, plan, landed, part, resolution, page)
-    found = assess(root, plan.pack, entry, landed, part, bindings, kept)
+        return _plan_resolution(root, plan, landed, part, resolution, page, inventory)
+    found = assess(root, plan.pack, landed, part, bindings, kept, inventory, page)
     plan.observed[part.id] = {"decision": found.decision, "current": found.current, "new": sorted(found.new)}
     return PartPlan(part.id, part.kind, found.decision, landed.target, page, _decision_detail(landed, part, found))
 
@@ -192,14 +192,15 @@ def _refuse_resolution(landed: record_mod.PartRecord, resolution: tuple[str, Any
                         f"Remove {landed.id!r} from the resolutions.", part=landed.id)
 
 
-def _plan_resolution(root: Path, plan: Plan, landed: record_mod.PartRecord, part: Part, resolution: tuple[str, Any], page: str | None) -> PartPlan:
+def _plan_resolution(root: Path, plan: Plan, landed: record_mod.PartRecord, part: Part, resolution: tuple[str, Any],
+                     page: str | None, inventory: collisions.Inventory) -> PartPlan:
     """A held part with the user's resolution: the resolution replaces the comparison, and applies against the new version."""
     verb = resolution[0]
     if landed.held is None:
         raise PackError("PACK_RESOLUTION_INVALID", f"{part.id!r} is not held, so {verb} has nothing to resolve.",
                         f"Remove {part.id!r} from the resolutions.", part=part.id)
     return PartPlan(part.id, part.kind, RESOLVE, landed.target, page,
-                    plan_mod.resolution_detail(root, plan, part, landed, verb))
+                    plan_mod.resolution_detail(root, plan, part, landed, verb, inventory, page))
 
 
 def _decision_detail(landed: record_mod.PartRecord, part: Part, found: Assessment) -> dict[str, Any]:
@@ -313,7 +314,8 @@ class _UpgradeRun(install._Run):
                 if landed.held is None:
                     continue
                 said = held.resolve_part(self.root, pack, self.entry, landed, self.plan.resolutions[item.id][0], item.detail.get("accepted"),
-                                         before_hash=item.detail.get("before_hash"), why=install.why_of(self.plan, "upgrade"))
+                                         before_hash=item.detail.get("before_hash"), page=item.page,
+                                         why=install.why_of(self.plan, "upgrade"))
                 self.did.append({"part": landed.id, "did": said})
             else:
                 self._reconcile(landed, part)
@@ -321,7 +323,8 @@ class _UpgradeRun(install._Run):
 
     def _reconcile(self, landed: record_mod.PartRecord, part: Part) -> None:
         bindings = apply.bindings_from_record(self.root, self.pack, self.entry)
-        found = assess(self.root, self.pack, self.entry, landed, part, bindings, self.kept)
+        found = assess(self.root, self.pack, landed, part, bindings, self.kept,
+                       collisions.Inventory(self.root), self.plan.part(landed.id).page)
         what, why = found.decision, install.why_of(self.plan, f"upgrade {part.id}")
         if what == compare.APPLY:
             refused = self._apply(landed, part, bindings, why)

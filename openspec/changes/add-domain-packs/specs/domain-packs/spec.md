@@ -450,7 +450,7 @@ Export SHALL run the existing name-mention matcher over prose and over every str
 
 ### Requirement: Export states its limit and writes one zip
 
-Every export result SHALL name the name check's limits and report an unavailable check as a listed finding. The owner check SHALL use the identified page's current title and aliases independently of the name index. A successful export SHALL write and name a zip at `<managed root>/_Packs/exports/<id>-<version>.zip`. A Cloud cell SHALL refuse export before writing and say the selected parts must be in a self-hosted vault.
+Every export result SHALL name the name check's limits and report a partial or unavailable check as a listed finding. The owner check SHALL use the identified page's current title and aliases independently of the name index. A successful export SHALL write and name a zip at `<managed root>/_Packs/exports/<id>-<version>.zip`. A Cloud cell SHALL refuse export before writing and say the selected parts must be in a self-hosted vault.
 
 #### Scenario: A clean export names its zip and its limit
 - **WHEN** an export on a self-hosted vault finds nothing to refuse and the caller accepts every listed id
@@ -502,7 +502,7 @@ Each pack result SHALL lead with a short outcome that an agent can repeat to the
 
 ### Requirement: Pack operations stay bounded on a large vault
 
-Preview SHALL read the pack, provenance, and enrolled store ownership proof. It SHALL use keyed collision lookups and SHALL NOT walk pages or read rows. Export SHALL read selected parts, the identified owner page, and the published name index. Install and upgrade SHALL add no row work beyond a guarded revise. Pack operations SHALL run only on request.
+Preview SHALL read the pack, provenance, and enrolled store ownership proof. It SHALL use keyed lookups and SHALL NOT walk pages or read rows. Export SHALL read selected parts, the identified owner page, and a bounded set of candidates from published name indexes. Install and upgrade SHALL add no row work beyond a guarded revise. Pack operations SHALL run only on request.
 
 #### Scenario: Preview on a large vault
 - **WHEN** an owner previews a pack in a vault whose collections hold 100,000 rows

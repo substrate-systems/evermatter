@@ -16,7 +16,7 @@ from ..cli_ops import OpError
 from ..save_answer import BUSY_CODE
 from ..set_frontmatter_field import set_frontmatter_field
 from ..structured_collections import CollectionError
-from . import build, canonical
+from . import build, canonical, collisions
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_SKILL, SYSTEM_KEYS, Pack, Part
@@ -50,38 +50,15 @@ class Refused:
         return self.code == REPRESENTATION_CODE
 
 
-def exists(root: Path, landed: record_mod.PartRecord) -> bool:
-    """Whether the page or the collection that a created or mapped part stands on is still in the vault."""
-    if landed.target is None:
-        return False
-    if landed.kind == KIND_SKILL:
-        return (Path(root) / landed.target).is_file()
-    try:
-        record_memory.collection_manifest(Path(root), landed.target)
-    except (CollectionError, OpError):
-        return False
-    return True
-
-
-def require_resolvable(root: Path, landed: record_mod.PartRecord, verb: str, take_pack: str) -> None:
-    """Refuse a resolution that its commit would refuse, so a preview never offers one: ``take_pack`` has no part to replace, or no way to apply."""
-    if verb != take_pack:
-        return
-    if landed.disposition == record_mod.MAPPED and landed.kind == KIND_SKILL:
-        raise PackError("PACK_RESOLUTION_INVALID", f"take_pack never changes a skill that you mapped, which {landed.id!r} is.",
-                        "Use keep_mine to record the pack's new text as the base and keep your skill.", part=landed.id)
-    if landed.disposition == record_mod.CREATED and not exists(root, landed):
-        raise PackError("PACK_RESOLUTION_INVALID", f"take_pack has nothing to replace, because you deleted {landed.id!r}.",
-                        "Use keep_mine to leave it deleted, or restore the part and preview again.", part=landed.id)
-
-
-def part_content_hash(root: Path, landed: record_mod.PartRecord) -> str | None:
+def part_content_hash(root: Path, landed: record_mod.PartRecord, *, inventory: collisions.Inventory | None = None,
+                      page: str | None = None) -> str | None:
     if landed.target is None:
         return None
     try:
         if landed.kind == KIND_SKILL:
             return vault.read_guarded_text(root, root / landed.target)[1].expected_content_hash
-        return vault.content_hash(record_memory.collection_manifest(root, landed.target)[1])
+        resolve = (inventory or collisions.Inventory(root)).resolve
+        return vault.content_hash(resolve(landed.target, recorded_page=page)[1])
     except (OSError, UnicodeError, vault.VaultPathError, vault.PathGuardError, OpError, CollectionError):
         return None
 

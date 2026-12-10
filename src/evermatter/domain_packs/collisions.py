@@ -44,19 +44,34 @@ class Inventory:
             return {"manifest_path": page}
         return {"collection_id": manifest.collection_id, "manifest_path": manifest.path, "title": manifest.title}
 
-    def resolve(self, reference: str):
+    def resolve(self, reference: str, *, recorded_page: str | None = None):
         identity = memory_refs.parse_memory_ref(reference) or memory_refs.normalize_id(reference)
         if identity:
             if self.proof.selected(self.root, identity) is not None:
                 return record_memory.collection_manifest(self.root, identity)
+            if recorded_page is not None:
+                result = self._manifest_at(recorded_page, identity)
+                if result is not None:
+                    return result
             path = memory_refs.owner_without_walk(self.root, memory_refs.memory_ref(identity))
-            if path is not None and Path(path).name == collections.MANIFEST_FILENAME:
-                manifest, text = record_memory.collection_manifest(self.root, path)
-                if manifest.collection_id == identity:
-                    return manifest, text
+            if path is not None and path != recorded_page:
+                result = self._manifest_at(path, identity)
+                if result is not None:
+                    return result
         elif Path(reference).name == collections.MANIFEST_FILENAME:
             return record_memory.collection_manifest(self.root, reference)
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "no collection matched this identity or manifest path")
+
+    def _manifest_at(self, path: str, identity: str):
+        if Path(path).name != collections.MANIFEST_FILENAME:
+            return None
+        try:
+            manifest, source = record_memory.collection_manifest(self.root, path)
+        except collections.CollectionError as error:
+            if error.code == "COLLECTION_NOT_FOUND":
+                return None
+            raise
+        return (manifest, source) if manifest.collection_id == identity else None
 
     def titled(self, title: str) -> tuple[list[dict[str, str]], bool]:
         candidates = self.proof.titled_records(title)
