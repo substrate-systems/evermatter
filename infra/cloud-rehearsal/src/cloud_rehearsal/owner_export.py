@@ -138,7 +138,7 @@ async def run_export(ctx: Context, verifier_image: str, *, timeout_seconds: floa
 
     async def display():
         async with ctx.resolver.async_client(cookies=owner.session.cookies) as client:
-            response = await client.get(f"{PUBLIC_BASE_URL}/api/exomem/cloud/exports")
+            response = await client.get(f"{PUBLIC_BASE_URL}/api/evermatter/cloud/exports")
         if response.status_code != 200:
             raise StepFailure(f"export status answered HTTP {response.status_code}")
         return response.json()["export"]
@@ -160,7 +160,7 @@ async def run_export(ctx: Context, verifier_image: str, *, timeout_seconds: floa
             SOURCE_BODY.hex(),
         )
         started = await ctx.browser.post_with_session(
-            owner.session, "/api/exomem/cloud/exports", {"export_id": export_id}
+            owner.session, "/api/evermatter/cloud/exports", {"export_id": export_id}
         )
         if started.status_code != 201:
             raise StepFailure(f"export request answered HTTP {started.status_code}")
@@ -193,7 +193,7 @@ async def run_export(ctx: Context, verifier_image: str, *, timeout_seconds: floa
 
         async def issued():
             response = await ctx.browser.post_with_session(
-                owner.session, f"/api/exomem/cloud/exports/{export_id}/link", {}
+                owner.session, f"/api/evermatter/cloud/exports/{export_id}/link", {}
             )
             if response.status_code == 202:
                 return None

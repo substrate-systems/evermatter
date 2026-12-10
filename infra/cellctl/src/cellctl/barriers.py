@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 # The entry fields' closed sets, which the barrier file's JSON schema fixes.
@@ -92,3 +93,11 @@ def image_digest(image: str | None) -> str | None:
     if not image or "@" not in image:
         return None
     return image.rsplit("@", 1)[1]
+
+
+def image_release(image: str | None, releases: Mapping[str, str]) -> Release | None:
+    """automate-cloud-releases D3: the release an image maps to through the image
+    history, or None when it maps to none."""
+
+    digest = image_digest(image)
+    return parse_release(releases.get(digest)) if digest else None

@@ -199,6 +199,8 @@ RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 _UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
+#: An outside edit whose folder or term a governed write would have spelled another way.
+OUTSIDE_NAME_ADVICE = "outside_name_advice"
 
 # These category names select implemented audit checks, not vault vocabulary.
 ALL_CATEGORIES: tuple[str, ...] = (
@@ -245,11 +247,13 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "artifact_role_promotion",
     "transient_state_review",
     "collection_view_corrections",
+    "collection_import_gaps",
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
+    OUTSIDE_NAME_ADVICE,
     # Two pages that claim to be the owner's own leave every agent without one to read.
     "owner_identity",
     # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
@@ -924,6 +928,9 @@ def audit(
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
+    with stage(OUTSIDE_NAME_ADVICE) as run:
+        if run:
+            findings.extend(_check_outside_name_advice(vault_root))
     with stage('owner_identity') as run:
         if run:
             owner_findings, owner_coverage = _check_owner_identity(vault_root)
@@ -956,6 +963,12 @@ def audit(
             findings.extend(correction_findings)
             if correction_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_view_corrections"] = correction_coverage
+    with stage('collection_import_gaps') as run:
+        if run:
+            gap_findings, gap_coverage = _check_collection_import_gaps(vault_root)
+            findings.extend(gap_findings)
+            if gap_coverage is not None:
+                metadata.setdefault("coverage", {})["collection_import_gaps"] = gap_coverage
     with stage('original_fixity') as run:
         if run:
             fixity_findings, fixity_coverage = _check_original_fixity(vault_root)
@@ -1025,6 +1038,39 @@ def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFind
     from .collection_store import edit_back
 
     return edit_back.attention_findings(vault_root)
+
+
+@call_spans.timed("audit.collection_import_gaps")
+def _check_collection_import_gaps(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """Held files that the service's import of a file collection did not take, until the owner acknowledges them.
+
+    Only a store-mode vault imports in the service. An unreadable store leaves the queue's coverage unknown.
+    """
+    from .collection_store import served_import
+    from .vault_store import mode as store_mode
+
+    in_store_mode, unreadable = store_mode.store_mode_or_unreadable(vault_root)
+    if unreadable is not None:
+        return [], "unknown"
+    if not in_store_mode:
+        return [], None
+    try:
+        found = served_import.unacknowledged(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable store leaves coverage unknown, never none
+        return [], "unknown"
+    return [
+        AuditFinding(
+            category="collection_import_gaps", severity="warn", path=gap["paths"][0],
+            # The finding reaches connector surfaces, whose egress decides each path in `paths`.
+            detail=served_import.message(gap, named=False),
+            proposed_fix=(f"Review these files, then call manage_memory with operation {served_import.OPERATION}, "
+                          "acknowledge_skipped=true, collection and the plan_id that its preview names."),
+            # Every held file the record names, so an audience that may not see one never receives it.
+            paths=list(gap["paths"]),
+            meta={"collection_id": gap["collection_id"], "gap": gap["n"]},
+        )
+        for gap in found
+    ], None
 
 
 @call_spans.timed("audit.original_fixity")
@@ -1309,6 +1355,67 @@ def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
                     )
                 )
     return findings
+
+
+@call_spans.timed("audit.outside_name_advice")
+def _check_outside_name_advice(vault_root: Path) -> list[AuditFinding]:
+    """Read the name advice that outside-edit imports recorded, while the imported state still holds it."""
+    from .vault_store import mode, name_advice, read
+
+    if not mode.store_mode_for_reads(vault_root):
+        return []
+    findings: list[AuditFinding] = []
+    seen: set[tuple[str, str, str]] = set()
+    with read.snapshot(vault_root) as view:
+        rows = view.connection.execute(
+            "SELECT value FROM store_meta WHERE key LIKE ? ORDER BY key",
+            (f"{name_advice.KEY_PREFIX}%",),
+        )
+        for (value,) in rows:
+            request_budget.checkpoint()
+            advice = name_advice.decode(value)
+            if advice is None:
+                continue
+            path = advice["path"]
+            kind = advice["kind"]
+            suggested = advice["suggested"]
+            term = advice["term"]
+            identity = (path, kind, suggested)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if not name_advice.still_needed(vault_root, view, advice):
+                continue
+            if kind == "folder":
+                parent = PurePosixPath(path).parent.as_posix()
+                detail = (
+                    f"The outside edit keeps the folder spelling {parent!r}; "
+                    f"the registered spelling is {suggested!r}."
+                )
+                fix = "move the page to the registered folder spelling, or keep the person's spelling deliberately"
+            elif kind == "vocabulary":
+                detail = (
+                    f"The outside edit uses the unregistered term {term!r}; "
+                    f"the registered spelling is {suggested!r}."
+                )
+                fix = "decide the vocabulary term, or keep the person's term deliberately"
+            else:
+                continue
+            findings.append(
+                AuditFinding(
+                    category=OUTSIDE_NAME_ADVICE,
+                    severity="info",
+                    path=path,
+                    detail=detail,
+                    proposed_fix=fix,
+                    meta={
+                        "advice_kind": kind,
+                        "suggested_spelling": suggested,
+                        "term": term,
+                    },
+                )
+            )
+    return sorted(findings, key=lambda finding: (finding.path, finding.detail))
 
 
 @call_spans.timed("audit.owner_identity")

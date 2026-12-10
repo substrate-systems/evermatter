@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, overload
 from urllib.parse import unquote
 
 from . import (
@@ -41,6 +41,9 @@ IDENTITY_KEYS = ("exomem_id", "evermatter_id")
 # The key the one writer emits. A note written before it took over keeps `exomem_id`, which every
 # reader still reads.
 ID_FIELD = IDENTITY_KEYS[1]
+# The key the writer emitted before `ID_FIELD`: the governed rewrite renames it away, its
+# rollback restores it.
+LEGACY_ID_FIELD = IDENTITY_KEYS[0]
 # The namespace that names a page in a reference: `<scheme>://memory/<id>`.
 NAMESPACE = "memory/"
 # The prefix every emitted memory reference carries. It follows `context_refs.SCHEME`.
@@ -629,7 +632,13 @@ class ReferenceIndex:
         # A full corpus scan. Exact receipts exist so an ordinary governed
         # write never moves this counter.
         freshness.note_custody_rebuild(_CUSTODY_SEAM)
-        entries, priors = _scan_rows(self.vault_root)
+        return self._replace_rows(*_scan_rows(self.vault_root))
+
+    def _replace_rows(
+        self,
+        entries: list[tuple[str, str | None, str, str, str]],
+        priors: list[PriorRow],
+    ) -> dict[str, int]:
         conn = self._connect()
         try:
             with conn:
@@ -662,6 +671,36 @@ class ReferenceIndex:
             "duplicates": len(duplicate_ids),
             "malformed": int(malformed),
         }
+
+    def scan_if_unavailable(
+        self, *, between: Callable[[], None] | None = None
+    ) -> ReferenceRows | None:
+        """Every page's identity and prior-path rows when the sidecar is unavailable, else None.
+
+        The whole-corpus read of `rebuild_all`, for a caller that must not hold the vault boundary
+        while it runs: it takes no boundary, and `publish_if_unavailable` writes its rows in a hold.
+        `between` runs before each read of a page, in both passes.
+        """
+        if self.available():
+            return None
+        return _scan_rows(self.vault_root, between=between)
+
+    def publish_if_unavailable(self, rows: ReferenceRows) -> bool:
+        """Write the rows of `scan_if_unavailable` unless the sidecar became available since.
+
+        Returns whether it wrote. A writer whose `refresh_paths` finds the sidecar unavailable
+        rebuilds it, so an available sidecar may hold a rebuild newer than the scan, which must
+        not replace it. A delete (`delete_paths`) rebuilds nothing, so a page deleted during the
+        scan can leave its row here; the reconcile's reference drift check repairs that row in
+        the same run.
+        """
+        if self.available():
+            return False
+        from . import freshness
+
+        freshness.note_custody_rebuild(_CUSTODY_SEAM)
+        self._replace_rows(*rows)
+        return True
 
     def refresh_paths(self, paths: list[Path]) -> None:
         if not self.available():
@@ -1610,18 +1649,30 @@ def add_id_to_markdown(markdown: str, exomem_id: str | None = None) -> tuple[str
     return rendered, identity
 
 
-def _pages_without_id(
-    vault_root: Path, skipped: list[dict[str, str]]
-) -> Iterator[tuple[str, Path, str, Any]]:
-    """Yield `(rel, path, text, guard)` for each governed page that has frontmatter but no ID.
+class GovernedPage(NamedTuple):
+    """One governed Markdown page as a maintenance walk reads it: text, guard and frontmatter.
 
-    Unreadable, malformed, protected and store-owned candidates go to `skipped`.
+    ``frontmatter`` is None when the page has none; ``body`` is the text after the block.
     """
-    from . import access, recall_policy
+
+    rel: str
+    path: Path
+    raw: str
+    guard: Any
+    frontmatter: dict[str, Any] | None
+    body: str
+
+
+def governed_pages(
+    vault_root: Path, skipped: list[dict[str, str]]
+) -> Iterator[GovernedPage]:
+    """Yield each governed Markdown page in path order; an unreadable page goes to `skipped`.
+
+    A maintenance job plans over every page before it holds the boundary, so the walk yields
+    to a foreground read.
+    """
     from .collection_store import ownership
 
-    # A backfill job plans over every page before it holds the boundary, so the walk yields
-    # to a foreground read.
     with ownership.read_scope(vault_root, finalize=True):
         for rel, path in foreground_priority.yielding_in_bulk(_backfill_candidates(vault_root)):
             try:
@@ -1629,33 +1680,57 @@ def _pages_without_id(
             except (OSError, UnicodeDecodeError, vault_module.PathGuardError) as exc:
                 skipped.append({"path": rel, "reason": str(exc)})
                 continue
-            fm, _, fm_text = vault_module.parse_frontmatter(raw)
-            if fm_text is None:
-                skipped.append({"path": rel, "reason": "missing frontmatter"})
-                continue
-            held = read_identity(fm)
-            if held.present:
-                if held.status == "conflict":
-                    skipped.append({"path": rel, "reason": "conflicting identity keys"})
-                elif held.status == "malformed":
-                    skipped.append({"path": rel, "reason": "malformed identity"})
-                elif held.id is None:
-                    # A key with no value: add_id_to_markdown refuses the page, so the plan
-                    # skips it.
-                    empty = " and ".join(key for key in IDENTITY_KEYS if key in fm)
-                    skipped.append({"path": rel, "reason": f"empty {empty}"})
-                continue
-            reason = access.writable_reason(vault_root, rel)
-            if reason is None and ownership.owned(vault_root, rel) is not None:
-                reason = "canonical collection view has store authority"
-            # The records writer owns Records-layer bytes under its audit chain; a stamp there
-            # would change audited items behind that writer.
-            if reason is None and recall_policy.is_structured_only_path(vault_root, rel):
-                reason = "records writer owns this file under its audit chain"
-            if reason is not None:
-                skipped.append({"path": rel, "reason": reason})
-                continue
-            yield rel, path, raw, guard
+            fm, body, fm_text = vault_module.parse_frontmatter(raw)
+            yield GovernedPage(rel, path, raw, guard, fm if fm_text is not None else None, body)
+
+
+def write_refusal(vault_root: Path, rel: str) -> str | None:
+    """Why a maintenance job may not rewrite the page at `rel`, or None when it may.
+
+    Call it while `governed_pages` is suspended: the ownership read scope it opened is still active.
+    """
+    from . import access, recall_policy
+    from .collection_store import ownership
+
+    reason = access.writable_reason(vault_root, rel)
+    if reason is None and ownership.owned(vault_root, rel) is not None:
+        reason = "canonical collection view has store authority"
+    # The records writer owns Records-layer bytes under its audit chain; a stamp there
+    # would change audited items behind that writer.
+    if reason is None and recall_policy.is_structured_only_path(vault_root, rel):
+        reason = "records writer owns this file under its audit chain"
+    return reason
+
+
+def _pages_without_id(
+    vault_root: Path, skipped: list[dict[str, str]]
+) -> Iterator[tuple[str, Path, str, Any]]:
+    """Yield `(rel, path, text, guard)` for each governed page that has frontmatter but no ID.
+
+    Unreadable, malformed, protected and store-owned candidates go to `skipped`.
+    """
+    for page in governed_pages(vault_root, skipped):
+        rel, fm = page.rel, page.frontmatter
+        if fm is None:
+            skipped.append({"path": rel, "reason": "missing frontmatter"})
+            continue
+        held = read_identity(fm)
+        if held.present:
+            if held.status == "conflict":
+                skipped.append({"path": rel, "reason": "conflicting identity keys"})
+            elif held.status == "malformed":
+                skipped.append({"path": rel, "reason": "malformed identity"})
+            elif held.id is None:
+                # A key with no value: add_id_to_markdown refuses the page, so the plan
+                # skips it.
+                empty = " and ".join(key for key in IDENTITY_KEYS if key in fm)
+                skipped.append({"path": rel, "reason": f"empty {empty}"})
+            continue
+        reason = write_refusal(vault_root, rel)
+        if reason is not None:
+            skipped.append({"path": rel, "reason": reason})
+            continue
+        yield page.rel, page.path, page.raw, page.guard
 
 
 def _backfill_candidates(vault_root: Path) -> Iterator[tuple[str, Path]]:
@@ -2250,6 +2325,7 @@ def create_identity_schema(conn: sqlite3.Connection) -> None:
 
 #: A derived prior-path row: the prior path, the page that claims it, and the prior path's stem.
 PriorRow = tuple[str, str, str]
+ReferenceRows = tuple[list[tuple[str, str | None, str, str, str]], list[PriorRow]]
 
 
 def derive_identities(vault_root: Path, conn: sqlite3.Connection) -> None:
@@ -2409,13 +2485,17 @@ def replace_identity_row(
         )
 
 
-def _scan_pages(vault_root: Path) -> list[tuple[str, str | None, str, str, str]]:
-    return _scan_directory(vault_root, managed_root(Path(vault_root)))
+def _scan_pages(
+    vault_root: Path, *, between: Callable[[], None] | None = None
+) -> list[tuple[str, str | None, str, str, str]]:
+    return _scan_directory(vault_root, managed_root(Path(vault_root)), between=between)
 
 
 def _scan_rows(
     vault_root: Path,
-) -> tuple[list[tuple[str, str | None, str, str, str]], list[PriorRow]]:
+    *,
+    between: Callable[[], None] | None = None,
+) -> ReferenceRows:
     """The identity and prior-path rows of every scanned page.
 
     The identity rows come from `_scan_pages`, the one corpus census. The prior rows read each
@@ -2425,10 +2505,12 @@ def _scan_rows(
     from . import relayout_record
 
     root = Path(vault_root)
-    identities = _scan_pages(root)
+    identities = _scan_pages(root, between=between)
     relayout = relayout_record.load(root)
     priors: list[PriorRow] = []
     for row in identities:
+        if between is not None:
+            between()
         try:
             raw = (root / row[0]).read_bytes()
         except OSError:
@@ -2446,7 +2528,7 @@ def _identity_and_bytes(
 
 
 def _scan_directory(
-    vault_root: Path, directory: Path
+    vault_root: Path, directory: Path, *, between: Callable[[], None] | None = None
 ) -> list[tuple[str, str | None, str, str, str]]:
     entries: list[tuple[str, str | None, str, str, str]] = []
     if not directory.is_dir():
@@ -2455,6 +2537,8 @@ def _scan_directory(
     # `rglob("*.md")` matches case-sensitively on POSIX and skipped `.MD` pages.
     markdown = (path for path in directory.rglob("*") if path.suffix.lower() == ".md")
     for path in sorted(markdown):
+        if between is not None:
+            between()
         row = _read_identity(vault_root, path)
         if row is not None:
             entries.append(row)

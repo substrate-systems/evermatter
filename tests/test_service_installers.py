@@ -170,8 +170,8 @@ def _fake_python(path: Path) -> None:
             log("render environment")
             raise SystemExit(0)
 
-        if len(sys.argv) > 1 and sys.argv[1] == "-" and len(sys.argv) == 10:
-            _, _, src, dest, env_xml, python, working_dir, host, port, log_dir = sys.argv
+        if len(sys.argv) > 1 and sys.argv[1] == "-" and len(sys.argv) == 11:
+            _, _, src, dest, env_xml, python, working_dir, host, port, log_dir, label = sys.argv
             text = Path(src).read_text(encoding="utf-8")
             replacements = {
                 "__VENV_PYTHON__": python,
@@ -179,6 +179,7 @@ def _fake_python(path: Path) -> None:
                 "__BIND_HOST__": host,
                 "__PORT__": port,
                 "__LOG_DIR__": log_dir,
+                "__LABEL__": label,
             }
             for marker, value in replacements.items():
                 text = text.replace(marker, html.escape(value))
@@ -187,8 +188,8 @@ def _fake_python(path: Path) -> None:
             log("render launchd")
             raise SystemExit(0)
 
-        if len(sys.argv) > 1 and sys.argv[1] == "-" and len(sys.argv) == 9:
-            _, _, src, dest, python, working_dir, env_file, host, port = sys.argv
+        if len(sys.argv) > 1 and sys.argv[1] == "-" and len(sys.argv) == 10:
+            _, _, src, dest, python, working_dir, env_file, host, port, unit_name = sys.argv
             text = Path(src).read_text(encoding="utf-8")
             try:
                 online_cpus = len(os.sched_getaffinity(0))
@@ -205,6 +206,7 @@ def _fake_python(path: Path) -> None:
                 "__BIND_HOST__": host,
                 "__PORT__": port,
                 "__CPU_QUOTA__": f"{min(400, 50 * max(1, online_cpus))}%",
+                "__UNIT_NAME__": unit_name,
             }
             for marker, value in replacements.items():
                 text = text.replace(marker, value)
@@ -398,7 +400,8 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
         bin_dir / "plutil",
         '''
         #!/bin/sh
-        printf 'com.exomem\n'
+        for file do :; done
+        sed -n 's:.*<string>\\(com\\.[^<]*\\)</string>.*:\\1:p' "$file" | head -n1
         ''',
     )
     _write_executable(
@@ -442,7 +445,7 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
             "FAKE_LIVE_VERSION": "9.9.9",
             "XDG_CONFIG_HOME": str(tmp_path / "config"),
             "XDG_DATA_HOME": str(tmp_path / "data"),
-            "FAKE_SERVICE_ENV_FILE": str(tmp_path / "config" / "exomem" / "service.env"),
+            "FAKE_SERVICE_ENV_FILE": str(tmp_path / "config" / "evermatter" / "service.env"),
         }
     )
     return env, service_root, env_file
@@ -498,12 +501,12 @@ def test_linux_release_install_renders_env_gates_then_verifies(tmp_path: Path) -
     assert trace.index("migrate state offline") < trace.index("doctor hybrid")
     assert trace.index("doctor hybrid") < trace.index("doctor remote")
     assert trace.index("doctor remote") < trace.index("systemctl --user daemon-reload")
-    assert trace.index("systemctl --user enable exomem") < trace.index(
-        "systemctl --user start exomem"
+    assert trace.index("systemctl --user enable evermatter") < trace.index(
+        "systemctl --user start evermatter"
     )
-    assert trace.index("systemctl --user start exomem") < trace.index("curl ")
+    assert trace.index("systemctl --user start evermatter") < trace.index("curl ")
 
-    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
+    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "evermatter.service"
     unit_text = unit.read_text(encoding="utf-8")
     assert str(service_root / ".venv" / "bin" / "python") in unit_text
     assert "EnvironmentFile=" in unit_text
@@ -520,7 +523,7 @@ def test_linux_release_install_renders_env_gates_then_verifies(tmp_path: Path) -
         )
         assert verified.returncode == 0, verified.stderr
 
-    service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
+    service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     service_env_text = service_env.read_text(encoding="utf-8")
     assert "GITHUB_CLIENT_SECRET=" in service_env_text
     expected_state_root = Path(env["HOME"]) / ".local" / "state" / "evermatter" / "state"
@@ -528,6 +531,40 @@ def test_linux_release_install_renders_env_gates_then_verifies(tmp_path: Path) -
     assert stat.S_IMODE(service_env.stat().st_mode) == 0o600
     assert "-> 401 (healthy, OAuth enforced)" in result.stdout
     assert "version:    9.9.9" in result.stdout
+
+
+def test_an_existing_old_install_keeps_its_names_on_a_rerun(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    first = _invoke(env, service_root, env_file, "--profile", "lean")
+    assert first.returncode == 0, first.stderr
+
+    config_base = Path(env["XDG_CONFIG_HOME"])
+    new_unit = config_base / "systemd" / "user" / "evermatter.service"
+    old_unit = new_unit.with_name("exomem.service")
+    old_unit.write_text(
+        new_unit.read_text(encoding="utf-8").replace(
+            str(config_base / "evermatter" / "service.env"),
+            str(config_base / "exomem" / "service.env"),
+        ),
+        encoding="utf-8",
+    )
+    new_unit.unlink()
+    (config_base / "exomem").mkdir()
+    (config_base / "evermatter" / "service.env").rename(config_base / "exomem" / "service.env")
+    trace_path = Path(env["TRACE_FILE"])
+    trace_path.write_text("", encoding="utf-8")
+
+    second = _invoke(env, service_root, env_file, "--profile", "lean")
+
+    assert second.returncode == 0, second.stderr
+    assert old_unit.is_file()
+    assert (config_base / "exomem" / "service.env").is_file()
+    assert not new_unit.exists()
+    assert not (config_base / "evermatter" / "service.env").exists()
+    trace = trace_path.read_text(encoding="utf-8")
+    assert "systemctl --user start exomem" in trace
+    assert "systemctl --user start evermatter" not in trace
 
 
 def test_release_install_creates_private_ancestors_under_a_permissive_umask(tmp_path: Path) -> None:
@@ -657,8 +694,9 @@ def test_macos_arm64_media_adds_mlx_and_launchd_environment(tmp_path: Path) -> N
     assert trace.index("doctor remote") < trace.index("launchctl bootstrap")
     assert trace.index("launchctl kickstart") < trace.index("curl ")
 
-    plist = Path(env["HOME"]) / "Library" / "LaunchAgents" / "com.exomem.plist"
+    plist = Path(env["HOME"]) / "Library" / "LaunchAgents" / "com.evermatter.plist"
     plist_text = plist.read_text(encoding="utf-8")
+    assert "<string>com.evermatter</string>" in plist_text
     assert "<key>EnvironmentVariables</key>" in plist_text
     assert "<key>PATH</key>" in plist_text
     assert "secret&amp;value" in plist_text
@@ -693,8 +731,8 @@ def test_doctor_failure_leaves_the_service_stopped(tmp_path: Path) -> None:
     trace = Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
     assert trace.index("migrate state offline") < trace.index("doctor hybrid")
     assert "doctor hybrid" in trace
-    assert "systemctl --user start exomem" not in trace
-    assert "systemctl --user stop exomem" in trace
+    assert "systemctl --user start evermatter" not in trace
+    assert "systemctl --user stop evermatter" in trace
     assert "launchctl" not in trace
     assert Path(env["FAKE_SERVICE_STATE_FILE"]).read_text(encoding="ascii").strip() == "inactive"
 
@@ -726,7 +764,7 @@ def test_http_200_stops_service_and_fails_closed(tmp_path: Path) -> None:
     assert "OAuth is not enforced" in result.stderr
     trace = Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
     assert "curl " in trace
-    assert "systemctl --user stop exomem" in trace
+    assert "systemctl --user stop evermatter" in trace
 
 
 def test_live_version_mismatch_stops_service_and_fails_closed(tmp_path: Path) -> None:
@@ -740,7 +778,7 @@ def test_live_version_mismatch_stops_service_and_fails_closed(tmp_path: Path) ->
     assert "live service version '9.9.8' differs" in result.stderr
     trace = Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
     assert "curl -fsS --max-time 5 http://127.0.0.1:8765/health" in trace
-    assert "systemctl --user stop exomem" in trace
+    assert "systemctl --user stop evermatter" in trace
     assert Path(env["FAKE_SERVICE_STATE_FILE"]).read_text(
         encoding="ascii"
     ).strip() == "inactive"
@@ -857,7 +895,7 @@ def test_posix_resume_refuses_a_detached_non_listening_writer_until_it_exits(
     )
     assert child.stdin is not None and child.stdout is not None
     assert child.stdout.readline().strip() == "READY"
-    receipt = tmp_path / "receipts" / "exomem.json"
+    receipt = tmp_path / "receipts" / "evermatter.json"
     binding = tmp_path / "service.env"
     state_root = tmp_path / "state"
     vault = tmp_path / "vault"
@@ -972,7 +1010,7 @@ def test_posix_failed_start_publishes_new_listener_before_resume_can_be_authoriz
     )
     assert child.stdin is not None and child.stdout is not None
     assert child.stdout.readline().strip() == "LISTENING"
-    receipt = tmp_path / "receipts" / "exomem.json"
+    receipt = tmp_path / "receipts" / "evermatter.json"
     binding = tmp_path / "service.env"
     state_root = tmp_path / "state"
     vault = tmp_path / "vault"
@@ -1117,7 +1155,7 @@ def test_posix_failed_start_proof_failure_retains_preaccepted_phase(
     require_posix_executable_scripts()
     for mode in ("unavailable", "unattributable", "write-failure"):
         case = tmp_path / receipt_phase / mode
-        receipt = case / "receipts" / "exomem.json"
+        receipt = case / "receipts" / "evermatter.json"
         binding = case / "service.env"
         state_root = case / "state"
         vault = case / "vault"
@@ -1240,16 +1278,16 @@ def test_existing_install_stops_binds_then_rolls_forward(tmp_path: Path) -> None
     second_pid = Path(env["FAKE_WORKER_PID_FILE"]).read_text(encoding="ascii").strip()
     assert second_pid != first_pid
     trace = trace_path.read_text(encoding="utf-8")
-    stop = trace.index("systemctl --user stop exomem")
-    prove = trace.index("systemctl --user show exomem --property ActiveState --value")
+    stop = trace.index("systemctl --user stop evermatter")
+    prove = trace.index("systemctl --user show evermatter --property ActiveState --value")
     bind = trace.index("bind state root")
     install = trace.index("uv pip install")
     migrate = trace.index("migrate state offline")
     doctor = trace.index("doctor lean")
-    start = trace.index("systemctl --user start exomem")
+    start = trace.index("systemctl --user start evermatter")
     assert stop < prove < bind < install < migrate < doctor < start
 
-    service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
+    service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     original_state_root = Path(env["HOME"]) / ".local" / "state" / "evermatter" / "state"
     assert f'EVERMATTER_STATE_ROOT="{original_state_root}"' in service_env.read_text(
         encoding="utf-8"
@@ -1276,9 +1314,10 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     )
     assert enabled.returncode == 0, enabled.stderr
     assert service_env.read_bytes() == original
-    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
+    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "evermatter.service"
     unit_text = unit.read_text(encoding="utf-8")
     assert "-I -m exomem.service_manager serve" in unit_text
+    assert "--unit-name evermatter.service" in unit_text
     assert "KillMode=control-group" in unit_text
     assert "SendSIGKILL=yes" in unit_text
     assert "TimeoutStopSec=30" in unit_text
@@ -1300,7 +1339,7 @@ def test_fresh_seamless_install_can_retry_after_stop_helper_failure(tmp_path: Pa
     env, service_root, env_file = _fixture(tmp_path)
     env["FAKE_MANAGED_STOP_CAPABILITY"] = "supported"
     env["FAKE_MANAGED_STOP_FAILURE"] = failure
-    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
+    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "evermatter.service"
     trace = Path(env["TRACE_FILE"])
 
     failed = _invoke(env, service_root, env_file, "--seamless", "--profile", "lean")
@@ -1308,9 +1347,9 @@ def test_fresh_seamless_install_can_retry_after_stop_helper_failure(tmp_path: Pa
     assert failed.returncode != 0, failed.stderr
     assert not unit.exists()
     steps = trace.read_text(encoding="utf-8").splitlines()
-    assert "systemctl --user start exomem" not in steps
-    assert "systemctl --user enable exomem" not in steps
-    assert "systemctl --user stop exomem" not in steps
+    assert "systemctl --user start evermatter" not in steps
+    assert "systemctl --user enable evermatter" not in steps
+    assert "systemctl --user stop evermatter" not in steps
     if failure == "preflight-helper":
         assert "render systemd" not in steps
     else:
@@ -1322,7 +1361,7 @@ def test_fresh_seamless_install_can_retry_after_stop_helper_failure(tmp_path: Pa
 
     assert retried.returncode == 0, retried.stderr + retried.stdout
     assert unit.is_file()
-    assert "systemctl --user start exomem" in trace.read_text(encoding="utf-8").splitlines()
+    assert "systemctl --user start evermatter" in trace.read_text(encoding="utf-8").splitlines()
 
 
 def test_installers_with_different_service_roots_share_the_unit_lock(tmp_path: Path) -> None:
@@ -1332,14 +1371,14 @@ def test_installers_with_different_service_roots_share_the_unit_lock(tmp_path: P
     env, service_root, env_file = _fixture(tmp_path)
     unit_dir = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user"
     unit_dir.mkdir(parents=True, exist_ok=True)
-    lock = unit_dir / "exomem.service.install.lock"
+    lock = unit_dir / "evermatter.service.install.lock"
 
     with lock.open("w") as first_installer:
         fcntl.flock(first_installer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         refused = _invoke(env, service_root.with_name("another-root"), env_file, "--seamless", "--profile", "lean")
 
-    assert refused.returncode != 0 and "another installer holds" in refused.stderr
-    assert not (unit_dir / "exomem.service").exists()
+    assert refused.returncode != 0 and "another installer, upgrade or name move holds" in refused.stderr
+    assert not (unit_dir / "evermatter.service").exists()
     assert not Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
 
 
@@ -1354,7 +1393,7 @@ def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: P
     command = ["bash", str(INSTALL_SH), "--release", "--seamless", "--profile", "lean", "--service-root", str(service_root)]
     failed = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
     assert failed.returncode != 0
-    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
+    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "evermatter.service"
     assert "-I -m exomem.service_manager serve" in unit.read_text(encoding="utf-8")
     assert Path(env["FAKE_SERVICE_STATE_FILE"]).read_text(encoding="ascii").strip() == "inactive"
     assert service_env.read_bytes() == original
@@ -1758,7 +1797,7 @@ def test_an_unmanaged_upgrade_of_a_second_unit_tells_doctor_the_canary_observes_
     unit_dir = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user"
     (unit_dir / "exomem-recall-canary.service").touch()
     second = unit_dir / "exomem-second.service"
-    second.write_text((unit_dir / "exomem.service").read_text(encoding="utf-8"), encoding="utf-8")
+    second.write_text((unit_dir / "evermatter.service").read_text(encoding="utf-8"), encoding="utf-8")
     trace_path = Path(env["TRACE_FILE"])
     trace_path.write_text("", encoding="utf-8")
 
@@ -1892,7 +1931,7 @@ def test_stopped_existing_install_requires_the_exact_failed_transition_receipt(
         / "state"
         / "evermatter"
         / "transitions"
-        / "exomem.json"
+        / "evermatter.json"
     )
     assert receipt.is_file()
 
@@ -1913,12 +1952,12 @@ def test_stopped_existing_install_requires_the_exact_failed_transition_receipt(
     assert resumed.returncode == 0, resumed.stderr
     assert not receipt.exists()
     trace = trace_path.read_text(encoding="utf-8")
-    assert trace.index("systemctl --user show exomem --property ActiveState --value") < trace.index(
+    assert trace.index("systemctl --user show evermatter --property ActiveState --value") < trace.index(
         "bind state root"
     )
     assert trace.index("bind state root") < trace.index("uv pip install")
     assert trace.index("migrate state offline") < trace.index(
-        "systemctl --user start exomem"
+        "systemctl --user start evermatter"
     )
 
 
@@ -2052,7 +2091,7 @@ def test_publishing_over_an_existing_service_env_retains_the_predecessor(
     first = _invoke(env, service_root, env_file, "--profile", "lean")
     assert first.returncode == 0, first.stderr
 
-    service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
+    service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     original = service_env.read_text(encoding="utf-8")
 
     env_file.write_text(
@@ -2084,7 +2123,7 @@ def test_existing_service_refuses_a_differing_vault_render(tmp_path: Path) -> No
     first = _invoke(env, service_root, env_file, "--profile", "lean")
     assert first.returncode == 0, first.stderr
 
-    service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
+    service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     before = service_env.read_text(encoding="utf-8")
     original_vault = tmp_path / "vault"
     other_vault = tmp_path / "other-vault"
@@ -2125,7 +2164,7 @@ def test_existing_service_rebinds_the_vault_when_opted_in(tmp_path: Path) -> Non
     moved = _invoke(env, service_root, env_file, "--profile", "lean", "--rebind-vault")
 
     assert moved.returncode == 0, moved.stderr
-    service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
+    service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     assert f'EVERMATTER_VAULT_PATH="{other_vault}"' in service_env.read_text(encoding="utf-8")
 
 
@@ -2136,7 +2175,7 @@ def test_fresh_install_is_unaffected_by_the_vault_rebinding_refusal(
     result, _service_root, _trace, env = _run(tmp_path, "--profile", "lean")
 
     assert result.returncode == 0, result.stderr
-    service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
+    service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     assert f'EVERMATTER_VAULT_PATH="{tmp_path / "vault"}"' in service_env.read_text(
         encoding="utf-8"
     )

@@ -144,6 +144,11 @@ def scaffold_markdown(src: Path, vault_layout: Layout) -> str:
     return laid
 
 
+def scaffold_page(relative: str, vault_layout: Layout) -> str:
+    """The text that a new vault of `vault_layout` holds for the scaffold page at `relative` (`Sources/index.md`)."""
+    return scaffold_markdown(_SCAFFOLD / relative, vault_layout)
+
+
 def _shipped_bytes(src: Path, vault_layout: Layout) -> bytes:
     """Scaffold file bytes as deployed to a vault store."""
     if src.suffix == ".md":
@@ -340,8 +345,11 @@ def _overlay_in_store(vault_root: Path) -> dict:
                 (meta.path[len(entities):] for meta in view.pages(entities)), entity_registry
             )
             refreshed = render_wikilinks_for_vault(
-                indexes._refresh_entities_subindex_text(
-                    text, counts_by_type=counts, registry=entity_registry
+                indexes._rewritten_in_place(
+                    text,
+                    lambda body: indexes._refresh_entities_subindex_text(
+                        body, counts_by_type=counts, registry=entity_registry
+                    ),
                 ),
                 vault_root,
             )
@@ -567,13 +575,28 @@ def init_vault(
         from . import original_pool
 
         storage = original_pool.activate_new(vault_root, authority=authority)
-        return {
+        report = {
             "vault": str(vault_root),
             "kb": str(kb),
             "created": created,
             "layout": chosen.value,
             "original_storage": storage,
         }
+        from .collection_store import capability
+        from .vault_store import default_migration
+
+        if capability.vault_store_default_enabled() and default_migration.new_vault_admitted():
+            migration = default_migration.migrate_new_vault(
+                vault_root, why="initializing this vault in store mode"
+            )
+            report["store_mode"] = True
+            report["store_migration"] = {
+                "pages": migration["pages"],
+                "expected_downtime_seconds": migration["downtime"]["expected_seconds"],
+                "expected_downtime_basis": migration["downtime"].get("basis"),
+                "collection_store": migration["collection_store"],
+            }
+        return report
 
     return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
 

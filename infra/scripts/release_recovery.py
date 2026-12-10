@@ -99,6 +99,8 @@ def run(*args: str) -> str:
 
 
 RELEASE_WORKFLOW = ".github/workflows/release-please.yml"
+# Published releases never change and recovery runs from main against older tags, so both prefixes stay readable (new first).
+IMAGE_RECEIPT_PREFIXES = ("evermatter-image-", "exomem-image-")
 # Release tags use the fixed SemVer spelling that the release workflow declares.
 RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
 
@@ -894,8 +896,11 @@ def verify_image_bundle(bundle: Path, tag: str, commit: str, repository: str, na
             raise ValueError("signed producer invocation has no exact attempt")
         run_id = _run_number(parts[0], label="signed producer run")
         attempt = _run_number(parts[2], label="signed producer attempt")
-        expected = f"exomem-image-{name}-{commit}-{digest.removeprefix('sha256:')}-{run_id}-{attempt}.sigstore.json"
-        if bundle.name != expected:
+        expected = {
+            f"{prefix}{name}-{commit}-{digest.removeprefix('sha256:')}-{run_id}-{attempt}.sigstore.json"
+            for prefix in IMAGE_RECEIPT_PREFIXES
+        }
+        if bundle.name not in expected:
             raise ValueError("receipt locator differs from the signed producer invocation")
     verify_build_target(target, name)
     return digest
@@ -938,7 +943,7 @@ def image_evidence(tag: str, commit: str, directory: Path) -> None:
     names = [
         a["name"]
         for a in release_assets(tag)
-        if a["name"].startswith("exomem-image-")
+        if a["name"].startswith(IMAGE_RECEIPT_PREFIXES)
     ]
     download_release(tag, names, directory)
     producer_artifacts(tag, commit, ("release-image-evidence-",), directory)
@@ -948,7 +953,12 @@ def recovered_image(
     name: str, repository: str, tag: str, commit: str, directory: Path
 ) -> tuple[str | None, list[Path]]:
     found: dict[str, list[Path]] = {}
-    for path in directory.glob(f"exomem-image-{name}-{commit}-*.sigstore.json"):
+    paths = sorted(
+        path
+        for prefix in IMAGE_RECEIPT_PREFIXES
+        for path in directory.glob(f"{prefix}{name}-{commit}-*.sigstore.json")
+    )
+    for path in paths:
         digest = verify_image_bundle(path, tag, commit, repository, name)
         found[digest] = [path]
     if len(found) > 1:

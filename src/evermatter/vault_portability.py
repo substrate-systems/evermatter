@@ -38,6 +38,11 @@ ARMED_MANIFEST_SCHEMA_VERSION = 2
 CLASSIFICATION_VERSION = 1
 ARCHIVE_FORMAT = "zip"
 
+#: What a Markdown-vault export loses when it is migrated afresh.
+MARKDOWN_EXPORT_MIGRATION_LOSS = (
+    "A fresh migration of this export starts a new audit trail and carries no held corrections."
+)
+
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 # These regexes check fixed archive field formats and absolute Windows path prefixes.
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")

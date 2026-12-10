@@ -3,7 +3,23 @@
   "type": "object",
   "required": ["platformJobs", "scheduler", "observability"],
   "$defs": {
-    "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews"]},
+    "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews", "images"]},
+    "linkAcquisitionSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "column": {"type": "string", "minLength": 1, "maxLength": 32},
+        "routes": {
+          "type": "object", "maxProperties": 16,
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 32}
+        },
+        "hosts": {
+          "type": "object", "maxProperties": 256,
+          "propertyNames": {"minLength": 1, "maxLength": 253},
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 32}
+        }
+      }
+    },
     "ed25519PublicKeyPem": {
       "type": "string",
       "$comment": "RFC 8410 Ed25519 SubjectPublicKeyInfo in PEM. RFC 4648 requires zero unused Base64 bits.",
@@ -118,7 +134,7 @@
     "cellctl": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources", "seccompProfile"],
+      "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeRebuildDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources", "seccompProfile"],
       "properties": {
         "accessRecord": {
           "type": "object", "additionalProperties": false,
@@ -272,6 +288,12 @@
           "type": "array", "uniqueItems": true,
           "items": {"$ref": "#/$defs/mediaEngineName"}
         },
+        "linkAcquisitionFleetDefault": {"$ref": "#/$defs/linkAcquisitionSetting"},
+        "linkAcquisitionCellSettings": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {"$ref": "#/$defs/linkAcquisitionSetting"}
+        },
         "facesHostedCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
@@ -331,6 +353,12 @@
           "minimum": 5,
           "maximum": 120,
           "description": "Minutes cellctl waits for an upgraded cell to become ready before it restores the pre-upgrade snapshot and pauses the rollout. Below 5, a normal first start (image pull, migration, catalogue rebuild) misses it and rolls back a healthy image. Above 120, a broken image keeps the canary cell down for hours before the automatic restore."
+        },
+        "upgradeRebuildDeadlineMinutes": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 720,
+          "description": "Minutes from the target's start that cellctl waits, past upgradeReadyDeadlineMinutes, for a target whose readiness answer shows a catalogue rebuild in progress. cellctl refuses a value below upgradeReadyDeadlineMinutes."
         },
         "upgradeConcurrencyPerNode": {
           "type": "integer",
@@ -477,6 +505,10 @@
           "type": "array", "maxItems": 16, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(?:[0-9]|[1-2][0-9]|3[0-2])$"}
         },
+        "stagingEgressCidrs": {
+          "type": "array", "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/32$"}
+        },
         "metricsScrapeNamespace": {"type": "string", "maxLength": 63, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"},
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
@@ -517,6 +549,16 @@
         "allCells": {"type": "boolean"},
         "publicKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "publicKeySecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "acquire": {
+          "type": "object", "additionalProperties": false, "required": ["smallSlots", "largeSlots", "usedGrants", "slotsPerCell", "scratchMiB"],
+          "properties": {
+            "smallSlots": {"type": "integer", "minimum": 1, "maximum": 64},
+            "largeSlots": {"type": "integer", "minimum": 1, "maximum": 64},
+            "usedGrants": {"type": "integer", "minimum": 1024, "maximum": 1048576},
+            "slotsPerCell": {"type": "integer", "minimum": 1, "maximum": 64},
+            "scratchMiB": {"type": "integer", "minimum": 256, "maximum": 65536}
+          }
+        },
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
@@ -704,7 +746,7 @@
         "local": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "backupConcurrencyPerNode", "maxCellGib"],
+          "required": ["enabled", "backupConcurrencyPerNode"],
           "properties": {
             "enabled": {"type": "boolean"},
             "reservations": {"type": "boolean"},

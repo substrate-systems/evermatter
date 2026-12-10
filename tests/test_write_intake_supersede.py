@@ -28,14 +28,21 @@ from test_write_intake import (
 )
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_intake_notice import _notice_for, _wait_for_recorded_call
 from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
 
-from evermatter import commands, write_intake, write_intake_access, write_intake_settle, writer_lease
+from evermatter import (
+    commands,
+    write_intake,
+    write_intake_access,
+    write_intake_settle,
+    writer_lease,
+)
 from evermatter import structured_collections as collections
 from evermatter import write_intake_kept as kept
-from evermatter.cli_ops import OpError
+from evermatter.cli_ops import OpError, public_refusal
 from evermatter.collection_store.preview import preview_store
 from evermatter.commands import op_remember
 from evermatter.governance.principal import local_owner_principal, request_scope
@@ -267,6 +274,35 @@ def test_a_resend_that_lands_closes_a_not_landed_row_without_its_input(vault: Pa
     assert "redeem" not in reviewed["queued_write"]
 
 
+@pytest.mark.parametrize("kept_input", [True, False])
+def test_an_identical_resend_of_a_not_landed_row_reads_as_replaced(vault: Path, kept_input: bool) -> None:
+    """Defect: a `not_landed` row its own call superseded read as lost to another save, which
+    asked the owner to check a version the save itself had already replaced."""
+    sent = _remember_kwargs(vault, 82)
+    ref = _unknown_remember(vault, 82, target=None, arguments=sent)
+    if not kept_input:
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            # As a full cap writes it: the outcome is recorded, the input is not.
+            conn.execute("UPDATE intake SET arguments = NULL, argument_digest = NULL")
+    write_intake_settle.settle(vault, ref, "not_landed")
+
+    _send(_command("remember"), vault, sent)
+
+    reviewed = write_intake.read(vault, ref)  # the owner's review, on the vault's host
+    if kept_input:
+        assert reviewed["user_summary"] == (
+            "Replaced: a later save to the same target went through, so nothing is left to do for "
+            "this one. Its input is still kept; the call below redeems it only to put this version back."
+        )
+        assert reviewed["queued_write"]["redeem"]["arguments"]["arguments"]["ref"] == ref
+    else:
+        assert reviewed["user_summary"] == (
+            "Replaced: a later save wrote the same target, so nothing is left to do for this one. "
+            "Its input was not kept."
+        )
+        assert "redeem" not in reviewed["queued_write"]
+
+
 def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:
@@ -307,6 +343,135 @@ def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
     assert "arguments" not in applied
 
 
+def test_the_same_arguments_under_another_command_read_as_a_different_save(vault: Path) -> None:
+    """Defect: a target row under another command took the own-call mark on arguments alone, so its owner
+    read a different save as the one that had just landed."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 95)
+    with request_scope(local_owner_principal(surface="mcp")):
+        captured = kept.capture(vault, command, sent)
+        assert captured is not None
+        keeping = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
+    assert keeping.intake_id is not None
+    other_id = f"{keeping.intake_id}-other-command"
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM intake WHERE id = ?", (keeping.intake_id,)).fetchone()
+        values = {key: row[key] for key in row.keys() if key != "seq"}
+        values.update(id=other_id, command="observe_memory", claim_key=None, write_attempt=None)
+        columns = ", ".join(values)
+        conn.execute(
+            f"INSERT INTO intake ({columns}) VALUES ({', '.join('?' for _key in values)})",
+            tuple(values.values()),
+        )
+
+    _send(command, vault, sent, scope=None)
+
+    reviewed = write_intake.read(vault, write_intake.ref_for(other_id))
+    assert reviewed["user_summary"] == (
+        "Not saved: a later save to the same target replaced this one. Its input is still kept, "
+        "and the call below redeems it."
+    )
+
+
+def test_a_resend_marks_its_own_call_replaced_and_every_other_input_for_its_target_superseded(vault: Path) -> None:
+    """Defect: one landed resend must mark its own call, held without its input, as replaced by it, and
+    a different input or the same input under another command only as superseded, each row once."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 96)
+    with request_scope(local_owner_principal(surface="mcp")):
+        captured = kept.capture(vault, command, sent)
+        assert captured is not None
+        keeping = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
+    own = keeping.intake_id
+    assert own is not None
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM intake WHERE id = ?", (own,)).fetchone()
+        base = {key: row[key] for key in row.keys() if key != "seq"}
+        for changes in (
+            {"id": f"{own}-other-input", "resend_digest": "another-call", "argument_digest": "another-call"},
+            {"id": f"{own}-other-command", "command": "observe_memory"},
+        ):
+            values = {**base, "claim_key": None, "write_attempt": None, **changes}
+            conn.execute(f"INSERT INTO intake ({', '.join(values)}) VALUES ({', '.join('?' for _key in values)})",
+                         tuple(values.values()))
+        # A cap dropped the own call's input, so the resend supersedes it rather than applying it.
+        conn.execute("UPDATE intake SET arguments = NULL, argument_digest = NULL WHERE id = ?", (own,))
+
+    _send(command, vault, sent, scope=None)
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        marked = conn.execute(
+            "SELECT id, state, superseded_at IS NOT NULL, json_extract(outcome, '$.settled_by_resend') "
+            "FROM intake WHERE kept_custody = 1 ORDER BY id"
+        ).fetchall()
+    assert marked == [
+        (own, kept.KEPT, 1, 1),
+        (f"{own}-other-command", kept.KEPT, 1, None),
+        (f"{own}-other-input", kept.KEPT, 1, None),
+    ]
+
+
+def _drop_resend_digest_as_the_current_release(vault: Path) -> None:
+    """Hold the store as the current release wrote it: kept formula current, without the call-digest column."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute(
+            "SELECT version FROM intake_kept_totals WHERE scope = '*'"
+        ).fetchone() == (kept.FORMULA_VERSION,)
+        assert any(row[1] == "resend_digest" for row in conn.execute("PRAGMA table_info(intake)"))
+        conn.execute("ALTER TABLE intake DROP COLUMN resend_digest")
+        assert not any(row[1] == "resend_digest" for row in conn.execute("PRAGMA table_info(intake)"))
+
+
+def _new_store_as_the_current_release_without_resend_digest(vault: Path) -> None:
+    with write_intake._write(vault, create=True):  # noqa: SLF001 - the store the upgrade opens
+        pass
+    _drop_resend_digest_as_the_current_release(vault)
+
+
+def test_a_refused_save_on_an_upgraded_store_still_says_the_input_is_kept(vault: Path) -> None:
+    """Defect: an upgraded store answered `kept: unavailable`, because the keep write named a column
+    that only a failed queued save's later bookkeeping added."""
+    _new_store_as_the_current_release_without_resend_digest(vault)
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 93)
+
+    def refuse(*_args, **_kwargs):
+        raise OpError("UNKNOWN_NOTE_TYPE", "the note type is unavailable", details={"committed": False})
+
+    with pytest.raises(OpError) as refused:
+        _send(replace(command, leaf=refuse), vault, sent, scope=None)
+
+    reply = public_refusal(refused.value)
+    assert reply is not None
+    assert reply["kept"]["ref"]
+    assert reply["fate"].startswith("Your input is kept as ")
+    assert reply["kept_diagnostics"]["kept_state"] == kept.KEPT
+
+
+def test_a_resend_on_an_upgraded_store_closes_the_kept_save_it_repeats(vault: Path) -> None:
+    """Defect: the resend landed, but settling its kept row rolled back on the missing column,
+    so the row stayed open in every later unsettled block."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 94)
+    with request_scope(local_owner_principal(surface="mcp")):
+        captured = kept.capture(vault, command, sent)
+        assert captured is not None
+        keeping = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
+    assert keeping.intake_id is not None
+    ref = write_intake.ref_for(keeping.intake_id)
+    _drop_resend_digest_as_the_current_release(vault)
+
+    saved = _send(command, vault, sent, scope=None)
+
+    assert saved["user_summary"].startswith("Saved")
+    reviewed = write_intake.read(vault, ref)["queued_write"]
+    assert reviewed["state"] == "applied"
+    assert reviewed["status"] == "committed"
+    assert "arguments" not in reviewed
+
+
 def _as_previous_release(vault: Path) -> None:
     """Strip the kept schema, as a store that no save of this release has opened yet holds it."""
     columns = [name for name, _declaration in kept._COLUMNS]  # noqa: SLF001
@@ -336,10 +501,10 @@ def test_a_store_from_the_previous_release_still_names_its_failed_saves(vault: P
     assert save["state"] == "failed"
 
 
-def _queued_remember_that_failed(vault: Path, holder, monkeypatch, fail) -> tuple[dict, str]:
+def _queued_remember_that_failed(vault: Path, holder, monkeypatch, fail, number: int = 91) -> tuple[dict, str]:
     """Queue a `remember` behind a held boundary and fail its replay with `fail`; return its arguments and ref."""
     command = _command("remember")
-    sent = _remember_kwargs(vault, 91)
+    sent = _remember_kwargs(vault, number)
     (receipt,) = _hold_and_queue(
         holder, vault, lambda: _send(command, vault, sent), monkeypatch=monkeypatch,
         then=lambda: monkeypatch.setattr(write_intake, "command_named", lambda _name: replace(command, leaf=fail)),
@@ -487,3 +652,66 @@ def test_a_failed_append_gets_no_target_key(vault: Path) -> None:
 
     assert added is None
     assert created is not None and created[1:] == ("Queued save 91", "")
+
+
+def test_the_same_call_landed_closes_its_failure_while_a_different_save_only_marks_theirs(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """The two settle rules compose: a queued save that failed ends as replaced once its own call
+    lands, while one whose target a different save wrote stays failed and marked `later_save`."""
+    _writer, holder = managers
+    real_command_named = write_intake.command_named
+    remember = _command("remember")
+
+    # The same call sent again under a new idempotency scope lands and closes its failure.
+    sent, ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay)
+    _wait_for_recorded_call(vault)
+    monkeypatch.setattr(write_intake, "command_named", real_command_named)
+    _send(remember, vault, sent, scope="principal:session-b")
+
+    reviewed = write_intake.read(vault, ref)
+    assert reviewed["queued_write"]["arguments"]["title"] == sent["title"]
+    assert reviewed["user_summary"] == ("Replaced: a later save wrote the same target, so nothing is left to do "
+                                        "for this one. Its input is still kept.")
+    assert "later_save" not in reviewed["queued_write"]
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        row = conn.execute("SELECT state, superseded_at, later_save_at FROM intake WHERE id = ?",
+                           (ref.removeprefix(write_intake.REF_PREFIX),)).fetchone()
+    assert row[0] == "kept" and row[1] is not None and row[2] is None
+
+    # A different save of the same target marks the failure `later_save` and leaves it listed.
+    other, other_ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay, number=92)
+    _send(remember, vault, _corrected(vault, other, content=other["content"].replace(
+        "must not lose", "must never lose")))
+
+    reviewed = write_intake.read(vault, other_ref)
+    assert reviewed["queued_write"]["state"] == "failed"
+    assert reviewed["queued_write"]["later_save"] is True
+    assert reviewed["user_summary"].startswith("The queued save failed, and a later save wrote the same target.")
+
+
+def test_the_save_notice_carries_the_later_save_step_for_a_marked_failure(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: the save notice told the agent to correct a failure and send it again, but a later save of its
+    target had already answered it, so following the notice wrote a duplicate page or met
+    DRAFT_DESTINATION_OCCUPIED; the notice now gives the unsettled block's own next step."""
+    _writer, holder = managers
+    sender = local_owner_principal(surface="mcp")
+    sent, _ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay)
+
+    _send(_command("remember"), vault, _corrected(vault, sent, content=sent["content"].replace(
+        "must not lose", "must never lose")))
+
+    # The resend's own reply, then a later read reply, carry the same notice.
+    reply_notice = _notice_for(vault, sender)
+    write_intake.read(vault)
+    read_notice = _notice_for(vault, sender)
+
+    for notice in (reply_notice, read_notice):
+        (named,) = [line for line in notice.splitlines() if line.startswith("Not saved")]
+        assert named.startswith('Not saved: "Queued save 91".')
+        assert "later save wrote the same target" in named
+        assert "send only what is missing" in named
+        assert "send it again" not in named
+        assert write_intake_settle.DISMISSAL_OFFER in named

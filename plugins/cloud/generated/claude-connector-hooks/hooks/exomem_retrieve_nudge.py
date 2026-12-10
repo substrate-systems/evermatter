@@ -529,6 +529,32 @@ _PROMINENCE_ALIASES = {
 }
 
 
+def _is_link(path: Path) -> bool:
+    """Mirror of `evermatter.install_names.is_link`: a symlink or a Windows directory junction."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return junction is not None and getattr(info, "st_reparse_tag", None) == junction
+
+
+def _links_to(link: Path, target: Path) -> bool:
+    return _is_link(link) and os.path.realpath(link) == os.path.realpath(target)
+
+
+def _windows_machine_dir(base: Path) -> Path:
+    """Mirror of `evermatter.install_names.windows_machine_dir` for any machine-wide base."""
+    new, old = base / "evermatter", base / "exomem"
+    if (new.is_dir() and not _is_link(new)) or (_links_to(old, new) and not _links_through(new, old)):
+        return new
+    if os.path.lexists(old):
+        return old
+    return new
+
+
 def _config_path() -> Path:
     """Mirror of `evermatter.mode.config_path` — same file the CLI writes."""
     override = os.environ.get("EVERMATTER_CONFIG_PATH")
@@ -540,18 +566,24 @@ def _config_path() -> Path:
             or os.environ.get("ALLUSERSPROFILE")
             or "C:" + r"\ProgramData"
         )
-        return Path(base) / "exomem" / "config.json"  # the machine-wide folder never takes the new name
+        # Release boundary: the machine-wide folder can belong to a service installed by an older release.
+        return _windows_machine_dir(Path(base)) / "config.json"
     return Path.home() / f".{_product_name()}" / "config.json"
 
 
 def _links_through(path: Path, waypoint: Path) -> bool:
     """Mirror of `evermatter.machine_paths.links_through`: following `path`'s own links reaches `waypoint` itself."""
     waypoint, seen = Path(os.path.normpath(waypoint)), set()
-    while path.is_symlink():
+    while _is_link(path):
         if path in seen:
             return False
         seen.add(path)
-        path = Path(os.path.normpath(path.parent / os.readlink(path)))
+        target = os.readlink(path)
+        if target.startswith("\\\\?\\UNC\\"):
+            target = "\\\\" + target[len("\\\\?\\UNC\\"):]
+        elif target.startswith("\\\\?\\"):
+            target = target[len("\\\\?\\"):]
+        path = Path(os.path.normpath(path.parent / target))
         if path == waypoint:
             return True
     return False
@@ -563,8 +595,8 @@ def _product_name() -> str:
     base = Path(xdg) if xdg else Path.home() / ".local" / "state"
     new, old = base / "evermatter", base / "exomem"
     if new.is_dir() and (
-        not new.is_symlink()
-        or (old.is_symlink() and os.path.realpath(old) == os.path.realpath(new) and not _links_through(new, old))
+        not _is_link(new)
+        or (_is_link(old) and os.path.realpath(old) == os.path.realpath(new) and not _links_through(new, old))
     ):
         return "evermatter"
     old_locations = [old, Path.home() / ".exomem" / "config.json"]
@@ -2864,6 +2896,8 @@ def _map_item_parts(item: dict) -> tuple[str, str]:
         details = [f"{key}: {state[key]}" for key in ("as_of", "source", "path") if state.get(key)]
         if details:
             text += " (" + "; ".join(details) + ")"
+    elif isinstance(state, dict) and state.get("state") == "unavailable" and state.get("reason"):
+        text += f"; state unavailable ({state['reason']})"
     item_ref = item.get("profile") if item.get("kind") == "anchor" and not item.get("path") else item.get("ref")
     return text, str(item_ref or item.get("ref") or "")
 

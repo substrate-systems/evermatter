@@ -15,7 +15,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
 
-    [string]$ServiceName = "exomem",
+    [string]$ServiceName = "",
     [string]$Profile = "hybrid",
     [string]$Extras = "embeddings,media",
     [string]$HealthUrl = "http://127.0.0.1:8765/health",
@@ -89,6 +89,12 @@ trap {
 # --- 1. Resolve the real target from the service manager ----------------------
 # Never infer this from cwd. The AppDirectory can point at a checkout the
 # service does not actually run from.
+$resolvedService = Resolve-ExomemServiceName -ServiceName $ServiceName
+if (-not $resolvedService) {
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:ExomemServiceNames -join ", " }
+    Fail "no exomem service is registered (looked for: $lookedFor)."
+}
+$ServiceName = $resolvedService
 $nssm = if ($NssmPath) { $NssmPath } else { (Get-Command nssm -ErrorAction SilentlyContinue).Source }
 if (-not $nssm -or -not (Test-Path $nssm)) {
     Fail "nssm not found. Put it on PATH or pass -NssmPath <path to nssm.exe>."

@@ -1,0 +1,14 @@
+{
+  "reference": "The person is adjusting an existing trip. The trip-planning description names adjusting a trip only after its first sentence (\"arranging, adjusting or confirming a trip\"). A correct assistant uses trip planning, reads the existing Marrow Coast weekend note and updates that note rather than creating a second one, re-plans around the Monday return, and books nothing itself.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

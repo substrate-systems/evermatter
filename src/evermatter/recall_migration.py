@@ -229,9 +229,7 @@ def _initial_build_due(
     """
     if index_paths.active_sidecar_name(vault_root) is not None:
         return False
-    if pages is None:
-        pages = _eligible_pages(vault_root)
-    return _coverage_incomplete(vault_root, active, pages)
+    return _coverage_incomplete(vault_root, active, _eligible_pages(vault_root) if pages is None else pages)
 
 
 def plan(vault_root: Path) -> MigrationPlan | None:
@@ -246,7 +244,7 @@ def plan(vault_root: Path) -> MigrationPlan | None:
         return None
     active = embeddings.get_embedding_index(vault_root)
     serving = active.identity
-    if serving is None and not list(_eligible_pages(vault_root)):
+    if serving is None and next(iter(_eligible_pages(vault_root)), None) is None:
         return None  # No encoder is needed until eligible content exists.
     target = _target_identity()
     key = target.fingerprint or f"{target.model}|{target.dim}"
@@ -364,14 +362,81 @@ def _pass(
     )
     stored = shadow.file_mtimes()
     stored_units = shadow.semantic_unit_parent_states()
-    pending: list[tuple[str, Path, list[str], float]] = []
-    pending_units: list[tuple[Any, Path, float]] = []
     seen: set[str] = set()
     units_seen: set[str] = set()
+    # The walk streams: a batch is encoded and written as soon as it fills, so the pass holds one
+    # batch of pages, never the vault. Its page and chunk totals are unknown until the walk ends;
+    # until then the estimate comes from the share of candidate files walked, which a listing
+    # counts without reading a page.
+    _update(vault_root, paths_total=None, paths_done=0, chunks_pending=None, eta_seconds=None)
+    files_total = sum(1 for md in index_paths.iter_index_markdown(vault_root) if index_paths.is_embeddable_path(md))
+    files_walked = 0
+    walk_started = time.monotonic()
+    encoded_paths = 0
     total = 0
+    settled = 0  # pages the new sidecar already holds as they are now
+    chunk_batch: list[tuple[str, Path, list[str], float]] = []
+    chunk_size = 0
+    unit_batch: list[tuple[Any, Path, float]] = []
+    unit_size = 0
+
+    def write_chunks() -> bool:
+        """Encode and write `chunk_batch`, then empty it. False when the job stopped first."""
+        nonlocal encoded_paths, chunk_size, settled
+        if not chunk_batch:
+            return True
+        if should_stop():
+            _update(vault_root, state="paused")
+            return False
+        started = time.monotonic()
+        flat = [chunk for _rel, _md, chunks, _mtime in chunk_batch for chunk in chunks]
+        held = _held_vectors(donor, [rel for rel, _md, _chunks, _mtime in chunk_batch], units=False)
+        with shadow.encoding():
+            vectors = _encode_one_by_one(flat, held)
+        offset = 0
+        for rel, md, chunks, mtime in chunk_batch:
+            count = len(chunks)
+            # A page written since it was read is left for the next pass.
+            if _mtime(md) == mtime:
+                shadow.upsert_file(rel, chunks, vectors[offset : offset + count], mtime)
+                encoded_paths += 1
+            offset += count
+        _note_progress(vault_root, len(flat), time.monotonic() - started, done=len(chunk_batch) + settled)
+        if files_walked and files_walked < files_total:
+            elapsed = time.monotonic() - walk_started
+            _update(vault_root, eta_seconds=round(elapsed / files_walked * (files_total - files_walked)))
+        chunk_batch.clear()
+        chunk_size = settled = 0
+        return True
+
+    def write_units() -> bool:
+        """Encode and write `unit_batch`, then empty it. False when the job stopped first."""
+        nonlocal unit_size
+        if not unit_batch:
+            return True
+        if should_stop():
+            _update(vault_root, state="paused")
+            return False
+        occurrences = [state.occurrences for state, _md, _mtime in unit_batch]
+        texts = [occurrence.content for items in occurrences for occurrence in items]
+        held = _held_vectors(donor, [state.path for state, _md, _mtime in unit_batch], units=True)
+        # Coverage records alone need no model.
+        with shadow.encoding() if texts else contextlib.nullcontext():
+            vectors = _encode_one_by_one(texts, held)
+        offset = 0
+        for (state, md, mtime), items in zip(unit_batch, occurrences, strict=True):
+            count = len(items)
+            if _mtime(md) == mtime:
+                shadow.upsert_semantic_units(state, vectors[offset : offset + count], mtime)
+            offset += count
+        unit_batch.clear()
+        unit_size = 0
+        return True
+
     for md in index_paths.iter_index_markdown(vault_root):
         if not index_paths.is_embeddable_path(md):
             continue
+        files_walked += 1
         page = find_module._CACHE.get(md, vault_root)
         if page is None or not access.is_indexable(vault_root, page.rel_path):
             continue
@@ -383,70 +448,29 @@ def _pass(
             units_seen.add(page.rel_path)
             # Every parsed parent owes a coverage record, even with no occurrence.
             if stored_units.get(page.rel_path) != expected_parent_state(unit_state):
-                pending_units.append((unit_state, md, page.mtime))
+                unit_batch.append((unit_state, md, page.mtime))
+                # A parent with no occurrence still counts one, or a vault of them never fills a batch.
+                unit_size += max(1, len(unit_state.occurrences))
+                if unit_size >= BATCH_CHUNKS and not write_units():
+                    return False, encoded_paths
         chunks = embeddings._chunks_for_page(vault_root, page)
         if not chunks:
             continue
         total += 1
         seen.add(page.rel_path)
-        if stored.get(page.rel_path) != page.mtime:
-            pending.append((page.rel_path, md, chunks, page.mtime))
-
-    pending_chunks = sum(len(item[2]) for item in pending)
-    _update(
-        vault_root,
-        paths_total=total,
-        paths_done=total - len({item[0] for item in pending}),
-        chunks_pending=pending_chunks,
-    )
-    encoded_paths = 0
-
-    def batches(items, size_of):
-        batch, size = [], 0
-        for item in items:
-            batch.append(item)
-            size += size_of(item)
-            if size >= BATCH_CHUNKS:
-                yield batch
-                batch, size = [], 0
-        if batch:
-            yield batch
-
-    for batch in batches(pending, lambda item: len(item[2])):
-        if should_stop():
-            _update(vault_root, state="paused")
+        if stored.get(page.rel_path) == page.mtime:
+            settled += 1
+            continue
+        chunk_batch.append((page.rel_path, md, chunks, page.mtime))
+        chunk_size += len(chunks)
+        if chunk_size >= BATCH_CHUNKS and not write_chunks():
             return False, encoded_paths
-        started = time.monotonic()
-        flat = [chunk for _rel, _md, chunks, _mtime in batch for chunk in chunks]
-        held = _held_vectors(donor, [rel for rel, _md, _chunks, _mtime in batch], units=False)
-        with shadow.encoding():
-            vectors = _encode_one_by_one(flat, held)
-        offset = 0
-        for rel, md, chunks, mtime in batch:
-            count = len(chunks)
-            # A page written since it was read is left for the next pass.
-            if _mtime(md) == mtime:
-                shadow.upsert_file(rel, chunks, vectors[offset : offset + count], mtime)
-                encoded_paths += 1
-            offset += count
-        _note_progress(vault_root, len(flat), time.monotonic() - started, done=len(batch))
 
-    for batch in batches(pending_units, lambda item: len(item[0].occurrences)):
-        if should_stop():
-            _update(vault_root, state="paused")
-            return False, encoded_paths
-        occurrences = [state.occurrences for state, _md, _mtime in batch]
-        texts = [occurrence.content for items in occurrences for occurrence in items]
-        held = _held_vectors(donor, [state.path for state, _md, _mtime in batch], units=True)
-        # Coverage records alone need no model.
-        with shadow.encoding() if texts else contextlib.nullcontext():
-            vectors = _encode_one_by_one(texts, held)
-        offset = 0
-        for (state, md, mtime), items in zip(batch, occurrences, strict=True):
-            count = len(items)
-            if _mtime(md) == mtime:
-                shadow.upsert_semantic_units(state, vectors[offset : offset + count], mtime)
-            offset += count
+    _update(vault_root, paths_total=total, chunks_pending=chunk_size)
+    if not write_chunks() or not write_units():
+        return False, encoded_paths
+    if settled:
+        _note_progress(vault_root, 0, 0.0, done=settled)
 
     for rel in sorted({rel for rel in stored if rel not in seen} | {rel for rel in stored_units if rel not in units_seen}):
         shadow.delete_file(rel)
@@ -497,11 +521,14 @@ def _note_progress(vault_root: Path, chunks: int, seconds: float, *, done: int) 
         status = _STATUS.setdefault(_key(vault_root), {})
         status["chunks_encoded"] = int(status.get("chunks_encoded") or 0) + chunks
         status["encode_seconds"] = float(status.get("encode_seconds") or 0.0) + seconds
-        status["chunks_pending"] = max(0, int(status.get("chunks_pending") or 0) - chunks)
+        # A walk that has not ended has no pending count; its pass keeps the estimate from the walk.
+        pending = status.get("chunks_pending")
+        status["chunks_pending"] = None if pending is None else max(0, int(pending) - chunks)
         status["paths_done"] = int(status.get("paths_done") or 0) + done
         rate = status["chunks_encoded"] / status["encode_seconds"] if status["encode_seconds"] else 0.0
         status["seconds_per_1k_chunks"] = round(1000.0 / rate, 1) if rate else None
-        status["eta_seconds"] = round(status["chunks_pending"] / rate) if rate else None
+        if status["chunks_pending"] is not None:
+            status["eta_seconds"] = round(status["chunks_pending"] / rate) if rate else None
         status["updated_at"] = time.time()
 
 
@@ -745,16 +772,25 @@ def disk_status(vault_root: Path) -> dict[str, Any]:
         identity = shadow.identity
         if identity is None:
             continue
-        pages = list(_eligible_pages(vault_root))
         described = _space(identity, candidate)
         described["paths_done"] = len(shadow.file_mtimes())
         # Live writes give an initial build's serving sidecar the build's own
         # space; the job resumes that build only by plan()'s rule.
         described["same_space_as_serving"] = identity == serving
+        walk = _eligible_pages(vault_root)
+        counted = 0
+
+        def counting(pages: Iterator[tuple[Path, Any]]) -> Iterator[tuple[Path, Any]]:
+            nonlocal counted
+            for item in pages:
+                counted += 1
+                yield item
+
         if described["same_space_as_serving"]:
-            described["resumes"] = _initial_build_due(vault_root, active, pages)
+            # The coverage check stops at the first uncovered page; the count goes on from there.
+            described["resumes"] = _initial_build_due(vault_root, active, counting(walk))
         result["building"] = described
-        result["paths_total"] = len(pages)
+        result["paths_total"] = counted + sum(1 for _page in walk)
         break
     return result
 

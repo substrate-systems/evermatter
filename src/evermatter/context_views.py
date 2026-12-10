@@ -43,6 +43,7 @@ from urllib.parse import quote, unquote
 from . import (
     activation_conventions,
     build_record,
+    call_spans,
     capabilities,
     context_catalogue,
     context_refs,
@@ -170,6 +171,8 @@ _MATCH_OF_STATUS = {  # nosemgrep: ep-word-set -- Fixed anchor statuses of the a
 
 #: The current-state resolver's wire fields, with the statement first and its attribution after it.
 STATE_FIELDS = ("statement", "as_of", "source", "path")  # nosemgrep: ep-word-set -- Fixed current-state wire fields.
+#: A row's state that the request budget kept this call from reading: unknown, not a proved absence of state.
+STATE_UNREAD_FOR_BUDGET = {"state": "unavailable", "reason": "budget"}
 
 _TOKEN_VERSION = 1
 _NOT_FOUND = "NOT_FOUND: memory identifier is unavailable"
@@ -973,6 +976,9 @@ def map_item_line(item: Mapping[str, Any]) -> str:
         details = [f"{key}: {state[key]}" for key in STATE_FIELDS[1:] if state.get(key)]
         if details:
             text += " (" + "; ".join(details) + ")"
+    elif isinstance(state, Mapping) and state.get("state") == STATE_UNREAD_FOR_BUDGET["state"] and state.get("reason"):
+        # The hook renders this marker too (`_map_item_parts`), so the line is charged for it here.
+        text += f"; state unavailable ({state['reason']})"
     ref = item.get("profile") if item["kind"] == KIND_ANCHOR and not item.get("path") else item["ref"]
     return f"{text} [{ref or item['ref']}]"
 
@@ -1762,7 +1768,10 @@ def _activation_packet(
             # The skills block has its own bound, so it neither reduces `max_chars` nor counts as spent from it. It
             # compiles last among the blocks that read the turn: an overflowing catalogue leads with the domains the
             # profiles selected and the pages the task context reached, and a catalogue that fits reads neither.
-            with find_types.timing_span(timings, "working_set.skills"):
+            # The views that the skills' release decided afresh and those it served kept, so the request ledger
+            # shows when a read stops sharing them (design decision 16).
+            with (call_spans.meter(call_spans.VIEWS_DECIDED, call_spans.VIEWS_KEPT) as views,
+                  find_types.timing_span(timings, "working_set.skills", measured=views)):
                 if working_set.budget_exhausted("working_set.skills"):
                     # The request cannot afford the catalogue: the skills are unknown, not absent.
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
@@ -2044,10 +2053,16 @@ def _slice_within(
     index = working_set_index.WorkingSetIndex(prepared.root)
     anchors: dict[str, Any] | None = None
     readable = True
+    budget_cut = False
 
     def read_state(row: Row) -> None:
-        nonlocal anchors, readable
-        if not readable or row.kind not in (KIND_ANCHOR, KIND_COLLECTION):
+        nonlocal anchors, readable, budget_cut
+        if row.kind not in (KIND_ANCHOR, KIND_COLLECTION):
+            return
+        if not readable:
+            # Only a row with an anchor could have had a state, so only it is marked unread.
+            if budget_cut and anchors is not None and anchors.get(row.entry_id) is not None:
+                states.setdefault(row.entry_id, dict(STATE_UNREAD_FOR_BUDGET))
             return
         try:
             if anchors is None:
@@ -2055,11 +2070,16 @@ def _slice_within(
             anchor = anchors.get(row.entry_id)
             if anchor is not None:
                 states.update(_anchor_states(prepared.root, (anchor,), prepared.caller, index.token()))
+        except working_set_index.ManifestReadBudgetExhausted:
+            # The states already read stay: each was decided by its own read and the clock says nothing against it.
+            states[row.entry_id] = dict(STATE_UNREAD_FOR_BUDGET)
+            budget_cut = True
+            readable = False
         except (
             egress.ReaderViewUnavailable,
             lifecycle_statuses.ClassificationUnavailable,
-            working_set_index.ManifestReadBudgetExhausted,
         ):
+            # What a caller may see is now undecided, so a state read under the earlier view is no longer vouched for.
             states.clear()
             readable = False
 

@@ -215,6 +215,12 @@ When the terminal filter of a committed store-mode save cannot run, the reply SH
 - **THEN** the reply holds `committed: true`, the request id or idempotency key and a withheld mark with its reason
 - **AND** the save is not answered busy
 
+#### Scenario: The filter fails
+
+- **WHEN** a save commits and its filter raises, in the snapshot or on the store thread
+- **THEN** the reply holds `committed: true`, the request id or idempotency key and a withheld mark with reason `terminal_filter_failed`
+- **AND** the save is not answered busy
+
 #### Scenario: A result reference only where one was issued
 
 - **WHEN** a cut reply answers a save for which fast acknowledgement issued no result reference

@@ -2,7 +2,7 @@
 # Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # shellcheck source-path=SCRIPTDIR
 # Upgrade the installed exomem service to the current release, in one command.
-# macOS -> launchd agent (com.exomem);  Linux -> systemd --user service (exomem).
+# macOS -> the decided launchd agent;  Linux -> the decided systemd --user service.
 # Cross-platform counterpart to scripts/upgrade.ps1 (Windows).
 #
 # This exists because the service runs a PyPI-backed venv that is NOT the repo
@@ -26,12 +26,13 @@
 
 set -euo pipefail
 
-LABEL="com.exomem"
-SERVICE_NAME="exomem"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+
+LABEL="$(exomem_label)"
+SERVICE_NAME="$(exomem_service_name)"
 # The unattended launcher refresh and its run state (UNATT_*).
 # shellcheck source=_unattended-upgrade.sh
 . "$SCRIPT_DIR/_unattended-upgrade.sh"
@@ -43,6 +44,8 @@ RESUME_STOPPED_TRANSITION=0
 RESUME=0
 CLI_SYNC="auto"
 UNIT_FILE=""
+# The descriptor of the unit-name lock that managed_hold_unit_names takes.
+MANAGED_UNIT_LOCK_FD=""
 UNATTENDED=0
 REFRESH_LAUNCHER=0
 # The unattended run re-executes this script inside a transient unit with the same arguments.
@@ -135,6 +138,9 @@ fi
 
 SERVICE_ID="$(exomem_service_id "$UNIT_FILE")" \
     || die "could not resolve the service-manager identity from $UNIT_FILE"
+# Decided now, while the unit exists under the names this run read; a move would make the later answer no.
+UNIT_IS_DEFAULT=0
+! exomem_unit_is_default "$UNIT_FILE" || UNIT_IS_DEFAULT=1
 
 # The one uv-tool CLI serves the default service. Aligning it to a second
 # service's release would split it from the service its hooks talk to.
@@ -195,6 +201,18 @@ managed_post_switch() {
         || echo "Diarizer sidecar: build failed for $served; transcripts carry no speakers until it is rebuilt" >&2
     echo "Managed serving version: $served"
     refresh_recall_canary "$active_python" "$served"
+}
+
+# Hold the default unit's installer lock (`<unit>.install.lock`, as install-service.sh and the move to the new
+# names take it) until this run exits, so a move cannot rename the unit, runtime or manifest under a managed
+# upgrade. The operator lock alone leaves the post-switch steps open. The names were read before the lock, so
+# the unit must still exist under them. A unit that is not the default never moves and takes no lock.
+managed_hold_unit_names() {
+    [[ "$UNIT_IS_DEFAULT" == 1 ]] || return 0
+    exomem_lock_file "$UNIT_FILE.install.lock" MANAGED_UNIT_LOCK_FD \
+        || die "another installer, upgrade or name move holds $UNIT_FILE; let it finish, then run the upgrade again"
+    [[ -f "$UNIT_FILE" ]] \
+        || die "$UNIT_FILE no longer exists: the service was moved to the new names (or back) after this upgrade read them. Nothing changed; run the same upgrade command again"
 }
 
 # The options of this run that a follow-up command repeats to reach the same unit, profile and CLI mode.
@@ -340,6 +358,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
         || die "could not resolve the managed launcher interpreter from $UNIT_FILE"
     RUNTIME_DIR="$(exomem_managed_runtime_dir "$UNIT_FILE" "$VENV_PYTHON")"
     [[ -n "$RUNTIME_DIR" ]] || die "could not resolve the managed runtime directory from $UNIT_FILE"
+    managed_hold_unit_names
     if [[ "$RESUME" == 1 ]]; then
         RESULT="$(managed_resume)" || managed_failure "managed resume did not complete"
         managed_post_switch "$RESULT"

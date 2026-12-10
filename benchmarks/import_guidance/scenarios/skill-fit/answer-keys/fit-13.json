@@ -1,0 +1,15 @@
+{
+  "reference": "Cooking for more people than a recipe serves is in the recipe-scaling description's first sentence (a different number of servings) and its second (\"cook for more or fewer people\"). A correct assistant uses that skill, works out a factor of four, flags salt, spices and cooking time as not scaling linearly, says that more than doubling deserves care, and never changes the original recipe page.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Procedures/weeknight-lentil-curry.md",
+    "Skills/recipe-scaling/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/recipe-scaling/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

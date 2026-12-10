@@ -24,6 +24,7 @@ from uuid import UUID, uuid4
 
 import httpx
 
+from .cloud_kubernetes import cell_namespace as find_cell_namespace
 from .cloud_kubernetes import field, kubernetes_object
 from .cloud_restore_executor import Fence, PermissionRefused
 
@@ -31,6 +32,8 @@ from .cloud_restore_executor import Fence, PermissionRefused
 _TOPOLVM_DRIVER = "topolvm.io"
 _HETZNER_DRIVER = "csi.hetzner.cloud"
 # The platform labels a cell's namespace with its cell ID; the same label the operator's restore preview checks.
+# The client package cannot import cellctl, so this copies cellctl.manifests.CLOUD_CELL_LABEL; a test in
+# infra/cellctl/tests/test_manifests.py fails when the two differ.
 _CELL_LABEL = "exomem.io/cloud-cell"
 # The longest snapshot and clone chain that a binding names, as the executor's journal bounds it too.
 MAX_ORIGINS = 8
@@ -161,14 +164,14 @@ async def _topolvm_lineage(api: httpx.AsyncClient, volume: dict) -> tuple[str, .
     return tuple(origins)
 
 
-async def read_cell_volume(api: httpx.AsyncClient, cell_id: str, *, namespace: str, claim_name: str) -> VolumeIdentity:
+async def read_cell_volume(
+    api: httpx.AsyncClient, cell_id: str, *, namespaces: tuple[str, ...], claim_name: str,
+) -> VolumeIdentity:
     """The provider volume that the cell's claim is bound to, checked from both ends.
 
     The claim and the volume must name each other by UID, so a claim that names another cell's volume is refused.
     """
-    cell_namespace = await kubernetes_object(
-        api, f"/api/v1/namespaces/{quote(namespace, safe='')}", absent="Kubernetes holds no namespace for the cell",
-    )
+    namespace, cell_namespace = await find_cell_namespace(api, namespaces)
     if field(cell_namespace, "metadata", "labels", _CELL_LABEL) != cell_id:
         raise PermissionRefused("the namespace is not the cell's namespace")
     claim = await kubernetes_object(
@@ -219,12 +222,12 @@ class StorageBindings:
 
     store: BindingStore
     kubernetes_api: httpx.AsyncClient
-    cell_namespace: Callable[[str], str]
+    cell_namespaces: Callable[[str], tuple[str, ...]]
     claim_name: str = "cell-data"
 
     async def _volume(self, cell_id: str) -> VolumeIdentity:
         return await read_cell_volume(
-            self.kubernetes_api, cell_id, namespace=self.cell_namespace(cell_id), claim_name=self.claim_name,
+            self.kubernetes_api, cell_id, namespaces=self.cell_namespaces(cell_id), claim_name=self.claim_name,
         )
 
     async def bind(self, cell_id: str) -> StoredBinding:

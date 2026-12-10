@@ -25,6 +25,7 @@ Secrets enter by reference only.
 {{- /* namespaces.yaml already refuses an empty edge.apiServerCidrs. */ -}}
 {{- $apiServerCidrs := .Values.edge.apiServerCidrs }}
 {{- $tlsDir := "/run/exomem/tls" }}
+{{- $contractAlerts := (.Files.Get "files/observability-v1.json" | fromJson).alerts }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -175,6 +176,55 @@ spec:
       port: {{ $metricsPort }}
       targetPort: metrics
       protocol: TCP
+{{- if .Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule" }}
+---
+# The executor's Prometheus alerts. Their thresholds come from the observability contract, as the cell and rollout
+# alerts do; the receiver outside the platform decides delivery. The error alert counts only dependency and defect
+# outcomes, never refusals; latency uses the route histograms the process already exports.
+# The rule renders only when the API exists: a missing CRD would fail the whole platform release.
+{{- $alertWindow := $contractAlerts.executor_alert_window_seconds | int64 }}
+{{- $errorRatio := $contractAlerts.executor_route_error_ratio }}
+{{- $latencyP95 := $contractAlerts.executor_route_latency_p95_seconds }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: exomem-cloud
+spec:
+  groups:
+    - name: exomem-protected-executor
+      rules:
+        - alert: ExomemExecutorRouteErrors
+          expr: >-
+            (
+              sum(rate(exomem_executor_restore_permission_total{outcome=~"unavailable|failed"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_restore_permission_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+              or
+              sum(rate(exomem_executor_import_registration_total{outcome="unavailable"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_import_registration_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+              or
+              sum(rate(exomem_executor_export_total{outcome="unavailable"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_export_total[{{ $alertWindow }}s])) > {{ $errorRatio }}
+            )
+          annotations:
+            summary: Protected executor route errors are elevated
+            runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
+        - alert: ExomemExecutorRouteLatency
+          expr: >-
+            (
+              histogram_quantile(0.95, sum(rate(exomem_executor_restore_permission_seconds_bucket[{{ $alertWindow }}s])) by (le)) > {{ $latencyP95 }}
+              or
+              histogram_quantile(0.95, sum(rate(exomem_executor_import_registration_seconds_bucket[{{ $alertWindow }}s])) by (le)) > {{ $latencyP95 }}
+              or
+              max(histogram_quantile(0.95, sum(rate(exomem_executor_export_seconds_bucket[{{ $alertWindow }}s])) by (le, step))) > {{ $latencyP95 }}
+            )
+          annotations:
+            summary: Protected executor route latency is elevated
+            runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -216,48 +266,52 @@ spec:
           image: {{ $executor.image | quote }}
           imagePullPolicy: IfNotPresent
           env:
-            - name: EXOMEM_EXECUTOR_URL
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_URL
               value: {{ include "exomem.protectedExecutorUrl" . | quote }}
-            - name: EXOMEM_EXECUTOR_DATABASE_DSN
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_DATABASE_DSN
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.databaseDsnSecretName }}
                   key: {{ $executor.databaseDsnSecretKey }}
-            - name: EXOMEM_EXECUTOR_SUBSTRATE_ORIGIN
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_SUBSTRATE_ORIGIN
               value: {{ $executor.substrateOrigin | quote }}
-            - name: EXOMEM_CLOUD_RESTORE_EXECUTOR_SECRET
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_RESTORE_EXECUTOR_SECRET
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.restoreSecretName }}
                   key: {{ $executor.restoreSecretKey }}
-            - name: EXOMEM_CLOUD_GRANT_PUBLIC_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_GRANT_PUBLIC_KEY
               value: {{ first .Values.cellOperations.grantPublicKeys | quote }}
             {{- if eq (len .Values.cellOperations.grantPublicKeys) 2 }}
-            - name: EXOMEM_CLOUD_GRANT_NEXT_PUBLIC_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_GRANT_NEXT_PUBLIC_KEY
               value: {{ last .Values.cellOperations.grantPublicKeys | quote }}
             {{- end }}
-            - name: EXOMEM_EXECUTOR_CELL_NAMESPACE_PREFIX
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_CELL_NAMESPACE_PREFIX
               value: {{ include "exomem.cellNamespacePrefix" . | quote }}
-            - name: EXOMEM_EXECUTOR_TLS_DIR
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_NEW_CELL_NAMESPACE_PREFIX
+              value: {{ include "exomem.newCellNamespacePrefix" . | quote }}
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_TLS_DIR
               value: {{ $tlsDir }}
             {{- if .Values.cellOperations.allowProtectedExports }}
             # Owner exports: only this executor holds the staging key. The key fields follow the cellctl staging Secret's names.
-            - name: EXOMEM_EXECUTOR_STAGING_ENDPOINT
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_STAGING_ENDPOINT
               value: {{ .Values.cellData.endpoint | quote }}
-            - name: EXOMEM_EXECUTOR_STAGING_BUCKET
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_STAGING_BUCKET
               value: {{ .Values.cellData.stagingBucketName | quote }}
-            - name: EXOMEM_EXECUTOR_STAGING_KEY_ID
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_STAGING_KEY_ID
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.stagingSecretName }}
                   key: keyId
-            - name: EXOMEM_EXECUTOR_STAGING_APPLICATION_KEY
+                  optional: true
+            - name: {{ include "exomem.settingPrefix" $ }}EXECUTOR_STAGING_APPLICATION_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.stagingSecretName }}
                   key: applicationKey
+                  optional: true
             # One value feeds this and cellctl's own setting, so a link never outlives the cellctl export row.
-            - name: EXOMEM_EXPORT_TTL_HOURS
+            - name: {{ include "exomem.settingPrefix" $ }}EXPORT_TTL_HOURS
               value: {{ .Values.cellctl.exportTtlHours | quote }}
             {{- end }}
           ports:
@@ -304,7 +358,7 @@ spec:
 # Ingress: the restore workers, and the serving Pods that register an import, in cell namespaces (every one
 # carries exomem.io/cloud-cell); the metrics port only from the named scraper namespace. Egress: the control
 # database, the API server at its own address on 6443 (kube-router evaluates egress after DNAT, so the Service
-# IP does not match), cluster DNS, and Substrate's signing endpoint over public HTTPS.
+# IP does not match), cluster DNS, and Substrate and object storage over public HTTPS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -368,6 +422,10 @@ spec:
             except:
               {{- .Values.cells.jobEgressExcept | toYaml | nindent 14 }}
         {{- range $executor.substrateEgressCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+        {{- range $executor.stagingEgressCidrs }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}

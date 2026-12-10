@@ -28,7 +28,7 @@ from . import (
     trash_metadata,
     vault,
 )
-from .cli_ops import OpError
+from .cli_ops import OpError, target_unavailable
 from .kbdir import managed_join, managed_root, managed_root_parts, managed_split_parts
 from .memory_refs import new_id, normalize_id, read_identity
 from .vault_store import availability as store_availability
@@ -2935,17 +2935,26 @@ def plan_lifecycle_transition(
                     "retry the exact pending lifecycle transition before starting another"
                 )
             raise RelationReviewError(code, reason)
+        replaces_stale = False
         if old_state == "stale":
             if trashed_committed is not None:
                 raise RelationReviewError(
                     "LIFECYCLE_TRANSITION_MISMATCH",
                     "trash proof does not bind the committed prepared transition",
                 )
-            raise RelationReviewError(
-                "LIFECYCLE_TRANSITION_STALE",
-                "prepared transition matches neither live side; reconcile lifecycle state",
+            if trash_metadata.is_inside_trash(current.path):
+                raise RelationReviewError(
+                    "LIFECYCLE_TRANSITION_STALE",
+                    "prepared transition matches neither live side; reconcile lifecycle state",
+                )
+            # A live page has no trash proof for reconcile to classify. The slot's fingerprint matches neither
+            # its bytes nor its own sides, so nothing in it can carry forward; this transition replaces it.
+            logger.warning(
+                "lifecycle slot %s of page %s matches neither its bytes nor its own sides; replacing it",
+                lifecycle_prepared_path(root, prepared.page_identity).relative_to(root).as_posix(), current.path,
             )
-        if existing_prepared.transition_id == prepared.transition_id:
+            replaces_stale = True
+        if existing_prepared.transition_id == prepared.transition_id and not replaces_stale:
             raise RelationReviewError(
                 "LIFECYCLE_TRANSITION_MISMATCH",
                 "prepared transition bindings changed for the same transition",
@@ -3026,7 +3035,7 @@ class _OpenReviewDirectory:
 
 def _require_artifact_admission(admission: Callable[[str], bool] | None, path: str) -> None:
     if admission is not None and not admission(path):
-        raise ValueError("WRITE_REFUSED: target is unavailable")
+        raise target_unavailable()
 
 
 def _capture_review_directory(

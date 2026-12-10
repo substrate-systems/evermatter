@@ -53,6 +53,7 @@ from . import (
     stack_sites,
     view_lag,
 )
+from .cli_ops import target_unavailable
 from .held_fs import vault_name_key
 from .kbdir import (
     IMPORT_STAGE_DIRNAME,
@@ -7785,7 +7786,7 @@ def _validate_batch_write_access(
                 rel = target.resolve().relative_to(vault_resolved).as_posix()
             except (ValueError, OSError) as error:
                 # No host path: callers copy this text into replies an agent reads.
-                raise ValueError("WRITE_REFUSED: target is unavailable") from error
+                raise target_unavailable() from error
             if target == write.path:
                 if roles.get(rel) == "compiled-history":
                     from . import compiled_history
@@ -7794,7 +7795,7 @@ def _validate_batch_write_access(
                 # Only owner-validated exact leaves inherit their bound primary's admission.
                 if rel in primary_bound_paths and primary_admission is not None:
                     if not primary_admission(rel):
-                        raise ValueError("WRITE_REFUSED: target is unavailable")
+                        raise target_unavailable()
                 elif roles.get(rel) == vocabulary_auxiliaries.SOURCE_IMPORT_RECEIPT:
                     # The sealed manifest binds this create-only receipt to its
                     # exact Source. The caller still needs to be able to create that Source.
@@ -9567,19 +9568,15 @@ def _catch_up_inbound(
 def inbound_rebuild_needed(vault_root: Path, *, check_patch_chain: bool = False) -> bool:
     """Whether only an owner build can restore this vault's index.
 
-    A managed preview checks without waiting for the index lock. A reseed or
-    expired history needs a build even when a prior checkpoint is resident.
+    A reseed or expired history needs a build even when a prior checkpoint is resident.
     """
     if _store_inbound_mode(vault_root):
         return False  # a commit writes the store's rows: nothing builds them
     root = str(vault_root.resolve())
-    if not _INBOUND_INDEX_LOCK.acquire(blocking=not check_patch_chain):
-        return False
-    try:
+    # A blocking read: the background build asks this, and a busy lock is not a "not needed".
+    with _INBOUND_INDEX_LOCK:
         cached = _INBOUND_INDEX.get(root)
         checkpoint = cached[1].checkpoint if cached is not None else None
-    finally:
-        _INBOUND_INDEX_LOCK.release()
     return checkpoint is None or (
         check_patch_chain and not freshness.consumer_delta_available(vault_root, "vault", checkpoint)
     )

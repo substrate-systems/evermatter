@@ -506,6 +506,9 @@ class CollectionStoreRuntime:
         # its unresolved outcome (sync pending or divergence) admits reads only.
         self._resolver = None
         self._takeover = None
+        # The request id of a served import whose collections committed while its marker and replica wait
+        # (`served_import`). Until it finishes, reads go on beside it unresolved and writes refuse as busy.
+        self._served_finish = None
         # A settlement refusal for the current token, raised again until due (takeover.Refused).
         self._refused = None
         # Until when a takeover's settlement waits out release pins; a new pin waits (design D15).
@@ -714,6 +717,14 @@ class CollectionStoreRuntime:
         return True
 
     def _refusal(self):
+        if self._served_finish is not None:
+            from . import served_import
+
+            # The served import's own finish readmits writes; a takeover recorded meanwhile is not the cause.
+            # Busy keeps a caller's retry; the text names the finish, which a tick or the operation ends.
+            error = connection.CollectionStoreError("COLLECTION_STORE_BUSY", served_import.FINISHING)
+            error.lead = served_import.FINISHING_LEAD  # an agent reads it first, not the generic busy sentence
+            return error
         if self._takeover is not None:
             return self._takeover.error()
         return connection.CollectionStoreError(
@@ -805,8 +816,10 @@ class CollectionStoreRuntime:
         from .takeover import SCHEMA_PENDING
 
         pending, refused = self._takeover, self._refused
-        return (pending is not None and pending.code != SCHEMA_PENDING
-                and (refused is None or refused.token != token))
+        if refused is not None and refused.token == token:
+            return False
+        # A served import's committed collections stay unrouted until its finish, so the local copy reads as before.
+        return self._served_finish is not None or (pending is not None and pending.code != SCHEMA_PENDING)
 
     def takeover_without_recheck(self, token):
         """This token's pending takeover while it needs no recheck, else None (design D5).
@@ -826,7 +839,7 @@ class CollectionStoreRuntime:
         thread's checkout rechecks the takeover, or raises the refusal, before the read goes on.
         """
         return (self._takeover_admits_reads(token)
-                and self.takeover_without_recheck(token) is not None)
+                and (self._served_finish is not None or self.takeover_without_recheck(token) is not None))
 
     def _record_schema(self, token, version, **authority):
         """Record what a store at ``version`` requires, around this runtime's migration of an earlier store."""
@@ -879,7 +892,10 @@ class CollectionStoreRuntime:
         from . import capability
 
         capability.require_not_disabled(self.root)
-        if self._bootstrap and not self.reporting_ready(self.manager._fencing_token):
+        if (self._bootstrap and not self.reporting_ready(self.manager._fencing_token)
+                and self._served_finish is None):
+            # A served import's finish settles admission itself: resolving here would record its pending
+            # intent as a takeover that outlives the finish (`served_import`).
             if self._resolver is None:
                 raise connection.CollectionStoreError(
                     "COLLECTION_STORE_LEASE_REQUIRED", "isolated recovery has not admitted this token"
@@ -1893,13 +1909,47 @@ def _may_share_collection(written, read):
     return written_id is None or read_id is None or written_id == read_id
 
 
+# The longest one wait of a reply's snapshot open (a lock or an admission) may last before the reply
+# queues for the store thread; it bounds waiting, not the open's own work. A coordinator status read under
+# it that fails queues the same way, with its own fallback reason.
 _TERMINAL_SNAPSHOT_OPEN_SECONDS = 0.1
 
 
+class _RollingAllowance(request_budget.RequestBudget):
+    """A deadline that stays ``seconds`` ahead of now and never passes ``until``.
+
+    Each wait sized from it lasts at most ``seconds``; only ``until`` ends work that keeps running.
+    Wall time is the wrong measure of an open that runs beside the store thread: a store unit that
+    keeps the interpreter lock busy stretches every statement of the open, and a fallback would queue
+    behind that same unit. A loop must not use ``deadline`` as its exit test, because it keeps moving
+    until ``until`` (``_admitted_receipt_writer`` in governance/receipts.py re-reads it in such a loop;
+    the open reaches no such loop today).
+    """
+
+    __slots__ = ("until",)
+
+    def __init__(self, *, seconds: float, until: float) -> None:
+        self.until = until
+        super().__init__(seconds=seconds)
+
+    @property
+    def deadline(self) -> float:
+        return min(self.until, time.monotonic() + self.seconds)
+
+    @deadline.setter
+    def deadline(self, _fixed: float) -> None:
+        """``RequestBudget`` sets a fixed deadline; this one rolls."""
+
+    def remaining(self) -> float:
+        # One clock read: a thread that loses the interpreter lock between two reads would see none left.
+        now = time.monotonic()
+        return max(0.0, min(self.until, now + self.seconds) - now)
+
+
 class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
-    def __init__(self) -> None:
+    def __init__(self, until: float) -> None:
         super().__init__(
-            request_budget.RequestBudget(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS),
+            _RollingAllowance(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS, until=until),
             bound_store_reads=True,
         )
         self.opened = False
@@ -1913,9 +1963,11 @@ class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
 class TerminalReadUnavailable(Exception):
     """The store could not release a write's reply. The write owns its own outcome."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, fallback: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        # Why the reply's snapshot open fell back to the store thread, when the fallback is what failed.
+        self.fallback = fallback
 
 
 class _Call:
@@ -2038,6 +2090,8 @@ class StoreServer:
         self._folds_checked = None  # the writer handle whose collections were last checked for an unbuilt folded key
         self._fold_refused = {}  # collection id -> when its refused folded build is retried
         self.pending_create = None  # the marker entries a served create left pending, until it finishes
+        self.served_import_owner = None  # the run of a served import's job while it finishes its own imports
+        self.served_import_job = None  # the job run that last imported, which owns the finish until it ends
         self._requests = deque()
         self._record_requests = set()
         self._record_workers = set()
@@ -2098,7 +2152,19 @@ class StoreServer:
         from ..cli_ops import OpError
         from . import capability
 
-        allowance = _TerminalSnapshotOpen()
+        # The open's own work runs to the reply's acceptance deadline, or past it to the request's;
+        # a wait that outlasts the allowance, or an open that reaches that deadline, queues the work
+        # as before.
+        now = time.monotonic()
+        until = self._deadlines(now, None)[2]
+        if until < now + _TERMINAL_SNAPSHOT_OPEN_SECONDS:
+            # A reply past its acceptance deadline cannot queue, so its open may use the delivery
+            # reserve rather than be cut.
+            budget = request_budget.current()
+            until = (budget.deadline if budget is not None
+                     else now + self.manager._mutation_timeout_seconds)
+        until = max(until, now + _TERMINAL_SNAPSHOT_OPEN_SECONDS)
+        allowance = _TerminalSnapshotOpen(until)
 
         def release():
             allowance()
@@ -2108,15 +2174,19 @@ class StoreServer:
 
         try:
             with request_budget.checking(allowance):
-                return self.read_beside(release, initial=None, progress=False, queue=False)
+                return self.read_beside(release, initial=None, progress=False, queue=False, trust_fresh_grant=True)
         except request_budget.ReadBudgetExhausted:
             if allowance.opened:
                 raise
             fallback_reason = "snapshot_open_timeout"
         except OpError as error:
-            if allowance.opened or error.code != "COLLECTION_STORE_BUSY":
+            # nosemgrep: ep-word-membership -- OpError codes are closed protocol tokens, not caller values.
+            if allowance.opened or error.code not in ("COLLECTION_STORE_BUSY", "WRITER_COORDINATOR_UNAVAILABLE"):
                 raise
-            fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
+            if error.code == "WRITER_COORDINATOR_UNAVAILABLE":
+                fallback_reason = "coordinator_unavailable"
+            else:
+                fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
             if self._closed or self._stopping():
                 raise TerminalReadUnavailable("store_closed") from None
         except connection.CollectionStoreError as error:
@@ -2132,10 +2202,13 @@ class StoreServer:
                 return self.call(
                     work, wake_maintenance=False, read_only=True, _execution="terminal"
                 )
+            except TerminalReadUnavailable as refusal:
+                refusal.fallback = fallback_reason
+                raise
             except connection.CollectionStoreError as error:
                 if error.code != capability.DISABLED:
                     raise
-                raise TerminalReadUnavailable("store_disabled") from None
+                raise TerminalReadUnavailable("store_disabled", fallback=fallback_reason) from None
 
     def _deadlines(self, entry, checkpoint, *, record_request=False):
         """A request's deadlines from ``entry``: whether it is an accepted unit, its completion deadline, and
@@ -2374,7 +2447,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
-                    row_list=False, borrow=True, title_preflight=None, slot=True):
+                    row_list=False, borrow=True, title_preflight=None, slot=True, trust_fresh_grant=False):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
         For import status, which must answer while a batch keeps the store thread busy. The
@@ -2404,6 +2477,7 @@ class StoreServer:
         An ambiguity names its candidates in the reply and checks their release before emitting a receipt.
         A write's title preflight passes ``slot`` False: it is one bounded catalogue read for a
         write, so it takes no store-read slot and never waits behind its client's reads (design D6).
+        ``trust_fresh_grant`` lets a write's reply admit beside the writer on a fresh local grant.
         """
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
@@ -2476,7 +2550,7 @@ class StoreServer:
                 kept_changing = "the collection kept changing until this read's deadline"
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                            queue=queue, records_query=records_query, records_read=records_query,
-                                           exits=exits, borrow=borrow,
+                                           exits=exits, borrow=borrow, trust_fresh_grant=trust_fresh_grant,
                                            refreshed=refreshed, title_preflight=title_preflight,
                                            accept_until=acceptance, lock_waits=lock_waits)
                 attempt = sent = 0
@@ -2552,7 +2626,7 @@ class StoreServer:
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
                             records_query=False if moved else answer.records_query, records_read=records_query,
                             exits=exits,
-                            borrow=borrowed,
+                            borrow=borrowed, trust_fresh_grant=trust_fresh_grant,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
                             accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran,
                             reached=reached)
@@ -2696,8 +2770,8 @@ class StoreServer:
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
-                     accept_until, lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None,
-                     unit_ran=False, reached=None):
+                     accept_until, lock_waits, borrow=True, trust_fresh_grant=False, refreshing=False, refreshed,
+                     title_preflight=None, unit_ran=False, reached=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
@@ -2858,7 +2932,10 @@ class StoreServer:
                     return None
                 try:
                     if borrow:
-                        runtime._admit(token, reads=True)
+                        # A write's reply trusts a fresh grant: its leaf just committed under this token after a
+                        # fence check that asked the coordinator, and its snapshot refuses every store write.
+                        with progress_check() if trust_fresh_grant else nullcontext():
+                            runtime._admit(token, reads=True)
                     else:
                         # A snapshot read bounds its waits for the lease's lock. Its admission
                         # trusts a fresh local grant: its release asks the coordinator before the
@@ -3928,6 +4005,15 @@ class StoreServer:
             logger.warning("the collection store could not be served; retrying", exc_info=True)
             return
         self._stack, self.session, self.runtime = stack, session, self.manager._collection_store
+        from . import served_import
+
+        try:
+            intent = served_import.pending_intent(self.root)
+        except (connection.CollectionStoreError, sqlite3.Error, OSError):
+            intent = None
+        if served_import.is_served(intent):
+            # A served import left pending before a restart: its finish, not a takeover, readmits writes.
+            self.runtime._served_finish = intent["request_id"]
         from ..vault_store import derivation
 
         # A start retries the intents that the last run left, before it takes any request.
@@ -3993,7 +4079,8 @@ class StoreServer:
             request.result = request.context.run(bound)
         except BaseException as error:  # noqa: BLE001 - raised again on the caller's thread
             if isinstance(error, connection.CollectionStoreError) and error.code == "COLLECTION_STORE_BUSY":
-                error = connection.busy(str(error).removeprefix("COLLECTION_STORE_BUSY: "))
+                error = connection.busy(str(error).removeprefix("COLLECTION_STORE_BUSY: "),
+                                        lead=getattr(error, "lead", None))
             request.error = error
         finally:
             if request.execution == "unit":
@@ -4033,10 +4120,9 @@ class StoreServer:
         retries after the idle interval; any other refusal after the retry interval.
         """
         from ..governance import principal
-        from . import admission, authority, capability
+        from . import admission, authority, capability, served_import
 
-        if self.runtime is None or self.session is None or self._idle_released() \
-                or not capability.records_summary_enabled(self.root):
+        if self.runtime is None or self.session is None or self._idle_released():
             return IMPORT_IDLE_SECONDS
         try:
             # The resume migrates a store an earlier release left with this intent; until then only its head reads.
@@ -4044,6 +4130,17 @@ class StoreServer:
                 intent = authority.pending_create(reader)
             if intent is None:
                 self.pending_create = None
+                return IMPORT_IDLE_SECONDS
+            if served_import.is_served(intent):
+                # A served import rolls forward here once no live job owns its finish; it never restores.
+                if served_import.owns_finish(self) or not capability.collections_migrate_enabled():
+                    return IMPORT_IDLE_SECONDS
+                found = served_import.tick_finish(self)
+                if found["status"] == "pending":
+                    logger.warning("a served collection import is still pending: %s", found.get("reason"))
+                    return IMPORT_RETRY_SECONDS
+                return 0.0
+            if not capability.records_summary_enabled(self.root):
                 return IMPORT_IDLE_SECONDS
             if intent["kind"] != authority.CREATE:
                 # Only the owner's `exomem collections migrate --apply` finishes a migration: it

@@ -2250,7 +2250,7 @@ class ManifestReadBudgetExhausted(RuntimeError):
 
 
 @contextmanager
-def _within_request_budget() -> Iterator[None]:
+def within_request_budget() -> Iterator[None]:
     """Run a manifest discovery under the request's deadline, a stage reserve before it, unless one is bound already."""
     budget = request_budget.current()
     if budget is None or request_budget.current_checkpoint() is not None:
@@ -2262,7 +2262,7 @@ def _within_request_budget() -> Iterator[None]:
                 yield
     except request_budget.ReadBudgetExhausted:
         budget.note_truncated("working_set.collection_manifests")
-        raise ManifestReadBudgetExhausted from None
+        raise ManifestReadBudgetExhausted("working_set.collection_manifests") from None
 
 
 def collection_manifests(
@@ -2282,7 +2282,8 @@ def collection_manifests(
     if bound_writer(vault_root) is not None:
         from . import structured_collections
 
-        return structured_collections.discover_collections(Path(vault_root))
+        with within_request_budget():
+            return structured_collections.discover_collections(Path(vault_root))
     published = published_collection_manifests(vault_root, generation, token=token)
     if published is not None:
         return published
@@ -2298,13 +2299,13 @@ def collection_manifests(
     try:
         # The shared set is the owner's, as `_write` derives it, and no request binds this
         # thread to the store, so the store this process serves is read beside its thread.
-        with principal.owner_local_producer(vault_root, "working_set_index"), _within_request_budget():
+        with principal.owner_local_producer(vault_root, "working_set_index"), within_request_budget():
             manifests = store_runtime.read_served(vault_root, discover)
     except (CollectionStoreError, OpError):
         # A store that cannot answer now leaves its collections out of this answer alone:
         # publishing that set would keep them out until the index next moves.
         log.debug("activation: the collection store could not answer manifest discovery", exc_info=True)
-        with _within_request_budget():
+        with within_request_budget():
             return discover()
     if _may_store(vault_root, generation, sidecar_identity(token)):
         publish_collection_manifests(vault_root, generation, manifests, token=token)

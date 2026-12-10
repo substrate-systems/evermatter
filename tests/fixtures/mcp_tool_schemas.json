@@ -783,14 +783,16 @@
             "governance.vocabulary_request",
             "governance.vocabulary_status",
             "maintenance.audit",
-            "maintenance.collections",
             "maintenance.cutover",
             "maintenance.fix",
             "maintenance.backfill_ids",
+            "maintenance.rewrite_identity",
+            "maintenance.rollback_identity",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
             "maintenance.markdown_originals",
             "maintenance.reconcile",
+            "maintenance.collections",
             "maintenance.path_variants",
             "maintenance.job",
             "maintenance.structured_files",
@@ -939,10 +941,13 @@
             "session.close",
             "maintenance.fix",
             "maintenance.backfill_ids",
+            "maintenance.rewrite_identity",
+            "maintenance.rollback_identity",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
             "maintenance.markdown_originals",
             "maintenance.reconcile",
+            "maintenance.collections",
             "maintenance.path_variants",
             "maintenance.cancel_job",
             "maintenance.held_resolve",
@@ -1413,7 +1418,7 @@
           },
           "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns, by their evermatter:// ref."
+          "description": "evermatter://memory/<id> page refs only; not project: anchors or map refs."
         },
         "client": {
           "type": "string"
@@ -1531,7 +1536,7 @@
     }
   },
   "save_source": {
-    "description": "Keep original material unchanged. Attach files in files; never retype them.",
+    "description": "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
     "inputSchema": {
       "properties": {
         "title": {
