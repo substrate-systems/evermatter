@@ -945,6 +945,7 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
     import httpx
 
     from . import (
+        cloud_origin,
         held_fs,
         held_uploads,
         upload_handoff,
@@ -964,7 +965,9 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
         if not isinstance(descriptor, dict) or not fields <= set(descriptor):
             raise ValueError("expected an upload handoff descriptor")
         token = descriptor["token"]
-        resumable = upload_handoff.parse_ticket(token, resumable=True) is not None
+        # A Cloud cell's resumable handoff wraps the ticket in the gateway's resumable envelope.
+        resumable = (upload_handoff.parse_ticket(token, resumable=True) is not None
+                     or cloud_origin.resumable_envelope_nonce(token) is not None)
         # A resumable ticket carries `hold` only when its upload ends as a held file instead of a Source.
         held = resumable and descriptor["hold"] is True
         if (upload_handoff.parse_handoff_token(token) is None

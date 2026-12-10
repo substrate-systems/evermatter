@@ -33,6 +33,7 @@ from . import (
     private_state,
     upload_sessions,
     upload_tokens,
+    wire_headers,
 )
 from .governance import principal, raw_protection
 
@@ -852,28 +853,60 @@ def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> lis
     ]
 
 
+#: What a rerun of the open step says while the upload it opened in that directory is still open.
+ALREADY_OPEN = "An upload of this file is already open here: run the send line to finish it."
+#: What that rerun says once the open upload has every byte, so only its commit and the check line remain.
+ALL_SENT = "That upload already has all its bytes: run the check line."
+
+
 def _session_steps(
     endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str, arrival: str,
-    end_states: str = "",
+    end_states: str = "", destination: dict | None = None, hold: bool = False,
 ) -> list[dict]:
     """The curl steps that send a file in parts through an upload session, for a client with only a shell.
 
-    As in `_send_step`, the token, the session's location and its secret stay out of the lines: the agent
-    fills them in. Run again, the send step asks the server where it stopped and resumes there. `last` says
-    what the committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
+    As in `_send_step`, the token stays out of the lines: the agent fills it in. The open line keeps the
+    session's location and secret in private files under `.evermatter-upload/` in the current directory, and
+    the send and check lines read them from there, so the agent never copies them (a Cloud secret runs to about
+    1,600 characters).
+    Run again, the send step asks the server where it stopped and resumes there. `last` says what the
+    committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
+    `destination` and `hold` are what the ticket carries about where the file goes.
     """
     base = endpoint.removesuffix("/upload")
     tus = f"-H 'Tus-Resumable: {upload_sessions.TUS_VERSION}'"
-    secret = f'-H "{upload_sessions.SECRET_HEADER}: <secret>"'
-    # The agent fills in <location> inside the double quotes; the configured base stays single-quoted.
-    url = shlex.quote(base) + '"<location>"'
+    # Behind an HTTPS egress proxy, a header dump starts with the proxy's own `200 Connection established` block:
+    # every curl whose headers a line reads drops that block, and a status a line branches on comes from `-w`.
+    headers_only = "--suppress-connect-headers"
+    # Everything the ticket fixes about the upload names its file, so a rerun resumes only the same upload:
+    # the same bytes for another server, destination, lane or name get a session of their own.
+    ticket = {"target": base, "lane": lane, "destination": destination, "hold": hold, "filename": filename,
+              "sha256": digest}
+    # The files that hold a live secret sit in one directory that only the agent's user can open, and its
+    # `.gitignore` keeps a `git add .` in the agent's working tree from committing them.
+    store = ".evermatter-upload"
+    kept = f"{store}/{hashlib.sha256(json.dumps(ticket, sort_keys=True).encode()).hexdigest()[:16]}"
+
+    # `h NAME...` prints the first of the named headers from a header dump on its input: the name matches in any
+    # case, and a trailing CR is dropped.
+    reader = ("h() { awk -v want=\" $* \" '{ n = index($0, \":\"); k = tolower(substr($0, 1, n - 1)); "
+              "v = substr($0, n + 1); sub(/^ */, \"\", v); sub(/\\r$/, \"\", v) } "
+              "n && index(want, \" \" k \" \") { print v; exit }'; }; ")
+    secret_names = " ".join(name.lower() for name in wire_headers.spellings(upload_sessions.SECRET_HEADER))
+    # Each line that needs the session reads it from the kept files, or says how to get one and stops.
+    session = (f'{reader}f={kept}; [ -f "$f" ] && [ -f "$f.h" ] && l=$(h location < "$f") '
+               '&& [ -n "$l" ] || { echo \'No upload is open in this directory: run the open '
+               'step first, here.\' >&2; exit 1; }; ')
+    # curl reads the secret's header from its file (`-H @file`, curl 7.55), so the secret never sits in a
+    # process's arguments, which every local user can list.
+    secret = '-H @"$f.h"'
+    url = shlex.quote(base) + '"$l"'
 
     def encoded(word: str) -> str:
         # The shell encodes each value: the reply's egress scrubber takes a long base64 run for a credential.
         return f"$(printf %s {word} | base64 | tr -d '\\n')"
 
     name = encoded(shlex.quote(filename) if filename is not None else "\"$(basename '<file>')\"")
-    offset = "awk -F': *' 'tolower($1)==\"upload-offset\"{print $2+0}'"
     # A part that does not move the offset was refused: show the server's answer and stop with an error.
     stop = "{ printf '%s\\n' \"$r\" >&2; exit 1; }"
     arrival = f" {arrival}" if arrival else ""
@@ -889,31 +922,64 @@ def _session_steps(
         instead = ""
     return [
         {"step": "open",
-         "text": (f"From a POSIX shell, open the upload once. {fill}. Keep the `Location` path and the "
-                  f"`{upload_sessions.SECRET_HEADER}` value that it prints: the next steps need them. "
+         "text": (f"From a POSIX shell, open the upload once. {fill}. The line prints the server's HTTP status, and "
+                  f"keeps the upload's location and secret under {store}/ in the current directory, which only "
+                  "you can read: run the send and check lines in the same directory. While that upload is open, "
+                  "running this line again sends nothing and points to the send line, which finishes it, or to the "
+                  "check line once every byte has arrived. "
                   "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
                   f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
-         "shell": (f'curl -sS -D - -X POST -H "Authorization: Bearer <token>" {tus} -H \'Upload-Length: {size}\' '
+         # A rerun after an interruption resumes: while the kept upload still answers, the line spends no token.
+         # Only 401, 404 or 410 drop the kept files: 404 and 410 say the upload is gone, and a 401 refuses the kept
+         # secret itself (the Cloud gateway answers it for a dead capsule or login), so it can never work again.
+         # Every other answer keeps them, because a live upload's secret cannot be recovered once its file is gone.
+         "shell": (f"({reader}umask 077; d={store}; f={kept}; "
+                   'mkdir -p "$d" && chmod 700 "$d" && { [ -f "$d/.gitignore" ] || echo \'*\' > "$d/.gitignore"; } '
+                   "|| exit 1; "
+                   f'if [ -f "$f" ]; then l=$(h location < "$f"); '
+                   'if [ -n "$l" ] && [ -f "$f.h" ]; then '
+                   f"r=$(curl -sS -I {headers_only} -w '%{{http_code}}' {tus} {secret} {url}) || exit 1; "
+                   "c=$(printf '%s\\n' \"$r\" | tail -n 1); "
+                   'o=$(printf %s "$r" | h upload-offset); n=$(printf %s "$r" | h upload-length); '
+                   f'case "$c" in 2??) if [ -n "$o" ] && [ "$o" = "$n" ]; then echo {shlex.quote(ALL_SENT)}; '
+                   f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; 401|404|410) ;; "
+                   "*) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
+                   "run this line again in a minute.\" >&2; exit 1;; esac; fi; "
+                   'rm -f "$f" "$f.h"; fi; '
+                   f"b=$(curl -sS {headers_only} -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
+                   f"{tus} -H 'Upload-Length: {size}' "
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
-                   f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}")},
+                   f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}) || exit 1; head -n 1 \"$f.new\"; "
+                   '[ -z "$b" ] || printf \'%s\\n\' "$b"; '
+                   # The printf is a shell builtin, so the secret reaches its header file without entering argv.
+                   f'if [ -n "$(h location < "$f.new")" ] && s=$(h {secret_names} < "$f.new") && [ -n "$s" ]; then '
+                   f'printf \'%s: %s\\n\' {upload_sessions.SECRET_HEADER} "$s" > "$f.h" && mv "$f.new" "$f"; '
+                   'else rm -f "$f.new"; fi)')},
         {"step": "send",
-         "text": (f"Send the file in parts of {upload_sessions.PART_BYTES:,} bytes. Replace <file> with its path, and "
-                  "<location> and <secret> with what the open printed. After an interruption, run the same line "
+         "text": (f"Send the file in parts of {upload_sessions.PART_BYTES:,} bytes, from the directory where the open "
+                  "ran. Replace <file> with its path. After an interruption, run the same line "
                   "again: it asks where the upload stopped and goes on from there. When the server refuses a part, "
                   "the line prints its HTTP status and answer and exits with an error."),
-         "shell": (f"(r=$(curl -sS -I {tus} {secret} {url}); o=$(printf %s \"$r\" | {offset}); "
+         "shell": (f"({session}r=$(curl -sS -I {headers_only} {tus} {secret} {url}); "
+                   'o=$(printf %s "$r" | h upload-offset); '
                    f'while [ -n "$o" ] && [ "$o" -lt {size} ]; do p=$o; '
-                   f"r=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS -D - "
+                   f"r=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS {headers_only} -D - "
                    f'-X PATCH {tus} {secret} -H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' '
-                   f"--data-binary @- {url}); o=$(printf %s \"$r\" | {offset}); "
+                   f"--data-binary @- {url}); o=$(printf %s \"$r\" | h upload-offset); "
                    f'[ "${{o:-$p}}" -gt "$p" ] || {stop}; done; '
                    f'[ "${{o:-0}}" -eq {size} ] || {stop}; echo "sent $o of {size} bytes")')},
         {"step": "check",
-         "text": ("Read the upload's state, with <location> and <secret> filled in. Repeat it every few seconds until "
+         "text": ("Read the upload's state, from the directory where the open ran. Repeat it every few seconds until "
                   f"`state` is `committed`; then its `receipt` {last}. A `failed` state names why in `code` and "
                   f"`reason`. A `receiving` state whose `offset` stays below `length` is still waiting for parts: run "
-                  f"the send line again, which prints why the server refuses a part.{end_states}"),
-         "shell": f"curl -sS {tus} {secret} {url}"},
+                  "the send line again, which prints why the server refuses a part. Once the state is `committed` or "
+                  f"`failed`, the line deletes the upload's files under {store}/.{end_states}"),
+         # The agent's shell may have no JSON parser. The state's own key and its closed tokens are matched with
+         # spaces removed; a quote inside a JSON string is escaped, so a string value cannot match.
+         "shell": (f"({session}r=$(curl -sS {tus} {secret} {url}) || exit 1; printf '%s\\n' \"$r\"; "
+                   "case $(printf %s \"$r\" | tr -d ' ') in "
+                   f"*'\"state\":\"{upload_sessions.COMMITTED}\"'*|*'\"state\":\"{upload_sessions.FAILED}\"'*) "
+                   "rm -f \"$f\" \"$f.h\";; esac)")},
     ]
 
 
@@ -962,6 +1028,11 @@ def _require_source_governance(root: Path, who: principal.RequestPrincipal) -> N
 
 async def _check_source_authority(root: Path, who: principal.RequestPrincipal) -> None:
     _require_source_governance(root, who)
+    if cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        # A cell stores no login to revalidate; the gateway's proof of this request carries it.
+        if not cloud_origin.matches(who):
+            raise _unavailable()
+        return
     _require_source_login(await auth_sessions.origin_login_state(who, require_owner=True))
 
 
@@ -1045,9 +1116,12 @@ def prepare_upload(
 
             if (refusal := too_large_to_import(size_bytes)) is not None:
                 raise ValueError(refusal)
-        # A file larger than one request goes in parts through a session, on every lane of a personal server.
-        # A Cloud cell has only the gateway's one byte route, and a caller's own `max_bytes` stays a ceiling.
-        resumable = size_bytes is not None and size_bytes > limit and not cloud and max_bytes is None
+        # A file larger than one request goes in parts through a session, on every lane of a personal
+        # server, and on a Cloud cell whose session switch is on. A caller's `max_bytes` stays a ceiling.
+        resumable = (
+            size_bytes is not None and size_bytes > limit and max_bytes is None
+            and (not cloud or cloud_origin.upload_sessions_enabled())
+        )
         # A held session ends as a held handle that the lane's save redeems, as a one-shot send does. Only a
         # Source without a hold or an import identity commits itself, with the fields its session names.
         resumable_hold = resumable and (held_only or lane != "source" or import_key is not None
@@ -1065,7 +1139,7 @@ def prepare_upload(
         elif not await _active(vault_root, who):
             raise _unavailable()
         if size_bytes is not None and size_bytes > limit:
-            if cloud:
+            if cloud and not resumable:
                 raise ValueError(f"TOO_LARGE: Evermatter Cloud takes a file of at most {limit:,} bytes in one upload, "
                                  f"and this file is {size_bytes:,} bytes. It cannot be kept on Cloud yet.")
             if not resumable:
@@ -1112,6 +1186,17 @@ def prepare_upload(
                               details={"retry_after_ms": refusal.retry_after * 1000})
             if refusal is not None:
                 raise ValueError(f"{media_allowance.MEDIA_ALLOWANCE_EXCEEDED}: {refusal}")
+        if resumable and cloud:
+            # The ticket is spent when the session opens; the cell names its room now, before that.
+            check_target = {
+                "lane": lane, "filename": filename or "",
+                **({"hold": True} if resumable_hold else {}),
+                **({"destination": saved_to} if saved_to is not None else {}),
+            }
+            try:
+                await asyncio.to_thread(upload_sessions.require_commit_room, vault_root, size_bytes, check_target)
+            except upload_sessions.SessionError as error:
+                raise ValueError(f"{error.code}: {error.reason}") from None
         # A ticket the send would be refused for gets no ticket: the disk floor, then the hold quota.
         await asyncio.to_thread(
             _admit_issue, vault_root, binding, size_bytes, limit, others,
@@ -1123,7 +1208,7 @@ def prepare_upload(
         name = (status_name(key) if bound_save is not None
                 else (status_name(key) if saved_to is not None and route is None else None))
         if route is not None:
-            token = cloud_origin.handoff_token(route, secret)
+            token = cloud_origin.handoff_token(route, secret, resumable=resumable)
         else:
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
@@ -1150,7 +1235,8 @@ def prepare_upload(
                 last = "names the kept Source"
                 arrival = "The server keeps the Source as its last part arrives."
             steps = _session_steps(endpoint, lane=lane, size=size_bytes, digest=expected, filename=filename, last=last,
-                                   arrival=arrival, end_states=_STATUS_ENDINGS if saved_to is not None else "")
+                                   arrival=arrival, end_states=_STATUS_ENDINGS if saved_to is not None else "",
+                                   destination=saved_to, hold=resumable_hold)
             if lane == held_uploads.IMPORT_LANE:
                 steps.append(_import_steps(token, endpoint)[1])
             elif resumable_hold and saved_to is None:
@@ -1629,5 +1715,12 @@ def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincip
     except (KeyError, TypeError, ValueError, AttributeError):
         raise _unavailable() from None
     _require_source_governance(vault_root, who)
+    if cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        # `origin_revalidates_in_background` reports a Cloud principal has nothing to recheck: a
+        # cell stores no login. Inside a request the proof must bind it; outside one — a pending
+        # commit, a timer retry, startup recovery — the stored binding and governance carry it.
+        if cloud_origin.current() is not None and not cloud_origin.matches(who):
+            raise _unavailable()
+        return who
     _require_source_login(auth_sessions.origin_login_state_sync(who, require_owner=True))
     return who

@@ -224,10 +224,14 @@ def ticket_request_max_bytes() -> int:
 
 
 def too_large(size: int, name: str = "this file") -> str:
-    """The refusal for a file above the per-file cap: the cap, and the setting that raises it."""
+    """The refusal for a file above the per-file cap: the cap, and on an owner's server the setting that raises it."""
+    from .cloud_cell import cloud_mode_enabled
     from .env_compat import emitted_name
 
     cap = max_bytes_from_env()
+    if cloud_mode_enabled():
+        # A Cloud owner sets no server setting: the cap is the service's.
+        return f"TOO_LARGE: {name} is {size:,} bytes and this Cloud vault keeps one file of at most {cap:,} bytes"
     return (f"TOO_LARGE: {name} is {size:,} bytes and this server keeps one file of at most {cap:,} bytes. "
             f"The server's {emitted_name(MAX_BYTES_ENV)} setting raises that limit")
 
@@ -334,8 +338,21 @@ def pending_file_commit_witness(path: Path) -> Path:
     return path.with_suffix(_PENDING_COMMIT_WITNESS_SUFFIX)
 
 
+def _capsule_hex(value: str) -> bool:
+    """The capsule half of a gateway's composite secret: lowercase hex that re-encodes to itself (D2)."""
+    try:
+        return bool(value) and len(value) % 2 == 0 and bytes.fromhex(value).hex() == value
+    except ValueError:
+        return False
+
+
 def valid_session_secret(secret: str) -> bool:
-    return _SECRET.fullmatch(secret) is not None
+    """A secret a client stores and resends unchanged: the cell secret, or a gateway's composite one."""
+    if _SECRET.fullmatch(secret):
+        return True
+    # The contract splits the composite at the first colon; the cell secret itself never holds one.
+    capsule, _, cell_secret = secret.partition(":")
+    return _capsule_hex(capsule) and _SECRET.fullmatch(cell_secret) is not None
 
 
 def _secret_hash(secret: str) -> str:
@@ -698,13 +715,13 @@ def create(
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
 
-def _create_locked(
-    vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
-    source_handoff: dict[str, Any] | None,
-) -> tuple[Session, str]:
-    now = _now()
+def _open_sessions(vault_root: Path, now: float, *, binding: str | None = None) -> tuple[int, int]:
+    """Count `binding`'s live sessions, and sum the bytes every receiving session has still to send.
+
+    Those unsent bytes are already promised to the vault's volume, so every room check subtracts them.
+    """
     live = 0
-    reserved = 0
+    unsent = 0
     # The legacy flat directory stays readable by previous workers. Delegated
     # receipts live outside this scan, and cleanup stays outside the create lock.
     for existing_store in _existing_stores(vault_root):
@@ -712,15 +729,26 @@ def _create_locked(
             record = _read_record_at(existing_store, meta.stem)
             if not record or record.get("state") not in _LIVE or _expired(record, now):
                 continue
-            if record.get("binding") == binding:
+            if binding is not None and record.get("binding") == binding:
                 live += 1
             if record.get("state") == RECEIVING:
                 existing = Session(existing_store, record)
-                reserved += max(int(record.get("length") or 0) - existing.offset(), 0)
+                unsent += max(int(record.get("length") or 0) - existing.offset(), 0)
+    return live, unsent
+
+
+def _create_locked(
+    vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
+    source_handoff: dict[str, Any] | None,
+) -> tuple[Session, str]:
+    now = _now()
+    live, reserved = _open_sessions(vault_root, now, binding=binding)
     if live >= MAX_LIVE_PER_BINDING:
         raise SessionError(
             "UPLOAD_SESSION_QUOTA",
-            f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once; finish or cancel one",
+            f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once. An open upload of this vault "
+            f"expires {TTL_SECONDS // 3600} hours after its last part, or after it opened if no part arrived; "
+            "finish an open one with its send line, or wait for it to expire",
             429,
         )
     with _vault_upload_room(vault_root) as room:
@@ -852,18 +880,75 @@ def _vault_upload_room(vault_root: Path, *, reserve: bool = False):
         raise SessionError(error.code, error.message, 503, retry_headers(error)) from error
 
 
+def require_commit_room(vault_root: Path, length: int, target: dict[str, Any]) -> None:
+    """Before a Cloud session ticket is spent, fence the peak its commit reserves (add-cloud-upload-sessions D6).
+
+    `reserve_commit` charges `allocated(length) * copies` at commit; the same peak is required
+    here through `require`, with no credit row, because the session that names a credit does not
+    exist yet. A container's member sizes join only at commit, which re-checks them. The refusal
+    names the room and leaves the ticket usable.
+
+    A served cell without an upload floor keeps no room ledger, so there the parts and the commit's
+    copies meet the volume's free bytes directly, less the bytes other open sessions have still to send.
+    A held session's file reaches the vault through a save that copies it at least twice and checks no
+    room on a Cloud cell: the save that redeems the hold, or the save on arrival of a destination. A
+    session without a hold, such as a Source that commits itself, copies only its commit's stages.
+    """
+    if not media_capacity.managed_allocations(vault_root):
+        copies = commit_copy_count(vault_root, target)
+        if target.get("hold"):
+            # A hold's save spools the file to TMPDIR (the vault's volume on a cell), then copies that into a stage.
+            copies = max(2, copies)
+        _, unsent = _open_sessions(vault_root, _now())
+        room = shutil.disk_usage(vault_root).free - unsent
+        if length * (copies + 1) > room:
+            largest = max(room, 0) // (copies + 1)
+            raise SessionError(
+                "UPLOAD_SESSION_NO_SPACE",
+                f"the vault can take a file of at most {largest:,} bytes now, so nothing was kept. "
+                f"Tell the person that {largest:,} bytes is the largest file the vault can take now",
+                507,
+            )
+        return
+    copies = commit_copy_count(vault_root, target)
+    if not copies:
+        return
+    with _vault_upload_room(vault_root) as room:
+        if room is None:
+            return
+        peak = room.allocated(length) * copies
+        if peak > 0 and room.free - room.reserved - peak < room.floor_for(length):
+            held = f" Other uploads have reserved {room.reserved:,} bytes." if room.reserved else ""
+            raise SessionError(
+                "UPLOAD_SESSION_NO_SPACE",
+                f"the vault has {room.free:,} free bytes and a {room.floor_for(length):,}-byte floor.{held} "
+                f"This upload needs {peak:,} bytes at commit, so nothing was kept",
+                507,
+            )
+
+
+def _redeemed_later(target: dict) -> bool:
+    """A hold without a destination: its commit only holds the file, and a later save copies it into the vault."""
+    return bool(target.get("hold")) and "destination" not in target
+
+
 def commit_copy_count(vault_root: Path, target: dict) -> int:
     """Count the stages that coexist on the vault volume before a session's commit installs."""
-    from . import add, preserve, vault
+    from . import add, original_pool, preserve, vault
 
     if target.get("archive") is not None:
         # A member upload meters the actual compressed output and can reuse existing blobs.
         return 0
-    if target.get("hold") and "destination" not in target:
+    if _redeemed_later(target):
         # The commit links the part into the hold store and copies nothing; a hold that must copy instead,
-        # across volumes, checks its own room first, and the later save checks the room for the vault's copy.
+        # across volumes, checks its own room first. Where the vault keeps an upload floor, the later save checks
+        # the room for the vault's copy; on a Cloud cell `require_commit_room` fences its copies instead.
         return 0
-    if target.get("lane") == "source":
+    if target.get("lane") == "source" and not target.get("filename"):
+        # A ticket that names no file cannot say whether its name will pool, and the suffix of no name is refused:
+        # count it as pooled wherever the vault pools named originals.
+        pooled = original_pool.enabled(vault_root)
+    elif target.get("lane") == "source":
         pooled = add.pools_named_original(vault_root, f"artifact{add.source_artifact_suffix(target['filename'])}")
     else:
         pooled = preserve.pools_evidence_original(vault_root, target["filename"])

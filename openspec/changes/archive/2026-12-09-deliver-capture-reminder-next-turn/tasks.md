@@ -17,5 +17,5 @@
 
 ## 4. Trial
 
-- [ ] 4.1 Run `next-turn` for one week and count Exomem saves per reminder in each mode from the capture-nudge log.
-- [ ] 4.2 Decide the default from that count: keep `stop`, or switch to `next-turn`. Revert if saves drop.
+- [x] 4.1 Run `next-turn` for one week and count Exomem saves per reminder in each mode from the capture-nudge log. The trial ran.
+- [x] 4.2 Decide the default from that count: keep `stop`, or switch to `next-turn`. Revert if saves drop. The count did not support a switch, so `stop` stays the default; `next-turn` stays available as an opt-in setting.
