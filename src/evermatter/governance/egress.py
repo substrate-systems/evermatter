@@ -9003,31 +9003,56 @@ class _ArtifactReferenceGate:
 
     def _link_candidates(self, token: str, sibling: str | None) -> tuple[str, ...] | None:
         """The artifacts a wikilink can open, using its literal page spelling."""
-        if self.link_root:
-            # The editor opens the managed folder itself. The explicit wrapper form remains a legacy spelling.
-            rooted = f"{self.link_root}{token}"
-            legacy = token if token.startswith(self.link_root) else None
-            names = (rooted, sibling, legacy)
-            lookup = token.removeprefix(self.link_root)
-        else:
-            names = (token, sibling, managed_form(token))
-            lookup = token
+        rooted = f"{self.link_root}{token}"
+        names = (rooted, sibling)
+        if not self.link_root:
+            legacy = managed_form(token)
+            # Below the wrapper this spelling is a trailing match, alongside any other trailing matches.
+            return self._editor_candidates(token, names, extra_suffix=legacy if legacy not in names else None)
+        if (found := self._editor_candidates(token, names)) != ():
+            return found
+        # Try stored wrapper spellings only after the actual editor namespace has no match.
+        if not token.startswith(self.link_root):
+            return ()
+        return self._editor_candidates(token.removeprefix(self.link_root), (token,))
+
+    def _including_suffix(self, paths: tuple[str, ...] | None, extra: str | None) -> tuple[str, ...] | None:
+        if paths is None or extra is None:
+            return paths
+        exact = self._exact_link_path(extra)
+        if exact is None:
+            return None
+        disk = self._directly.get(extra)
+        if disk is not None:
+            paths = tuple(path for path in paths if path not in disk.retired)
+        return tuple(dict.fromkeys((*paths, *exact)))
+
+    def _editor_candidates(
+        self, lookup: str, names: tuple[str | None, ...], *, extra_suffix: str | None = None,
+    ) -> tuple[str, ...] | None:
         spellings = tuple(dict.fromkeys(path for path in names if path is not None and path.startswith(self.link_root)))
         suffix = obsidian_links.MARKDOWN_SUFFIX
-        if obsidian_links.names_attachment(token):
+        if obsidian_links.names_attachment(lookup):
             for path in spellings:
                 if obsidian_links.visible_attachment(path) and (exact := self._exact_link_path(path)) != ():
                     return exact
             originals = self._with_filings(
                 self._link_files.resolve(lookup).paths, self._link_filings.resolve(lookup).paths,
             )
+            extra_attachment = extra_suffix if extra_suffix and obsidian_links.visible_attachment(extra_suffix) else None
+            originals = self._including_suffix(originals, extra_attachment)
             if originals != ():
                 return originals
         for path in spellings:
             markdown = path if path.lower().endswith(suffix) else path + suffix
             if obsidian_links.visible(markdown) and (exact := self._exact_link_path(markdown)) != ():
                 return exact
-        return self._link_pages.resolve(lookup).paths
+        extra_page = None
+        if extra_suffix is not None:
+            markdown = extra_suffix if extra_suffix.lower().endswith(suffix) else extra_suffix + suffix
+            if obsidian_links.visible(markdown):
+                extra_page = markdown
+        return self._including_suffix(self._link_pages.resolve(lookup).paths, extra_page)
 
     def _filing(self, logical: str) -> tuple[str, ...] | None:
         """The path that a reference to the original at `logical`, a path the census lists no file at, is judged on.

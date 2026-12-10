@@ -225,6 +225,21 @@ def test_a_wikilink_in_released_text_resolves_inside_the_editors_vault(vault: Pa
     assert _gate(vault, f"See [[{page}]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
+def test_a_managed_relative_wikilink_keeps_both_editor_suffix_matches(vault: Path) -> None:
+    tail = "Notes/Insights/Overview.md"
+    managed = f"{KB}/{tail}"
+    archived = f"Archive/{tail}"
+    _write(vault, managed)
+    _write(vault, archived)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert set(gate.resolve(f"[[{tail}]]") or ()) == {managed, archived}
+        assert gate.resolve(f"[[{managed}]]") == (managed,)
+
+
 def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/Café.md")
     existing = _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")
@@ -276,7 +291,7 @@ def test_a_case_insensitive_open_uses_the_new_spelling_after_a_rename(vault: Pat
         assert gate.resolve(f"[[{requested}]]") == (requested,)
         # A later gate holds both the old base and the add-only overlay.
         later = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
-        assert later.resolve(f"[[{requested}]]") == (requested,)
+        assert later.resolve(f"[[{requested.removeprefix(KB + '/')}]]") == (requested,)
     assert _gate(vault, f"[[{requested}]]") == egress.WITHHELD_REFERENCE
 
 
