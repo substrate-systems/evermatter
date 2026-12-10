@@ -502,7 +502,7 @@ In store mode, knowledge writes SHALL take the collection store's writer lease a
 - **AND** a knowledge write runs only after the writer holds the lease and has migrated the store
 
 ### Requirement: Store mode admits no enrolled governance catalog
-Store mode SHALL admit no vault whose governance store may hold an enrolled catalog: one at schema v4, at a newer schema, or locked past the read's wait. `store-mode migrate` SHALL refuse it at its preflight and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`; an absent or otherwise unreadable store SHALL pass. No store-mode write SHALL prepare or publish a catalog, and the `governance-schema` migration commands SHALL refuse a store-mode vault.
+Store mode SHALL admit no vault whose governance store is at schema v4, which holds an enrolled catalog, or newer: `store-mode migrate` SHALL refuse it at its preflight and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`. A store locked past the read's wait SHALL refuse both with `VAULT_STORE_GOVERNANCE_BUSY`. No store-mode write SHALL prepare or publish a catalog, and the `governance-schema` migration commands SHALL refuse a store-mode vault.
 
 #### Scenario: The migration refuses a vault with an enrolled catalog
 - **WHEN** an owner runs `store-mode migrate --apply` on a file-mode vault whose governance store is at schema v4
@@ -514,10 +514,15 @@ Store mode SHALL admit no vault whose governance store may hold an enrolled cata
 - **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_CATALOG`
 - **AND** the refusal names `store-mode rollback` first and `governance-schema downmigrate` as a destructive alternative
 
-#### Scenario: A start refuses a governance store that it cannot show holds no catalog
-- **WHEN** the service starts on a store-mode vault whose governance store is at a schema newer than the release reads, or that a write keeps locked past the read's wait
+#### Scenario: A start refuses a governance store at a newer schema
+- **WHEN** the service starts on a store-mode vault whose governance store is at a schema newer than the release reads
 - **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_CATALOG`
-- **AND** the refusal names what to do: start the release that wrote the store, or start again when the write ends
+- **AND** the refusal names the release that wrote the store and `store-mode rollback`
+
+#### Scenario: A start refuses a governance store that a lock keeps unreadable
+- **WHEN** the service starts on a store-mode vault whose governance store a lock keeps unreadable past the read's wait
+- **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_BUSY`
+- **AND** the refusal asks to run the same command again once the command that holds the store ends
 
 #### Scenario: A vault with a v3 policy is admitted
 - **WHEN** a store-mode vault's governance store is at schema v3 and a policy restricts a page that a write trashes

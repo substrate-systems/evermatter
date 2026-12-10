@@ -165,8 +165,8 @@ def test_a_store_mode_vault_whose_governance_store_is_newer_than_this_build_is_n
 
 
 def test_a_store_mode_vault_whose_governance_store_stays_locked_is_not_served(store_mode_vault, monkeypatch):
-    """Defect: a governance store that a write kept locked through the start read as absent, so the start
-    served store mode without showing that the store holds no enrolled catalog."""
+    """Defect: a governance store that a lock kept unreadable through the start read as absent, so the start
+    served store mode, and nothing read the store again once the lock ended."""
     import sqlite3
 
     from evermatter.governance import store as governance_store
@@ -183,8 +183,8 @@ def test_a_store_mode_vault_whose_governance_store_stays_locked_is_not_served(st
     finally:
         writer.close()
 
-    assert refused.value.code == availability.GOVERNANCE_CATALOG
-    assert "start again when that write ends" in refused.value.reason
+    assert refused.value.code == availability.GOVERNANCE_BUSY
+    assert "run the same command again" in refused.value.reason
 
 
 @pytest.mark.parametrize("entry", ["cli", "terminal_ui"])

@@ -72,7 +72,7 @@ class GovernanceStoreNewerSchema(GovernanceStoreUnreadable):
 
 
 class GovernanceStoreContended(GovernanceStoreUnreadable):
-    """A write kept the sidecar locked past the read's own wait; a later read can succeed."""
+    """A lock kept the read out past its own wait; a later read can succeed."""
 
 
 def _reset_initialized_sidecars_after_fork() -> None:
@@ -533,7 +533,7 @@ def authorization_session_schema_version(vault_root: Path) -> int | None:
     a lease-scope failure, a directory in its place, a version this release
     does not know -- raises `GovernanceStoreUnreadable`: as
     `GovernanceStoreNewerSchema` for a version above v4, and as
-    `GovernanceStoreContended` when a write's lock outlasted the read's wait.
+    `GovernanceStoreContended` when a lock outlasted the read's wait.
     Callers that must keep treating both as "unavailable" use
     `authorization_session_schema_version_if_readable`.
     """
@@ -555,10 +555,15 @@ def authorization_session_schema_version(vault_root: Path) -> int | None:
         if error.version is not None and error.version > schema_v4.SCHEMA_USER_VERSION:
             raise GovernanceStoreNewerSchema from None
         raise GovernanceStoreUnreadable from None
-    except (sqlite3.Error, reserved_paths.SqliteIdentityBusyError) as error:
-        if isinstance(error, reserved_paths.SqliteIdentityBusyError) or _locked_out(error):
+    except sqlite3.Error as error:
+        if _locked_out(error):
             raise GovernanceStoreContended from None
         raise GovernanceStoreUnreadable from None
+    except OpError as error:
+        # The identity guard held past the mutation timeout; any other OpError keeps its own route.
+        if error.code == "MUTATION_BUSY":
+            raise GovernanceStoreContended from None
+        raise
     except (OSError, RuntimeError):
         raise GovernanceStoreUnreadable from None
     finally:
