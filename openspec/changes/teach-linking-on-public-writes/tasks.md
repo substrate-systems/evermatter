@@ -6,15 +6,15 @@
 
 - [x] 2.1 Put the sentence in one constant in `semantic_authoring`; read it into the listed `add_observation.text` and `create_note.content` descriptions and the leaf `content` descriptions; record the schema budget raise
 - [x] 2.2 Replace the test pin that excludes the observe path with a check that both listed schemas carry the sentence
-- [x] 2.3 Add the fixed guidance sentence to the `undeclared_referents` block and its compact projection
+- [x] 2.3 Add guidance for the effective capture setting to the `undeclared_referents` block and its compact projection
 - [x] 2.4 Fix the "recurring" wording in `mutation-results.md`, regenerate the packaged copies, and extend the phrase check to the remaining wording
 
 ## 3. Measurement
 
 - [x] 3.1 Record the run below in the eval-runs collection
-- [ ] 3.2 Record the baselines of both reopen measures: a blind model judge reads a random sample of 50 public-surface writes and counts those that introduce a name with no page and whether they wikilink it; the write stamps of the `undeclared_referents` family give the share of offered names that an Entity creation from the same write follows
+- [ ] 3.2 Establish the evidence for each baseline. For link coverage, use an authorised random sample of 50 public-surface writes, page state at write time, and blind labelling. For Entity creation, use evidence that joins each offer and subsequent creation to the same write. Record any missing measure as unknown.
 
-- [ ] 3.3 Four weeks after the release that carries this change, read both reopen measures against their bars and record the decision: keep, or reopen the declared-list shapes
+- [ ] 3.3 Four weeks after release, compare the available measures to their thresholds. Reopen if either is below its threshold. Record the decision as deferred if either remains unknown and neither calls for reopening.
 
 ## 4. Proof (development round; a `claude -p` client with only the MCP tools stands in for a hookless chat client)
 

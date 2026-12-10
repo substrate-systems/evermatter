@@ -106,15 +106,16 @@ ENTITY_CANDIDATE_GUIDANCE = (
     "Resolve before you create an Entity, and hydrate an existing Entity "
     "before you make a second one."
 )
-#: The one fixed sentence of guidance the `undeclared_referents` block carries
+#: The guidance when the `undeclared_referents` block permits proactive capture
 #: (`write-time-identity-candidates` spec, "An undeclared referent says when to act").
 #: The block offers the `create-entity` route for a name that has no page; this says when
-#: to take it, for the client that has no skill and no hook to say so. The terminal
-#: re-emits this constant, so a replayed older leaf without it still projects the sentence.
+#: to take it, for the client that has no skill and no hook to say so.
 REFERENTS_GUIDANCE = (
     "Resolve each name before you create its Entity; create it when the identity is "
     "stable and central to this text or recurring, and otherwise leave the name open."
 )
+
+
 #: Bounded rather than unbounded: a long-lived server must not accumulate one
 #: entry per caller it has ever seen. Evicting the least recently written costs
 #: at worst one extra advisory for a caller who had gone quiet anyway.
@@ -672,12 +673,28 @@ def _referent_entries(
     return entries
 
 
+def referents_guidance() -> str | None:
+    """The action the current capture policy permits, including when a receipt is replayed."""
+    from . import envelope
+
+    disposition = envelope.active().get("proactive_capture")
+    if disposition == "silent":
+        return REFERENTS_GUIDANCE
+    if disposition == "advisory":
+        offer = envelope.PROACTIVE_CAPTURE_MEANING[disposition]
+        return (
+            "Resolve each name first. If the identity is stable and central to this text or "
+            f"recurring, {offer}. Otherwise leave the name open."
+        )
+    return None
+
+
 def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The block for these entries, after stamping their first surfacing.
 
     The stamp is what lets a dismissal through the write-advisory door name the family.
     """
-    if not entries:
+    if not entries or (guidance := referents_guidance()) is None:
         return None
     from . import corpus_aware, review_state
 
@@ -688,7 +705,7 @@ def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any]
     review_state.record_surfaced(
         root, stamps, surface="write", known=review_state.ReviewStateStore(root).load()
     )
-    return {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": REFERENTS_GUIDANCE}
+    return {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": guidance}
 
 
 def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
@@ -706,12 +723,12 @@ def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[
     from . import vault
 
     root = getattr(corpus, "vault_root", None)
-    by_key = getattr(corpus, "resolver_candidates_by_key", None)
+    resolver = getattr(corpus, "link_resolver", None)
     check = (
         None
-        if root is None or by_key is None
+        if root is None or resolver is None
         else vault.slashed_path_check(
-            Path(root), lambda: vault.candidate_folder_pages(by_key), visible
+            Path(root), lambda: vault.resolver_folder_pages(resolver()), visible
         )
     )
     if built is not None:

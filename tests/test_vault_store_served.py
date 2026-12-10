@@ -168,6 +168,7 @@ def commit(root, **change):
     )
 
 
+@pytest.mark.parametrize("vault", [{"work_item_name": "Observations.v1.md"}], indirect=True)
 def test_recall_does_not_count_a_retired_alias_as_an_ordinary_relation(stored, service):
     from test_collection_store_migration import WORK
 
@@ -179,6 +180,7 @@ def test_recall_does_not_count_a_retired_alias_as_an_ordinary_relation(stored, s
             "SELECT i.view_path FROM items i JOIN collections c USING(collection_id) "
             "WHERE c.manifest_path = ? LIMIT 1"
         ), WORK)[0]
+        assert retired.endswith("/Observations.v1.md")
         assert conversion.convert(stored, WORK, why="Retire the item view")["phase"] == "complete"
         title = retired.removesuffix(".md")
         origin = "Knowledge Base/Notes/Retired origin.md"

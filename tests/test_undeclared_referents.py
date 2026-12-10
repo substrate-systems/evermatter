@@ -147,6 +147,22 @@ def test_a_write_lists_up_to_three_names_it_newly_links_that_name_no_page_and_no
         assert re.fullmatch(r"[0-9a-f]{24}", item["fingerprint"])
 
 
+def test_an_advisory_capture_setting_offers_the_save_in_the_compact_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    prominence.write_prominence("maximal")
+    envelope.set_disposition("proactive_capture", "advisory")
+
+    written = _note(call, "Harbour review", "Kestrel")
+
+    assert _listed(written) == ["Kestrel"]
+    guidance = written["undeclared_referents"]["guidance"]
+    assert "offer the save in one line and stop" in guidance
+    assert "create" not in guidance
+
+
 def test_an_edit_lists_only_the_name_it_adds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault, call = _served(tmp_path, monkeypatch)
     _as(monkeypatch, "session-a")

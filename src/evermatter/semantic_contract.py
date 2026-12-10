@@ -1326,6 +1326,8 @@ class SemanticCorpusContext:
     resolver_link_index: Mapping[str, tuple[str, ...]] | None = field(default=None, repr=False, compare=False)
     #: Obsidian's rule over this snapshot's pages, made on the first link that no earlier step resolves.
     obsidian_rule: list = field(default_factory=list, init=False, repr=False, compare=False)
+    #: Folder membership belongs to these resolver maps. Each writer still decides visibility.
+    resolver_folder_memo: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     #: The prior-path claims its links resolved against when those are not the index's current
     #: ones: a move's after corpus binds the claims its commit leaves (`PriorClaims.with_pages`).
     prior_claims: Any = field(default=None, repr=False, compare=False)
@@ -1422,6 +1424,7 @@ class SemanticCorpusContext:
             link_index=self.resolver_link_index,
             rule_cache=self.obsidian_rule,
             bound_claims=self.prior_claims,
+            folder_index=self.resolver_folder_memo,
         )
 
     def with_candidate(self, state: SemanticPageState) -> SemanticCorpusContext:
@@ -2518,11 +2521,13 @@ def resolve_corpus_wikilinks(
 ) -> dict[str, ReferenceWikilinkResolution]:
     """Resolve one operation's links after bounded reads of the histories they can name."""
     from . import prior_claims
-    from .collection_store import aliases
+    from .cli_ops import OpError
+    from .collection_store import aliases, connection
+    from .structured_collections import CollectionError
 
     targets = tuple(dict.fromkeys(raw_targets))
-    exact: dict[str, ReferenceWikilinkResolution] = {}
-    slashed: set[str] = set()
+    resolved: dict[str, ReferenceWikilinkResolution] = {}
+    slashed: dict[str, str] = {}
     for raw in targets:
         cleaned = vault.wikilink_page_key(vault.split_wikilink_target(raw)[0])
         if "/" not in cleaned:
@@ -2532,24 +2537,43 @@ def resolve_corpus_wikilinks(
                 continue
             matches = vault.wikilink_candidates(context.resolver_candidates_by_key, (key,), visible=visible)
             if matches:
-                exact[raw] = (ReferenceWikilinkResolution("resolved", matches[0].path) if len(matches) == 1
-                              else ReferenceWikilinkResolution("ambiguous"))
+                resolved[raw] = (ReferenceWikilinkResolution("resolved", matches[0].path) if len(matches) == 1
+                                 else ReferenceWikilinkResolution("ambiguous"))
                 break
         else:
-            slashed.add(cleaned)
+            slashed[raw] = cleaned
     bound_claims = getattr(context, "prior_claims", None)
     if bound_claims is not None:
         claimants = bound_claims.claimants
     else:
-        claims = prior_claims.claimants_for_keys(context.vault_root, slashed | {managed_join(key) for key in slashed})
+        keys = set(slashed.values())
+        claims = prior_claims.claimants_for_keys(context.vault_root, keys | {managed_join(key) for key in keys})
 
         def claimants(key: str) -> Iterable[str]:
             return claims.get(key, ())
 
-    retired = aliases.stored_link_targets(context.vault_root, slashed) if slashed else set()
+    resolver = context.link_resolver() if slashed else None
+    for raw in slashed:
+        prior = vault.prior_path_pages(
+            context.vault_root, raw, resolver, visible=visible, claimants=claimants,
+        )
+        if prior:
+            resolved[raw] = (ReferenceWikilinkResolution("resolved", prior[0]) if len(prior) == 1
+                             else ReferenceWikilinkResolution("ambiguous"))
+    remaining = {key for raw, key in slashed.items() if raw not in resolved}
+    retired: set[str] = set()
+    if remaining:
+        try:
+            retired = aliases.stored_link_targets(context.vault_root, remaining)
+        except (CollectionError, connection.CollectionStoreError, OpError):
+            # Keep completed path proofs and unrelated titles when the store cannot check its aliases.
+            unresolved_aliases = {key for key in remaining if aliases.retired_spellings(key)}
+            for raw, key in slashed.items():
+                if key in unresolved_aliases and raw not in resolved:
+                    resolved[raw] = ReferenceWikilinkResolution("unavailable")
     return {
-        raw: exact[raw] if raw in exact else _resolve_reference_wikilink_from_context(
-            context, raw, visible, claimants=claimants, retired=retired,
+        raw: resolved[raw] if raw in resolved else _resolve_reference_wikilink_from_context(
+            context, raw, visible, retired=retired,
         )
         for raw in targets
     }
@@ -2560,8 +2584,7 @@ def _resolve_reference_wikilink_from_context(
     raw_target: str,
     visible: Callable[[str], bool] | None = None,
     *,
-    claimants: Callable[[str], Iterable[str]] | None = None,
-    retired: Collection[str] = (),
+    retired: Collection[str] | None = None,
 ) -> ReferenceWikilinkResolution:
     """Resolve against immutable context maps, preserving union ambiguity for bare names.
 
@@ -2582,16 +2605,8 @@ def _resolve_reference_wikilink_from_context(
     if not stages:
         return ReferenceWikilinkResolution("unresolved")
     if "/" in cleaned:
-        if claimants is None:
+        if retired is None:
             return resolve_corpus_wikilinks(context, (raw_target,), visible)[raw_target]
-        # The batch has already ruled out an ordinary path without reading path history.
-        prior = vault.prior_path_pages(
-            context.vault_root, raw_target, context.link_resolver(), visible=visible, claimants=claimants,
-        )
-        if len(prior) > 1:
-            return ReferenceWikilinkResolution("ambiguous")
-        if prior:
-            return ReferenceWikilinkResolution("resolved", prior[0])
         if cleaned in retired:
             return ReferenceWikilinkResolution("retired")
         key = vault.title_key(cleaned)
@@ -7401,6 +7416,8 @@ class _WikilinkResolverView:
     bound_claims: Any = None
     #: The folder check kept for these maps (`vault.resolver_path_check`); they never change.
     folder_memo: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: Share the structural index across views without retaining a caller's visibility check.
+    folder_index: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def obsidian_match(
         self, page: str, *, visible: Callable[[str], bool] | None = None

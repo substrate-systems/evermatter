@@ -25,11 +25,15 @@ The `content` of `remember` and `replace_memory` and the listed `add_observation
 ## ADDED Requirements
 
 ### Requirement: An undeclared referent says when to act
-The `undeclared_referents` block SHALL carry one fixed guidance sentence: resolve each name before creating, create the Entity when the identity is stable and central to the text or recurring, and otherwise leave the name open. It SHALL NOT tell the agent to dismiss a name, because a dismissal mutes that name on every page. The compact projection SHALL carry the sentence, so that a hookless client receives it.
+The `undeclared_referents` block SHALL tell the client to resolve each name first. For a stable identity that is central to the text or recurring, the guidance SHALL tell the client to create the Entity when proactive capture is silent, and to offer the save and stop when it is advisory. The guidance SHALL tell the client to leave other names open. The response SHALL omit the block when proactive capture is off. The compact projection SHALL carry the guidance, so a hookless client receives it.
 
 #### Scenario: An observation introduces a person with no page
 - **WHEN** an agent calls `add_observation` on an existing page with text that newly wikilinks a person who has no page
 - **THEN** the committed response carries the `undeclared_referents` block with the `create-entity` route and the guidance sentence
+
+#### Scenario: An advisory capture setting asks before creating
+- **WHEN** a write newly links an unpaged name and proactive capture is advisory
+- **THEN** the compact receipt tells the client to offer the save and stop
 
 #### Scenario: No block, no sentence
 - **WHEN** a write newly links no name that lacks a page

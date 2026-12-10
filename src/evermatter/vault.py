@@ -8778,6 +8778,16 @@ def slashed_path_check(
     return is_path
 
 
+def resolver_folder_pages(resolver: Any) -> Mapping[str, Iterable[str]]:
+    """The folders of these resolver maps, shared without any caller visibility decisions."""
+    memo = getattr(resolver, "folder_index", getattr(resolver, "folder_memo", None))
+    if memo is None:
+        return candidate_folder_pages(resolver.candidates_by_key)
+    if "folders" not in memo:
+        memo["folders"] = candidate_folder_pages(resolver.candidates_by_key)
+    return memo["folders"]
+
+
 def resolver_path_check(
     resolver: Any, vault_root: Path, visible: Callable[[str], bool] | None
 ) -> Callable[[str], bool]:
@@ -8795,12 +8805,7 @@ def resolver_path_check(
     if held is not None and held[0] == visible:
         return held[1]
 
-    def folders() -> Mapping[str, Iterable[str]]:
-        if "folders" not in memo:
-            memo["folders"] = candidate_folder_pages(resolver.candidates_by_key)
-        return memo["folders"]
-
-    check = slashed_path_check(vault_root, folders, visible)
+    check = slashed_path_check(vault_root, lambda: resolver_folder_pages(resolver), visible)
     memo["check"] = (visible, check)
     return check
 

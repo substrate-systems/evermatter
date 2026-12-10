@@ -3434,7 +3434,9 @@ def _check_wikilinks(
                 continue
             if target_for_resolve.lstrip("/") in full_paths:
                 continue
-            if "/" in target_for_resolve and retired_link_target(vault_root, target_for_resolve):
+            if "/" in target_for_resolve and retired_link_target(
+                vault_root, vault_module.wikilink_page_key(target_for_resolve)
+            ):
                 continue
             moved_claimants = prior_claimants(target_for_resolve) if "/" in target_for_resolve else []
             if len(moved_claimants) == 1:

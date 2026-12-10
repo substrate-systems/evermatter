@@ -91,7 +91,7 @@ def read_named(vault_root, path):
 
 
 def link_target(vault_root, target):
-    """The retired item path that the wikilink path ``target`` names, or None.
+    """The retired item path that the wikilink page key ``target`` names, or None.
 
     None also when the caller may not read the row, so a withheld row reads as a missing page. A
     caller that resolves many links resolves them through one ``LinkTargets`` instead.
@@ -99,33 +99,43 @@ def link_target(vault_root, target):
     return LinkTargets(vault_root)(target)
 
 
+def retired_spellings(target):
+    """The Markdown paths of a cleaned wikilink key that a collection could own."""
+    from .. import get_page
+    from . import ownership
+
+    # The link parser removed one Markdown suffix. Restore it even when the name contains a dot.
+    return tuple(path for path in get_page.spellings(target + ".md") if ownership.relevant(path))
+
+
 @canonical_read
 def stored_link_targets(vault_root, targets):
     """The requested names reserved by rows this request can read."""
-    from .. import get_page
     from . import ownership, runtime
 
     if _CHECKING_LINK.get():
         return set()
-    spellings = {target: get_page.spellings(target) for target in targets}
-    paths = {path for forms in spellings.values() for path in forms if ownership.relevant(path)}
+    spellings = {target: retired_spellings(target) for target in targets}
+    paths = {path for forms in spellings.values() for path in forms}
     if not paths:
         return set()
-    return runtime.read_served(vault_root, lambda: _stored_link_targets(vault_root, spellings, paths))
+    if bound_writer(vault_root) is None:
+        proof = ownership.current(vault_root)
+        paths = {path for path in paths if proof.owner(vault_root, path) is not None}
+        if not paths:
+            return set()
+    # A named, owned path needs a decision even if the serving store has released its idle writer.
+    return runtime.read_served(vault_root, lambda: _stored_link_targets(vault_root, spellings, paths), queue=True)
 
 
 def _stored_link_targets(vault_root, spellings, paths):
     from .. import request_budget
     from ..query_engine import reference_resolution, runtime
-    from . import ownership
-
     writer = bound_writer(vault_root)
     if writer is None:
-        if any(ownership.owned(vault_root, path) is not None for path in paths):
-            raise collections.CollectionError(
-                collections.STORE_UNAVAILABLE, "The collection store could not check the retired link paths.",
-            )
-        return set()
+        raise collections.CollectionError(
+            collections.STORE_UNAVAILABLE, "The collection store could not check the retired link paths.",
+        )
     checking = _CHECKING_LINK.set(True)
     try:
         rows = writer.connection.execute(
@@ -190,14 +200,13 @@ class LinkTargets:
 @canonical_read
 def _link_target(vault_root, target, released):
     """``LinkTargets`` under one read snapshot, keeping each collection's released keys in ``released``."""
-    from .. import get_page
-
     writer = bound_writer(vault_root)
     if writer is None:
-        # A process that does not serve the store reads the path through the service that does.
-        row = read_named(vault_root, target)
-        return None if row is None else row["path"]
-    for spelling in get_page.spellings(target):
+        for spelling in retired_spellings(target):
+            if (row := read(vault_root, spelling)) is not None:
+                return row["path"]
+        return None
+    for spelling in retired_spellings(target):
         found = retired(writer.connection, spelling)
         if found is None:
             continue

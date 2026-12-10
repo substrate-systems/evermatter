@@ -2910,6 +2910,8 @@ def test_reference_snapshot_checks_prior_paths_before_slashed_titles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str,
 ) -> None:
     from evermatter import memory_refs
+    from evermatter.collection_store import aliases
+    from evermatter.structured_collections import CollectionError, STORE_UNAVAILABLE
 
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     notes = tmp_path / "Knowledge Base" / "Notes"
@@ -2927,5 +2929,10 @@ def test_reference_snapshot_checks_prior_paths_before_slashed_titles(
     freshness.rebaseline(tmp_path)
     semantic_contract.build_corpus_context(tmp_path)
     snapshot = semantic_contract.current_reference_identity_snapshot(tmp_path)
+
+    def store_unavailable(*_args):
+        raise CollectionError(STORE_UNAVAILABLE, "The collection store is unavailable.")
+
+    monkeypatch.setattr(aliases, "stored_link_targets", store_unavailable)
     result = semantic_contract.resolve_reference_wikilink(tmp_path, snapshot, target)
     assert (result.status, result.path) == ("resolved", moved)
