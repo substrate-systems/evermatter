@@ -424,9 +424,7 @@ A held part SHALL appear in the owner's review queue as an item of the registere
 
 ### Requirement: Listing and opening held parts bounds work
 
-The system SHALL build held summaries from the record without opening archives. A limited list SHALL apply the requested review state before it builds summaries. When more eligible parts remain, the list SHALL report partial coverage and mark exact totals unknown. An unreadable record SHALL also leave exact totals unknown. A held item reference SHALL resolve a single part by pack and part key, without building other review items.
-
-Detail SHALL verify that reconstructed base text matches its recorded hash. When the base cannot be verified, the diff SHALL report it as unavailable.
+Held summaries SHALL use the pack record without opening archives. Lists SHALL select the review state before limiting summaries. Exact totals SHALL stay unknown when eligible parts remain or the record is unreadable. Keyed detail SHALL open one part and show base text only when its hash matches the record.
 
 #### Scenario: The owner opens one of many held parts
 - **WHEN** the owner lists held parts with a limit and opens one result
@@ -478,9 +476,7 @@ Disable and enable SHALL record a pending switch before changing skill statuses,
 
 ### Requirement: Export builds a pack from selected parts
 
-`pack.export` SHALL build a pack from selected collections, skills and vocabulary keys, with the pack's id, version, title, description and capabilities. It SHALL read only the selected parts and SHALL NOT read rows. It SHALL strip system-written keys, identities, `storage` and skill `status`. It SHALL replace each identity, skill path or prose wiki link that names a selected part with that part's symbol.
-
-Export SHALL verify each link's destination in the vault before it substitutes a symbol. An ambiguous, unresolved, or unselected destination SHALL refuse the export.
+`pack.export` SHALL package selected collections, skills and vocabulary with the pack metadata. It SHALL read no rows and remove system fields, identities, `storage` and skill `status`. It SHALL verify each link before it substitutes a symbol. Ambiguous, unresolved or unselected destinations SHALL refuse the export.
 
 #### Scenario: Export carries no identities or rows
 - **WHEN** the owner exports the three reading-list collections and the skill
@@ -528,9 +524,7 @@ Export SHALL run the existing name-mention matcher over prose and over every str
 
 ### Requirement: Export states its limit and writes one zip
 
-Every export result SHALL name the name check's limits and report a partial or unavailable check as a listed finding. The owner check SHALL use the identified page's current title and aliases independently of the name index. A successful export SHALL write and name a zip at `<managed root>/_Packs/exports/<id>-<version>.zip`. A Cloud cell SHALL refuse export before writing and say the selected parts must be in a self-hosted vault.
-
-Export SHALL stage the full zip before replacing an earlier zip. If a replacement is readable after a publication error, the result SHALL name it and report that durability is unknown.
+Export SHALL state name-check limits, list incomplete checks, and read the owner's title and aliases directly. On success it SHALL name the zip at `<managed root>/_Packs/exports/<id>-<version>.zip`. Export SHALL stage the full zip before replacement. A readable replacement after a publication error SHALL report unknown durability. Cloud SHALL refuse before writing and name the self-hosted route.
 
 #### Scenario: A clean export names its zip and its limit
 - **WHEN** an export on a self-hosted vault finds nothing to refuse and the caller accepts every listed id
