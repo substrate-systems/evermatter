@@ -61,7 +61,7 @@ from evermatter.audit import AuditFinding, AuditReport
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.find_types import FindTimings, Hit
-from evermatter.governance import egress
+from evermatter.governance import egress, policy
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.kbdir import managed_join
 from evermatter.vault_store import importer, ownership, read, write
@@ -236,7 +236,7 @@ def test_find_get_page_and_listing_answer_from_the_store_when_every_projected_fi
 def restrict_external(root, selector):
     """An active policy: pages that `selector` (a scope selector line) names are withheld from the
     external audience."""
-    governance = root / "Knowledge Base" / "_Governance"
+    governance = policy.governance_root(root)
     (governance / "scopes").mkdir(parents=True)
     (governance / "rules").mkdir()
     (governance / "scopes" / "secret.yaml").write_text(

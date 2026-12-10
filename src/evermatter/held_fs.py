@@ -365,6 +365,10 @@ class HeldFilesystem:
     ) -> HeldResult[None]:
         raise NotImplementedError
 
+    def relative_spelling(self, entry: HeldFile | HeldDirectory) -> HeldResult[str]:
+        """Return the named entry opened by this handle, relative to the held root."""
+        raise NotImplementedError
+
     def read(self, file: HeldFile, *, max_bytes: int | None = None) -> HeldResult[bytes]:
         raise NotImplementedError
 

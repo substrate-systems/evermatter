@@ -2093,14 +2093,38 @@ def _read_stored_generic(
     """
     from .vault_store import read
 
-    parent, leaf = _leaf_spelling(value, physical=physical)
     try:
-        page = read.owned_page(Path(vault_root), leaf if parent == "." else f"{parent}/{leaf}")
+        page = read.owned_page(Path(vault_root), _generic_page_key(value, physical=physical))
     except FileNotFoundError as error:
         raise ReservedPathLeafError("MISSING") from error
     if page is None:
         return None
     return GenericFileSnapshot(page.body, None, page.meta.mtime)
+
+
+def _generic_page_key(value: object, *, physical: bool = False) -> str:
+    parent, leaf = _leaf_spelling(value, physical=physical)
+    return leaf if parent == "." else f"{parent}/{leaf}"
+
+
+@contextmanager
+def prefetch_generic_pages(vault_root: Path, paths: Iterable[str], *, max_bytes: int) -> Iterator[None]:
+    """Batch generic page reads on one snapshot. Disk files keep their normal held read."""
+    from .vault_store import read
+
+    keys: list[str] = []
+    for path in paths:
+        try:
+            keys.append(_generic_page_key(path))
+        except ReservedPathLeafError:
+            continue  # The individual read still reports its ordinary path refusal.
+    with read.request_snapshot(vault_root):
+        stored = [key for key, serves in read.serves_many(vault_root, keys).items() if serves]
+        if len(stored) < 2:
+            yield
+        else:
+            with read.snapshot(vault_root) as view, view.prefetch(stored, max_bytes=max_bytes):
+                yield
 
 
 def _read_generic_bytes_held(

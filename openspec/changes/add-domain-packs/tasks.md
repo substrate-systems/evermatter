@@ -55,9 +55,9 @@
 
 - [x] 7.1 Add one end-to-end test over a temporary vault with the reading-list pack: install, user edit, upgrade, disable, enable and export. Run the scoped tests and name the scope.
 - [x] 7.2 Run the OpenSpec strict gate and the public-artifact privacy gate.
-- [ ] 7.3 Get a full blind review of the batch, because install writes stored data and instructions.
+- [x] 7.3 Get a full blind review of the batch, because install writes stored data and instructions.
 - [ ] 7.4 On the released version, on a self-hosted vault with an enrolled store, run P1 to P6 with a real domain pack kept outside the repository and with the reading-list pack. Run P2, P4 and P6 with a fresh agent on a real model, P6 from a plain request with no hint. Record each result. For P4, record whether the agent reached the skill through the catalogue or search. For P3, use `accept_differences` with a skill adapted to the collection, and record the row written through it.
-- [ ] 7.5 Hand the short-turn catalogue finding, with its hand-run evidence, to the owner of `recognize-situations-and-project-methods`.
+- [x] 7.5 Hand the short-turn catalogue finding, with its hand-run evidence, to the owner of `recognize-situations-and-project-methods`.
 - [ ] 7.6 Hand the epistemic-dimensions finding for collection rows to the Records and epistemic-model owners. Include the evidence: the hand-made verdict-stage, evidence and preference fields, and the domain whose single mutable rating cannot express them.
 - [ ] 7.7 Hand the queued-refused-write finding to the Records and retry-safe-mutation owners. Include the evidence: the `edit_record` natural-key refusal and the `records.revise` system-view-block refusal, each left queued and later reported as an unknown save.
 - [ ] 7.8 When every task above is done, sync the deltas into the canonical specs and archive the change with `openspec archive`.
