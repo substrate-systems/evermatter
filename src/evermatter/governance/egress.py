@@ -9019,9 +9019,11 @@ class _ArtifactReferenceGate:
         token = value.strip()
         wikilink = token.startswith("[[") and token.endswith("]]")
         if wikilink:
-            token = token[2:-2].strip().split("|", 1)[0]
+            page, _anchor = vault.split_wikilink_target(token)
+            return page, True
+        # A sentence can put punctuation next to a path. Inside a wikilink it belongs to the page name.
         token = token.split("#", 1)[0].strip().strip("\"'").rstrip(".,;:!?")
-        return token, wikilink
+        return token, False
 
     def resolve(
         self, value: str, *, directory: str | None = None, single_trailing_match: bool = False,
@@ -9050,7 +9052,9 @@ class _ArtifactReferenceGate:
             token = paths[0]
         elif (encoded := context_refs.encoded_path(token)) is not None:
             token = unquote(encoded)
-        token = unquote(token).replace("\\", "/").strip().strip("/")
+        if not wikilink:
+            token = unquote(token)
+        token = token.replace("\\", "/").strip().strip("/")
         if not token:
             return ()
         # Each lookup also takes the originals that a pooled archive keeps no file for, so that a reference to one

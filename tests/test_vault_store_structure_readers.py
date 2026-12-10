@@ -939,6 +939,8 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         "- 2026-01-01 — [[Papers/Open study]]\n"
         "- [[Papers/Release 1.2]]\n"
         "- [[Release 1.2]]\n"
+        "- [[Papers/Stop!]]\n"
+        "- [[Papers/Release%20Notes]]\n"
         "- [[Papers/Guide.md.md]]\n"
         "- [[Papers/Shared notes]]\n"
         "- 2026-01-02 — `Sources/Papers/Guide.md`\n"
@@ -951,6 +953,10 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
             write.PagePut("Sources/Books/Open study.md", b"# Open study\n"),
             write.PagePut("Sources/Papers/Release 1.2.md", b"# Release 1.2\n"),
             write.PagePut("Sources/Archive/Release 1.md", b"# Release 1\n"),
+            write.PagePut("Sources/Papers/Stop!.md", b"# Stop!\n"),
+            write.PagePut("Sources/Papers/Stop.md", b"# Stop\n"),
+            write.PagePut("Sources/Papers/Release%20Notes.md", b"# Encoded name\n"),
+            write.PagePut("Sources/Papers/Release Notes.md", b"# Spaced name\n"),
             write.PagePut("Sources/Papers/Guide.md", b"# Guide original\n"),
             write.PagePut("Sources/Papers/Guide.md.md", b"# Guide companion\n"),
             write.PagePut("Sources/First/Papers/Shared notes.md", b"# Shared notes\n"),
@@ -967,6 +973,10 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
     assert "- 2026-01-01 — [[Sources/Papers/Open study]]\n" in external
     assert "- [[Sources/Papers/Release 1.2]]\n" in external
     assert "[[Sources/Archive/Release 1]]" not in external
+    assert "- [[Sources/Papers/Stop!]]\n" in external
+    assert "[[Sources/Papers/Stop]]" not in external
+    assert "- [[Sources/Papers/Release%20Notes]]\n" in external
+    assert "[[Sources/Papers/Release Notes]]" not in external
     assert "- [[Sources/Papers/Guide.md.md]]\n" in external
     assert "Shared notes" not in external
     assert "- 2026-01-02 — `Sources/Papers/Guide`\n" in external

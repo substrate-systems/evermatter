@@ -1903,9 +1903,9 @@ _ITEM_DATE = re.compile(r"(?:[-*+]|\d+[.)])[ \t]+(\d{4}-\d{2}-\d{2})\b")
 
 def _item_names(line: str) -> tuple[list[str], list[str]]:
     """A list item's page names: its wikilink targets, without alias or heading, and its inline-code spans."""
-    from .vault import find_body_wikilinks
+    from .vault import find_body_wikilinks, split_wikilink_target
 
-    links = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
+    links = [split_wikilink_target(match.group(0))[0] for match in find_body_wikilinks(line)]
     return [link for link in links if link], _code_spans(line)
 
 
