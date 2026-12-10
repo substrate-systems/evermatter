@@ -10985,6 +10985,9 @@ def op_preserve_artifacts(
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
+        preserve_module.evidence_artifact(
+            vault_root, scope=scope, category=category, filename=declaration["filename"], raw_protection=raw_protection,
+        )
         from . import upload_handoff
 
         reply = upload_handoff.prepare_upload(

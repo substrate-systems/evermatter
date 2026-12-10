@@ -98,6 +98,13 @@ The sender SHALL measure the file before any byte moves. At or under the one-req
 
 On a personal server `POST /upload/sessions` SHALL accept a save-bound ticket with any `Upload-Length` up to the session cap. It SHALL check the owner's authority, the session hold quota, the allowance and disk room before it spends the ticket. Each refusal SHALL be typed, say nothing was kept, and leave the ticket usable.
 
+#### Scenario: An opening reply is lost after the session is created
+
+- **GIVEN** a save-bound ticket opened a parts session and its opening reply was lost
+- **WHEN** the same ticket opens with the same length and digest while the issuing login remains authorised
+- **THEN** the server returns the existing session and its original credentials
+- **AND** no second session opens
+
 #### Scenario: A non-owner's large file
 
 - **WHEN** a non-owner's save-bound ticket opens a session
@@ -193,6 +200,12 @@ The sender SHALL run silent, with no progress meter and no raw HTTP. The send's 
 ### Requirement: The sender's own exits print a plain sentence
 
 Each exit the sender or the Cloud line takes without a server reply SHALL print one plain sentence first: an unreachable server, a missing file, a failed part, and a timeout or dropped connection after bytes moved. The after-bytes sentence SHALL be "Whether it was saved is not known yet." Raw curl or HTTP text SHALL sit only in a marked diagnostics part, with the `status` read for an after-bytes exit.
+
+#### Scenario: The local file has gone after an earlier send
+
+- **WHEN** the served line runs again and cannot read the file
+- **THEN** it says that this attempt sent nothing
+- **AND** its diagnostics point to status for the earlier attempt
 
 #### Scenario: The file is missing
 

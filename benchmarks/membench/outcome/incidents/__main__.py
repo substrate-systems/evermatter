@@ -158,7 +158,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -2219,30 +2218,10 @@ def denied_commands(stdout: str) -> list[str]:
 
 #: The product's two saves that take a file, which a save with `upload` calls; the tool names the server fixes.
 SAVE_TOOLS = ("save_source", "save_evidence")
-#: The POSIX tools that measure or hash a file. Benchmark tooling over this closed set of tools, which the
-#: one-step route makes needless; it reads what a command ran, not what the model meant.
-MEASURING_TOOLS = ("sha256sum", "shasum", "ls", "wc")
-
-
 def measured_file(files: Sequence[str], commands: list[str], served: Sequence[str] = ()) -> bool | None:
-    """Whether a command run before the save named one of the case's files with ``MEASURING_TOOLS``.
-
-    None for a case with no file. The one-step route measures and hashes the file itself, so an agent that does
-    either first spent a turn the route made needless. A served line's own text never counts: the Cloud line
-    measures the file with ``wc``.
-    """
-    if not files:
+    """No extra shell measurement, or unknown when the trace only shows additional command text."""
+    if not files or any(command not in served for command in commands):
         return None
-    for command in commands:
-        for line in served:
-            command = command.replace(line, "")
-        try:
-            words = shlex.split(command, comments=False)
-        except ValueError:
-            words = command.split()
-        tools = {Path(word).name for word in words}
-        if tools & set(MEASURING_TOOLS) and any(name in word for word in words for name in files):
-            return True
     return False
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+import json
 import logging
 import mimetypes
 import os
@@ -36,6 +37,7 @@ from . import (
     artifact_recovery,
     auth_sessions,
     cf_access,
+    cloud_cell,
     disk_report,
     download_links,
     local_ingress,
@@ -1259,9 +1261,12 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
         # The HTTP status is the sender's exit signal, which a gateway relays unchanged: 201 only for a
         # committed save, 202 for a file held, kept or of unknown outcome.
         status = 202
+    response_headers = dict(headers)
     if status == 201 and "save" in ticket:
         body = _saved_answer(body)
-    return JSONResponse(body, status_code=status, headers=dict(headers) or None)
+        if not cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
+            response_headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(body)
+    return JSONResponse(body, status_code=status, headers=response_headers or None)
 
 
 #: What a saved bound send's diagnostics name: the Source's page, the ref and the `cite` an agent writes next.
@@ -1282,6 +1287,11 @@ def _saved_answer(body: Mapping[str, Any]) -> dict:
         # Only a reuse is told apart: its page is an earlier save's. The sender reads these flat fields alone.
         kept["state"] = receipt["state"]
     return {"outcome": body.get("outcome"), "diagnostics": {"status": diagnostics.get("status"), **kept}}
+
+
+def _receipt_header(body: Mapping[str, Any]) -> str:
+    # Escaping keeps Unicode and control bytes out of the header while preserving their JSON values.
+    return json.dumps(body["diagnostics"], ensure_ascii=True, separators=(",", ":"))
 
 
 def _bound_verdict(save: object) -> str:
@@ -2171,6 +2181,15 @@ async def _serve_session_create(
     ticket = None
     commit = functools.partial(commit_session, vault_root)
 
+    def opened(session: upload_sessions.Session, secret: str) -> Response:
+        return Response(
+            status_code=201,
+            headers=_tus_headers(session, **{
+                "Location": f"{upload_sessions.SESSIONS_PATH}/{session.id}",
+                upload_sessions.SECRET_HEADER: secret,
+            }),
+        )
+
     async def check_destination(hold: bool = False) -> None:
         nonlocal target
         if hold:
@@ -2287,30 +2306,16 @@ async def _serve_session_create(
         if precheck_commit_room:
             await run_in_threadpool(upload_sessions.require_commit_room, vault_root, declared, target)
 
-    async def refused(code: str, reason: str, status: int, **extra: str) -> JSONResponse:
-        # Once the claim has spent the ticket, a refusal says so and settles the ticket's bound status.
-        if ticket is not None:
-            handoff = ticket["source_handoff"]
-            name = upload_handoff.status_name_of(handoff["ticket_sha256"])
-            await run_in_threadpool(upload_handoff.end_arrival, vault_root, name,
-                                    state="refused", code=code, reason=reason)
-        return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
-
-    async def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
-        """Answer a typed refusal raised before any session record.
-
-        No byte was taken, so the ticket comes back whenever it can be restored.
-        """
-        restored = ticket is not None and await run_in_threadpool(
-            upload_handoff.restore_ticket, vault_root, ticket, refusal_code=code)
-        if restored:
-            reason = upload_handoff.say_ticket(reason, usable=True)
-        elif ticket is not None:
-            handoff = ticket["source_handoff"]
-            name = upload_handoff.status_name_of(handoff["ticket_sha256"])
-            await run_in_threadpool(
-                upload_handoff.end_arrival, vault_root, name, state="refused", code=code, reason=reason)
-        return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
+    async def refused(code: str, reason: str, status: int, *, before_record: bool = False,
+                      **headers: str) -> JSONResponse:
+        # A refusal proved before session creation can give the ticket back. A spent ticket settles its status.
+        if ticket is None:
+            return _tus_refusal(code, reason, status, **headers)
+        if before_record and await run_in_threadpool(upload_handoff.restore_ticket, vault_root, ticket, refusal_code=code):
+            return _tus_refusal(code, upload_handoff.say_ticket(reason, usable=True), status, **headers)
+        name = upload_handoff.status_name_of(ticket["source_handoff"]["ticket_sha256"])
+        await run_in_threadpool(upload_handoff.end_arrival, vault_root, name, state="refused", code=code, reason=reason)
+        return _tus_refusal(code, reason, status, handoff_spent=True, **headers)
 
     try:
         if delegated:
@@ -2326,6 +2331,14 @@ async def _serve_session_create(
             except ValueError:
                 if not bound_ticket:
                     return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 401)
+                try:
+                    existing = await run_in_threadpool(
+                        upload_handoff.recover_bound_session, vault_root, token, length=declared, sha256=sha256,
+                    )
+                except upload_handoff.SourceOriginBusy:
+                    return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)
+                if existing is not None:
+                    return opened(*existing)
                 # The answer `/upload` gives every refused claim, so the sender reads one sentence on both routes.
                 spent = await _handoff_spent(vault_root, token)
                 spent.headers.update(_tus_headers())
@@ -2344,6 +2357,7 @@ async def _serve_session_create(
             target=target,
             max_bytes=session_max_bytes,
             source_handoff=ticket["source_handoff"] if ticket is not None else None,
+            credentials=upload_handoff.bound_session_credentials(ticket["nonce"]) if bound_ticket else None,
         )
     except preserve_module.PreserveError as exc:
         return await refused(exc.code, exc.reason, 400)
@@ -2352,30 +2366,21 @@ async def _serve_session_create(
         if isinstance(exc, OpError):
             # A typed refusal from `create`, raised before any session record exists.
             space = error["code"] == media_capacity.UPLOAD_SPACE_BUSY
-            return await refused_before_record(
+            return await refused(
                 error["code"], error["message"], http_status_for(error["code"]) if space else 400,
-                **disk_report.retry_headers(exc))
-        return await refused_before_record(error["code"], error["message"], 400)
+                before_record=True, **disk_report.retry_headers(exc))
+        return await refused(error["code"], error["message"], 400, before_record=True)
     except add.AddError as exc:
         return await refused(exc.code, exc.reason, 400)
     except upload_sessions.SessionError as exc:
-        return await refused_before_record(exc.code, exc.reason, exc.status, **exc.headers)
+        return await refused(exc.code, exc.reason, exc.status, before_record=True, **exc.headers)
     except OSError:
         if ticket is None:
             raise
         log.exception("could not create a delegated upload session")
         return await refused("UPLOAD_SESSION_BUSY", "the service did not confirm session creation", 503)
     await run_in_threadpool(upload_sessions.start_commit, session, commit)
-    return Response(
-        status_code=201,
-        headers=_tus_headers(
-            session,
-            **{
-                "Location": f"{upload_sessions.SESSIONS_PATH}/{session.id}",
-                upload_sessions.SECRET_HEADER: secret,
-            },
-        ),
-    )
+    return opened(session, secret)
 
 
 async def _serve_upload_session(
@@ -2441,7 +2446,10 @@ async def _serve_upload_session(
         headers = _tus_headers(session, state=str(view.get("state") or state))
         if (headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED
                 and "save" in session.record["target"] and isinstance(view.get("receipt"), Mapping)):
-            view = {**view, "receipt": _saved_answer(view["receipt"])}
+            answer = _saved_answer(view["receipt"])
+            view = {**view, "receipt": answer}
+            if not cloud:
+                headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(answer)
         return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **view}, headers=headers)
     if request.method == "HEAD":
         if state == upload_sessions.FAILED:

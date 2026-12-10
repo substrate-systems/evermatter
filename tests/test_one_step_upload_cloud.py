@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -63,7 +64,7 @@ def _gateway_app(key, cell_app, *, streaming: bool, seen: list):
 
 
 GATEWAYS = pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "buffering"])
-READ_STATUS = 'diagnostics: read inspect_memory operation="uploads.status" with the status the save named'
+READ_STATUS = upload_handoff._READ_STATUS
 NOT_KNOWN = "Whether it was saved is not known yet."
 UNAVAILABLE = "Not sent: Evermatter Cloud is unavailable; try again later. Nothing was kept."
 
@@ -83,6 +84,25 @@ def _run_line(line: str, tmp_path) -> tuple[int, str]:
     done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=120,
                           env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path)})
     return done.returncode, done.stdout + done.stderr
+
+
+@needs_shell
+@pytest.mark.parametrize("fifo", [False, True])
+def test_cloud_refuses_an_unusable_local_file_before_sending(cell, tmp_path, monkeypatch, fifo):  # noqa: F811
+    key, app, _ = cell
+    path = tmp_path / "recording.bin"
+    if fifo:
+        os.mkfifo(path)
+    seen = []
+
+    with _listening(_gateway_app(key, app, streaming=False, seen=seen)) as listener:
+        _behind_gateway(monkeypatch, listener)
+        reply = _save_source(app, key, str(path))
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"]], capture_output=True, text=True, timeout=5)
+
+    assert done.returncode != 0
+    assert (done.stdout + done.stderr).splitlines() == [upload_handoff._SENT_FILE, READ_STATUS]
+    assert seen == []
 
 
 @needs_shell

@@ -494,6 +494,9 @@ def sweep(vault_root: Path) -> None:
 
 
 def _sweep_entries(vault_root: Path) -> Generator[tuple[Path, Path], None, None]:
+    from . import upload_handoff
+    from .state_paths import vault_state_dir
+
     for store in _existing_stores(vault_root):
         for directory in (store, store / _RECEIPTS_DIRNAME):
             try:
@@ -502,6 +505,16 @@ def _sweep_entries(vault_root: Path) -> Generator[tuple[Path, Path], None, None]
                         yield store, Path(entry.path)
             except FileNotFoundError:
                 continue
+    # Status expiry shares this bounded serving-runtime pass. Issuing a ticket reads none of these records.
+    status = vault_state_dir(vault_root) / upload_handoff.STATUS_STORE_DIRNAME
+    if status.exists():
+        try:
+            status = private_state.store(vault_root, upload_handoff.STATUS_STORE_DIRNAME)
+            with os.scandir(status) as entries:
+                for entry in entries:
+                    yield status, Path(entry.path)
+        except FileNotFoundError:
+            pass
 
 
 def _absent(*paths: Path | str, dir_fd: int | None = None) -> bool:
@@ -562,8 +575,12 @@ def _reap_orphan_lock(store: Path, path: Path) -> None:
 
 
 def _sweep_entry(vault_root: Path, store: Path, path: Path, now: float) -> None:
+    from . import upload_handoff
     from .cli_ops import OpError
 
+    if store.name == upload_handoff.STATUS_STORE_DIRNAME:
+        upload_handoff.sweep_status_entry(path, now)
+        return
     if path.suffix == _SESSION_LOCK_SUFFIX:
         _reap_orphan_lock(store, path)
         return
@@ -690,6 +707,7 @@ def create(
     target: dict[str, Any],
     max_bytes: int,
     source_handoff: dict[str, Any] | None = None,
+    credentials: tuple[str, str] | None = None,
 ) -> tuple[Session, str]:
     """Open a session for `length` bytes; return it with the secret only the client keeps.
 
@@ -710,7 +728,7 @@ def create(
             if source_handoff is not None:
                 store = _store(vault_root, delegated=True)
                 private_state.sync_directory(store.parent)
-            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff)
+            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, credentials)
     except Timeout as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
@@ -739,7 +757,7 @@ def _open_sessions(vault_root: Path, now: float, *, binding: str | None = None) 
 
 def _create_locked(
     vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
-    source_handoff: dict[str, Any] | None,
+    source_handoff: dict[str, Any] | None, credentials: tuple[str, str] | None,
 ) -> tuple[Session, str]:
     now = _now()
     live, reserved = _open_sessions(vault_root, now, binding=binding)
@@ -757,9 +775,8 @@ def _create_locked(
             room.require(length + (reserved if same_volume else 0), upload_size=length)
     if reserved + length > shutil.disk_usage(store).free:
         raise SessionError("UPLOAD_SESSION_NO_SPACE", "not enough free disk space for this upload", 507)
-    secret = secrets.token_urlsafe(32)
     prefix = SOURCE_ID_PREFIX if source_handoff is not None else ""
-    session_id = prefix + secrets.token_hex(16)
+    session_id, secret = credentials or (prefix + secrets.token_hex(16), secrets.token_urlsafe(32))
     record = {
         "id": session_id,
         "binding": binding,

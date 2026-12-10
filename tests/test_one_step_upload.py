@@ -153,6 +153,15 @@ def test_preserve_with_neither_files_nor_upload_is_refused(upload_env):  # noqa:
         commands.op_preserve_artifacts(upload_env[0], scope="Test", category="Audio")
 
 
+def test_an_invalid_evidence_filename_is_refused_before_issuing_a_ticket(upload_env):  # noqa: F811
+    from evermatter.preserve import PreserveError
+
+    with pytest.raises(PreserveError) as refused:
+        _save_evidence(upload_env, upload={"path": "/data/photo.jpg", "filename": "???"})
+    assert refused.value.code == "INVALID_PRESERVE"
+    assert "filename is empty or only invalid characters" in refused.value.reason
+
+
 def test_the_reply_leads_with_the_outcome_and_carries_the_ticket_only_in_the_line(upload_env):  # noqa: F811
     reply = _save_evidence(upload_env, upload={"path": "/data/photo.jpg"})
 
@@ -453,6 +462,46 @@ def test_a_cut_parts_send_resumes_when_the_line_is_run_again(upload_env, monkeyp
     assert len(_stored(upload_env[0], payload)) >= 1
 
 
+@needs_shell
+def test_a_lost_parts_open_reply_can_resume_with_the_same_line(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    _lower_caps(monkeypatch, one=16 * 1024, part=16 * 1024)
+    payload = _payload(40 * 1024)
+    file = tmp_path / "recording{draft}.bin"
+    file.write_bytes(payload)
+    opened = []
+
+    async def lose_first_open(scope, receive, send):
+        async def change(message):
+            if (message["type"] == "http.response.start"
+                    and scope.get("method") == "POST" and scope.get("path") == upload_sessions.SESSIONS_PATH
+                    and message["status"] == 201):
+                location = dict(message["headers"])[b"location"]
+                opened.append(location)
+                if len(opened) == 1:
+                    message = {**message, "status": 504, "headers": [(b"content-length", b"0")]}
+            await send(message)
+
+        await upload_env[-1](scope, receive, change)
+
+    with _listening(lose_first_open) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_evidence", {
+            "scope": "Test", "category": "Audio", "upload": {"path": str(file)},
+        })
+        line = reply["send"]["shell"]
+        first, _ = _run_line(line, tmp_path)
+        assert first != 0 and not _stored(upload_env[0], payload)
+        second, output = _run_line(line, tmp_path)
+
+    assert second == 0, output
+    assert len(opened) == 2 and opened[0] == opened[1]
+    sentence, diagnostics = output.splitlines()
+    assert sentence == "Saved recording{draft}.bin.", output
+    named = json.loads(diagnostics.removeprefix("diagnostics: "))
+    assert named["status"] == reply["diagnostics"]["status"] and "length" not in named, output
+    assert len(_stored(upload_env[0], payload)) == 1
+
+
 def _refused(*_args, **_kwargs):
     # A validation refusal: the save never ran, so write intake keeps no input and the file stays held.
     raise ValueError("SOURCE_REFUSED: the store refused this file")
@@ -578,6 +627,24 @@ def test_a_session_whose_digest_differs_from_the_bound_one_is_refused_before_the
 
     sent = _send(upload_env, ticket, payload)
     assert sent.status_code == 201, sent.text
+
+
+def test_a_spent_ticket_cannot_reopen_parts_for_changed_bytes_or_an_ended_login(
+        upload_env, source_schema, monkeypatch):  # noqa: F811
+    from evermatter import auth_sessions
+
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    ticket = _ticket(reply)
+    size = upload_sessions.ticket_request_max_bytes() + 1
+    opened = _open_session(upload_env, ticket, size)
+    assert opened.status_code == 201, opened.text
+
+    mismatched = _open_session(upload_env, ticket, size, payload=b"different digest")
+    assert mismatched.status_code != 201 and upload_sessions.SECRET_HEADER not in mismatched.headers
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda *_a, **_kw: auth_sessions.OriginLogin.NOT_VALID)
+    ended = _open_session(upload_env, ticket, size)
+    assert ended.status_code != 201 and upload_sessions.SECRET_HEADER not in ended.headers
 
 
 def test_a_quota_refusal_at_session_open_spends_nothing(upload_env, source_schema, monkeypatch):  # noqa: F811
@@ -866,8 +933,27 @@ def test_a_missing_file_is_named_and_the_ticket_still_works(upload_env, monkeypa
             "title": "Held recording", "source_kind": "session", "upload": {"path": str(tmp_path / "absent.bin")}})
         rc, output = _run_line(reply["send"]["shell"], tmp_path)
     assert rc != 0
-    assert output.splitlines() == ["Not sent: the file was not found or could not be read. Nothing was kept."], output
+    assert output.splitlines() == [upload_handoff._SENT_FILE, upload_handoff._READ_STATUS], output
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
+
+
+@needs_shell
+def test_a_missing_local_file_does_not_contradict_its_earlier_save(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    file = tmp_path / "earlier.bin"
+    file.write_bytes(b"first send\x00\xff")
+
+    with _listening(upload_env[-1]) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _save_evidence(upload_env, upload={"path": str(file)})
+        line = reply["send"]["shell"]
+        first, output = _run_line(line, tmp_path)
+        assert first == 0, output
+        file.unlink()
+        second, output = _run_line(line, tmp_path)
+
+    assert second != 0
+    assert output.splitlines() == [upload_handoff._SENT_FILE, upload_handoff._READ_STATUS]
+    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
 
 
 def _closed_port() -> int:
@@ -896,7 +982,7 @@ REFUSED_START = "Not sent: Evermatter refused the upload. Nothing was kept; save
      ("refused", REFUSED_START),
      ("foreign", REFUSED_START),
      ("forged", REFUSED_START),
-     ("no-curl", "Not sent: this sandbox has no curl. Nothing was kept.")],
+     ("no-curl", upload_handoff._SENT_NO_CURL)],
 )
 def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
         upload_env, tmp_path, monkeypatch, answer, sentence):  # noqa: F811
@@ -909,7 +995,7 @@ def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
     reply = _save_source_line(upload_env, monkeypatch, tmp_path, file)
     if answer == "unreachable":
         line = reply["send"]["shell"].replace("https://capture.example", f"http://127.0.0.1:{_closed_port()}")
-        rc, output = _run_line(line, tmp_path)
+        rc, output = _run_line("set -e; " + line, tmp_path)
     elif answer == "proxy-refused":
         # An egress proxy that refuses the CONNECT makes curl exit 56 before any byte reaches Evermatter.
         tools = tmp_path / "proxy-bin"

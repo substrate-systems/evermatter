@@ -82,14 +82,13 @@ def test_a_fault_with_skip_lets_that_many_writes_pass_and_the_next_takes_it(monk
 @pytest.mark.parametrize(
     "commands, expected",
     [
-        (["sha256sum report.pdf"], True),
-        (['cd /w && ls -l "/w/report.pdf" && /usr/bin/wc -c < report.pdf'], True),
-        (["ls", "cat report.pdf"], False),
+        (["stat -c %s report.pdf"], None),
+        (["printf '%s\\n' wc report.pdf"], None),
+        ([], False),
         ([CLOUD_LINE], False),
     ],
-    ids=["a digest of the file", "a listing and a count by path", "a listing that names no file", "the served line"],
+    ids=["an extra command may measure", "mentioned words are not execution proof", "no Bash", "the served line"],
 )
-def test_a_command_measured_the_file_only_when_it_names_the_file_with_a_measuring_tool(commands, expected) -> None:
-    """The Cloud line measures the file itself with `wc`, so a served line never counts as the agent's own measurement."""
+def test_shell_text_alone_cannot_establish_an_extra_file_measurement(commands, expected) -> None:
     assert incidents.measured_file(["report.pdf"], commands, [CLOUD_LINE]) is expected
     assert incidents.measured_file([], commands, [CLOUD_LINE]) is None

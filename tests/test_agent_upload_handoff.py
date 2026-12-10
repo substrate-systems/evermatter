@@ -1991,16 +1991,20 @@ def test_an_unused_ticket_reads_expired_once_its_link_is_dead(upload_env, monkey
     assert _status(upload_env, who, ticket["status"]) == {"status": ticket["status"], "state": "expired"}
 
 
-def test_writing_a_status_removes_records_whose_time_ran_out(upload_env, monkeypatch):
-    """Every destination upload leaves a record, so without a sweep the store grows with use."""
-    from evermatter import private_state, upload_handoff
+def test_the_upload_sweep_removes_expired_statuses_outside_ticket_issue(upload_env):
+    from evermatter import private_state, upload_handoff, upload_sessions
 
     vault, *_ = upload_env
     first = _destination_ticket(upload_env)
     store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
-    record = json.loads((store / f"{first['status']}.json").read_text(encoding="utf-8"))
-    monkeypatch.setattr(upload_handoff, "_now", lambda: float(record["expires"]) + 1)
+    expired = store / f"{first['status']}.json"
+    record = json.loads(expired.read_text(encoding="utf-8"))
+    private_state.write_record(store, first["status"], {**record, "expires": 0}, temp_suffix=".part")
     second = _destination_ticket(upload_env, data=b"another original\n")
+
+    assert expired.exists()
+    upload_sessions.sweep(vault)
+
     assert sorted(path.stem for path in store.glob("*.json")) == [second["status"]]
 
 

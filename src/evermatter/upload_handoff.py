@@ -7,6 +7,7 @@ import base64
 import contextlib
 import contextvars
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from . import (
     artifact_recovery,
@@ -127,6 +128,38 @@ def hold_secret(nonce: str) -> str:
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def bound_session_credentials(nonce: str) -> tuple[str, str]:
+    """The ID and secret a save-bound ticket can recover after a lost session-open reply."""
+    key = nonce.encode("ascii")
+    identifier = hmac.digest(key, b"evermatter-upload-session-id", "sha256")[:16].hex()
+    secret = hmac.digest(key, b"evermatter-upload-session-secret", "sha256")
+    return upload_sessions.SOURCE_ID_PREFIX + identifier, base64.urlsafe_b64encode(secret).decode("ascii").rstrip("=")
+
+
+def recover_bound_session(
+    vault_root: Path, token: str, *, length: int, sha256: str,
+) -> tuple[upload_sessions.Session, str] | None:
+    """Reopen one existing session under the same ticket and a still-authorised login."""
+    nonce = parse_ticket(token)
+    if nonce is None:
+        return None
+    name, secret = bound_session_credentials(nonce)
+    try:
+        session = upload_sessions.open_session(vault_root, name, secret)
+        record = session.record
+        if ("save" not in record["target"] or session.length != length or record["sha256"] != sha256
+                or record["source_handoff"]["ticket_sha256"] != hashlib.sha256(nonce.encode("ascii")).hexdigest()):
+            return None
+        sender = source_principal(vault_root, record)
+    except SourceOriginBusy:
+        raise
+    except (upload_sessions.SessionError, ValueError, KeyError, TypeError):
+        return None
+    if cloud_cell.is_cloud_issuer_family(sender.issuer_family):
+        return None
+    return session, secret
+
+
 def upload_endpoint(value: str) -> str:
     """Accept only the fixed upload path over HTTPS or literal loopback HTTP."""
     import ipaddress
@@ -172,22 +205,32 @@ _UNSAVED_FIELDS = ("next", "file", "kept_as")  # nosemgrep: ep-word-set -- the s
 
 
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
-    """Write one status record whole, removing expired ones first. A store write never stops an upload or its send.
-
-    The sweep keeps the store bounded by live tickets, as the ticket store's own sweep does.
-    """
+    """Write the new status without reading any other upload's receipt."""
     try:
         store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-        now = _now()
-        for path in store.glob("*.json"):
-            try:
-                if float(json.loads(path.read_text(encoding="utf-8"))["expires"]) <= now:
-                    private_state.remove(path)
-            except (OSError, ValueError, KeyError, TypeError):
-                private_state.remove(path)
         private_state.write_record(store, name, record, temp_suffix=".part")
     except OSError:
         pass
+
+
+def sweep_status_entry(path: Path, now: float) -> None:
+    """Remove an expired status after checking for a concurrent expiry extension."""
+    if path.suffix != ".json":
+        return
+
+    def expired() -> bool:
+        try:
+            until = float(json.loads(path.read_text(encoding="utf-8"))["expires"])
+            return not math.isfinite(until) or until <= now
+        except (ValueError, KeyError, TypeError):
+            return True
+        except OSError:
+            return False
+
+    if expired():
+        with contextlib.suppress(Timeout), FileLock(path.parent / ".lock", timeout=0):
+            if expired():
+                private_state.remove(path)
 
 
 def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | None], *, terminal: bool = False) -> None:
@@ -549,13 +592,14 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
 
 
 #: The sentences the sender and the served lines print; the first one a failure leads with.
-_SENT_FILE = "Not sent: the file was not found or could not be read. Nothing was kept."
+_SENT_FILE = "The file could not be read. This attempt sent nothing."
 _SENT_FOLDER = "Not sent: this sandbox has no writable temporary folder. Nothing was kept."
 _SENT_NETWORK = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
 _SENT_PART = ("Not sent: a part of the file could not be sent. The file is not kept yet; "
               "run the same line again to resume.")
 SENT_UNKNOWN = "Whether it was saved is not known yet."
-_SENT_OPEN = "Not sent: the upload could not be opened. Nothing was kept."
+_SENT_OPEN = "The upload opening was not confirmed."
+_RETRY_OPEN = "diagnostics: run the same line again to open or resume the upload"
 _SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
 #: The personal line checks the sender's digest before it runs it, so every personal send needs one of the two.
 _SENT_NO_DIGEST = "Not sent: this sandbox has no sha256sum or shasum. Nothing was kept."
@@ -566,12 +610,12 @@ SENT_SPENT = "This upload was already used or has expired; it may have been save
 #: A refused send whose ticket left no status here: it was never issued, or it was a plain ticket whose own send
 #: already answered. No save of it can be pending, so the sentence names none.
 SENT_NOT_VALID = "Not sent: this upload was never valid here, or it was already used; ask for a new upload."
-_READ_STATUS = 'diagnostics: read inspect_memory operation="uploads.status" with the status the save named'
+_READ_STATUS = 'diagnostics: inspect_memory operation="uploads.status" on the named status'
 #: The personal line's own sentences, for the fetch it makes before any sender runs. A failed fetch whose
 #: curl got no HTTP answer is the sandbox's network (`_SENT_NETWORK`); an HTTP refusal or a page whose digest
 #: is not the sender's is Evermatter's, or the deployment's in front of it. A changed sender (an upgrade or replicas
 #: out of step) is the likely cause, and its ticket is unspent, so the sentence asks for a fresh line.
-_SENT_NO_CURL = "Not sent: this sandbox has no curl. Nothing was kept."
+_SENT_NO_CURL = "Not sent: this sandbox has no curl."
 _LINE_REFUSED = "Not sent: Evermatter refused the upload. Nothing was kept; save it again."
 #: The gateway's own answers on the Cloud line, which carry no `outcome` of the cell's. A 429 and a 503 share
 #: one sentence that names no time: the gateway puts it in `Retry-After`, which only a curl from 7.84 on can
@@ -586,6 +630,8 @@ SENDER_PATH = upload_sessions.SESSIONS_PATH + "/sender"
 #: file only when its SHA-256 is the one the line pins, so a login page, a portal or a changed sender never runs.
 SENDER_MARKER = "#evermatter"
 _SENDER_FILE = "upload_sender.sh"
+#: The personal sender prints this whole JSON value without parsing it in the shell.
+RECEIPT_HEADER = "Exomem-Upload-Receipt"
 
 # Both POSIX lines read the server's fixed first field, whose value excludes escapes.
 _OUTCOME_FIELD = r's/^{"outcome":"\([^"\\]*\)"[,}].*/\1/p'
@@ -655,6 +701,8 @@ def render_sender(base: str) -> str:
         "SENT_REFUSED": _sh(_SENT_REFUSED), "SENT_NO_DIGEST": _sh(_SENT_NO_DIGEST), "SENT_SPENT": _sh(SENT_SPENT),
         "SENT_RUNNING": _sh(_SENT_RUNNING), "READ_STATUS": _sh(_READ_STATUS),
         "OUTCOME_FIELD": _sh(_OUTCOME_FIELD),
+        "RECEIPT_HEADER": _sh(RECEIPT_HEADER),
+        "RETRY_OPEN": _sh(_RETRY_OPEN),
     }
     script = files(__package__).joinpath(_SENDER_FILE).read_text(encoding="utf-8").rstrip("\n")
     for name, value in fills.items():
@@ -678,7 +726,7 @@ def _personal_line(endpoint: str, path: str, credential: str) -> str:
     # tools print "<digest>  -"), 0 with no digest is a sandbox with no hash tool, 127 is a shell with no curl,
     # 6, 7, 28, 35 and 56 (a proxy that refuses the tunnel) got no answer from the server, and anything else is
     # a refusal (22 under -f) or a page that is not this sender.
-    return (f"s=$(curl -fsm60 {shlex.quote(base + SENDER_PATH)} 2>/dev/null);x=$?;"
+    return (f"x=0;s=$(curl -fsm60 {shlex.quote(base + SENDER_PATH)} 2>/dev/null)||x=$?;"
             f"h=$(printf %s \"$s\"|(sha256sum||shasum -a 256)2>/dev/null);case $x/$h in "
             f"0/{digest}*)T={_sh(credential)} sh -c \"$s\" s {_shell_path(path)};;"
             f"0/)! echo {_sh(_SENT_NO_DIGEST)};;"
@@ -700,14 +748,14 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
     escape = any(character in path for character in '"\\')
     quoted = r"""q=$(printf %s "$f"|sed 's/[\\"]/\\&/g');""" if escape else ""
     return (
-        f"(T={_sh(credential)};f={_shell_path(path)};"
+        f"(T={_sh(credential)};f={_shell_path(path)};j={_sh(_READ_STATUS)};"
         # `$s` stays unquoted in the test, so a `wc` that pads its count still compares as a number.
-        f"s=$(wc -c<\"$f\" 2>/dev/null)||{{ echo {_sh(_SENT_FILE)};exit 1;}};"
+        f"[ -f \"$f\" ]&&s=$(wc -c 2>/dev/null<\"$f\")||{{ echo {_sh(_SENT_FILE)};echo \"$j\";exit 1;}};"
         f'[ $s -le {cap} ]||{{ echo "{over}";exit 1;}};{quoted}'
-        r"""r=$(printf 'Authorization: Bearer %s\n' "$T"|curl -sm600 -H@- """
+        r"""x=0;r=$(printf 'Authorization: Bearer %s\n' "$T"|curl -sm600 -H@- """
         # A `-w` value that starts with `@` names a file to read the format from, so the marker leads with `#`.
-        f'-F"file=@\\"${"q" if escape else "f"}\\"" -w\'#%{{http_code}}\' {shlex.quote(endpoint)});'
-        "x=$?;b=${r%#*};"
+        f'-F"file=@\\"${"q" if escape else "f"}\\"" -w\'#%{{http_code}}\' {shlex.quote(endpoint)})||x=$?;'
+        "b=${r%#*};"
         # The same field framing as the personal sender. printf avoids dash echo's expansion of backslashes.
         f'm=$(printf %s "$b"|sed -n {_sh(_OUTCOME_FIELD)});'
         # `k` marks an exit after which the file may be kept, so the status read follows the sentence: a
@@ -717,7 +765,7 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
         f"*/401)n={_sh(_CLOUD_TICKET_REFUSED)};;*/413)n={_sh(_CLOUD_TOO_LARGE)} k=;;"
         f"*/429|*/503)n={_sh(_CLOUD_BUSY)} k=;;0/[45]*)[ \"$m\" ]&&k=;;esac;"
         # A 201 without the outcome can be a gateway reply. Read status before reporting whether it saved.
-        f'echo "${{m:-$n}}";[ -z $k ]||echo {_sh(_READ_STATUS)};printf \'diagnostics: %s\\n\' "$b";[ -z "$n" ])'
+        'echo "${m:-$n}";[ -z "$k" ]||echo "$j";printf \'diagnostics: %s\\n\' "$b";[ -z "$n" ])'
     )
 
 

@@ -31,21 +31,20 @@ SENT_NO_DIGEST=@@SENT_NO_DIGEST@@
 SENT_SPENT=@@SENT_SPENT@@
 SENT_RUNNING=@@SENT_RUNNING@@
 READ_STATUS=@@READ_STATUS@@
+RECEIPT=@@RECEIPT_HEADER@@
+REOPEN=@@RETRY_OPEN@@
 
 say() { printf '%s\n' "$1"; }
 # A POSIX shell has no JSON parser, so sed reads one field whose shape the server fixes: its own sentence
 # leads the JSON body, and `outcome_sentence` keeps `"` and `\` out of it.
 outcome() { sed -n @@OUTCOME_FIELD@@ "$1" 2>/dev/null | head -n 1; }
 diag() { printf 'diagnostics: %s\n' "$(head -c 4000 "$1" 2>/dev/null)"; }
-# A saved file's diagnostics line holds only its answer's `diagnostics` object: the status and where the file is cited
-# from. As in `outcome`, no JSON parser is sure to exist here, so sed reads the one object whose flat shape the server
-# fixes (`_saved_answer`); a parts read nests it beside the session's size, which the line leaves out. Else: the whole.
-saved() { d=$(sed -n 's/.*"diagnostics":\({[^{}]*}\).*/\1/p' "$1" 2>/dev/null | head -n 1); [ -n "$d" ] && say "diagnostics: $d" || diag "$1"; }
 finish_saved() {
   rc=0
   if [ -n "$2" ]; then
     say "$2"
-    saved "$1"
+    d=$(header "$RECEIPT" "$3")
+    if [ -n "$d" ]; then say "diagnostics: $d"; else say "$READ_STATUS"; fi
   else
     say "$SENT_UNKNOWN"
     say "$READ_STATUS"
@@ -57,25 +56,26 @@ finish_saved() {
 }
 # The last value of one response header in a `curl -D` dump, without its line ending.
 header() {
-  awk -v k="$1" 'BEGIN { k = tolower(k) ":" } tolower($1) == k { sub(/[[:space:]]+$/, "", $2); v = $2 } END { print v }' "$2" 2>/dev/null
+  awk -v k="$1" 'BEGIN { k = tolower(k) ":" } tolower($1) == k { sub(/^[^ \t]+[ \t]*/, ""); sub(/\r$/, ""); v = $0 } END { print v }' "$2" 2>/dev/null
 }
 unknown() { say "$SENT_UNKNOWN"; say "$READ_STATUS"; [ -z "$1" ] || diag "$1"; exit 1; }
+unreadable() { say "$SENT_FILE"; say "$READ_STATUS"; exit 1; }
 # A curl that got no HTTP answer. Connect-class errors moved no byte and a file read error kept
 # nothing; a reset with no byte uploaded is the network too. Anything else may have delivered the
 # file, so whether it was saved is not known.
 lost() {
   case $1 in
     6|7|35) say "$SENT_NETWORK" ;;
-    26) say "$SENT_FILE" ;;
+    26) unreadable ;;
     55|56) if [ "$2" = 0 ]; then say "$SENT_NETWORK"; else unknown; fi ;;
     *) unknown ;;
   esac
   exit 1
 }
 
-[ -f "$f" ] && [ -r "$f" ] || { say "$SENT_FILE"; exit 1; }
-s=$(wc -c <"$f" 2>/dev/null | tr -d '[:space:]')
-[ -n "$s" ] || { say "$SENT_FILE"; exit 1; }
+[ -f "$f" ] && [ -r "$f" ] || unreadable
+s=$({ wc -c <"$f"; } 2>/dev/null | tr -d '[:space:]')
+[ -n "$s" ] || unreadable
 if [ "$s" -gt "$ONE" ] && [ "$s" -gt "$MAX" ]; then
   # shellcheck disable=SC2059 # the server's sentence is this printf's format, with one %s for the size.
   printf "$SENT_TOO_LARGE\n" "$s"
@@ -113,13 +113,13 @@ if [ "$s" -le "$ONE" ]; then
   # One request. curl reads `;` and `,` in a form value as separators, so the path goes in double
   # quotes with `"` and `\` escaped. The ticket fixes the lane, the save and the kept name.
   q=$(printf %s "$f" | sed 's/[\\"]/\\&/g')
-  c=$(curl -s -m 600 -o "$D/r" -w '%{http_code} %{size_upload}' -H @"$D/a" -F "file=@\"$q\"" "$B/upload")
+  c=$(curl -s -m 600 -D "$D/v" -o "$D/r" -w '%{http_code} %{size_upload}' -H @"$D/a" -F "file=@\"$q\"" "$B/upload")
   x=$?
   [ "$x" = 0 ] || { rm -rf "$D"; lost "$x" "${c##* }"; }
   m=$(outcome "$D/r")
   # The status is the exit signal: 201 is a committed save; 202 holds or keeps the file without one.
   case ${c%% *} in
-    201) finish_saved "$D/r" "$m" ;;
+    201) finish_saved "$D/r" "$m" "$D/v" ;;
     401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS" ;;
     2*) say "${m:-$SENT_UNKNOWN}"; say "$READ_STATUS" ;;
     *) if [ -n "$m" ]; then say "$m"; elif [ "${c##* }" = 0 ]; then say "$SENT_REFUSED"; else
@@ -144,17 +144,17 @@ else
     -H "Upload-Length: $s" -H "Upload-Metadata: sha256 $(printf %s "$h" | base64 | tr -d '[:space:]')" \
     "$B/upload/sessions")
   x=$?
-  [ "$x" = 0 ] || { rm -rf "$D"; lost "$x" 0; }
+  [ "$x" = 0 ] || { say "$SENT_OPEN"; say "$REOPEN"; rm -rf "$D"; exit 1; }
   m=$(outcome "$D/c")
   case $c in
     201) ;;
     401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS"; diag "$D/c"; rm -rf "$D"; exit 1 ;;
-    *) say "${m:-$SENT_OPEN}"; diag "$D/c"; rm -rf "$D"; exit 1 ;;
+    *) say "${m:-$SENT_OPEN}"; [ -n "$m" ] || say "$REOPEN"; diag "$D/c"; rm -rf "$D"; exit 1 ;;
   esac
   loc=$(header location "$D/o")
   case $loc in /*) loc=$B$loc ;; esac
   sec=$(header "$SECRET" "$D/o")
-  [ -n "$loc" ] && [ -n "$sec" ] || { say "$SENT_OPEN"; diag "$D/c"; rm -rf "$D"; exit 1; }
+  [ -n "$loc" ] && [ -n "$sec" ] || { say "$SENT_OPEN"; say "$REOPEN"; diag "$D/c"; rm -rf "$D"; exit 1; }
   printf '%s\n%s\n%s\n%s\n' "$loc" "$sec" "$s" "$h" >"$D/state"
 fi
 printf '%s: %s\n' "$SECRET" "$sec" >"$D/s"
@@ -210,7 +210,7 @@ while :; do
 done
 m=$(outcome "$D/g")
 case $st in
-  "$SAVED") finish_saved "$D/g" "$m" ;;
+  "$SAVED") finish_saved "$D/g" "$m" "$D/v" ;;
   "$RETRYABLE") unknown "$D/g" ;;
 esac
 # A failed session kept nothing. A held, kept or unknown save may still be kept, which the status read settles.
