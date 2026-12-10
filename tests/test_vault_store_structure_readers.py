@@ -1143,6 +1143,37 @@ def test_attachment_suffix_resolution_batches_its_stored_companions(stored_root)
     assert all(f"'{path}.md'" in body_reads[0] for path in paths)
 
 
+def test_listing_prefetches_companions_across_distinct_attachment_links(stored_root):  # noqa: F811
+    restrict_external(stored_root, 'tags: ["secret"]')
+    bound = preview._BOUND.get()[1]
+    tails = [f"Reports/Brief {number}.pdf" for number in range(8)]
+    paths = [f"Insights/{tail}" for tail in tails]
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=tuple(
+            write.PagePut(f"{path}.md", f"---\nevidence_file: {path}\n---\n# Brief\n".encode())
+            for path in paths
+        ),
+    ))
+    assert not projector.drain(stored_root, bound)
+    settle(stored_root, bound)
+    artifact_census.withdraw(stored_root)
+    authored = [f"[[{tail}]]" for tail in tails]
+
+    statements = []
+    with request_scope(EXTERNAL), read.request_snapshot(stored_root), read.snapshot(stored_root) as snapshot:
+        snapshot.connection.set_trace_callback(statements.append)
+        try:
+            gate = egress._ArtifactReferenceGate(stored_root, principal=None, purpose=None)
+            gate.prepare_text((" ".join(authored),))
+            assert [gate.resolve(link) for link in authored] == [(f"{path}.md",) for path in paths]
+        finally:
+            snapshot.connection.set_trace_callback(None)
+    body_reads = [query for query in statements if "body FROM" in query
+                  and any(f"'{path}.md'" in query for path in paths)]
+    assert len(body_reads) == 1
+    assert all(f"'{path}.md'" in body_reads[0] for path in paths)
+
+
 def test_redaction_keeps_a_withheld_overlay_page_before_it_projects(stored_root):  # noqa: F811
     restrict_external(stored_root, 'tags: ["secret"]')
     bound = preview._BOUND.get()[1]

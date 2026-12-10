@@ -964,31 +964,30 @@ def _hold_spelling(
             yield fs, parent, file
 
 
-def _probe(vault_root: Path, relative: str) -> held_fs.StableIdentity | str:
-    """The held file's identity, `absent` or `unknown` for one vault-relative spelling."""
+@dataclass(frozen=True, slots=True)
+class _OpenedFile:
+    spelling: str
+    identity: held_fs.StableIdentity
+
+
+def _probe(vault_root: Path, relative: str) -> _OpenedFile | str:
+    """The held entry and its verified spelling, or an absent or unknown entry."""
     request_budget.checkpoint()
     try:
-        with _hold_spelling(vault_root, relative) as (_fs, _parent, file):
-            return file.identity
+        with _hold_spelling(vault_root, relative) as (fs, parent, file):
+            try:
+                actual = fs.relative_spelling(file).require()
+                fs.validate_directory(parent, require_name="/" in relative).require()
+            except (OSError, held_fs.HeldFsError):
+                return "unknown"
+            if held_fs.vault_name_key(actual) != held_fs.vault_name_key(relative):
+                return "unknown"
+            return _OpenedFile(actual, file.identity)
     except held_fs.HeldFsError as error:
         # A non-file leaf or malformed spelling names no file. An I/O refusal leaves it unknown.
         return "absent" if error.code in {"MISSING", "UNSAFE_PATH"} else "unknown"
     except OSError:
         return "unknown"
-
-
-def _opened_spelling(vault_root: Path, requested: str, identity: held_fs.StableIdentity) -> str | None:
-    """Read the actual directory entry without traversing unrelated directory entries."""
-    request_budget.checkpoint()
-    try:
-        with _hold_spelling(vault_root, requested) as (fs, parent, file):
-            if file.identity != identity:
-                return None
-            actual = fs.relative_spelling(file).require()
-            fs.validate_directory(parent, require_name="/" in requested).require()
-            return actual if held_fs.vault_name_key(actual) == held_fs.vault_name_key(requested) else None
-    except (OSError, held_fs.HeldFsError):
-        return None
 
 
 def directory_spelling(vault_root: Path, relative: str) -> str | None:
@@ -1023,11 +1022,8 @@ def direct_paths(vault_root: Path, token: str, census: CensusView) -> DiskMatche
     """The vault paths that a path-shaped token names on disk, by one no-follow check each.
 
     The token is vault-relative, or relative to the knowledge base folder. A
-    path that cannot be ruled out, such as an unreadable one, counts as
-    present, because a gate that misses a withheld name leaks it. A file that
-    the check finds joins the overlay, so the next request resolves it. An
-    alternative spelling that opens an indexed file uses the verified directory
-    entries. Return None if those entries cannot prove a spelling. A new exact
+    path that cannot be ruled out leaves the result unknown. The overlay and
+    the release check both use each held file's actual spelling. A new exact
     name can retire a disappeared equivalent once the gate rules out store ownership.
     """
     candidates = tuple(dict.fromkeys((token, managed_join(token))))
@@ -1037,25 +1033,20 @@ def direct_paths(vault_root: Path, token: str, census: CensusView) -> DiskMatche
         outcome = _probe(vault_root, relative)
         if outcome == "absent":
             continue
-        if isinstance(outcome, held_fs.StableIdentity):
-            key = held_fs.vault_name_key(relative)
-            indexed = tuple(path for path in census.paths(key) if held_fs.vault_name_key(path) == key)
-            observed = {path: _probe(vault_root, path) for path in indexed if path != relative}
-            if outcome in observed.values():
-                # The same inode can have different directory entries or have been renamed since publication.
-                if (spelling := _opened_spelling(vault_root, relative, outcome)) is None:
-                    return None
-                relative = spelling
-            if relative not in indexed:
-                created.append(relative)
-            for old, previous in observed.items():
-                if old == relative:
-                    continue
-                if previous == "absent" or (
-                    previous == outcome and _opened_spelling(vault_root, old, outcome) == relative
-                ):
-                    retired.add(old)
-        present.append(relative)
+        if not isinstance(outcome, _OpenedFile):
+            return None
+        key = held_fs.vault_name_key(relative)
+        indexed = tuple(path for path in census.paths(key) if held_fs.vault_name_key(path) == key)
+        if outcome.spelling not in indexed:
+            created.append(outcome.spelling)
+        for old in indexed:
+            if old == outcome.spelling:
+                continue
+            previous = outcome if old == relative else _probe(vault_root, old)
+            # A second hard-link entry has a different spelling even when the file identity matches.
+            if previous == "absent" or previous == outcome:
+                retired.add(old)
+        present.append(outcome.spelling)
     note_created(vault_root, created)
     return DiskMatches(tuple(dict.fromkeys(present)), frozenset(retired))
 

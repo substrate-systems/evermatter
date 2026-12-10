@@ -338,6 +338,21 @@ def test_a_case_insensitive_open_keeps_one_wikilink_destination(vault: Path, mon
         assert gate.resolve(f"[[{requested}]]") == (actual,)
 
 
+def test_an_unindexed_case_alias_keeps_the_held_file_spelling(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    actual = f"{RELEASED_DIR}/Brief.md"
+    requested = f"{RELEASED_DIR}/BRIEF.md"
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    _write(vault, actual)
+    if not (vault / requested).exists():
+        _case_insensitive_leaves(vault, monkeypatch, {requested: actual})
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{requested}]]") == (actual,)
+    assert artifact_census.published_view(vault).paths(held_fs.vault_name_key(requested)) == (actual,)
+
+
 def test_a_case_insensitive_open_uses_the_new_spelling_after_a_rename(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     actual = f"{RELEASED_DIR}/Brief.md"
     requested = f"{RELEASED_DIR}/BRIEF.md"

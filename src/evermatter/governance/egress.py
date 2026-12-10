@@ -9064,7 +9064,7 @@ class _ArtifactReferenceGate:
             if "[[" not in text:
                 continue  # The wikilink grammar fixes this opening delimiter.
             self._ensure_index()
-            if not self.census.published:
+            if not self._index_entered:
                 return
             for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
                 page, wikilink = self._unwrap(match.group())
@@ -9074,14 +9074,15 @@ class _ArtifactReferenceGate:
                 tokens.update((_literal_path(authored), _literal_path(unquote(authored))))
                 request_budget.checkpoint()
         tokens.discard("")
-        for token in tokens:
-            for path in (f"{self.link_root}{token}", self._legacy_spelling(token)):
-                if path is None:
-                    continue
-                names = (_markdown_path(path), path) if obsidian_links.names_attachment(token) else (_markdown_path(path),)
-                for name in names:
-                    if self._exact_paths(self.census.paths(held_fs.vault_name_key(name)), name) - {name}:
-                        self._directly_named(name)
+        if self.census.published:
+            for token in tokens:
+                for path in (f"{self.link_root}{token}", self._legacy_spelling(token)):
+                    if path is None:
+                        continue
+                    names = (_markdown_path(path), path) if obsidian_links.names_attachment(token) else (_markdown_path(path),)
+                    for name in names:
+                        if self._exact_paths(self.census.paths(held_fs.vault_name_key(name)), name):
+                            self._directly_named(name)
         retired = {path for disk in self._directly.values() if disk is not None for path in disk.retired}
         if retired:
             canonical = {path: self._editor_path(path) or path for path in retired}
@@ -9091,6 +9092,32 @@ class _ArtifactReferenceGate:
             )
             self._wikilinks.clear()
             self._wikilink_verdicts.clear()
+        if tokens:
+            self._prepare_listed_filings(tokens)
+
+    def _prepare_listed_filings(self, tokens: Iterable[str]) -> None:
+        """Read the stored companions of the response's attachment links together."""
+        proposed: dict[str, None] = {}
+        for token in tokens:
+            request_budget.checkpoint()
+            if not obsidian_links.names_attachment(token):
+                continue
+            rooted = f"{self.link_root}{token}"
+            legacy = self._legacy_spelling(token)
+            # Exact files win before any suffix filing is consulted.
+            if self._exact_file_paths(rooted) != set():
+                continue
+            proposed.update(dict.fromkeys(self._exact_filing_paths(rooted)))
+            proposed.update(dict.fromkeys(self._link_filings.resolve(token).paths))
+            if legacy is not None and legacy != rooted:
+                proposed.update(dict.fromkeys(self._exact_filing_paths(legacy)))
+                if self.link_root:
+                    proposed.update(dict.fromkeys(self._link_filings.resolve(legacy.removeprefix(self.link_root)).paths))
+        unread = [logical for logical in proposed if logical not in self._filed]
+        with self._filing_batch(unread):
+            for logical in unread:
+                request_budget.checkpoint()
+                self._filing(logical)
 
     def _retired(self, disk: artifact_census.DiskMatches) -> frozenset[str]:
         if not disk.retired or not self._store_mode():
@@ -9111,12 +9138,12 @@ class _ArtifactReferenceGate:
         return {page for path in paths if (page := self._editor_path(path)) is not None
                 and held_fs.vault_name_key(page) == key}
 
-    def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
+    def _exact_file_paths(self, token: str) -> set[str] | None:
         key = held_fs.vault_name_key(token)
         indexed = self.census.paths(key)
         found = self._exact_paths(indexed, token)
         # A published census can predate the literal spelling even when it knows a normalised equivalent.
-        if self.census.published and found != {token}:
+        if self.census.published:
             directly_named = self._directly_named(token)
             if directly_named is None:
                 return None
@@ -9124,10 +9151,18 @@ class _ArtifactReferenceGate:
                 found = self._exact_paths((path for path in indexed if path not in retired), token)
             found.update(self._exact_paths(directly_named.paths, token))
         found.update(self._exact_paths(self.tombstone_paths.get(key, ()), token))
+        return found
+
+    def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
+        found = self._exact_file_paths(token)
+        if found is None:
+            return None
         if found:
             return tuple(sorted(found))
-        filings = tuple(sorted(self._exact_paths(self.filings.paths(key), token)))
-        return self._with_filings((), filings)
+        return self._with_filings((), self._exact_filing_paths(token))
+
+    def _exact_filing_paths(self, token: str) -> tuple[str, ...]:
+        return tuple(sorted(self._exact_paths(self.filings.paths(held_fs.vault_name_key(token)), token)))
 
     def _legacy_spelling(self, token: str) -> str | None:
         if self.link_root:
@@ -9218,11 +9253,7 @@ class _ArtifactReferenceGate:
         """
         judged = set(found)
         unread = [logical for logical in proposed if logical not in judged and logical not in self._filed]
-        batch: AbstractContextManager[None] = nullcontext()
-        if len(unread) > 1 and self._store_mode():
-            companions = (path for logical in unread for path in originals.companion_paths(logical))
-            batch = reserved_paths.prefetch_generic_pages(self.vault_root, companions, max_bytes=8 * 1024 * 1024)
-        with batch:
+        with self._filing_batch(unread):
             for logical in proposed:
                 request_budget.checkpoint()
                 if logical not in judged:
@@ -9231,6 +9262,12 @@ class _ArtifactReferenceGate:
                         return None
                     judged.update(filed)
         return tuple(sorted(judged))
+
+    def _filing_batch(self, unread: Sequence[str]) -> AbstractContextManager[None]:
+        if len(unread) < 2 or not self._store_mode():
+            return nullcontext()
+        companions = (path for logical in unread for path in originals.companion_paths(logical))
+        return reserved_paths.prefetch_generic_pages(self.vault_root, companions, max_bytes=8 * 1024 * 1024)
 
     @staticmethod
     def _unwrap(value: str) -> tuple[str, bool]:
