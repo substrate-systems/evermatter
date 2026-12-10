@@ -39,6 +39,9 @@ REPLY_CONTRACT_KEYS = (
     "more",
     "continuation",
 )
+#: Fields of the upload reply that the upload field's text names. That reply has no declared schema to read
+#: them from; upload_handoff builds it, and test_one_step_upload pins that it carries `send.shell`.
+UPLOAD_REPLY_FIELDS = ("send.shell",)
 
 _BACKTICK = re.compile(r"`([^`\s]+)`")
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
@@ -109,6 +112,7 @@ def _tool_allowed(name: str, wire: public_tools.WireTool, commands) -> set[str]:
     allowed.update(public_surface.DOORS.values())
     allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
     allowed.update(REPLY_CONTRACT_KEYS)
+    allowed.update(UPLOAD_REPLY_FIELDS)
     # Door operations resolve on every surface: any agent may call them through a door.
     for ops in commands["surface"].doors.values():
         allowed.update(ops)
