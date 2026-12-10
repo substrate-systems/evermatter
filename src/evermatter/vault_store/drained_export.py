@@ -95,13 +95,15 @@ def _drain(root: Path, conn: sqlite3.Connection, writer, scratch: Path) -> Drain
     projected = set(found.projected_blocks)
     pages: list[list[str]] = []
     stored: set[str] = set()
-    for rel, sha256, manifest_sha in conn.execute(
-        "SELECT p.path, p.sha256, m.sha256 FROM store_pages p LEFT JOIN store_manifest m "
-        "ON m.path = p.path AND m.revision = p.revision ORDER BY p.path"
+    # The body is read only for a substituted page (body is NOT NULL, so None means "not substituted"); SQLite
+    # loads a column only when the CASE takes it, so the other pages' bodies are never read.
+    for rel, sha256, manifest_sha, body in conn.execute(
+        "SELECT p.path, p.sha256, m.sha256, CASE WHEN p.path IN (SELECT value FROM json_each(?)) THEN p.body END "
+        "FROM store_pages p LEFT JOIN store_manifest m ON m.path = p.path AND m.revision = p.revision "
+        "ORDER BY p.path", (json.dumps(sorted(substituted)),)
     ):
         stored.add(rel)
-        if rel in substituted:
-            (body,) = conn.execute("SELECT body FROM store_pages WHERE path = ?", (rel,)).fetchone()
+        if body is not None:
             rendered = (
                 relationship_files.splice_block(body, relationship_files.projection_lines(conn, rel))
                 if rel.casefold().endswith(".md") else body
