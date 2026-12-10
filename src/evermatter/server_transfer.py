@@ -810,7 +810,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     target = record["target"]
     bound = upload_handoff.bound_to_save(target)
     handoff = record["source_handoff"]
-    status = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"]) if bound else None
+    status = upload_handoff.status_name_of(handoff["ticket_sha256"]) if bound else None
     secret = target.get("hold_secret") or held_uploads.session_secret(record["id"])
     handle = held_uploads.existing(vault_root, secret)
     try:
@@ -861,7 +861,7 @@ def _keep_status_with_session(vault_root: Path, record: dict) -> None:
     target = record.get("target") or {}
     handoff = record.get("source_handoff") or {}
     if upload_handoff.bound_to_save(target) and handoff:
-        name = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"])
+        name = upload_handoff.status_name_of(handoff["ticket_sha256"])
         upload_handoff.extend_status(vault_root, name,
                                      float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
 
@@ -1231,7 +1231,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     """
     key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
     bound = upload_handoff.bound_to_save(ticket)
-    name = upload_handoff.status_name_of(ticket, key)
+    name = upload_handoff.status_name_of(key)
     try:
         status, body, kept_nothing, headers = await _hold_ticket_upload(vault_root, request, ticket)
     except BaseException:
@@ -1427,7 +1427,7 @@ async def _hold_ticket_upload(
                     # A kept save of the held file says so on the ticket's status record.
                     status=(
                         upload_handoff.status_name_of(
-                            ticket, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+                            hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
                         )
                         if upload_handoff.bound_to_save(ticket)
                         else None
@@ -1437,7 +1437,7 @@ async def _hold_ticket_upload(
                             if ticket["lane"] == held_uploads.IMPORT_LANE else None),
                 )
                 ticket_key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
-                name = upload_handoff.status_name_of(ticket, ticket_key)
+                name = upload_handoff.status_name_of(ticket_key)
                 if "destination" in ticket:
                     return 201, await run_in_threadpool(functools.partial(
                         _save_on_arrival, vault_root, held, ticket["destination"], key=_arrival_key(ticket_key),
@@ -2583,7 +2583,7 @@ def register_transfer_routes(
             # Once the claim has spent the ticket, a refusal says so and settles the ticket's bound status.
             if ticket is not None:
                 handoff = ticket["source_handoff"]
-                name = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"])
+                name = upload_handoff.status_name_of(handoff["ticket_sha256"])
                 await run_in_threadpool(upload_handoff.end_arrival, vault_root, name,
                                         state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
@@ -2597,7 +2597,7 @@ def register_transfer_routes(
                 upload_handoff.restore_ticket, vault_root, ticket)
             if ticket is not None:
                 handoff = ticket["source_handoff"]
-                name = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"])
+                name = upload_handoff.status_name_of(handoff["ticket_sha256"])
                 if restored:
                     await run_in_threadpool(
                         upload_handoff.update_status, vault_root, name, state="not_received", last_refusal=code)

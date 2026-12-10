@@ -207,8 +207,8 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
         pass
 
 
-def status_name_of(record: Mapping, ticket_key: str | None) -> str | None:
-    """The status record's name for a ticket digest (None when the record names no ticket)."""
+def status_name_of(ticket_key: str | None) -> str | None:
+    """The status record's name for a ticket digest (None when there is no digest)."""
     return status_name(ticket_key) if isinstance(ticket_key, str) else None
 
 
@@ -1526,11 +1526,11 @@ async def claim_upload(
                 raise SourceTicketSpent(TICKET_UNUSABLE_REASON) from None
             raise _unavailable() from None
     # The ticket is spent; its bound status record, when one exists, moves to arriving.
-    update_status(vault_root, status_name_of(record, key), state="arriving")
+    update_status(vault_root, status_name_of(key), state="arriving")
     return {**record, "principal": who, "nonce": secret, "issued": record, "ticket_store": store_name,
             **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
                                   "deployment": record["deployment"], "ticket_sha256": key,
-                                  "status": status_name_of(record, key)}} if resumable or session else {})}
+                                  "status": status_name_of(key)}} if resumable or session else {})}
 
 
 def restore_ticket(vault_root: Path, ticket: dict) -> bool:

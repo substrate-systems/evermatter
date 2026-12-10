@@ -989,7 +989,7 @@ def _ticket_status_name(record: dict) -> str | None:
     """The status record's name, derived from the digest of the ticket that opened the session."""
     from . import upload_handoff
 
-    return upload_handoff.status_name_of(record, _ticket_key(record))
+    return upload_handoff.status_name_of(_ticket_key(record))
 
 
 def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:
