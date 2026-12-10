@@ -691,6 +691,10 @@ class ClusterConfig:
     # Every cell receives the same key as its proof key (contain-cloud-controller-compromise D1);
     # only a listed cell also receives it as its upload key, which is the upload switch.
     upload_cell_ids: tuple[str, ...] = ()
+    # add-cloud-upload-sessions D4: the upload cells that also serve sessions, and their cap. A list,
+    # not a switch, so a canary serves sessions before the rest; a cell outside it never does.
+    upload_session_cell_ids: tuple[str, ...] = ()
+    upload_session_max_bytes: int = 0
     upload_public_key: str = ""
     proof_next_public_key: str = ""
     # contain-cloud-controller-compromise D4: the PEM public key that verifies the signed grants of an
@@ -796,6 +800,18 @@ class ClusterConfig:
             or (cell_ids and not self.upload_public_key.strip())
         ):
             raise ValueError("upload activation requires a public key and at most 1024 unique base32 cell IDs")
+        session_cells = self.upload_session_cell_ids
+        if (
+            not isinstance(session_cells, tuple)
+            or not all(isinstance(cell_id, str) for cell_id in session_cells)
+            or len(set(session_cells)) != len(session_cells)
+            or not set(session_cells) <= set(self.upload_cell_ids)
+            or not isinstance(self.upload_session_max_bytes, int)
+            or isinstance(self.upload_session_max_bytes, bool)
+            or self.upload_session_max_bytes < 0
+            or (session_cells and not self.upload_session_max_bytes)
+        ):
+            raise ValueError("upload session cells must be unique upload cells, with a positive byte cap")
         check_operation_key_rotation(
             proof=self.upload_public_key, proof_next=self.proof_next_public_key,
             grant=self.grant_public_key, grant_next=self.grant_next_public_key,
@@ -906,6 +922,10 @@ class ClusterConfig:
         return self.media_slot_url if selected else ""
     def upload_public_key_for_cell(self, cell_id: str) -> str:
         return self.upload_public_key if cell_id in self.upload_cell_ids else ""
+
+    def upload_session_max_bytes_for_cell(self, cell_id: str) -> int:
+        """The session cap a cell gets, or 0: only a listed session cell serves sessions."""
+        return self.upload_session_max_bytes if cell_id in self.upload_session_cell_ids else 0
 
     def media_engines_for_cell(self, cell_id: str) -> str:
         """The value of the cell's media engine switch; "" when nothing selects an engine for it.
@@ -1315,6 +1335,10 @@ def _compute_render_digest(
     upload_key = cluster_config.upload_public_key_for_cell(row.cell_id)
     if upload_key:
         material["upload_public_key"] = upload_key
+    session_max = cluster_config.upload_session_max_bytes_for_cell(row.cell_id)
+    if session_max:
+        # Enabling sessions or changing their cap restarts only that cell, like the upload key.
+        material["upload_session_max_bytes"] = session_max
     engines = cluster_config.media_engines_for_cell(row.cell_id)
     if engines:
         # Only a cell whose engine set changes sees its digest move: a canary restarts
@@ -4409,6 +4433,7 @@ async def _reconcile_row(
             artifact_broker_url=cluster_config.artifact_broker_for_cell(row.cell_id),
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),
             upload_public_key=cluster_config.upload_public_key_for_cell(row.cell_id),
+            upload_session_max_bytes=cluster_config.upload_session_max_bytes_for_cell(row.cell_id),
             proof_public_key=cluster_config.upload_public_key,
             proof_next_public_key=cluster_config.proof_next_public_key,
             # D9: exports and imports are presigned in the staging bucket, so a Job checks its URLs there.
