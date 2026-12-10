@@ -720,9 +720,9 @@ class PageContext:
             overlay = sensitivity_lineage.overlay(conn, root)
             # The page is shared by its admitted readers, including when the owner renders it.
             self.lineage = sensitivity_lineage.Gate(True, overlay)
-            pending = (overlay.unsettled, tuple(sorted(key for key in overlay.withheld
-                                                       if key.startswith(sensitivity_lineage.ROW_KEY))))
-            self.lineage_epoch = rows_stamp, pending
+            row_keys = tuple(sorted(key for key in overlay.withheld
+                                    if key.startswith((sensitivity_lineage.ROW_KEY, sensitivity_lineage.HISTORY_KEY))))
+            self.lineage_epoch = rows_stamp, overlay.unsettled, row_keys
         self.epoch = (self.path, self.source, self.layout, self.view_mode, version, digest,
                       basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key,
                       self.lineage_epoch)
@@ -763,7 +763,7 @@ class PageContext:
         path = self.path if self.view_mode == "summary" else self.source if self.layout == "markdown-log" else view_path
         subject = self.make(governance.row_prefix(self.declared.item_type, self.manifest.collection_id) + key,
                             row_id, path, self.declared.item_type, raw, version, digest, "row",
-                            classes=sensitivity_lineage.decoded(classes))
+                            classes=sensitivity_lineage.decoded(classes), history=True)
         self.subjects[row_id] = subject
         while len(self.subjects) > 128:
             self.subjects.popitem(last=False)
@@ -776,9 +776,7 @@ class PageContext:
         if subject.basis.quarantined:
             return False
         if self.lineage is not None and subject.basis.domain == "row":
-            from ..vault_store.sensitivity_lineage import row_key
-
-            if not self.lineage.serves(row_key(subject.row_id)):
+            if not self.lineage.serves_row(subject.row_id, history=subject.history):
                 self.unresolved = True
                 return False
         metadata = subject.basis.subject

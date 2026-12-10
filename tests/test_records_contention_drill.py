@@ -570,6 +570,7 @@ def test_store_records_class_dense(stored, monkeypatch, size):  # noqa: F811
     from test_vault_store_read_write import put
     from test_vault_store_readers import EXTERNAL, restrict_external
 
+    from evermatter import memory_refs
     from evermatter.governance import egress
     from evermatter.vault_store import rederive, sensitivity_lineage
 
@@ -584,7 +585,10 @@ def test_store_records_class_dense(stored, monkeypatch, size):  # noqa: F811
         cid = create_store_records(writer, "Class Dense Drill")
         for kind, path in source_paths.items():
             label = "sensitivity: [health]\n" if kind == "classified" else ""
-            body = f"---\ntitle: Drill Source {kind}\ntype: source\n{label}---\n\nDrill data.\n"
+            body = (
+                f"---\ntitle: Drill Source {kind}\ntype: source\nexomem_id: {memory_refs.new_id()}\n"
+                f"{label}---\n\nDrill data.\n"
+            )
             write.commit(writer, put(path, body.encode()))
         # A preserved Source binds its stored bytes and still needs its filing at the vault path.
         project(writer, root)

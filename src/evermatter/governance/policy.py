@@ -134,6 +134,7 @@ def is_conflict_copy(name: str) -> bool:
 # fail-closed floor, not "no governance in effect". See `_blocked`.
 BLOCKED_FINGERPRINT = "blocked"
 
+# nosemgrep: ep-word-set -- The policy document schema fixes the selector field names.
 _SCOPE_SELECTOR_FIELDS = ("paths", "projects", "tags", "types", "classes", "refs", "sensitivity")
 #: The selector that reads an item's effective sensitivity classes: it stands alone in its scope and
 #: never in `exclude`, because a class scope only restricts (`membership._scope_matches`).

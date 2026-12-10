@@ -579,6 +579,67 @@ def test_a_release_decision_reads_lineage_in_statements_that_do_not_grow_with_it
 FOLLOW_UP = "33333333-3333-4333-8333-333333333333"
 
 
+def test_a_row_with_incomplete_recorded_source_facts_is_withheld(served, writer):  # noqa: F811
+    from test_collection_store_writer import CID
+
+    from evermatter.record_memory import record_memory
+
+    restrict_external(served, HEALTH)
+    scan = "Knowledge Base/Sources/Clinic Scan.md"
+    # A legacy Source has readable bytes but no identity with which to bind its incarnation.
+    commit(writer, {scan: note("title: Clinic Scan\ntype: source\n")})
+    with request_scope(OWNER):
+        writer.append_record(CID, item={"title": "Unassessed follow-up"}, item_key=FOLLOW_UP, sources=(scan,),
+                             why="capture")
+    assert writer.connection.execute(
+        "SELECT dependency_current_complete FROM audit_effects WHERE item_key = ?", (FOLLOW_UP,),
+    ).fetchone() == (0,)
+    settle_lineage(served, writer)
+
+    with request_scope(EXTERNAL):
+        released = record_memory(served, "query", collection=CID)
+    assert "Unassessed follow-up" not in str(released)
+    assert released["total_matched"] > 0
+
+
+def test_a_pending_history_companion_withholds_only_past_versions(served, writer, monkeypatch):  # noqa: F811
+    from test_collection_store_writer import CID
+
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import governance, history
+    from evermatter.record_memory import record_memory
+
+    scan = "Knowledge Base/Sources/Clinic Scan.md"
+    source = f"title: Clinic Scan\ntype: source\nexomem_id: {memory_refs.new_id()}\n"
+    restrict_external(served, HEALTH)
+    commit(writer, {scan: note(source)})
+    with request_scope(OWNER):
+        first = writer.append_record(CID, item={"title": "Clinic follow-up"}, item_key=FOLLOW_UP,
+                                     sources=(scan,), why="capture")
+        settle_lineage(served, writer)
+        writer.update_record(CID, item_key=FOLLOW_UP, changes={"title": "Harbour follow-up"},
+                             expected_container_hash=first["after_container_hash"],
+                             expected_item_version=first["after_item_hash"], why="correct")
+    settle_lineage(served, writer)
+    manifest = writer._projection_manifest(CID)
+    cache = governance.ReleaseCache(writer.connection)
+
+    def render():
+        return history.render_page(writer.connection, served, manifest, history.main_path(manifest), cache=cache)[1]
+
+    assert FOLLOW_UP in render()
+    with request_scope(EXTERNAL):
+        assert "Clinic follow-up" in str(record_memory(served, "history", collection=CID, item_key=FOLLOW_UP))
+    with monkeypatch.context() as waiting:
+        waiting.setattr(derivation, "committed", lambda *_arguments: None)
+        commit(writer, {scan: note(source + HEALTH + "\n")})
+        with request_scope(EXTERNAL):
+            assert "Harbour follow-up" in str(record_memory(served, "query", collection=CID))
+            with pytest.raises(OpError, match="RECORD_NOT_FOUND"):
+                record_memory(served, "history", collection=CID, item_key=FOLLOW_UP)
+        assert FOLLOW_UP not in render()
+
+
 def test_a_row_that_binds_a_labelled_page_is_withheld_and_keeps_its_earlier_versions_withheld(served, writer):  # noqa: F811
     """Defect: a Records row whose source is a health page reaches a caller from whom the page is withheld; or a
     row that drops the source shows that caller its earlier versions, which were derived from the page."""
@@ -589,7 +650,7 @@ def test_a_row_that_binds_a_labelled_page_is_withheld_and_keeps_its_earlier_vers
 
     scan = "Knowledge Base/Sources/Clinic Scan.md"  # a row's source is a preserved Sources page
     restrict_external(served, HEALTH)
-    commit(writer, {scan: note("title: Clinic Scan\ntype: source\nsensitivity: [health]\n")})
+    commit(writer, {scan: note(f"title: Clinic Scan\ntype: source\nexomem_id: {memory_refs.new_id()}\n{HEALTH}\n")})
     settle_lineage(served, writer)
     with request_scope(OWNER):  # the owner writes; a write outside a request is the filtered floor's
         first = writer.append_record(CID, item={"title": "Clinic follow-up"}, item_key=FOLLOW_UP,
@@ -660,7 +721,8 @@ def test_a_rebuild_keeps_the_former_collection_floor_on_row_history(served, writ
             record_memory(served, "history", collection=CID, item_key=FOLLOW_UP)
 
 
-def test_a_rebuild_keeps_row_history_subject_to_its_old_link_declaration(served, writer):  # noqa: F811
+@pytest.mark.parametrize("encoding", ["json-v1", "typed-v1"])
+def test_a_rebuild_keeps_row_history_subject_to_its_old_link_declaration(served, writer, encoding):  # noqa: F811
     from test_collection_store_writer import CID, manifest_text
 
     from evermatter.cli_ops import OpError
@@ -675,6 +737,8 @@ def test_a_rebuild_keeps_row_history_subject_to_its_old_link_declaration(served,
         guards = writer.inspect_collection(CID)["lifecycle_guards"]
         writer.revise_collection(CID, manifest_text=retained.replace("type: link}", "type: link, relation: cites}"),
                                  why="declare a source link", **guards)
+        if encoding != "json-v1":
+            assert writer.migrate_typed_encoding(CID, encoding=encoding) == "ready"
         first = writer.append_record(CID, item={"title": "Clinic follow-up", "about": "[[Clinic Visit]]"},
                                      item_key=FOLLOW_UP, why="capture")
         settle_lineage(served, writer)

@@ -266,6 +266,8 @@ class CanonicalSubject:
     collection_id: str
     row_id: int | str | None
     basis: CanonicalGrantBasis
+    #: The projection shows earlier versions, which need the history companion's proof as well.
+    history: bool = False
 
 
 def content_available(path, identity, access_rules, access_blocked, tombstones):
@@ -694,7 +696,7 @@ _HELD_SUBJECT_COLUMNS = (
 )
 
 
-def _row_subject(cid: str, contract, row) -> CanonicalSubject:
+def _row_subject(cid: str, contract, row, *, history: bool = False) -> CanonicalSubject:
     """The subject of one row, from its collection's `subject_factory` ``contract`` and its `_ROW_COLUMNS`."""
     from ..vault_store import sensitivity_lineage
 
@@ -705,7 +707,7 @@ def _row_subject(cid: str, contract, row) -> CanonicalSubject:
         raise ValueError("canonical row project differs from its manifest")
     return make(row_prefix(declared.item_type, cid) + key, row_id, _row_policy_path(contract, view_path),
                 declared.item_type, raw_metadata, row_version, payload, "row",
-                classes=None if classes is None else sensitivity_lineage.decoded(classes))
+                classes=None if classes is None else sensitivity_lineage.decoded(classes), history=history)
 
 
 def _row_policy_path(contract, view_path: str) -> str:
@@ -793,7 +795,7 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
     audience = declared.default_audience
 
     def make(ref, row_id, policy_path, item_type, raw_metadata, row_version, payload, domain, quarantined=False,
-             classes=None):
+             classes=None, *, history=False):
         meta = _metadata(raw_metadata)
         if domain in ("manifest", "held"):
             # A manifest cites nothing, so its own floor is all it holds. A held candidate is no lineage item: its
@@ -807,7 +809,7 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
         basis = CanonicalGrantBasis(logical_vault_id, store_id, ref, row_version, payload,
                                     subject, audience, version, content_hash,
                                     name, type_version, declaration_hash, domain, bool(quarantined))
-        return CanonicalSubject(cid, row_id, basis)
+        return CanonicalSubject(cid, row_id, basis, history=history)
 
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
 
@@ -902,7 +904,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         )) as cursor:
             for batch in _subject_batches(cursor, batch_size, record_visits):
                 for row in batch:
-                    yield _row_subject(cid, contract, row)
+                    yield _row_subject(cid, contract, row, history=retained)
     if not include_held or row_key is not None or row_ids is not None or item_keys is not None:
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
@@ -1022,7 +1024,7 @@ def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, recor
                 for row in rows:
                     key = row[1]
                     try:
-                        subject = _row_subject(cid, contract, row)
+                        subject = _row_subject(cid, contract, row, history=True)
                     except ValueError:
                         subject = None
                         complete = False
@@ -2064,7 +2066,7 @@ class OperationAuthorization:
         if self.failed or self.policy.blocked or (not self.who.resolved and not self.policy.empty) or self.access_blocked:
             return Decision(0)
         active = self.grants.get(basis.identity, ()) if session else ()
-        if basis.domain == "row" and self.include_sensitivity and not self._lineage_serves(subject.row_id):
+        if basis.domain == "row" and self.include_sensitivity and not self._lineage_serves(subject):
             return Decision(0)
         try:
             inputs = path_inputs(self, subject, path, mutation=mutation)
@@ -2095,17 +2097,15 @@ class OperationAuthorization:
             self.undecided += 1
             return Decision(0)
 
-    def _lineage_serves(self, row_id) -> bool:
+    def _lineage_serves(self, subject: CanonicalSubject) -> bool:
         """Whether stored lineage decides the row for this operation: not while a pending change may grow it.
 
         A filtering read refuses with the retry outcome while the vault's lineage is unsettled; a write withholds.
         """
-        from ..vault_store import sensitivity_lineage
-
         gate = self._lineage_gate()
         if self.mutation and gate.overlay.unsettled is not None:
             return not gate.filtering
-        return gate.serves(sensitivity_lineage.row_key(row_id))
+        return gate.serves_row(subject.row_id, history=subject.history)
 
     def _lineage_gate(self):
         from ..vault_store import sensitivity_lineage

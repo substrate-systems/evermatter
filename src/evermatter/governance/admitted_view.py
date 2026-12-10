@@ -260,6 +260,11 @@ class AdmittedView:
         self.require_built()
         return self._over
 
+    def include_sensitivity(self) -> bool:
+        """Whether the bound request's compiled policy uses effective sensitivity."""
+        self.require_built()
+        return self._basis is not None and bool(self._basis.policy.class_scope_ids)
+
     def stale_level(self, path: str, subject: str, classes: str | None) -> int:
         """The release level of a simple page whose row is stale, from the stored `subject` under the current policy (D4).
 

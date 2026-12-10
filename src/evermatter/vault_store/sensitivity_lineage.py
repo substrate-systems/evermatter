@@ -72,6 +72,13 @@ PATH_KEY = "\x00path:"
 _OWNED_PAGE_DEBT = f"EXISTS(SELECT 1 FROM {OWED} WHERE key < '/' OR key >= '0')"
 
 
+def _row_has_citers(row_id: str) -> str:
+    return (
+        "EXISTS(SELECT 1 FROM sensitivity_items i JOIN sensitivity_edges e ON e.target = i.item_id "
+        f"WHERE i.key = '{ROW_KEY}' || {row_id})"
+    )
+
+
 def create_outside_tables(conn: sqlite3.Connection, *, temp: bool = False) -> None:
     """Create the two tables outside the owner object, which survive a rollback and a new migration.
 
@@ -170,14 +177,19 @@ def create_schema(conn: sqlite3.Connection, *, temp: bool = False) -> None:
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_rows'").fetchone():
         # Every row write, retraction and floor reprojection inserts or updates its `item_rows` row. The debt is
         # marked `cited` when a stored edge already names the row, so the request overlay withholds its citers.
+        has_citers = _row_has_citers("NEW.row_id")
+        merge_debt = "ON CONFLICT(key) DO UPDATE SET cited = MAX(cited, excluded.cited); END"
         for event in ("INSERT", "UPDATE"):
             conn.execute(
                 f"CREATE TRIGGER IF NOT EXISTS sensitivity_owed_row_{event.lower()} AFTER {event} ON item_rows "
-                f"BEGIN INSERT INTO {OWED}(key, cited) VALUES ('{ROW_KEY}' || NEW.row_id, EXISTS("
-                "SELECT 1 FROM sensitivity_items i JOIN sensitivity_edges e ON e.target = i.item_id "
-                f"WHERE i.key = '{ROW_KEY}' || NEW.row_id)) "
-                "ON CONFLICT(key) DO UPDATE SET cited = MAX(cited, excluded.cited); END"
+                f"BEGIN INSERT INTO {OWED}(key, cited) VALUES ('{ROW_KEY}' || NEW.row_id, {has_citers}) {merge_debt}"
             )
+        # A writer can make a first release check before its transaction binds the current version's Sources.
+        conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS sensitivity_owed_row_source AFTER INSERT ON version_source_bindings "
+            f"BEGIN INSERT INTO {OWED}(key, cited) SELECT '{ROW_KEY}' || r.row_id, {has_citers} FROM item_rows r "
+            f"WHERE r.row_id = NEW.row_id AND r.row_version = NEW.row_version {merge_debt}"
+        )
 
 
 def owner_tables_present(conn: sqlite3.Connection) -> bool:
@@ -396,20 +408,15 @@ def _grow(batch: _Batch, item: int, classes: Iterable[str]) -> None:
     """
     tx = batch.tx
     for cls in classes:
-        gained = [
-            row[0] for row in tx.execute(
-                "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT e.citer FROM sensitivity_edges e "
-                "JOIN up ON e.target = up.id WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
-                "WHERE s.item_id = e.citer AND s.class = ?2)) SELECT id FROM up WHERE id != ?1",
-                (item, cls),
-            )
-        ]
-        if gained:
-            tx.executemany(
-                f"INSERT OR IGNORE INTO sensitivity_support(item_id, class, basis) VALUES (?, ?, '{CITED}')",
-                [(citer, cls) for citer in gained],
-            )
-            batch.changed.update(gained)
+        gained = tx.execute(
+            "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT e.citer FROM sensitivity_edges e "
+            "JOIN up ON e.target = up.id WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
+            "WHERE s.item_id = e.citer AND s.class = ?2)) "
+            "INSERT OR IGNORE INTO sensitivity_support(item_id, class, basis) "
+            f"SELECT id, ?2, '{CITED}' FROM up WHERE id != ?1 RETURNING item_id",
+            (item, cls),
+        )
+        batch.changed.update(citer for (citer,) in gained)
 
 
 def _cite(batch: _Batch, citer: int, target: int, stater: int, key: str) -> None:
@@ -612,31 +619,27 @@ def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
                 (changed,),
             )
     others = batch.changed - batch.derived
-    keys = tx.execute(
+    keys = [key for (key,) in tx.execute(
         "SELECT key FROM sensitivity_items WHERE item_id IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(others)),),
-    ) if others else ()
+    )] if others else []
     # History readers can keep a withheld version while its lineage is owed, even when no class will change.
     stamps = {ROWS_STAMP + cid for cid in row_collections}
-    for (key,) in keys:
-        if key.startswith(ROW_KEY) or key.startswith(HISTORY_KEY):
-            collection = _row_collection(tx, key)
-            if collection is not None:
-                stamps.add(ROWS_STAMP + collection)
-        else:
-            stamps.add(PAGES_STAMP)
+    row_keys = [key.removeprefix(ROW_KEY).removeprefix(HISTORY_KEY) for key in keys
+                if key.startswith((ROW_KEY, HISTORY_KEY))]
+    if len(row_keys) < len(keys):
+        stamps.add(PAGES_STAMP)
+    if row_keys:
+        stamps.update(ROWS_STAMP + cid for (cid,) in tx.execute(
+            "SELECT DISTINCT r.collection_id FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value",
+            (json.dumps(row_keys),),
+        ))
     for stamp in sorted(stamps):
         tx.execute(
             "INSERT INTO store_meta(key, value) VALUES (?, '1') "
             "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
             (stamp,),
         )
-
-
-def _row_collection(tx: sqlite3.Connection, key: str) -> str | None:
-    row_id = key.removeprefix(ROW_KEY).removeprefix(HISTORY_KEY)
-    found = tx.execute("SELECT collection_id FROM item_rows WHERE row_id = ?", (row_id,)).fetchone()
-    return None if found is None else found[0]
 
 
 # ---------------------------------------------------------------------------------------------- pages
@@ -795,17 +798,6 @@ def _row_own(governance_json: str | None, held: frozenset[str]) -> tuple[str, ..
                        if sensitivity_classes.FIELD in data else {}, held)
 
 
-def _version_own(values_json: str | None, held: frozenset[str]) -> tuple[str, ...]:
-    """The classes an earlier version named in its own `sensitivity` field; that version's floor was in its metadata."""
-    try:
-        values = json.loads(values_json or "")
-    except (TypeError, ValueError):
-        return (sensitivity_classes.UNKNOWN,)
-    if not isinstance(values, dict) or sensitivity_classes.FIELD not in values:
-        return ()
-    return own_classes({sensitivity_classes.FIELD: values[sensitivity_classes.FIELD]}, held)
-
-
 def _shared_row_view(manifest: str, source: str, layout: str, view_mode: str) -> str | None:
     # A summary or log can show all rows. Its path alone names the collection.
     return manifest if view_mode == "summary" else source if layout == "markdown-log" else None
@@ -864,21 +856,40 @@ class _Collections:
         return hashlib.sha256(json.dumps(([(link.path, link.relation) for link in fields], shared)).encode()).hexdigest()
 
 
-def _values(values_json: str | None) -> Mapping[str, Any]:
+def _version_payload(
+    conn: sqlite3.Connection, row_id: int, version: int, encoding: str, values_json: str | None, body: str | None,
+) -> tuple[Mapping[str, Any] | None, str | None]:
+    """Read the actual logical payload. Typed versions have no JSON copy."""
+    from ..collection_store import typed_storage
+
+    if encoding != typed_storage.JSON_V1:
+        try:
+            return typed_storage.version_values(conn, row_id, version)
+        except typed_storage.TypedStorageError:
+            return None, None
     try:
         values = json.loads(values_json or "")
     except (TypeError, ValueError):
-        return {}
-    return values if isinstance(values, dict) else {}
+        return None, body
+    return (values if isinstance(values, dict) else None), body
+
+
+def _source_facts(recorded: int | None, body: str | None) -> tuple[bool, tuple[str, ...]]:
+    if recorded is not None:
+        return recorded == 1, ()
+    from .. import record_source_custody
+
+    # Older events can use the same local proof as the writer, without resolving today's Source paths.
+    facts = record_source_custody.facts(body)
+    return facts.complete, facts.references
 
 
 def _version_claims(
-    tx: sqlite3.Connection, fields: tuple[LinkDeclaration, ...], row_id: int, version: int, values_json: str | None,
-    *, rules: ClaimRules | None = None,
+    tx: sqlite3.Connection, fields: tuple[LinkDeclaration, ...], row_id: int, version: int, values: Mapping[str, Any],
+    *, rules: ClaimRules | None = None, legacy_refs: Iterable[str] = (),
 ) -> Claims:
     """The claims of one row version: its source bindings and the values of its inheriting link fields."""
     claims: Claims = {}
-    values = _values(values_json)
     for link in fields:
         for target in link.values(values):
             # A history companion holds old claims without turning their old targets into today's citers.
@@ -889,6 +900,8 @@ def _version_claims(
         "UNION SELECT source_ref FROM item_sources WHERE row_id = ?1 AND row_version = ?2",
         (row_id, version),
     ):
+        _claim(claims, ref)
+    for ref in legacy_refs:
         _claim(claims, ref)
     return claims
 
@@ -931,9 +944,12 @@ def derive_rows(tx: sqlite3.Connection, root: Path, row_ids: Iterable[int], *,
     row_ids = tuple(dict.fromkeys(row_ids))
     for row_id in row_ids:
         found = tx.execute(
-            "SELECT r.collection_id, r.item_key, r.row_version, r.values_json, r.view_path, r.governance_json, "
+            "SELECT r.collection_id, r.item_key, r.row_version, r.values_json, r.body, r.encoding, "
+            "r.view_path, r.governance_json, e.dependency_current_complete, "
             f"{_ROW_ORIGIN}, c.manifest_version FROM item_rows r "
             f"JOIN collections c ON c.collection_id = r.collection_id {_ROW_ORIGIN_JOIN}"
+            " LEFT JOIN version_identity v ON v.row_id = r.row_id AND v.row_version = r.row_version "
+            "LEFT JOIN audit_effects e ON e.txn_id = v.txn_id AND e.row_id = r.row_id AND e.version_after = r.row_version "
             "WHERE r.row_id = ?", (row_id,),
         ).fetchone()
         if found is None:
@@ -948,7 +964,8 @@ def derive_rows(tx: sqlite3.Connection, root: Path, row_ids: Iterable[int], *,
 
 
 def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id: int, cid: str, item_key: str,
-                version: int, values_json: str, view_path: str | None, governance_json: str | None,
+                version: int, values_json: str | None, body: str | None, encoding: str,
+                view_path: str | None, governance_json: str | None, sources_complete: int | None,
                 created_manifest: int | None, manifest: int) -> None:
     tx = batch.tx
     fields, shared = known.of(cid)
@@ -962,17 +979,22 @@ def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id
     earlier_claims: Claims = {(row[0], row[1]): row[2] for row in tx.execute(
         "SELECT lookup_key, reverse, target FROM sensitivity_claims WHERE stater = ? AND reverse = 0", (item,))}
     first = int(previous or 0) + 1
-    for between, between_values, edition in tx.execute(
-        "SELECT v.row_version, v.values_json, t.manifest_version_after FROM item_versions v "
+    for past, encoding_then, raw_then, body_then, complete_then, edition in tx.execute(
+        "SELECT v.row_version, v.encoding, j.values_json, j.body, e.dependency_current_complete, "
+        "t.manifest_version_after FROM version_identity v "
+        "LEFT JOIN item_versions j ON j.row_id = v.row_id AND j.row_version = v.row_version "
+        "LEFT JOIN audit_effects e ON e.txn_id = v.txn_id AND e.row_id = v.row_id AND e.version_after = v.row_version "
         "LEFT JOIN txns t ON t.txn_id = v.txn_id AND t.collection_id = ? "
         "WHERE v.row_id = ? AND v.row_version >= ? AND v.row_version < ? ORDER BY v.row_version",
         (cid, row_id, first, version),
     ).fetchall():
-        earlier_own.update(_version_own(between_values, held))
+        values_then, body_then = _version_payload(tx, row_id, past, encoding_then, raw_then, body_then)
+        earlier_own.update(own_classes(values_then, held))
         earlier_fields = known.at(cid, edition) if edition is not None else None
-        if earlier_fields is None:
+        complete, refs = _source_facts(complete_then, body_then)
+        if earlier_fields is None or not complete:
             earlier_own.add(sensitivity_classes.UNKNOWN)
-        earlier_claims.update(_version_claims(tx, earlier_fields or (), row_id, between, between_values))
+        earlier_claims.update(_version_claims(tx, earlier_fields or (), row_id, past, values_then or {}, legacy_refs=refs))
     # A revision can change a floor without changing the row version. Replay the floors since its last proof.
     historical_floors = set()
     if created_manifest is None:
@@ -984,8 +1006,12 @@ def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id
             "AND manifest_version >= ? AND manifest_version < ?", (cid, start, manifest),
         ):
             historical_floors.update(_row_own(metadata, held))
-    own = _row_own(governance_json, held)
-    claims = _version_claims(tx, fields, row_id, version, values_json, rules=known.rules)
+    values, body = _version_payload(tx, row_id, version, encoding, values_json, body) if fields else ({}, body)
+    own = set(_row_own(governance_json, held))
+    complete, refs = _source_facts(sources_complete, body)
+    if values is None or not complete:
+        own.add(sensitivity_classes.UNKNOWN)
+    claims = _version_claims(tx, fields, row_id, version, values or {}, rules=known.rules, legacy_refs=refs)
     title = tx.execute("SELECT title FROM pages WHERE path = ?", (view_path,)).fetchone() if view_path != shared else None
     names = _row_names(cid, item_key, view_path, title[0] if title else None, shared)
     if shared:
@@ -1048,28 +1074,45 @@ def prove_owed_rows(tx: sqlite3.Connection, root: Path, collection_id: str, limi
 
 
 _LINKS_STAMP = "sensitivity_links:"
+_LINKS_PENDING = (
+    "SELECT c.collection_id, c.manifest_version, m.value FROM collections c "
+    "LEFT JOIN store_meta m ON m.key = ? || c.collection_id "
+    "WHERE (m.value IS NULL OR substr(m.value, 1, instr(m.value, ':') - 1) != CAST(c.manifest_version AS TEXT))"
+)
 
 
-def owe_changed_collections(tx: sqlite3.Connection, known: _Collections) -> None:
+def owe_changed_collections(
+    tx: sqlite3.Connection, known: _Collections, collection_id: str | None = None,
+) -> None:
     """Owe every row of a collection whose inheriting link fields or showing page changed since its rows derived."""
     if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collections'").fetchone() is None:
         return
-    stamps = dict(tx.execute(
-        "SELECT substr(key, ?), value FROM store_meta WHERE key >= ? AND key < ?",
-        (len(_LINKS_STAMP) + 1, _LINKS_STAMP, _LINKS_STAMP[:-1] + ";"),
-    ).fetchall())
-    for cid, version in tx.execute("SELECT collection_id, manifest_version FROM collections").fetchall():
-        # The version lets `pending` find a revised manifest in SQL; the digest decides whether rows owe anything.
+    sql, args = _LINKS_PENDING, (_LINKS_STAMP,)
+    if collection_id is not None:
+        sql, args = sql + " AND c.collection_id = ?", (*args, collection_id)
+    for cid, version, stamp in tx.execute(sql, args).fetchall():
+        # The durable version finds changed headers. Only a different claim digest owes their rows.
         links = known.digest(cid)
-        stamp = stamps.get(cid)
-        if stamp == f"{version}:{links}":
-            continue
         if stamp is None or stamp.partition(":")[2] != links:
-            tx.execute(
-                f"INSERT INTO {OWED}(key, cited) SELECT '{ROW_KEY}' || row_id, 0 FROM item_rows "
-                "WHERE collection_id = ? ON CONFLICT(key) DO NOTHING", (cid,),
-            )
+            _owe_rows(tx, cid)
         tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (_LINKS_STAMP + cid, f"{version}:{links}"))
+
+
+def owe_changed_manifest(tx: sqlite3.Connection, root: Path, collection_id: str) -> None:
+    """Make a revised declaration current before the canonical mutation publishes it."""
+    if owner_tables_present(tx):
+        with _owner_lineage_inputs(root):
+            owe_changed_collections(tx, _Collections(tx, claim_rules(root)), collection_id)
+
+
+def _owe_rows(tx: sqlite3.Connection, collection_id: str | None = None) -> None:
+    where, args = ("1", ()) if collection_id is None else ("r.collection_id = ?", (collection_id,))
+    tx.execute(
+        f"INSERT INTO {OWED}(key, cited) SELECT '{ROW_KEY}' || r.row_id, {_row_has_citers('r.row_id')} "
+        f"FROM item_rows r WHERE {where} ON CONFLICT(key) DO UPDATE SET cited = excluded.cited "
+        "WHERE excluded.cited > cited",
+        args,
+    )
 
 
 # ---------------------------------------------------------------------------------------------- the store thread
@@ -1175,7 +1218,7 @@ _REBUILD_PAGES = 256
 def owe_every_row(tx: sqlite3.Connection) -> None:
     """Give every Records row a debt row, so the store thread derives its lineage."""
     if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_rows'").fetchone():
-        tx.execute(f"INSERT OR IGNORE INTO {OWED}(key, cited) SELECT '{ROW_KEY}' || row_id, 0 FROM item_rows")
+        _owe_rows(tx)
 
 
 def generation(conn: sqlite3.Connection, key: str) -> int | None:
@@ -1249,9 +1292,7 @@ def _collections_moved(conn: sqlite3.Connection) -> bool:
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collections'").fetchone() is None:
         return False
     return bool(conn.execute(
-        "SELECT EXISTS(SELECT 1 FROM collections c LEFT JOIN store_meta m ON m.key = ? || c.collection_id "
-        "WHERE m.value IS NULL OR substr(m.value, 1, instr(m.value, ':') - 1) != CAST(c.manifest_version AS TEXT))",
-        (_LINKS_STAMP,),
+        f"SELECT EXISTS({_LINKS_PENDING})", (_LINKS_STAMP,),
     ).fetchone()[0])
 
 
@@ -1807,11 +1848,11 @@ def _overlay_parse(path: str, body: bytes) -> _Pending:
     return _Pending(frontmatter, relations, links)
 
 
-def _resolve(conn: sqlite3.Connection, keys: Iterable[str]) -> set[int]:
+def _resolve(conn: sqlite3.Connection, keys: Iterable[str], *, limit: int = -1) -> set[int]:
     wanted = json.dumps(sorted(set(keys)))
     return {row[0] for row in conn.execute(
-        "SELECT DISTINCT item_id FROM sensitivity_names WHERE lookup_key IN (SELECT value FROM json_each(?))",
-        (wanted,),
+        "SELECT DISTINCT item_id FROM sensitivity_names WHERE lookup_key IN (SELECT value FROM json_each(?)) LIMIT ?",
+        (wanted, limit),
     )}
 
 
@@ -1847,7 +1888,7 @@ def _growth_seeds(
             _claim(claims, target, both=rules.symmetric(relation))
     title = frontmatter.get("title") if frontmatter is not None else None
     identity = memory_refs.read_identity(frontmatter).id if frontmatter is not None else None
-    names = page_names(path, str(title) if isinstance(title, str) else None, identity, ())
+    names = {PATH_KEY + path} | page_names(path, str(title) if isinstance(title, str) else None, identity, ())
     if item is not None:
         names -= {row[0] for row in conn.execute("SELECT lookup_key FROM sensitivity_names WHERE item_id = ?", (item,))}
     named = json.dumps(sorted(names))
@@ -1912,17 +1953,19 @@ def _citers(conn: sqlite3.Connection, seeds: set[int], limit: int) -> list[str]:
     )]
 
 
-def _row_seeds(conn: sqlite3.Connection, owed_rows: list[int]) -> set[int]:
+def _row_seeds(conn: sqlite3.Connection, owed_rows: list[int], rules: ClaimRules) -> set[int] | None:
     from ..governance import trusted_views
 
     seeds: set[int] = set()
     names: set[str] = set()
+    reverse: set[str] = set()
+    collections = _Collections(conn, rules)
+    symmetric: dict[str, tuple[LinkDeclaration, ...]] = {}
     pages = trusted_views.source(conn, "pages")
-    for cid, item_key, path, title, known, manifest, source, layout, view_mode in conn.execute(
-        "SELECT r.collection_id, r.item_key, r.view_path, p.title, i.item_id, "
-        "c.manifest_path, c.source_path, c.layout, c.view_mode "
+    for row_id, version, encoding, raw_values, cid, item_key, path, title, known in conn.execute(
+        "SELECT r.row_id, r.row_version, r.encoding, r.values_json, r.collection_id, "
+        "r.item_key, r.view_path, p.title, i.item_id "
         "FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value "
-        "JOIN collections c ON c.collection_id = r.collection_id "
         f"JOIN {OWED} o ON o.key = '{ROW_KEY}' || r.row_id "
         "LEFT JOIN sensitivity_items i ON i.key = o.key AND o.cited = 1 "
         f"LEFT JOIN {pages} p ON p.path = r.view_path",
@@ -1930,13 +1973,28 @@ def _row_seeds(conn: sqlite3.Connection, owed_rows: list[int]) -> set[int]:
     ):
         if known is not None:
             seeds.add(known)
+        fields, shared = collections.of(cid)
+        if cid not in symmetric:
+            symmetric[cid] = tuple(link for link in fields if rules.symmetric(link.relation))
+        if symmetric[cid]:
+            # A new symmetric claim can give its target a class before the reverse edge reaches the graph.
+            values, _ = _version_payload(conn, row_id, version, encoding, raw_values, None)
+            if values is None:
+                return None
+            for link in symmetric[cid]:
+                for target in link.values(values):
+                    reverse.update(claim_keys(target))
+            if len(reverse) > OVERLAY_ITEMS:
+                return None
         # A first write or a changed view name can resolve a claim before the store records its edge.
-        names.update(_row_names(cid, item_key, path, title, _shared_row_view(manifest, source, layout, view_mode)))
+        names.update(_row_names(cid, item_key, path, title, shared))
     if names:
         seeds.update(row[0] for row in conn.execute(
             "SELECT DISTINCT stater FROM sensitivity_claims WHERE reverse = 0 AND lookup_key IN "
             "(SELECT value FROM json_each(?)) LIMIT ?", (json.dumps(sorted(names)), OVERLAY_ITEMS + 1),
         ))
+    if reverse:
+        seeds.update(_resolve(conn, reverse, limit=OVERLAY_ITEMS + 1))
     return seeds
 
 
@@ -1990,7 +2048,9 @@ def overlay(conn: sqlite3.Connection, root: Path) -> Overlay:
     owed_rows = row_debt(conn, OVERLAY_ITEMS + 1)
     if len(owed_rows) > OVERLAY_ITEMS:
         return Overlay("more saved rows wait for lineage than one read can check", frozenset())
-    seeds = _row_seeds(conn, owed_rows) if owed_rows else set()
+    seeds = _row_seeds(conn, owed_rows, rules) if owed_rows else set()
+    if seeds is None:
+        return Overlay("pending Records links could not be checked within this read", frozenset())
     binaries = _binary_debt(conn, OVERLAY_ITEMS + 1)
     if len(binaries) > OVERLAY_ITEMS:
         return Overlay("more saved binaries wait for lineage than one read can check", frozenset())
@@ -2026,6 +2086,10 @@ class Gate:
             self.refuse()
             return False
         return key not in self.overlay.withheld
+
+    def serves_row(self, row_id: object, *, history: bool = False) -> bool:
+        """A retained version needs both the current row proof and the history companion proof."""
+        return self.serves(row_key(row_id)) and (not history or self.serves(history_key(row_id)))
 
     def withholds(self, key: str) -> bool:
         """Whether stored lineage cannot decide `key` for this caller, without refusing: for a read with no retry."""

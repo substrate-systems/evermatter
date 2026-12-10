@@ -28,7 +28,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, lexstore
+from evermatter import commands, lexstore, memory_refs
 from evermatter import structured_collections as collections
 from evermatter.governance import connector_boundary, egress, inspection, policy
 from evermatter.governance.principal import OWNER_AUDIENCE, owner_principal, request_scope
@@ -42,6 +42,7 @@ CLINIC = "Knowledge Base/Notes/Clinic Visit.md"
 SUMMARY = "Knowledge Base/Notes/Visit Summary.md"
 OPEN = "Knowledge Base/Notes/Harbour Walk.md"
 SCAN = "Knowledge Base/Sources/Clinic Scan.md"  # a row's source is a preserved Sources page
+SCAN_ID = memory_refs.new_id()
 FOLLOW_UP = "33333333-3333-4333-8333-333333333333"
 OWNER = owner_principal()
 
@@ -62,7 +63,7 @@ WALK = note("title: Harbour Walk\ntype: note\n", "The walk went smoothly.\n")
 
 
 def scan(label: str) -> bytes:
-    return note(f"title: Clinic Scan\ntype: source\n{label}")
+    return note(f"title: Clinic Scan\ntype: source\nexomem_id: {SCAN_ID}\n{label}")
 
 
 def withheld_from_external(root, paths):
@@ -420,9 +421,11 @@ def test_a_note_that_cites_a_row_holds_the_class_of_the_source_the_row_binds(ser
 VISITS = "5c3f8e7a-2b1d-4e6f-9a8b-7c6d5e4f3a2b"
 
 
-@pytest.mark.parametrize("shape", ["link", "array"])
+@pytest.mark.parametrize(("shape", "encoding"), [
+    ("link", "json-v1"), ("array", "json-v1"), ("array", "typed-v2"),
+])
 def test_a_row_whose_link_field_names_a_labelled_page_by_title_holds_its_class(
-    served, writer, shape,  # noqa: F811
+    served, writer, shape, encoding,  # noqa: F811
 ):
     """Records queries withhold the whole row when a declared link names a restricted title."""
     field = "{type: link, relation: cites}"
@@ -436,6 +439,8 @@ def test_a_row_whose_link_field_names_a_labelled_page_by_title_holds_its_class(
     with request_scope(OWNER):
         writer.create_collection("Knowledge Base/Records/Visits/_collection.md", text, why="track visits",
                                  scaffold=False)
+        if encoding != "json-v1":
+            assert writer.migrate_typed_encoding(VISITS, encoding=encoding) == "ready"
         writer.append_record(VISITS, item={"title": "Knee check", "about": clinic_link}, item_key=FOLLOW_UP,
                              why="capture")
         writer.append_record(VISITS, item={"title": "Harbour check", "about": walk_link}, item_key=OTHER,
@@ -447,6 +452,45 @@ def test_a_row_whose_link_field_names_a_labelled_page_by_title_holds_its_class(
 
     assert "Knee check" not in released
     assert "Harbour check" in released
+
+
+def test_a_pending_symmetric_record_link_withholds_its_new_target(vault):  # noqa: F811
+    import yaml
+
+    from evermatter import relation_registry
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vocabulary import registry as vocabulary_registry
+
+    current = vocabulary_registry.load(relation_registry.SPEC, vault)
+    proposal = yaml.safe_load(current.overlay_text) if current.overlay_text is not None else {"schema_version": 1}
+    proposal.setdefault("extensions", {})["vault.record_duplicate"] = {
+        "parent": "duplicates", "description": "Names a duplicate from a Records link",
+        "direction": "symmetric", "origins": ["collection_link"],
+    }
+    relation_registry.save_registry(vault, proposal, expected_hash=current.content_hash)
+    assert migrate_apply(vault) == 0
+    text = manifest_text().replace(CID, VISITS).replace("title: Work", "title: Visits").replace(
+        "    count: {type: integer}\n",
+        "    count: {type: integer}\n    related: {type: link, relation: vault.record_duplicate}\n",
+    )
+    restrict_external(vault, HEALTH)
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        bound = CollectionWriter(vault, handle)
+        commit(bound, {SCAN: scan("sensitivity: [Health]\n"), CLINIC: clinic(), SUMMARY: CITING, OPEN: WALK})
+        with request_scope(OWNER):
+            bound.create_collection("Knowledge Base/Records/Visits/_collection.md", text, why="track visits",
+                                    scaffold=False)
+        settle_rows(vault, bound)
+        assert withheld_from_external(vault, [CLINIC, SUMMARY, OPEN]) == set()
+
+        with request_scope(OWNER):
+            bound.append_record(VISITS, item={"title": "Knee check", "related": "[[Clinic Visit]]"}, item_key=FOLLOW_UP,
+                                sources=(SCAN,), why="capture")
+
+        assert withheld_from_external(vault, [CLINIC, SUMMARY, OPEN]) == {CLINIC, SUMMARY}
+        settle_rows(vault, bound)
+        assert withheld_from_external(vault, [CLINIC, SUMMARY, OPEN]) == {CLINIC, SUMMARY}
 
 
 @pytest.mark.parametrize("label", ("null", '["!"]'))
@@ -495,6 +539,15 @@ def test_a_binary_citation_inherits_from_the_page_that_embeds_it(served, writer,
     settle_rows(served, writer)
     assert sensitivity_lineage.file_classes(served, binary) == ()
     assert withheld_from_external(served, [SUMMARY, OPEN]) == set()
+
+    with monkeypatch.context() as waiting:
+        waiting.setattr(derivation, "committed", lambda *_arguments: None)
+        commit(writer, {binary + ".md": note("title: Chart Source\ntype: source\nsensitivity: [Health]\n")})
+        assert withheld_from_external(served, [SUMMARY, OPEN]) == {SUMMARY}
+    derivation.drain(served, writer)
+    settle_rows(served, writer)
+    assert sensitivity_lineage.file_classes(served, binary) == ("health",)
+    assert withheld_from_external(served, [SUMMARY, OPEN]) == {SUMMARY}
 
 
 def test_a_trash_and_a_recovery_in_one_derivation_batch_keep_the_citer_classified(served, writer, monkeypatch):  # noqa: F811

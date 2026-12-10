@@ -202,6 +202,7 @@ class Admitted(Protocol):
     def fill(self) -> int | None: ...
     def set_levels(self) -> str: ...
     def overrides(self) -> str: ...
+    def include_sensitivity(self) -> bool: ...
     def stale_level(self, path: str, subject: str, classes: str | None) -> int: ...
     def recall_excluded(self, path: str) -> bool: ...
     def cut(self, floor: str, read: Callable[[], dict[str, frozenset[str]]], store: tuple | None = None) -> PageCut: ...
@@ -268,10 +269,11 @@ def install(conn: sqlite3.Connection) -> None:
     proof = scope_sets.proof_conditions("s", "p", None)
     # A statement that names a missing table fails whole, so a store without lineage tables passes no classes: the
     # stale route then holds a page unproven, which a class policy withholds and any other policy ignores.
-    classes = (
-        sensitivity_lineage.classes_sql("p.path", "p.sha256")
-        if sensitivity_lineage.owner_tables_present(conn) else "NULL"
-    )
+    classes = "NULL"
+    if sensitivity_lineage.owner_tables_present(conn):
+        conn.create_function("exomem_gv_classes", 0, lambda: int(bound().include_sensitivity()))
+        # The uncorrelated flag runs once on the stale route. CASE skips lineage probes under a plain policy.
+        classes = f"CASE WHEN (SELECT exomem_gv_classes()) THEN {sensitivity_lineage.classes_sql('p.path', 'p.sha256')} END"
     conn.execute(f"""CREATE TEMP VIEW "{inner}" AS
         WITH ctl(epoch, fill) AS MATERIALIZED (SELECT exomem_gv_epoch(), exomem_gv_fill()),
              lv(id, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_sets()))),
@@ -388,8 +390,9 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     store = conn.execute(
         "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?), "
         "(SELECT value FROM store_meta WHERE key = ?), (SELECT value FROM store_meta WHERE key = ?), "
-        "(SELECT value FROM store_meta WHERE key = ?) FROM store_mode WHERE id = 1",
-        (rederive.SCOPE_ROWS, schema.META_INSTANCE_ID, schema.META_REVISION_TOKEN, sensitivity_lineage.PAGES_STAMP),
+        "CASE WHEN ? THEN (SELECT value FROM store_meta WHERE key = ?) END FROM store_mode WHERE id = 1",
+        (rederive.SCOPE_ROWS, schema.META_INSTANCE_ID, schema.META_REVISION_TOKEN,
+         admitted.include_sensitivity(), sensitivity_lineage.PAGES_STAMP),
     ).fetchone()
 
     def read() -> dict[str, frozenset[str]]:

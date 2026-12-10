@@ -1182,6 +1182,10 @@ class CollectionWriter:
                 "SELECT item_key,row_id FROM item_rows WHERE collection_id=? "
                 "AND item_key IN (SELECT value FROM json_each(?))", (txn["collection_id"], _json(keys))))
             version_sources.persist(self, bindings, txn_id=txn["txn_id"], row_ids=row_ids)
+        if txn["manifest_version_before"] != txn["manifest_version_after"]:
+            from ..vault_store import sensitivity_lineage
+
+            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
