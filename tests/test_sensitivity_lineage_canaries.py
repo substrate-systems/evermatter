@@ -239,12 +239,14 @@ def test_a_write_advisory_names_no_counterpart_that_cites_a_withheld_page(
     from test_deferred_write_advisory import _prepare_custody, _run, _wire_candidates
 
     from evermatter import corpus_aware, deferred_write_advisory, derived_receipts
+    from evermatter.vault_store import projector
 
     target = "Knowledge Base/Notes/Visit Draft.md"
     draft = note("title: Visit Draft\ntype: note\n", "The draft went smoothly.\n")
     restrict_external(stored, HEALTH)
     commit(writer, {CLINIC: clinic(LABELS[variant]), SUMMARY: CITING, OPEN: WALK, target: draft})
-    (stored / target).write_bytes(draft)  # custody fingerprints the file that the write left on disk
+    # The advisory worker reads projected endpoints before release checks the stored classes.
+    projector.Projector(stored, run=lambda step: step(writer)).run_pass()
     _wire_candidates(monkeypatch, [corpus_aware.DupCandidate(path=SUMMARY, title="Visit Summary", cosine=0.95),
                                    corpus_aware.DupCandidate(path=OPEN, title="Harbour Walk", cosine=0.93)])
     receipt, _ = _prepare_custody(stored, batch_id="b-lineage", target_rel=target)
