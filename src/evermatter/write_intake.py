@@ -4481,13 +4481,13 @@ def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
     from .governance import egress, lifecycle, policy
 
     exclusions = access.publication_policy_exclusions(root)
+    if exclusions is None or exclusions[1] or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
+        return False
     loaded = policy.load(root)
     # The writer-free answer ignores collection routing, which an owner's file-mode vault keeps after its
     # collections move to the store; the whole-vault gate adds the store-mode case, where the service binds a writer.
-    return (exclusions is not None and not exclusions[1]
-            and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)
-            and (egress.policy_empty_without_writer(root, loaded)
-                 or egress.whole_vault_policy_empty(root, loaded, principal=who))
+    return ((egress.policy_empty_without_writer(root, loaded)
+             or egress.whole_vault_policy_empty(root, loaded, principal=who))
             and egress.unrestricted_content_access(root, who))
 
 
