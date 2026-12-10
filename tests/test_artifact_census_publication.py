@@ -256,6 +256,16 @@ def test_a_withheld_path_can_contain_an_admitted_wikilink(vault: Path) -> None:
     assert _gate(vault, text) == f"See [[Public]] and `{egress.WITHHELD_REFERENCE}`."
 
 
+def test_a_partial_attachment_name_checks_the_attachment_before_a_markdown_namesake(vault: Path) -> None:
+    _withhold_from_external(vault, "Sources/Papers/Brief.pdf")
+    _write(vault, f"{KB}/Sources/Papers/Brief.pdf")
+    _write(vault, f"{KB}/Papers/Brief.pdf.md")
+    _publish(vault)
+
+    assert _gate(vault, "[[Papers/Brief.pdf]]") == egress.WITHHELD_REFERENCE
+    assert _gate(vault, "[[Papers/Brief.pdf.md]]") == "[[Papers/Brief.pdf.md]]"
+
+
 @pytest.mark.parametrize(("filename", "encoded"), [("Archived plan.md", "Archived%20plan.md"),
                                                    ("Archived#plan.pdf", "Archived%23plan.pdf")])
 def test_an_unmatched_wikilink_redacts_a_withheld_url_encoded_path(vault: Path, filename: str, encoded: str) -> None:

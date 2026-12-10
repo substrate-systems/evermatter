@@ -2021,13 +2021,13 @@ def _released_item(
             # A Markdown companion and its original can both exist. Keep the extension even if the original is absent.
             target = path
         # A delimiter can change this link or join it to a second label in the same item.
-        if not obsidian_links.PAGE_TEXT_DELIMITERS.isdisjoint(target):
+        if not obsidian_links.LINK_FILENAME_DELIMITERS.isdisjoint(target):
             return literal(path)
         displayed = render_wikilink_target(target, vault_root, shorten=False)
         canonical = managed_join(displayed) if kb_relative else displayed
         if (
             canonical == target and displayed == displayed.strip()
-            and released_path((f"[[{canonical}]]",)) == path
+            and released_path((f"[[{displayed}]]",)) == path
         ):
             return f"[[{target}]]"  # The final rendering pass produces the spelling checked above.
         return literal(path)

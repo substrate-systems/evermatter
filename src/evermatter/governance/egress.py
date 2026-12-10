@@ -72,7 +72,7 @@ from ..collection_store.preview import (
     projection_decision,
 )
 from ..find_types import Hit, SemanticUnitHit
-from ..kbdir import managed_form, managed_root_rel, managed_split
+from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split
 from ..plan_row_release import PagesWithPlanRows, PlanRowRelease
 from ..published_admission import (
     Admission,
@@ -8906,10 +8906,12 @@ class _ArtifactReferenceGate:
         purpose: str | None,
         exempt: frozenset[str] = frozenset(),
         release: Callable[[str], bool] | None = None,
+        link_root: str = "",
     ) -> None:
         self.vault_root = Path(vault_root)
         # The caller's release filter, when one decides each path in `_decide_path`'s place (`cut_release_filter`).
         self.release = release
+        self.link_root = link_root
         self.policy = policy_module.load(self.vault_root)
         self.who = principal if principal is not None else effective_principal()
         # Canonical keys the caller themselves supplied. Substituting a marker
@@ -8962,9 +8964,12 @@ class _ArtifactReferenceGate:
         self._index_entered = True
         self.census = artifact_census.request_census(self.vault_root)
         self.filings = self.census.filings
-        self._link_pages = obsidian_links.IndexResolver(lambda key: self.census.link_group(key, markdown=True))
-        self._link_files = obsidian_links.IndexResolver(lambda key: self.census.link_group(key, markdown=False))
-        self._link_filings = obsidian_links.IndexResolver(lambda key: self.filings.link_group(key, markdown=False))
+        def link_group(paths: tuple[str, ...]) -> tuple[str, ...]:
+            return tuple(path for path in paths if path.startswith(self.link_root)) if self.link_root else paths
+
+        self._link_pages = obsidian_links.IndexResolver(lambda key: link_group(self.census.link_group(key, markdown=True)))
+        self._link_files = obsidian_links.IndexResolver(lambda key: link_group(self.census.link_group(key, markdown=False)))
+        self._link_filings = obsidian_links.IndexResolver(lambda key: link_group(self.filings.link_group(key, markdown=False)))
         self.tombstone_paths, self.tombstone_literals = artifact_census.tombstone_aliases(
             self.tombstones, managed_root_rel()
         )
@@ -8994,23 +8999,31 @@ class _ArtifactReferenceGate:
 
     def _link_candidates(self, token: str, sibling: str | None) -> tuple[str, ...] | None:
         """The artifacts a wikilink can open, using its literal page spelling."""
-        spellings = dict.fromkeys(path for path in (token, sibling, managed_form(token)) if path is not None)
+        if self.link_root:
+            # The editor opens the managed folder itself. The explicit wrapper form remains a legacy spelling.
+            rooted = f"{self.link_root}{token}"
+            legacy = token if token.startswith(self.link_root) else None
+            names = (rooted, sibling, legacy)
+            lookup = token.removeprefix(self.link_root)
+        else:
+            names = (token, sibling, managed_form(token))
+            lookup = token
+        spellings = tuple(dict.fromkeys(path for path in names if path is not None and path.startswith(self.link_root)))
         suffix = obsidian_links.MARKDOWN_SUFFIX
-        attachment = obsidian_links.names_attachment(token)
-        for path in spellings:
-            if (obsidian_links.visible(path) or (attachment and obsidian_links.visible_attachment(path))) and (
-                exact := self._exact_link_path(path)
-            ) != ():
-                return exact
-            if not path.lower().endswith(suffix) and obsidian_links.visible(path + suffix) and (
-                implied := self._exact_link_path(path + suffix)
-            ) != ():
-                return implied
-        if attachment:
-            originals = self._with_filings(self._link_files.resolve(token).paths, self._link_filings.resolve(token).paths)
+        if obsidian_links.names_attachment(token):
+            for path in spellings:
+                if obsidian_links.visible_attachment(path) and (exact := self._exact_link_path(path)) != ():
+                    return exact
+            originals = self._with_filings(
+                self._link_files.resolve(lookup).paths, self._link_filings.resolve(lookup).paths,
+            )
             if originals != ():
                 return originals
-        return self._link_pages.resolve(token).paths
+        for path in spellings:
+            markdown = path if path.lower().endswith(suffix) else path + suffix
+            if obsidian_links.visible(markdown) and (exact := self._exact_link_path(markdown)) != ():
+                return exact
+        return self._link_pages.resolve(lookup).paths
 
     def _filing(self, logical: str) -> tuple[str, ...] | None:
         """The path that a reference to the original at `logical`, a path the census lists no file at, is judged on.
@@ -9308,7 +9321,8 @@ def release_generated_listing(
     if _request_caller_unfiltered(vault_root, keep, purpose):
         return None
     keep = cut_release_filter(vault_root, keep)
-    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
+    link_root = managed_join("") if vault.obsidian_uses_kb_root(vault_root) else ""
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep, link_root=link_root)
 
     def released_path(forms: tuple[str, ...]) -> str | None:
         # The page that a listing's name answers to, when the caller may read every page it could mean. A listing keeps

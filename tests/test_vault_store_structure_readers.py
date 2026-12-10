@@ -956,6 +956,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         "- [[Papers/Bracketed]]\n"
         "- 2026-01-07 — [[Papers/Tick one]] [[Briefs/Tick two]]\n"
         "- 2026-01-08 — [[Papers/Break]]\n"
+        "- [[Papers/Rate^Guide]]\n"
         "- [[Papers/Shared notes]]\n"
         "- [[Shared 1.2]]\n"
         "- 2026-01-02 — `Sources/Papers/Guide.md`\n"
@@ -981,6 +982,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
             write.PagePut("Sources/Archive`2026/Papers/Tick one.md", b"# Tick one\n"),
             write.PagePut("Sources/Archive`2026/Briefs/Tick two.md", b"# Tick two\n"),
             write.PagePut("Sources/Archive\r2026/Papers/Break.md", b"# Break\n"),
+            write.PagePut("Sources/Papers/Rate^Guide.md", b"# Rate guide\n"),
             write.PagePut("Sources/First/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/Second/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/First/Shared 1.2.md", b"# Shared 1.2\n"),
@@ -1014,6 +1016,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
     assert "- `Sources/Boxes[[2026/Papers/Bracketed.md`\n" in external
     assert "- 2026-01-07" not in external
     assert "- 2026-01-08" not in external
+    assert "- `Sources/Papers/Rate^Guide.md`\n" in external
     assert "Shared notes" not in external
     assert "Shared 1.2" not in external
     assert "- 2026-01-02 — `Sources/Papers/Guide`\n" in external
@@ -1026,10 +1029,14 @@ def test_a_restricted_listing_names_the_page_a_managed_relative_item_names_exact
     kb = "Knowledge Base"
     restrict_external(stored, 'tags: ["secret"]')
     (stored / kb / ".obsidian").mkdir(exist_ok=True)
+    outside = stored / "Sources/Papers/Open study.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_bytes(b"# Outside the editor's vault\n")
     index = (
         "# Index\n\n## Recent activity\n\n"
         '- 2026-01-01 — `Sources/Papers/Open study` (source, papers) — "Open study"\n'
         f"- 2026-01-02 — [[{kb}/Sources/Papers/Open study]]\n"
+        "- 2026-01-03 — [[Sources/Papers/Open study]]\n"
     )
     log = "# Log\n\n---\n\n## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
     write.commit(writer, write.StoreChange(
@@ -1049,5 +1056,6 @@ def test_a_restricted_listing_names_the_page_a_managed_relative_item_names_exact
 
     assert "- 2026-01-01 — `Sources/Papers/Open study`\n" in external
     assert "- 2026-01-02 — [[Sources/Papers/Open study]]\n" in external
+    assert "- 2026-01-03 — [[Sources/Papers/Open study]]\n" in external
     assert "## [2026-01-01] Sources/Papers/Open study\n" in external_log
     assert "Imported" not in external + external_log

@@ -40,6 +40,8 @@ MARKDOWN_SUFFIX = ".md"
 
 # These characters delimit a wikilink or change its interpretation in Markdown. A path can contain `/` separators.
 PAGE_TEXT_DELIMITERS = frozenset("#|[]`\r\n")
+# The filename writer also reserves the caret for block references.
+LINK_FILENAME_DELIMITERS = PAGE_TEXT_DELIMITERS | frozenset("^")
 
 #: The basename index: `basename_key` of a file, mapped to every visible Markdown path with it.
 Index = Mapping[str, Sequence[str]]
