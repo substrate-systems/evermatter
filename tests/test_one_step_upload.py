@@ -580,6 +580,28 @@ def test_an_uncertain_save_that_committed_nothing_reads_held_and_its_redeem_read
     assert redeemed["files"][0]["outcome"] == "stored", redeemed
     status = _status(upload_env, name)
     assert status["state"] == "saved" and status["receipt"]["ref"] == redeemed["files"][0]["ref"], status
+    # A saved status names no file and no step left to save it with.
+    assert not {"next", "file", "kept_as"} & status.keys(), status
+
+
+def test_an_uncertain_save_that_committed_reads_saved_with_no_file_left_to_save(
+        upload_env, source_schema, monkeypatch):  # noqa: F811
+    run = server_transfer._arrival_invoke
+
+    def committed_then_uncertain(*args, **kwargs):
+        run(*args, **kwargs)
+        raise OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome was not recorded",
+                      details={"status": "uncertain", "committed": None})
+
+    monkeypatch.setattr(server_transfer, "_arrival_invoke", committed_then_uncertain)
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    sent = _send(upload_env, _ticket(reply), b"the committed bytes")
+
+    assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
+    # The save's replay record proves it committed: the status reads saved, without the held file the send named.
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert status["state"] == "saved", status
+    assert not {"next", "file", "kept_as"} & status.keys(), status
 
 
 def test_a_held_status_reads_failed_only_once_its_hold_expired_with_no_save_running(

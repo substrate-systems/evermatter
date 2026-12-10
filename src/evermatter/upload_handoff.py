@@ -166,6 +166,8 @@ _UNSETTLED = ("arriving", "waiting")
 _FINAL_STATES = frozenset({"saved", "kept", "held", "failed", "refused", "unknown"})  # nosemgrep: ep-word-set -- this module's own closed status states, listed in the spec.
 #: What a waiting save adds to a status record; any later state replaces them.
 _WAITING_FIELDS = ("code", "reason", "retry")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a waiting save.
+#: What a held, kept or uncertain status adds; a saved status drops them, so it names no step and no file left to save.
+_UNSAVED_FIELDS = ("next", "file", "kept_as")  # nosemgrep: ep-word-set -- the status-record fields this module writes before a save.
 
 
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
@@ -237,6 +239,8 @@ def _merged(record: dict, fields: Mapping[str, object]) -> dict | None:
     if record.get("state") == "waiting" and "state" in fields:
         # A save that waited and then settled no longer reports why it waited.
         record = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
+    if fields.get("state") == "saved":
+        record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
     changed = {**record, **fields}
     if fields.get("state") in _FINAL_STATES and record.get("replay"):
         # The settle reads the save's own replay record, so the status never outlives that record.
@@ -306,7 +310,8 @@ def mark_saved_pending(vault_root: Path, name: str) -> None:
     def pending(record: dict) -> dict | None:
         if record.get("state") == "saved" and isinstance(record.get("receipt"), Mapping):
             return None
-        return {**record, "state": "saved", "receipt": "pending"}
+        return {**{key: value for key, value in record.items() if key not in _UNSAVED_FIELDS},
+                "state": "saved", "receipt": "pending"}
 
     _change_status(vault_root, name, pending, terminal=True)
 
@@ -364,6 +369,8 @@ def read_status(vault_root: Path, name: object) -> dict:
             if settled.get("state", record.get("state")) != record.get("state"):
                 # The record's code and reason described the state the settle replaced.
                 record = {key: value for key, value in record.items() if key not in ("code", "reason")}
+            if settled.get("state") == "saved":
+                record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
             record = {**record, **settled}
             hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay")
             answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
