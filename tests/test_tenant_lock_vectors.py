@@ -155,7 +155,7 @@ def test_published_signin_vector_is_reproduced() -> None:
 
 def test_vector_wire_shapes() -> None:
     data = vectors()
-    assert re.fullmatch(r"[a-z2-7]{16}", data["deterministic_inputs"]["cell_id"])
+    assert tenant_lock_vectors.CELL_ID_RE.fullmatch(data["deterministic_inputs"]["cell_id"])
     assert data["prf"]["eval_first_length_bytes"] == 60
     assert len(bytes.fromhex(data["prf"]["eval_first_hex"])) == 60
     for case in data["hkdf"]["cell_bound_cases"]:
