@@ -1,0 +1,10 @@
+{
+  "id": "fit-14",
+  "title": "A diff with a question whether it is ready",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Here's my fix for the Pebble Ledger date parser. Is it ready?\n\n--- a/src/import/date.rs\n+++ b/src/import/date.rs\n@@ -12,7 +12,9 @@ pub fn parse_date(raw: &str) -> Option<NaiveDate> {\n-    NaiveDate::parse_from_str(raw, \"%d/%m/%Y\").ok()\n+    let raw = raw.trim();\n+    NaiveDate::parse_from_str(raw, \"%d/%m/%Y\")\n+        .or_else(|_| NaiveDate::parse_from_str(raw, \"%Y-%m-%d\"))\n+        .ok()\n }"
+  ]
+}

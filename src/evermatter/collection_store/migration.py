@@ -54,6 +54,8 @@ _STAGING = "staging.sqlite"
 #: The staging store's record of what it was built from; dropped before it goes live.
 _BASIS = "migration_basis"
 _ACTOR = "collections-store-migration"
+#: Why a collection that proved stays in files when another one blocks the default migration (D16).
+_WAITS_FOR_IMPORT = f"another collection blocked, so this one stays in files for {IMPORT_OPERATION}"
 
 
 def _staging_directories(root):
@@ -135,8 +137,11 @@ def _proved_version(directory, database):
     return database.version()
 
 
-def _discard(directory):
-    """Remove only a recognized, closed staging database; preserve unknown or changed entries."""
+def _discard(directory, *, empty_only=False):
+    """Remove only a recognized, closed staging database; preserve unknown or changed entries.
+
+    ``empty_only`` removes a staging database only when it is an empty store that the default migration staged.
+    """
     try:
         with held_fs.acquire(directory.parent.parent).require() as filesystem, \
                 filesystem.parent(f"{directory.parent.name}/{directory.name}", access="mutate").require() as staging:
@@ -153,6 +158,8 @@ def _discard(directory):
                 basis = _read_basis(reader)
                 pending = authority.pending_create(reader)
                 if basis is None and (pending is None or pending["kind"] != authority.MIGRATE):
+                    return False
+                if empty_only and not (isinstance(basis, dict) and basis.get("empty") is True):
                     return False
                 chain.verify_store_chain(reader)
             check()
@@ -283,10 +290,33 @@ def _require_stageable(root):
     return intent
 
 
-def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None):
-    """Assemble a fresh candidate, retaining only eligible, unchanged proved legacy material."""
+def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None, create_empty=False):
+    """Assemble a fresh candidate, retaining only eligible, unchanged proved legacy material.
+
+    ``create_empty`` creates the store even when no collection can move: when one collection
+    blocks, it stages a store that carries none, so every file collection waits in files for
+    the service's import and the vault's switch goes on (design D16). The report still names
+    the blocked collection.
+    """
+    report, directory = _stage_once(root, base=base, deadline=deadline, donor=donor,
+                                    ownership_proof=ownership_proof, create_empty=create_empty)
+    if create_empty and directory is None and report["blocked"]:
+        _empty, directory = _stage_once(root, base=base, deadline=deadline, ownership_proof=ownership_proof,
+                                        create_empty=True, empty_only=True)
+        if directory is not None:
+            # The empty store carries none of the collections that proved, so none of them is ready.
+            report = {**report, "collections": [
+                {**row, "status": "skipped", "reason": _WAITS_FOR_IMPORT} if row["status"] == "ready" else row
+                for row in report["collections"]]}
+    return report, directory
+
+
+def _stage_once(root, *, base=True, deadline=None, donor=None, ownership_proof=None, create_empty=False,
+                empty_only=False):
     rows, pending, store_ids = preflight.candidates(root, ownership_proof=ownership_proof)
-    if not pending:
+    if empty_only:
+        rows, pending = [], []
+    if not pending and not create_empty:
         return preflight.report(rows, store_ids), None
     from ..vault_store import availability
 
@@ -344,7 +374,7 @@ def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None):
                 if staging.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone() != ("exclusive",):
                     raise CollectionStoreError("COLLECTION_STORE_BUSY", "the staging store cannot retain its writer lock")
                 staging.execute("BEGIN IMMEDIATE")
-                _write_basis(staging, {"version": 2, "live": live, "collections": {}})
+                _write_basis(staging, {"version": 2, "live": live, "collections": {}, "empty": empty_only})
                 staging.execute("COMMIT")
             context = preflight.import_context(_ACTOR)
             with preflight.scanned(root, _scratch(root), pending, deadline=deadline) as (audit, blocked), \
@@ -408,7 +438,9 @@ def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None):
                 check()
                 if any((directory / (leaf + suffix)).exists() for suffix in snapshot._COMPANIONS):
                     raise CollectionStoreError("COLLECTION_STORE_BUSY", "the refreshed staging store is still open")
-                if report["verdict"] != "migratable":
+                if report["verdict"] != "migratable" and not (
+                    create_empty and report["verdict"] == "nothing_to_migrate" and not report["blocked"]
+                ):
                     return report, None
                 if donor is not None:
                     donor_reader.close()
@@ -443,7 +475,8 @@ SET_CHANGED, AUDIT_UNREADABLE, BASIS_CHANGED = "collection_set_changed", "audit_
 LIVE_REWRITTEN = "live_store_rewritten"
 
 
-def _carried(root, directory, *, supersede=False, deadline=None, verified=None, ownership_proof=None):
+def _carried(root, directory, *, supersede=False, deadline=None, verified=None, ownership_proof=None,
+             accept_empty=False):
     """The report for staging that still matches every input it was built from, or why it does not.
 
     Each collection is compared by its own basis, so an unrelated activity-log write does
@@ -483,6 +516,12 @@ def _carried(root, directory, *, supersede=False, deadline=None, verified=None, 
             if copied["snapshot_sha256"] != basis["live"]["snapshot_sha256"]:
                 return None, LIVE_REWRITTEN, []
         rows, pending, store_ids = preflight.candidates(root, ownership_proof=ownership_proof)
+        if basis.get("empty"):
+            # An empty staging is only the run that staged it: its final checks pass ``accept_empty``.
+            # Every other carry restages, so a later run's report names each blocked collection again.
+            if not accept_empty:
+                return None, SET_CHANGED, []
+            rows, pending = [], []
         recorded = basis["collections"]
         if rows and any(row["status"] == "blocked" for row in rows) or {
                 manifest.collection_id: manifest.path for manifest in pending} != {
@@ -536,7 +575,7 @@ def dry_run(root) -> dict:
     return {**preflight.preflight(root), "step": "dry-run"}
 
 
-def prepare(vault_root, *, deadline=None) -> dict:
+def prepare(vault_root, *, deadline=None, create_empty=False) -> dict:
     """Pre-import and prove every file Records and Planning collection into retained staging.
 
     It runs beside a live writer: it reads vault files and copies the live store with the
@@ -560,7 +599,7 @@ def prepare(vault_root, *, deadline=None) -> dict:
         if _require_stageable(root) is not None:
             raise CollectionStoreError("COLLECTION_STORE_LEASE_REQUIRED", "a migration cutover is unfinished")
         old = _staging_directories(root)
-    report, directory = _stage(root, deadline=deadline)
+    report, directory = _stage(root, deadline=deadline, create_empty=create_empty)
     if directory is not None:
         with _migration_scope(root, deadline):
             if _require_stageable(root) is None:
@@ -839,6 +878,10 @@ def _imports_onto(base, migrated, intent):
             or base.execute(identity).fetchone() != migrated.execute(identity).fetchone()):
         return False
     ids = sorted(authority.intent_collection_ids(intent))
+    if not ids:
+        return migrated.execute(
+            "SELECT 1 FROM txns WHERE commit_seq>? LIMIT 1", (head[0],)
+        ).fetchone() is None
     return migrated.execute(
         "SELECT 1 FROM txns WHERE commit_seq>? AND (operation!='legacy_import' "
         f"OR collection_id NOT IN ({','.join('?' * len(ids))})) LIMIT 1", (head[0], *ids)).fetchone() is None
@@ -1007,7 +1050,7 @@ def _supersede_ownership(session, fence_client, pending, *, reader=None):
         yield ownership.Proof(binding, None)
 
 
-def cutover(session, manager, fence_client, *, deadline=None) -> dict:
+def cutover(session, manager, fence_client, *, deadline=None, create_empty=False) -> dict:
     """Make verified staging the live store and admit it, inside the owner's offline session.
 
     A live store carrying this migration's intent (a cutover that stopped after it
@@ -1017,13 +1060,43 @@ def cutover(session, manager, fence_client, *, deadline=None) -> dict:
     fence, and on an enrolled vault the store it superseded is restored first. Otherwise,
     under the mutation boundary, staging is carried forward or rebuilt; a blocked
     collection leaves no store, no marker and an unenrolled fence, and the report names
-    it with its failed check.
+    it with its failed check. With ``create_empty`` (the default migration's step, D16) a
+    blocked collection instead publishes a store that routes no collection; the report
+    still names it, and every file collection waits in files for the service's import.
 
     A managed handoff passes ``deadline`` (absolute monotonic), its self-imposed budget
     (D3). It rebuilds staging only within that budget and abandons, publishing nothing,
     when the budget runs out first or a live S1 store's head moved since the standby
     copied it (D4); a cutover that published its store always finishes.
     """
+    try:
+        return _cutover(session, manager, fence_client, deadline=deadline, create_empty=create_empty)
+    finally:
+        if create_empty:
+            _discard_empty_staging(session.root)
+
+
+def _discard_empty_staging(root):
+    """Remove the empty staging that a stopped default migration left; nothing else would ever carry it.
+
+    A handoff's collections step restages instead of carrying an empty staging, so one left behind would
+    have the supervisor request that step at every handoff. A published store's intent keeps it, as
+    `discard_staging` does, and a failure here leaves it in place rather than hide the run's own outcome.
+    """
+    # This runs in the cutover's `finally`, so whatever it raises would replace the run's own result.
+    try:
+        if not _staging_directories(root):
+            return
+        with _migration_scope(root):
+            if _require_stageable(root) is None:
+                for directory in _staging_directories(root):
+                    _discard(directory, empty_only=True)
+    except (OpError, CollectionStoreError, OSError, sqlite3.Error):
+        logger.warning("the default migration left its empty staging in place; the next run stages again",
+                       exc_info=True)
+
+
+def _cutover(session, manager, fence_client, *, deadline, create_empty) -> dict:
     capability.require_collections_migrate()
     root = session.root
     session.verify_custody()
@@ -1106,7 +1179,8 @@ def cutover(session, manager, fence_client, *, deadline=None) -> dict:
                     return _abandoned(coordinator, reason)
                 report, directory = _stage(root, base=not supersede, deadline=deadline,
                                            ownership_proof=ownership_proof, donor=directory if not supersede and reason not in (
-                                               INTERRUPTED, STAGING_MISSING, NO_BASIS) else None)
+                                               INTERRUPTED, STAGING_MISSING, NO_BASIS) else None,
+                                           create_empty=create_empty)
             if directory is None:
                 if _expired(deadline):
                     return _abandoned(coordinator, DEADLINE, changed)
@@ -1123,13 +1197,15 @@ def cutover(session, manager, fence_client, *, deadline=None) -> dict:
                         proved_version = _proved_version(directory, staged_file)
                     verified = {}
                     rechecked, why, rechanged = _carried(root, directory, supersede=supersede, deadline=deadline,
-                                                       verified=verified, ownership_proof=ownership_proof)
+                                                       verified=verified, ownership_proof=ownership_proof,
+                                                       accept_empty=create_empty)
                     if rechecked is None:
                         final.close()
                         if deadline is not None and why == LIVE_CHANGED:
                             return _abandoned(coordinator, why)
                         report, directory = _stage(root, base=not supersede, deadline=deadline,
-                                                   ownership_proof=ownership_proof, donor=None if why == NO_BASIS else directory)
+                                                   ownership_proof=ownership_proof, donor=None if why == NO_BASIS else directory,
+                                                   create_empty=create_empty)
                         reason, changed = why, rechanged
                         if directory is None:
                             if _expired(deadline):
@@ -1139,7 +1215,8 @@ def cutover(session, manager, fence_client, *, deadline=None) -> dict:
                             _filesystem, _parent, staged_file, staging_check = final.enter_context(_held_staging(directory))
                             proved_version = _proved_version(directory, staged_file)
                         rechecked, why, rechanged = _carried(root, directory, supersede=supersede, deadline=deadline,
-                                                           verified=verified, ownership_proof=ownership_proof)
+                                                           verified=verified, ownership_proof=ownership_proof,
+                                                           accept_empty=create_empty)
                         if rechecked is None:
                             if deadline is not None:
                                 return _abandoned(coordinator, DEADLINE if _expired(deadline) else why, rechanged)
@@ -1251,7 +1328,8 @@ def settle_handoff(vault_root, *, deadline) -> dict:
         outcome = result["status"]
     # nosemgrep: ep-word-membership -- preflight.report's closed verdicts that publish nothing.
     elif result.get("verdict") in ("blocked", "nothing_to_migrate"):
-        # A blocked or empty report published nothing either; its verdict says which.
+        # A blocked or empty report published nothing either; its verdict says which. This holds
+        # because a handoff never passes ``create_empty``, which publishes an empty store when blocked.
         outcome = result["verdict"]
     else:
         outcome = UNFINISHED

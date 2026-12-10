@@ -50,6 +50,8 @@ ACTIVATION_MAP_OVERHEAD_SUFFIX = ".map-overhead"
 # A lifecycle event drops only the marker, so the next prompt shows that delta once more.
 ACTIVATION_VOCABULARY_DELTA_SUFFIX = ".vocabulary-delta"
 ACTIVATION_VOCABULARY_SHOWN_SUFFIX = ".vocabulary-shown"
+# The retrieve hook's run of timed-out session-context fetches, which holds the fetch back after two in a row.
+ACTIVATION_SESSION_TIMEOUTS_SUFFIX = ".session-timeouts"
 
 SCHEMA_VERSION = 1
 EVENT_CONTRACT_VERSION = 1
@@ -487,6 +489,7 @@ def _clear_activation_token(home: Path, client: str, session_id: str) -> None:
         token.with_suffix(ACTIVATION_STANCE_GENERATION_SUFFIX),
         token.with_suffix(ACTIVATION_MAP_OVERHEAD_SUFFIX),
         token.with_suffix(ACTIVATION_VOCABULARY_SHOWN_SUFFIX),
+        token.with_suffix(ACTIVATION_SESSION_TIMEOUTS_SUFFIX),
     ):
         try:
             unlink_nudge_file(path)

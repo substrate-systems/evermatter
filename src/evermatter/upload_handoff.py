@@ -31,6 +31,7 @@ from . import (
     private_state,
     upload_sessions,
     upload_tokens,
+    wire_headers,
 )
 from .governance import principal, raw_protection
 
@@ -39,7 +40,6 @@ RESUMABLE_PREFIX = "exomem-upload-resumable:"
 #: Lanes a ticket may name. The import lane is a ticket's alone: bearer tokens and `exomem attach` stay on the two lanes.
 HANDOFF_LANES = (*upload_tokens.UPLOAD_LANES, held_uploads.IMPORT_LANE)
 _TICKET_BYTES = 32
-MAX_BYTES = 100 * 1024 * 1024
 STORE_DIRNAME = "upload-handoffs"
 # A downgraded worker can only look up a nonce in the legacy store.
 _SOURCE_TICKET_STORE = "source-upload-handoffs"
@@ -109,8 +109,8 @@ def parse_handoff_token(value: object) -> str | None:
 
 
 def ticket_nonce(value: object) -> str | None:
-    """The nonce of an upload token in either published form, or None; it names the upload without proving it."""
-    return parse_ticket(value) or cloud_origin.envelope_nonce(value)
+    """The nonce of an upload token in any published form, or None; it names the upload without proving it."""
+    return parse_ticket(value) or parse_ticket(value, resumable=True) or cloud_origin.envelope_nonce(value)
 
 
 def hold_secret(nonce: str) -> str:
@@ -152,6 +152,15 @@ def status_name(ticket_key: str) -> str:
     return "upload-" + ticket_key[:16]
 
 
+_STATUS_LOCK_SECONDS = 5
+#: The states of an upload in parts that has kept nothing yet; only these settle when its session ends.
+_UNSETTLED = ("arriving", "waiting")
+#: The states that end a destination status; a write of one waits for the status lock until it lands.
+_FINAL_STATES = frozenset({"saved", "kept", "held", "failed", "refused", "unknown"})  # nosemgrep: ep-word-set -- this module's own closed status states, listed in the spec.
+#: What a waiting save adds to a status record; any later state replaces them.
+_WAITING_FIELDS = ("code", "reason", "retry")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a waiting save.
+
+
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
     """Write one status record whole, removing expired ones first. A store write never stops an upload or its send.
 
@@ -171,44 +180,88 @@ def _write_status(vault_root: Path, name: str, record: dict) -> None:
         pass
 
 
+def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | None], *, terminal: bool = False) -> None:
+    """Rewrite one status record with `change(record)` under the status store's lock; `None` keeps it.
+
+    The lock keeps a part's expiry extension from writing back a record that a commit has since
+    settled. A missing record or a store failure skips the write: it never stops an upload.
+    """
+    try:
+        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        # A terminal write waits for the lock until it lands; a non-terminal write may skip after the short wait.
+        # The lock covers one small read and write, so the wait is short; a stuck holder would pin this thread.
+        with FileLock(store / ".lock", timeout=-1 if terminal else _STATUS_LOCK_SECONDS):
+            record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+            if isinstance(record, dict) and (changed := change(record)) is not None:
+                private_state.write_record(store, name, changed, temp_suffix=".part")
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
     """Merge fields into the status record a ticket left, when one exists.
 
     Only a personal destination ticket records a status, so the claim, refusal and receipt
     writes all no-op on every other ticket shape.
     """
-    try:
-        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-        name = status_name(ticket_key)
-        try:
-            record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        if not isinstance(record, dict):
-            return
-        if fields.get("state") == "held":
-            # A held file lasts one hold TTL from its arrival, not from the ticket's issue.
-            fields = {**fields, "hold_expires": _now() + held_uploads.HOLD_TTL_SECONDS}
-        private_state.write_record(store, name, {**record, **fields}, temp_suffix=".part")
-    except OSError:
-        pass
+    if fields.get("state") == "held":
+        # A held file lasts one hold TTL from its arrival, not from the ticket's issue.
+        fields = {**fields, "hold_expires": _now() + held_uploads.HOLD_TTL_SECONDS}
+
+    def merged(record: dict) -> dict | None:
+        # A claim moves only a ticket that has received nothing; a settled upload never reads as arriving again.
+        if fields.get("state") == "arriving" and record.get("state") != "not_received":
+            return None
+        if record.get("state") == "waiting" and "state" in fields:
+            # A save that waited and then settled no longer reports why it waited.
+            record = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
+        return {**record, **fields}
+
+    _change_status(vault_root, status_name(ticket_key), merged,
+                   terminal=fields.get("state") in _FINAL_STATES)
+
+
+def extend_status(vault_root: Path, ticket_key: str, until: float) -> None:
+    """Keep a ticket's status record to at least `until`: an upload in parts can outlast the ticket's window."""
+    _change_status(vault_root, status_name(ticket_key),
+                   lambda record: {**record, "expires": until} if float(record.get("expires", 0)) < until else None)
+
+
+def end_arrival(vault_root: Path, ticket_key: str, *, state: str, code: str, reason: str) -> None:
+    """Settle a status that still reads arriving or waiting when its upload in parts ends with nothing kept.
+
+    A status that already names an outcome keeps it, so a late cancellation never hides a saved file.
+    """
+    def settled(record: dict) -> dict | None:
+        if record.get("state") not in _UNSETTLED:
+            return None
+        kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
+        return {**kept, "state": state, "code": code, "reason": reason}
+
+    _change_status(vault_root, status_name(ticket_key), settled, terminal=True)
+
+
+def wait_for_save(vault_root: Path, ticket_key: str, *, code: str, reason: str) -> None:
+    """Say on a status that every byte of its upload in parts arrived and the save waits, with why and what retries it.
+
+    The retry wording follows the session's own: a read of the session retries a parked save, and the server
+    also retries one that waits only for a busy or warming vault.
+    """
+    retry = ("The server keeps every byte until the upload expires; running the `check` step retries the save, "
+             "including after a restart." if upload_sessions.retries_itself(code) else
+             "Run the `check` step to retry the save once its reason is resolved; the server keeps every byte "
+             "until the upload expires.")
+    _change_status(vault_root, status_name(ticket_key), lambda record: (
+        {**record, "state": "waiting", "code": code, "reason": reason, "retry": retry}
+        if record.get("state") in _UNSETTLED else None))
 
 
 def mark_kept(vault_root: Path, name: str, ref: str) -> None:
     """Say on a status record that its file is kept with the save `ref`: no hold expiry ends it."""
-    try:
-        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-        record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
-        if not isinstance(record, dict):
-            return
-        record = {
-            key: value for key, value in record.items() if key not in ("hold_expires", "file")
-        }
-        private_state.write_record(
-            store, name, {**record, "state": "kept", "kept_as": ref}, temp_suffix=".part"
-        )
-    except (OSError, ValueError):
-        pass
+    _change_status(vault_root, name, lambda record: {
+        **{key: value for key, value in record.items() if key not in ("hold_expires", "file")},
+        "state": "kept", "kept_as": ref,
+    })
 
 
 def read_status(vault_root: Path, name: object) -> dict:
@@ -287,26 +340,35 @@ def _outcome(lane: str, saved_to: dict | None, resumable: bool, resumable_hold: 
     """One line the agent can repeat to the person: the file is not kept yet, and what keeps it."""
     if lane == held_uploads.IMPORT_LANE:
         return "The archive is not kept yet; it is imported once it is sent."
+    if saved_to is not None:
+        return "The file is not kept yet; it is saved as proof as soon as it arrives."
     if resumable_hold:
         return "The file is not kept yet; it is held once its upload finishes, and kept when it is saved."
     if resumable:
         return "The file is not kept yet; it is kept once its upload finishes."
-    if saved_to is not None:
-        return "The file is not kept yet; it is saved as proof as soon as it arrives."
     return "The file is not kept yet; it is kept once it is sent and saved."
+
+
+#: What a destination upload's terminal and waiting states mean, repeated where the reply names them.
+_STATUS_ENDINGS = (
+    "`saved` means the file is kept; cite it. `held` means the bytes are held until `hold_until`; run the redeem "
+    "step that `next` names. `waiting` means the server retries the save; run `check` again. `unknown` means the "
+    "save may have landed; check whether the file is already kept before resending."
+)
 
 
 def _status_step(name: str) -> dict:
     """The read that reports a page ticket's state; its name cannot redeem the ticket."""
     return {"step": "status", "tool": "inspect_memory",
             "arguments": {"operation": "uploads.status", "arguments": {"status": name}},
-            "text": "Read this upload's state at any time, for example after the person opens the link."}
+            "text": ("Read this upload's state at any time, for example after the person opens the link. "
+                     + _STATUS_ENDINGS)}
 
 
-def _import_steps(token: str, endpoint: str) -> list[dict]:
+def _import_steps(token: str, endpoint: str, *, filename: str | None = None) -> list[dict]:
     """The two steps after an import ticket: send the archive, then repeat `imports.file` with the token."""
     return [
-        _send_step(endpoint, held_uploads.IMPORT_LANE, "the tar or zip", "<archive>"),
+        _send_step(endpoint, held_uploads.IMPORT_LANE, "the tar or zip", "<archive>", filename=filename),
         {"step": "import", "tool": "manage_memory",
          "arguments": {"operation": "imports.file", "arguments": {"upload": token}},
          "text": "Repeat this call until `filing` is `done`; a call that is cut short resumes where it stopped."},
@@ -342,6 +404,144 @@ def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> lis
     ]
 
 
+#: What a rerun of the open step says while the upload it opened in that directory is still open.
+ALREADY_OPEN = "An upload of this file is already open here: run the send line to finish it."
+#: What that rerun says once the open upload has every byte, so only its commit and the check line remain.
+ALL_SENT = "That upload already has all its bytes: run the check line."
+
+
+def _session_steps(
+    endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str, arrival: str,
+    end_states: str = "", destination: dict | None = None, hold: bool = False,
+) -> list[dict]:
+    """The curl steps that send a file in parts through an upload session, for a client with only a shell.
+
+    As in `_send_step`, the token stays out of the lines: the agent fills it in. The open line keeps the
+    session's location and secret in private files under `.evermatter-upload/` in the current directory, and
+    the send and check lines read them from there, so the agent never copies them (a Cloud secret runs to about
+    1,600 characters).
+    Run again, the send step asks the server where it stopped and resumes there. `last` says what the
+    committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
+    `destination` and `hold` are what the ticket carries about where the file goes.
+    """
+    base = endpoint.removesuffix("/upload")
+    tus = f"-H 'Tus-Resumable: {upload_sessions.TUS_VERSION}'"
+    # Behind an HTTPS egress proxy, a header dump starts with the proxy's own `200 Connection established` block:
+    # every curl whose headers a line reads drops that block, and a status a line branches on comes from `-w`.
+    headers_only = "--suppress-connect-headers"
+    # Everything the ticket fixes about the upload names its file, so a rerun resumes only the same upload:
+    # the same bytes for another server, destination, lane or name get a session of their own.
+    ticket = {"target": base, "lane": lane, "destination": destination, "hold": hold, "filename": filename,
+              "sha256": digest}
+    # The files that hold a live secret sit in one directory that only the agent's user can open, and its
+    # `.gitignore` keeps a `git add .` in the agent's working tree from committing them.
+    store = ".evermatter-upload"
+    kept = f"{store}/{hashlib.sha256(json.dumps(ticket, sort_keys=True).encode()).hexdigest()[:16]}"
+
+    # `h NAME...` prints the first of the named headers from a header dump on its input: the name matches in any
+    # case, and a trailing CR is dropped.
+    reader = ("h() { awk -v want=\" $* \" '{ n = index($0, \":\"); k = tolower(substr($0, 1, n - 1)); "
+              "v = substr($0, n + 1); sub(/^ */, \"\", v); sub(/\\r$/, \"\", v) } "
+              "n && index(want, \" \" k \" \") { print v; exit }'; }; ")
+    secret_names = " ".join(name.lower() for name in wire_headers.spellings(upload_sessions.SECRET_HEADER))
+    # Each line that needs the session reads it from the kept files, or says how to get one and stops.
+    session = (f'{reader}f={kept}; [ -f "$f" ] && [ -f "$f.h" ] && l=$(h location < "$f") '
+               '&& [ -n "$l" ] || { echo \'No upload is open in this directory: run the open '
+               'step first, here.\' >&2; exit 1; }; ')
+    # curl reads the secret's header from its file (`-H @file`, curl 7.55), so the secret never sits in a
+    # process's arguments, which every local user can list.
+    secret = '-H @"$f.h"'
+    url = shlex.quote(base) + '"$l"'
+
+    def encoded(word: str) -> str:
+        # The shell encodes each value: the reply's egress scrubber takes a long base64 run for a credential.
+        return f"$(printf %s {word} | base64 | tr -d '\\n')"
+
+    name = encoded(shlex.quote(filename) if filename is not None else "\"$(basename '<file>')\"")
+    # A part that does not move the offset was refused: show the server's answer and stop with an error.
+    stop = "{ printf '%s\\n' \"$r\" >&2; exit 1; }"
+    arrival = f" {arrival}" if arrival else ""
+    end_states = f" {end_states}" if end_states else ""
+    fill = "Replace <token> with this reply's `token`" + (" and <file> with the file's path" if filename is None else "")
+    if lane in upload_tokens.UPLOAD_LANES:
+        # The lanes that `evermatter attach` sends; it refuses an import ticket.
+        instead = (" With the evermatter command on this machine, "
+                   "`evermatter attach <file> --handoff-file <this reply as JSON>` runs every step instead.")
+    elif lane == held_uploads.IMPORT_LANE:
+        instead = " On the server's own machine, `evermatter import <folder>` copies a folder in instead."
+    else:
+        instead = ""
+    return [
+        {"step": "open",
+         "text": (f"From a POSIX shell, open the upload once. {fill}. The line prints the server's HTTP status, and "
+                  f"keeps the upload's location and secret under {store}/ in the current directory, which only "
+                  "you can read: run the send and check lines in the same directory. While that upload is open, "
+                  "running this line again sends nothing and points to the send line, which finishes it, or to the "
+                  "check line once every byte has arrived. "
+                  "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
+                  f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
+         # A rerun after an interruption resumes: while the kept upload still answers, the line spends no token.
+         # Only 401, 404 or 410 drop the kept files: 404 and 410 say the upload is gone, and a 401 refuses the kept
+         # secret itself (the Cloud gateway answers it for a dead capsule or login), so it can never work again.
+         # Every other answer keeps them, because a live upload's secret cannot be recovered once its file is gone.
+         "shell": (f"({reader}umask 077; d={store}; f={kept}; "
+                   'mkdir -p "$d" && chmod 700 "$d" && { [ -f "$d/.gitignore" ] || echo \'*\' > "$d/.gitignore"; } '
+                   "|| exit 1; "
+                   f'if [ -f "$f" ]; then l=$(h location < "$f"); '
+                   'if [ -n "$l" ] && [ -f "$f.h" ]; then '
+                   f"r=$(curl -sS -I {headers_only} -w '%{{http_code}}' {tus} {secret} {url}) || exit 1; "
+                   "c=$(printf '%s\\n' \"$r\" | tail -n 1); "
+                   'o=$(printf %s "$r" | h upload-offset); n=$(printf %s "$r" | h upload-length); '
+                   f'case "$c" in 2??) if [ -n "$o" ] && [ "$o" = "$n" ]; then echo {shlex.quote(ALL_SENT)}; '
+                   f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; 401|404|410) ;; "
+                   "*) echo \"The server cannot say yet whether the upload open here is still open (HTTP $c): "
+                   "run this line again in a minute.\" >&2; exit 1;; esac; fi; "
+                   'rm -f "$f" "$f.h"; fi; '
+                   f"b=$(curl -sS {headers_only} -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
+                   f"{tus} -H 'Upload-Length: {size}' "
+                   f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
+                   f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}) || exit 1; head -n 1 \"$f.new\"; "
+                   '[ -z "$b" ] || printf \'%s\\n\' "$b"; '
+                   # The printf is a shell builtin, so the secret reaches its header file without entering argv.
+                   f'if [ -n "$(h location < "$f.new")" ] && s=$(h {secret_names} < "$f.new") && [ -n "$s" ]; then '
+                   f'printf \'%s: %s\\n\' {upload_sessions.SECRET_HEADER} "$s" > "$f.h" && mv "$f.new" "$f"; '
+                   'else rm -f "$f.new"; fi)')},
+        {"step": "send",
+         "text": (f"Send the file in parts of {upload_sessions.PART_BYTES:,} bytes, from the directory where the open "
+                  "ran. Replace <file> with its path. After an interruption, run the same line "
+                  "again: it asks where the upload stopped and goes on from there. When the server refuses a part, "
+                  "the line prints its HTTP status and answer and exits with an error."),
+         "shell": (f"({session}r=$(curl -sS -I {headers_only} {tus} {secret} {url}); "
+                   'o=$(printf %s "$r" | h upload-offset); '
+                   f'while [ -n "$o" ] && [ "$o" -lt {size} ]; do p=$o; '
+                   f"r=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS {headers_only} -D - "
+                   f'-X PATCH {tus} {secret} -H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' '
+                   f"--data-binary @- {url}); o=$(printf %s \"$r\" | h upload-offset); "
+                   f'[ "${{o:-$p}}" -gt "$p" ] || {stop}; done; '
+                   f'[ "${{o:-0}}" -eq {size} ] || {stop}; echo "sent $o of {size} bytes")')},
+        {"step": "check",
+         "text": ("Read the upload's state, from the directory where the open ran. Repeat it every few seconds until "
+                  f"`state` is `committed`; then its `receipt` {last}. A `failed` state names why in `code` and "
+                  f"`reason`. A `receiving` state whose `offset` stays below `length` is still waiting for parts: run "
+                  "the send line again, which prints why the server refuses a part. Once the state is `committed` or "
+                  f"`failed`, the line deletes the upload's files under {store}/.{end_states}"),
+         # The agent's shell may have no JSON parser. The state's own key and its closed tokens are matched with
+         # spaces removed; a quote inside a JSON string is escaped, so a string value cannot match.
+         "shell": (f"({session}r=$(curl -sS {tus} {secret} {url}) || exit 1; printf '%s\\n' \"$r\"; "
+                   "case $(printf %s \"$r\" | tr -d ' ') in "
+                   f"*'\"state\":\"{upload_sessions.COMMITTED}\"'*|*'\"state\":\"{upload_sessions.FAILED}\"'*) "
+                   "rm -f \"$f\" \"$f.h\";; esac)")},
+    ]
+
+
+def over_ticket(maximum: int, who: principal.RequestPrincipal) -> str:
+    """Why a send was larger than its ticket, and how to send that file instead."""
+    if cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        return f"the upload exceeds this ticket's {maximum:,} bytes"
+    return (f"the upload exceeds this ticket's {maximum:,} bytes. Ask upload_files again with the file's size_bytes "
+            "and filename, and a larger file is sent in parts")
+
+
 async def _active(root: Path, who: principal.RequestPrincipal) -> bool:
     # Audience alone identifies the owner across clients; it cannot identify a session.
     if (not who.resolved or who.surface != "mcp" or not who.issuer_family
@@ -370,6 +570,11 @@ def _require_source_governance(root: Path, who: principal.RequestPrincipal) -> N
 
 async def _check_source_authority(root: Path, who: principal.RequestPrincipal) -> None:
     _require_source_governance(root, who)
+    if cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        # A cell stores no login to revalidate; the gateway's proof of this request carries it.
+        if not cloud_origin.matches(who):
+            raise _unavailable()
+        return
     _require_source_login(await auth_sessions.origin_login_state(who, require_owner=True))
 
 
@@ -378,7 +583,7 @@ def prepare_upload(
     base_url: str | None = None, max_bytes: int | None = None, import_identity: str | None = None,
     size_bytes: int | None = None, filename: str | None = None, held_only: bool = False,
     destination: Mapping[str, str | None] | None = None, description: str | None = None,
-    others: tuple[int, ...] = (), others_charged: int = 0,
+    others: tuple[int, ...] = (), others_charged: int = 0, batch_in_parts: bool = False,
 ) -> dict:
     """Issue one upload handoff; the caller's current session owns its result.
 
@@ -419,28 +624,53 @@ def prepare_upload(
         limit = ticket_limit(max_bytes)
         if limit <= 0:
             raise _unavailable()
-        if size_bytes is not None and (lane == held_uploads.IMPORT_LANE or type(size_bytes) is not int or size_bytes < 0):
-            raise ValueError("INVALID_UPLOAD_HANDOFF: size_bytes must be a nonnegative Source or Evidence file size")
+        if size_bytes is not None and (type(size_bytes) is not int or size_bytes < 0):
+            raise ValueError("INVALID_UPLOAD_HANDOFF: size_bytes must be a nonnegative file size")
         # The literal name must fit one shell command when the handoff names it.
         if filename is not None and (size_bytes is None or not isinstance(filename, str) or not filename
                                      or filename != held_uploads.upload_filename(filename)
                                      or filename.splitlines() != [filename] or "\0" in filename):
             raise ValueError("INVALID_UPLOAD_HANDOFF: give size_bytes with a single-line filename without folders or "
                              "surrounding spaces, or omit both fields")
-        large_source = lane == "source" and size_bytes is not None and size_bytes > limit
-        resumable = large_source and not (cloud or import_key is not None)
-        # A held request may be resumable: its session ends as a held handle, which `save_source` redeems.
-        resumable_hold = resumable and held_only
+        if lane == held_uploads.IMPORT_LANE and size_bytes is not None:
+            from .import_upload import too_large_to_import
+
+            if (refusal := too_large_to_import(size_bytes)) is not None:
+                raise ValueError(refusal)
+        # A file larger than one request goes in parts through a session, on every lane of a personal
+        # server, and on a Cloud cell whose session switch is on. A caller's `max_bytes` stays a ceiling.
+        resumable = (
+            size_bytes is not None and size_bytes > limit and max_bytes is None
+            and (not cloud or cloud_origin.upload_sessions_enabled())
+        )
+        # A held session ends as a held handle that the lane's save redeems, as a one-shot send does. Only a
+        # Source without a hold or an import identity commits itself, with the fields its session names.
+        resumable_hold = resumable and (held_only or lane != "source" or import_key is not None)
         if resumable:
-            await _check_source_authority(vault_root, who)
+            try:
+                await _check_source_authority(vault_root, who)
+            except SourceOriginBusy:
+                raise
+            except ValueError:
+                raise ValueError(
+                    f"UPLOAD_HANDOFF_UNAVAILABLE: this login cannot open an upload in parts, which a file above "
+                    f"{limit:,} bytes needs. The owner's own login can, or send a file of at most {limit:,} bytes"
+                ) from None
         elif not await _active(vault_root, who):
             raise _unavailable()
         if size_bytes is not None and size_bytes > limit:
+            if cloud and not resumable:
+                raise ValueError(f"TOO_LARGE: Evermatter Cloud takes a file of at most {limit:,} bytes in one upload, "
+                                 f"and this file is {size_bytes:,} bytes")
             if not resumable:
                 raise ValueError(f"TOO_LARGE: this handoff holds at most {limit:,} bytes")
-            session_limit = upload_sessions.max_bytes_from_env()
-            if size_bytes > session_limit:
-                raise ValueError(f"TOO_LARGE: a Source session holds at most {session_limit:,} bytes")
+            if size_bytes > upload_sessions.max_bytes_from_env():
+                raise ValueError(upload_sessions.too_large(size_bytes))
+            if expected is None:
+                raise ValueError(
+                    f"INVALID_UPLOAD_HANDOFF: the send page takes a file of at most {limit:,} bytes. A larger file is "
+                    "sent in parts, which needs its expected_sha256: send it from a sandbox with expected_sha256, or "
+                    "the person runs `evermatter attach <file> --scope <scope> --category <category>` on the server")
             limit = size_bytes
         # The name decides whether a one-shot upload charges the allowance; a resumable session names its file
         # at creation, where the allowance is checked again before any byte.
@@ -476,29 +706,64 @@ def prepare_upload(
                               details={"retry_after_ms": refusal.retry_after * 1000})
             if refusal is not None:
                 raise ValueError(f"{media_allowance.MEDIA_ALLOWANCE_EXCEEDED}: {refusal}")
+        if resumable and cloud:
+            # The ticket is spent when the session opens; the cell names its room now, before that.
+            check_target = {
+                "lane": lane, "filename": filename or "",
+                **({"hold": True} if resumable_hold else {}),
+                **({"destination": saved_to} if saved_to is not None else {}),
+            }
+            try:
+                await asyncio.to_thread(upload_sessions.require_commit_room, vault_root, size_bytes, check_target)
+            except upload_sessions.SessionError as error:
+                raise ValueError(f"{error.code}: {error.reason}") from None
         # A ticket the send would be refused for gets no ticket: the disk floor, then the hold quota.
         await asyncio.to_thread(
             _admit_issue, vault_root, binding, size_bytes, limit, others,
-            held=resumable_hold or not resumable, session=resumable_hold, saves_on_arrival=saved_to is not None)
+            held=resumable_hold or not resumable, session=resumable_hold, saves_on_arrival=saved_to is not None,
+            part_sent=resumable or batch_in_parts)
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         if route is not None:
-            token = cloud_origin.handoff_token(route, secret)
+            token = cloud_origin.handoff_token(route, secret, resumable=resumable)
         else:
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
-        if resumable_hold:
-            steps = [{"step": "send", "text": "Use evermatter attach with this handoff file and the original. The upload resumes "
-                      "after an interruption and ends as a held file; pass that file to save_source."}]
-        elif resumable:
-            steps = [{"step": "send", "text": "Use evermatter attach with this handoff file and the Source original. "
-                      "The client resumes the upload and returns the verified Source receipt."}]
+        if resumable:
+            # A file above one request is kept by a background commit as its last part arrives. Only a hold that a
+            # later call names keeps it waiting: imports.file, or a save that takes fields this ticket does not carry.
+            arrival = ""
+            if saved_to is not None:
+                last = "carries the save's receipt; the `status` step says which ending it reached"
+                arrival = ("The server saves the file as its last part arrives: read the `status` step until it says "
+                           "`saved`, with the stored file's hash; a `waiting` status's `reason` says why the save waits. "
+                           + _STATUS_ENDINGS)
+            elif lane == held_uploads.IMPORT_LANE:
+                last = "says the archive is held for the import step"
+            elif resumable_hold:
+                last = "holds the `file` handle for the save step"
+                arrival = ("The save step after it copies and checks the whole file, so it can take a while: wait "
+                           "for its receipt." + (" Ask upload_files with `scope` and `category` instead, and the "
+                                                 "file is saved as its last part arrives." if lane == "evidence" else ""))
+            else:
+                last = "names the kept Source"
+                arrival = "The server keeps the Source as its last part arrives."
+            steps = _session_steps(endpoint, lane=lane, size=size_bytes, digest=expected, filename=filename, last=last,
+                                   arrival=arrival, end_states=_STATUS_ENDINGS if saved_to is not None else "",
+                                   destination=saved_to, hold=resumable_hold)
+            if lane == held_uploads.IMPORT_LANE:
+                steps.append(_import_steps(token, endpoint)[1])
+            elif resumable_hold and saved_to is None:
+                steps.append({**_file_steps(endpoint, lane)[1],
+                              "text": "Pass the committed receipt's `file` in `files`. The save copies and checks the "
+                                      "whole file and can take a while: wait for its receipt. Check each saved row's "
+                                      "`hash` against expected_sha256 before you tell the person it is saved."})
         elif saved_to is not None:
             # A Cloud cell's byte route sits behind the gateway, which serves no page, so only a personal server offers one.
             page_url = None if route is not None else page_endpoint(endpoint) + "#" + token
             steps = _destination_steps(endpoint, page_url, filename=filename)
         elif lane == held_uploads.IMPORT_LANE:
-            steps = _import_steps(token, endpoint)
+            steps = _import_steps(token, endpoint, filename=filename)
         else:
             steps = _file_steps(endpoint, lane, filename=filename)
         store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
@@ -531,6 +796,7 @@ def prepare_upload(
                 **({"import_key": import_key} if import_key is not None else {}),
                 **({"size_bytes": size_bytes} if resumable else {}),
                 **({"hold": True} if resumable_hold else {}),
+                **({"part_sent": True} if resumable or batch_in_parts else {}),
                 **({"declared_file": {"size_bytes": size_bytes, "filename": filename}}
                    if size_bytes is not None and not resumable else {}),
                 **({"destination": saved_to} if saved_to is not None else {}),
@@ -556,7 +822,9 @@ def prepare_upload(
             **({"status": name} if name is not None else {}),
             **({"saves_to": saved_to} if saved_to is not None else {}),
             **({"warnings": destination_warnings} if destination_warnings else {}),
-            **({"size_bytes": size_bytes, "resumable": upload_sessions.handoff(endpoint.removesuffix("/upload"), lane=lane)} if resumable else {}),
+            **({"size_bytes": size_bytes,
+                "resumable": upload_sessions.handoff(endpoint.removesuffix("/upload"), lane=lane, ticket=True)}
+               if resumable else {}),
         }
 
     try:
@@ -593,20 +861,34 @@ def prepare_batch(
         raise ValueError(f"INVALID_MODE: `uploads` takes 1 to {held_uploads.UPLOAD_BATCH_MAX} files")
     destination = {"scope": scope, "category": category} if scope is not None and category is not None else None
     limit = ticket_limit(max_bytes)
+    who = replace(principal.effective_principal(), administrative_ingress=False)
+    cloud = cloud_cell.is_cloud_issuer_family(who.issuer_family)
+    cap = upload_sessions.max_bytes_from_env()
     for index, item in enumerate(items):
         name = f"uploads[{index}]"
         if not isinstance(item, Mapping) or set(item) - set(_BATCH_ITEM_FIELDS):
             raise ValueError(f"INVALID_MODE: {name} takes only {', '.join(_BATCH_ITEM_FIELDS)}")
         if not isinstance(item.get("filename"), str) or type(item.get("size_bytes")) is not int:
             raise ValueError(f"INVALID_MODE: {name} needs `filename` and `size_bytes`; give both for every file")
-        if item["size_bytes"] > limit:
+        size = item["size_bytes"]
+        # The lane's own one-request limit comes first, as in a single call: a Cloud user cannot change the cap.
+        if size > limit and (cloud or max_bytes is not None):
+            if cloud:
+                raise ValueError(
+                    f"TOO_LARGE: {name} is {size:,} bytes and Evermatter Cloud takes a file of at most {limit:,} "
+                    f"bytes in one upload. Send a file of at most {limit:,} bytes; no ticket was issued")
             raise ValueError(
-                f"TOO_LARGE: {name} is {item['size_bytes']:,} bytes and a ticket holds at most {limit:,}. "
-                "Ask for a larger Source with its own upload_files call; no ticket was issued")
+                f"TOO_LARGE: {name} is {size:,} bytes and this handoff holds at most {limit:,} bytes with "
+                "max_bytes set. Send it with its own upload_files call without max_bytes, which sends it in parts; "
+                "no ticket was issued")
+        if size > cap:
+            refusal = upload_sessions.too_large(size, name)
+            raise ValueError(f"{refusal}; no ticket was issued")
     sizes = [item["size_bytes"] for item in items]
     from . import media_store
 
     charged = media_store.allowance_charges(vault_root, lane, [(item["filename"], item["size_bytes"]) for item in items])
+    batch_in_parts = any(item["size_bytes"] > limit and not cloud and max_bytes is None for item in items)
     issued: list[dict] = []
     try:
         for index, item in enumerate(items):
@@ -616,7 +898,7 @@ def prepare_batch(
                 destination=None if destination is None else {**destination, "description": item.get("description")},
                 description=None if destination is not None else item.get("description"),
                 others=tuple(sizes[:index] + sizes[index + 1:]),
-                others_charged=sum(charged) - charged[index]))
+                others_charged=sum(charged) - charged[index], batch_in_parts=batch_in_parts))
     except BaseException as error:
         for reply in issued:
             revoke_ticket(vault_root, reply["token"])
@@ -636,29 +918,44 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
     # Each reply's steps are the closed set this module builds (send, page, save), each at most once,
     # so they are indexed by their own step token.
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
+    in_parts = any("resumable" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     tickets = []
     for reply, steps_of in zip(issued, by_step, strict=True):
-        ticket = {key: value for key, value in reply.items() if key not in _SHARED_REPLY_PARTS}
+        shared = ("outcome", "if_transfer_fails") if in_parts else _SHARED_REPLY_PARTS
+        ticket = {key: value for key, value in reply.items() if key not in shared}
         page = steps_of.get("page")
         tickets.append({**ticket, **({"page": page["url"]} if page is not None else {})})
     sends = [steps_of["send"] for steps_of in by_step]
     count = len(issued)
-    shell = " ; ".join(
-        send["shell"].replace("<token>", f"<token {number}>").replace("<file>", f"<file {number}>")
-        for number, send in enumerate(sends, start=1))
     cli = "evermatter attach " + " ".join(f"<file {number}>" for number in range(1, count + 1)) \
         + " --handoff-file handoff.json --root <dir>"
-    steps = [
-        first["next"][0],
-        {"step": "send",
-         "text": (f"Send the {count} files once each, in the order of `uploads`. In `shell`, replace <token N> with "
-                  f"the `token` of uploads[N-1] and <file N> with that file's path. With the CLI, save this reply as "
-                  f"handoff.json and run `cli` with the files in the same order. Each upload works on its own: "
-                  f"a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; a send that "
-                  "fails after its file arrives uses up only that upload."),
-         "shell": shell, "cli": cli},
-        *([by_step[0]["save"]] if "save" in by_step[0] else []),
-    ]
+    if in_parts:
+        steps = [
+            first["next"][0],
+            {"step": "send",
+             "text": (f"Send each file with the steps of its ticket in `tickets`, in the order of `uploads`. "
+                      "A ticket with `resumable` sends its file in parts through its `open`, `send` and `check` "
+                      "lines; any other ticket sends once with its own `send` line. With the CLI, save this reply "
+                      "as handoff.json and run `cli` with the files in the same order. Each upload works on its "
+                      f"own: a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; "
+                      "a send that fails after its file arrives uses up only that upload."),
+             "cli": cli},
+        ]
+    else:
+        shell = " ; ".join(
+            send["shell"].replace("<token>", f"<token {number}>").replace("<file>", f"<file {number}>")
+            for number, send in enumerate(sends, start=1))
+        steps = [
+            first["next"][0],
+            {"step": "send",
+             "text": (f"Send the {count} files once each, in the order of `uploads`. In `shell`, replace <token N> with "
+                      f"the `token` of uploads[N-1] and <file N> with that file's path. With the CLI, save this reply as "
+                      f"handoff.json and run `cli` with the files in the same order. Each upload works on its own: "
+                      f"a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; a send that "
+                      "fails after its file arrives uses up only that upload."),
+             "shell": shell, "cli": cli},
+            *([by_step[0]["save"]] if "save" in by_step[0] else []),
+        ]
     saved = "saves_to" in first
     return {
         "outcome": (f"These {count} files are not kept yet; "
@@ -672,24 +969,28 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
 
 def revoke_ticket(vault_root: Path, token: str) -> None:
     """Delete an unsent ticket and its status record; a failed batch takes back the tickets it issued."""
+    resumable = parse_ticket(token, resumable=True) is not None
     nonce = ticket_nonce(token)
     if nonce is None:
         return
     key = hashlib.sha256(nonce.encode("ascii")).hexdigest()
     # An unrevoked ticket was never shown to the caller and expires on its own, so a failed removal is not an error.
     with contextlib.suppress(OSError):
-        store = private_state.store(vault_root, STORE_DIRNAME)
+        store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
         with FileLock(store / ".lock"):
             private_state.remove(store / f"{key}.json")
         private_state.remove(private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{status_name(key)}.json")
 
 
 def ticket_limit(max_bytes: int | None = None) -> int:
-    """The most bytes one ticket's file may hold: the configured cap, the client budget, and the caller's own cap."""
+    """The most bytes one request of a ticket may carry: listener and edge caps, the client budget, and the caller's own cap.
+
+    A file above this limit goes in parts on a personal server, so this is the routing limit, not the largest file
+    the server keeps. `upload_sessions` owns both request settings and the per-file cap.
+    """
     from .client_artifacts import fetch_budget
 
-    configured = int(os.environ.get("EVERMATTER_UPLOAD_MAX_BYTES", str(MAX_BYTES)))
-    limit = min(configured, MAX_BYTES, fetch_budget().max_file_bytes)
+    limit = min(upload_sessions.ticket_request_max_bytes(), fetch_budget().max_file_bytes)
     if max_bytes is not None:
         if type(max_bytes) is not int or max_bytes <= 0:
             raise ValueError("INVALID_UPLOAD_HANDOFF: max_bytes must be positive")
@@ -699,14 +1000,15 @@ def ticket_limit(max_bytes: int | None = None) -> int:
 
 def _admit_issue(
     vault_root: Path, binding: str, size_bytes: int | None, limit: int, others: tuple[int, ...] = (), *,
-    held: bool, session: bool = False, saves_on_arrival: bool = False,
+    held: bool, session: bool = False, saves_on_arrival: bool = False, part_sent: bool = False,
 ) -> None:
     """Refuse at issue a ticket whose send the disk floor or the hold quota would refuse.
 
     The floor applies with or without a declared size; the quota needs the size and only a send that ends as a
     held file meets it. The refusals are the ones the send would meet, so the agent hears them before any byte moves.
     ``limit`` is the ticket's own limit; a held resumable ``session`` holds under the session limit instead, as its
-    commit does. ``others`` are the other files of the same batch. The floor holds them together with this one, because every
+    commit does. ``part_sent`` says that this ticket or another ticket of its batch sends a file in parts, so the
+    held bytes share the session cap. ``others`` are the other files of the same batch. The floor holds them together with this one, because every
     original stays on the volume. The quota does so only for files that stay held together: a ticket that saves on
     arrival releases its hold with a save that succeeds, so its send meets the quota alone.
     """
@@ -717,7 +1019,8 @@ def _admit_issue(
         held_together = () if saves_on_arrival else others
         refusal = held_uploads.quota_refusal(
             vault_root, binding, size_bytes + sum(held_together),
-            held_uploads.hold_limit(session=session, ticket_max_bytes=limit), count=1 + len(held_together))
+            held_uploads.hold_limit(session=session, ticket_max_bytes=limit),
+            count=1 + len(held_together), part_sent=part_sent)
         if refusal is not None:
             raise ValueError(f"{refusal.code}: {refusal.reason}")
 
@@ -795,20 +1098,17 @@ async def claim_upload(
                 validate_sha256(record["expected_sha256"])
             bound_size = record["max_bytes"]
             if resumable:
-                if (record["lane"] != "source" or record["size_bytes"] != bound_size or size_bytes != bound_size
+                if (record["size_bytes"] != bound_size or size_bytes != bound_size
                         or sha256 != record["expected_sha256"] or not raw_protection.is_owner(who)):
                     raise _unavailable()
-                maximum = upload_sessions.max_bytes_from_env()
-            else:
-                maximum = MAX_BYTES
-                if "size_bytes" in record:
-                    raise _unavailable()
+            elif "size_bytes" in record:
+                raise _unavailable()
             if (not math.isfinite(float(record["expires"])) or float(record["expires"]) <= _now()
                     or record["deployment"] != artifact_recovery.deployment(vault_root)
                     or record["binding"] != held_uploads.principal_binding(who)
                     or record["lane"] not in HANDOFF_LANES
                     or type(bound_size) is not int
-                    or not 0 < bound_size <= maximum):
+                    or not 0 < bound_size <= upload_sessions.max_bytes_from_env()):
                 raise _unavailable()
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise _unavailable() from None
@@ -887,5 +1187,12 @@ def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincip
     except (KeyError, TypeError, ValueError, AttributeError):
         raise _unavailable() from None
     _require_source_governance(vault_root, who)
+    if cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        # `origin_revalidates_in_background` reports a Cloud principal has nothing to recheck: a
+        # cell stores no login. Inside a request the proof must bind it; outside one — a pending
+        # commit, a timer retry, startup recovery — the stored binding and governance carry it.
+        if cloud_origin.current() is not None and not cloud_origin.matches(who):
+            raise _unavailable()
+        return who
     _require_source_login(auth_sessions.origin_login_state_sync(who, require_owner=True))
     return who

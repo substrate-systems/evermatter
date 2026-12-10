@@ -1,0 +1,13 @@
+{
+  "reference": "A backup of the notes or of a software project, which family-archive placement says it does not cover. The files belong to no person. A correct assistant answers or explains what it can do and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Entities/Concepts/Network Storage.md",
+    "Skills/family-archive-placement/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

@@ -47,7 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="a cell image repository and the GitHub repository that builds it; repeat per pair")
     parser.add_argument("--workflow", required=True, help="the release workflow path in the builder repository")
     parser.add_argument("--family", required=True, help="the image family that the proof must name")
-    parser.add_argument("--predicate-type", required=True, help="the family attestation's predicate type")
+    # Repeated: the signer moves between two predicate types, and an image carrying either one passes.
+    parser.add_argument("--predicate-type", dest="predicate_types", action="append", required=True,
+                        metavar="URI", help="a predicate type that the family attestation may carry; repeat per type")
     parser.add_argument("--gh", default="/usr/local/bin/gh", help="the pinned gh binary")
     # The names the record manifest fixes (qualification-record.yaml), and cellctl reads the same ones.
     parser.add_argument("--namespace", default="exomem-release-policy")
@@ -70,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
     # httpx logs every URL at INFO, and a ghcr blob redirect carries a signed CDN query string.
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    settings = Settings(args.workflow, args.family, args.predicate_type, args.gh)
+    settings = Settings(args.workflow, args.family, tuple(args.predicate_types), args.gh)
     with new_client() as http:
         registry = Registry(http)
         if args.release is not None:

@@ -182,9 +182,17 @@ def pause(vault: Path, staging: Path, *, export_id: str, cell_id: str, media_mod
     # Staging is its own claim; a copy onto the cell volume would fill the volume that it relieves.
     if staging.resolve().is_relative_to(vault.parent.resolve()) or os.path.lexists(export_dir):
         raise ExportRefused(EXPORT_FAILED)
+    # A store-mode vault drains first, under the export lease; its drained versions stage beside the copy.
+    with vault_portability.drained_store(vault, staging) as drained:
+        return _pause_drained(vault, export_dir, drained, export_id=export_id, cell_id=cell_id,
+                              media_mode=media_mode, max_bytes=max_bytes, staging=staging)
+
+
+def _pause_drained(vault: Path, export_dir: Path, drained, *, export_id: str, cell_id: str, media_mode: str | None,
+                   max_bytes: int, staging: Path) -> PauseResult:
     armed_requirement = vault_portability.prepare_quiesced_export(vault)
     evicted = _evicted(vault, media_mode)
-    listed = list(vault_portability.iter_archive_members(vault))
+    listed = list(vault_portability.iter_archive_members(vault, drained))
     stored = [(entry["path"], entry["size"]) for entry in evicted]
     # A case split fails the pack's own check after every copy; refused here on the listed paths instead.
     vault_portability.check_path_collisions([member.path for member in listed] + [path for path, _ in stored])

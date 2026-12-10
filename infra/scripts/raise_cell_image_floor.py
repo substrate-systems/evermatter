@@ -67,6 +67,7 @@ from platform_upgrade import (  # noqa: E402
     parse_release,
     review_cell_image_qualification,
     run,
+    selector_matches,
     subprocess_runner,
 )
 
@@ -230,22 +231,6 @@ def read_record(runner: Runner) -> dict:
         "kubectl", "get", "cellimagequalification/current", "-n", RECORD_NAMESPACE, "-o", "json", "--request-timeout=10s"])
 
 
-def selector_matches(selector: dict | None, labels: dict[str, str]) -> bool:
-    """A Kubernetes namespace selector; an empty one matches every namespace."""
-    selector = selector or {}
-    if any(labels.get(key) != value for key, value in (selector.get("matchLabels") or {}).items()):
-        return False
-    for expression in selector.get("matchExpressions") or ():
-        key, operator, values = expression["key"], expression["operator"], expression.get("values") or ()
-        if operator not in ("In", "NotIn", "Exists", "DoesNotExist"):
-            raise Stop("census", f"a binding selector uses the unknown operator {operator}")
-        if ((operator == "Exists" and key not in labels) or (operator == "DoesNotExist" and key in labels)
-                or (operator == "In" and labels.get(key) not in values)
-                or (operator == "NotIn" and labels.get(key) in values)):
-            return False
-    return True
-
-
 def job_finished(job: dict) -> bool:
     return any(condition.get("type") in ("Complete", "Failed") and condition.get("status") == "True"
                for condition in (job.get("status") or {}).get("conditions") or ())
@@ -271,7 +256,7 @@ def take_census(runner: Runner, judge: Judge) -> Census:
     for binding in bindings:
         selector = (binding["spec"].get("matchResources") or {}).get("namespaceSelector")
         chosen = [item["metadata"] for item in namespaces
-                  if selector_matches(selector, item["metadata"].get("labels") or {})]
+                  if selector_matches(selector, item["metadata"].get("labels") or {}, step)]
         admitted.update(metadata["name"] for metadata in chosen)
         # A namespace that is being deleted refuses every create, so it proves nothing about the record.
         live = sorted(metadata["name"] for metadata in chosen if not metadata.get("deletionTimestamp"))

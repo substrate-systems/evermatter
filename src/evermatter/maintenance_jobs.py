@@ -787,7 +787,11 @@ def source_preview_status(
             # Capture liveness before the SQLite snapshot. A later commit can retire the
             # worker while this reader still sees its old RUNNING row.
             registered = _registered_job(run_id) is not None
-            with _store(vault_root, create=False, bounded=True) as conn:
+            # The job's own writes close their connection after each commit, which checkpoints the WAL under
+            # an exclusive lock; a reader that waits for nothing meets that close and answers busy.
+            with _store(
+                vault_root, create=False, bounded=True, busy_seconds=_SOURCE_PREVIEW_SQLITE_WAIT_SECONDS,
+            ) as conn:
                 conn.execute("BEGIN")
                 row = conn.execute(
                     "SELECT * FROM jobs WHERE run_id = ? AND mode = ? AND flags = ?",
@@ -821,7 +825,9 @@ def source_preview_held_evidence(
     if not wanted:
         return {}
     try:
-        with request_budget.locked(_LIVE_LOCK), _store(vault_root, create=False, bounded=True) as conn:
+        with request_budget.locked(_LIVE_LOCK), _store(
+            vault_root, create=False, bounded=True, busy_seconds=_SOURCE_PREVIEW_SQLITE_WAIT_SECONDS,
+        ) as conn:
             conn.execute("BEGIN")
             rows = conn.execute(
                 f"SELECT path, record FROM held_evidence WHERE run_id = ? "
@@ -927,7 +933,9 @@ def _claim(
     run_id = uuid.uuid4().hex
     source_preview = mode == _SOURCE_PREVIEW
     lock = request_budget.locked(_LIVE_LOCK) if source_preview else _LIVE_LOCK
-    with lock, _store(vault_root, create=True, bounded=source_preview) as conn:
+    with lock, _store(
+        vault_root, create=True, bounded=source_preview, busy_seconds=_SOURCE_PREVIEW_SQLITE_WAIT_SECONDS,
+    ) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             _record_orphans(conn)

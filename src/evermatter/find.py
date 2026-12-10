@@ -9396,7 +9396,10 @@ def schedule_inbound_rebuild(vault_root: Path, *, stop: threading.Event | None =
 
     if stop is not None:
         observed = freshness.preview_reference_generation(vault_root)
-        if readiness.is_warming() or observed is None or observed[1] is None or observed[3] is not None:
+        # Skip only on a definite no. A busy registry (None) says nothing, and skipping then would
+        # answer warming with no build running; the worker rechecks both with blocking reads.
+        definite_no = observed is not None and (observed[1] is None or observed[3] is not None)
+        if readiness.is_warming() or definite_no:
             return
     # The worker checks patch history. Borrowing this proof in the request can
     # wait behind a writer computing a new freshness digest.
@@ -9644,7 +9647,14 @@ def borrow_preview_resolver(vault_root: Path):
     """Borrow the current file-mode resolver without hashing or waiting for a build."""
     root = Path(vault_root)
     live = freshness.preview_reference_generation(root)
-    if live is None or live[1] is None or live[3] is not None:
+    if live is not None and (live[1] is None or live[3] is not None):
+        return None
+    if live is None:
+        # A busy registry says nothing. A cold or uncertified cache still needs its build, which takes the
+        # checkpoint with a blocking read and builds nothing while changes are pending; a certified one
+        # is retried. Presence reads only: a build holds the resolver lock for the whole vault.
+        if _RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None:
+            _schedule_query_resolver_rebuild(root, require_checkpoint=True)
         return None
     if not _RESOLVER_LOCK.acquire(blocking=False):
         return None

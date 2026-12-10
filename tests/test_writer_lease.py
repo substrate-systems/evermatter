@@ -3505,9 +3505,10 @@ def test_postcommit_error_cannot_escape_as_precommit_retryable(tmp_path: Path) -
         raise OpError("MUTATION_BUSY", "misleading post-commit error")
 
     command = _command(writes=True, leaf=commits_then_misreports)
+    # The claim keeps the commit it proved, so the resend reports it committed too, never unknown.
     for expected_code in (
         "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
-        "MUTATION_OUTCOME_UNKNOWN",
+        "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
     ):
         with pytest.raises(OpError) as uncertain:
             manager.invoke(
@@ -3523,6 +3524,138 @@ def test_postcommit_error_cannot_escape_as_precommit_retryable(tmp_path: Path) -
         assert payload["committed"] is (True if expected_code.startswith("MUTATION_COMMITTED") else None)
 
     assert target.read_text(encoding="utf-8") == "committed\n"
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "ending", ["raises-uncertain", "raises-uncertain-and-its-receipt-is-unreadable", "returns-and-its-terminal-is-lost"],
+)
+def test_a_leaf_that_committed_nothing_never_reads_as_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
+) -> None:
+    """Defect: a leaf that wrote nothing and then raised the post-commit error, or returned and lost its terminal,
+    was recorded as committed. Every retry then said "it is saved" and dropped the held input. A receipt that cannot
+    be read proves nothing either: it answers unknown, not an internal fault."""
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    calls = 0
+
+    def writes_nothing(vault: Path) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        if ending.startswith("raises-uncertain"):
+            raise writer_lease_module._PostCommitOutcomeUncertain()  # noqa: SLF001
+        return {"status": "unchanged", "mutated": False}
+
+    if ending == "raises-uncertain-and-its-receipt-is-unreadable":
+        read_receipt = IdempotencyStore._read_exact_evidence  # noqa: SLF001
+
+        def unreadable(self, *args, **kwargs):  # noqa: ANN001, ANN202
+            monkeypatch.setattr(IdempotencyStore, "_read_exact_evidence", read_receipt)
+            raise OSError("receipt unreadable")
+
+        monkeypatch.setattr(IdempotencyStore, "_read_exact_evidence", unreadable)
+    if ending == "returns-and-its-terminal-is-lost":
+        persist = IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+
+        def lose_the_terminal(self, *args, **kwargs):  # noqa: ANN001, ANN202
+            monkeypatch.setattr(IdempotencyStore, "_persist_canonically_committed", persist)
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(IdempotencyStore, "_persist_canonically_committed", lose_the_terminal)
+    command = _command(writes=True, leaf=writes_nothing)
+
+    answers = []
+    for _ in range(2):
+        with pytest.raises(OpError) as unsure:
+            manager.invoke(command, (tmp_path,), {}, idempotency_key="no-commit", idempotency_principal_scope="principal:alice")
+        answers.append((unsure.value.code, error_dict(unsure.value)["committed"]))
+
+    assert answers == [("MUTATION_OUTCOME_UNKNOWN", None), ("MUTATION_OUTCOME_UNKNOWN", None)]
+    assert calls == 1
+
+
+def test_a_no_write_result_whose_completed_terminal_is_lost_never_reads_as_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a leaf wrote nothing and returned, and recording its completed terminal failed. The call answered
+    committed, which the intake reads as "Saved", and so did a retry whose resume failed the same way."""
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    calls = 0
+
+    def writes_nothing(vault: Path) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        return {"status": "unchanged", "mutated": False}
+
+    persist = IdempotencyStore._persist_completed_from_canonical  # noqa: SLF001
+    failures = 0
+
+    def lose_the_terminal_twice(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        nonlocal failures
+        failures += 1
+        if failures <= 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(IdempotencyStore, "_persist_completed_from_canonical", lose_the_terminal_twice)
+    command = _command(writes=True, leaf=writes_nothing)
+
+    def send() -> dict[str, object]:
+        return manager.invoke(command, (tmp_path,), {}, idempotency_key="no-commit",
+                              idempotency_principal_scope="principal:alice")
+
+    answers = []
+    for _ in range(2):  # the call itself, then a retry that resumes the stored result
+        with pytest.raises(OpError) as unsure:
+            send()
+        public = error_dict(unsure.value)
+        answers.append((unsure.value.code, public["committed"]))
+        # The stored result answers a retry with this identity, so a new identity would only run the leaf again.
+        assert "new idempotency key" not in public["remediation"]
+        assert "same identity" in public["remediation"]
+
+    assert answers == [("MUTATION_OUTCOME_UNKNOWN", None), ("MUTATION_OUTCOME_UNKNOWN", None)]
+    assert send()["mutated"] is False
+    assert calls == 1
+
+
+def test_a_committed_failure_whose_terminal_is_lost_keeps_its_code_on_every_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a leaf committed and then failed its cleanup, and recording that failure failed twice. The retry that
+    resumed the stored failure answered a generic unknown outcome instead of the failure's own code."""
+    manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
+    target = tmp_path / "vault" / "Knowledge Base" / "Notes" / "note.md"
+    target.parent.mkdir(parents=True)
+    calls = 0
+
+    def commits_then_fails_its_cleanup(vault: Path) -> None:
+        nonlocal calls
+        calls += 1
+        batch_atomic_write([PlannedWrite(target, "committed\n")], vault_root=vault)
+        raise _committed_error(tmp_path, targets=("Knowledge Base/Notes/note.md",))
+
+    persist = IdempotencyStore._persist_committed_failure  # noqa: SLF001
+    failures = 0
+
+    def lose_the_failure_twice(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        nonlocal failures
+        failures += 1
+        if failures <= 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(IdempotencyStore, "_persist_committed_failure", lose_the_failure_twice)
+    command = _command(writes=True, leaf=commits_then_fails_its_cleanup)
+
+    codes = []
+    for _ in range(3):  # the call, a retry whose resume also fails to record it, then one that records it
+        with pytest.raises(Exception) as failed:  # noqa: PT011 - the first send raises the leaf's own error type
+            manager.invoke(command, (tmp_path / "vault",), {}, idempotency_key="cleanup-lost",
+                           idempotency_principal_scope="principal:alice")
+        codes.append(getattr(failed.value, "code", None))
+
+    assert codes == ["BATCH_CLEANUP_INCOMPLETE"] * 3
     assert calls == 1
 
 
@@ -6206,7 +6339,10 @@ def test_idempotency_store_holds_no_sqlite_handle_after_construction(tmp_path: P
     finally:
         gc.enable()
 
-    assert "idempotency.sqlite-wal" not in before
+    if not hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
+        # Here the last close deletes the WAL, so a WAL left behind means a handle is still open. A Python that
+        # can keep the WAL keeps it on every close (sidecar_store.skip_checkpoint_on_close), leaked or not.
+        assert "idempotency.sqlite-wal" not in before
     assert before == after
 
 

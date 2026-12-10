@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from base64 import b32encode
@@ -317,15 +318,18 @@ async def _world(cell_db: CellDatabase, *, link_seconds: int = 24 * 3600, grant_
                     storage, relayed, attempts, Starlette(routes=routes))
 
 
-async def test_a_pause_on_another_volume_is_refused_and_opens_no_attempt(cell_db) -> None:
+async def test_a_pause_on_another_volume_is_refused_and_opens_no_attempt(cell_db, caplog) -> None:
     async with _world(cell_db) as world:
         world.kube.add_volume(claim="foreign-data", volume="volume-foreign")
         pause = uuid4()
         world.kube.run_pod(PAUSE_PHASE, pause, data_claim="foreign-data")
 
-        refused = await world.call(ADMIT, pause)
+        with caplog.at_level(logging.WARNING, logger="evermatter.cloud_export_executor"):
+            refused = await world.call(ADMIT, pause)
 
         assert refused.status_code == 403 and refused.json() == {"code": "EXPORT_EXECUTOR_STORAGE_REFUSED"}
+        # The client learns no reason; the log names the check that refused.
+        assert "refused by storage: the volume under the pause's data mount is not the one its binding names" in caplog.text
         assert await world.attempt() is None
 
 

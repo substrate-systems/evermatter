@@ -1,8 +1,11 @@
-"""Owner findings about vault skills: a broken link, a shared name and a page that is no skill; and the skills the status filter hides.
+"""Owner findings about vault skills: a broken link, a shared name, a name or description outside the Agent Skills format,
+a folder past the skills extension's or a Claude client's limits and a page that is no skill; and the skills the status
+filter hides.
 
 An audit reads the catalogue's rows of `SKILL.md` pages in one native filter that opens no page (it scans the
 catalogue's rows once, so that read grows with the catalogue), and opens only the live skills' pages, to read their
-links, so the page reads grow with the number of skills and not with the vault. Each kind lists at most `PER_KIND`
+links and descriptions, and lists each live skill's folder once, so the reads grow with the number of skills and not
+with the vault. Each kind lists at most `PER_KIND`
 findings and says how many it left out. A skill the owner switched off by its status is no finding: it is information
 that the audit reports beside its findings, because nothing in it is work to do. The findings only report: nothing here
 blocks a write, a turn or the catalogue, and the audit that carries them is served to the owner alone.
@@ -10,11 +13,21 @@ blocks a write, a turn or the catalogue, and the audit that carries them is serv
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from . import capture_method, context_catalogue, find, find_corpus, request_budget, vault_skills
+from . import (
+    capture_method,
+    claude_skill_limits,
+    context_catalogue,
+    find,
+    find_corpus,
+    request_budget,
+    skill_files,
+    vault_skills,
+)
 from .audit import AuditFinding
 from .governance import egress
 
@@ -27,6 +40,10 @@ PER_KIND = 50
 BROKEN_LINK = "broken_link"
 DUPLICATE_NAME = "duplicate_name"
 MISSING_FIELDS = "missing_fields"
+INVALID_NAME = "invalid_name"
+LONG_DESCRIPTION = "long_description"
+LARGE_FOLDER = "large_folder"
+CLIENT_LIMIT = "client_limit"
 OMITTED = "omitted"
 NOT_CHECKED = "not_checked"
 
@@ -64,6 +81,9 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
     kinds = {
         MISSING_FIELDS: _missing_fields(path for path, name, _class in rows if not name),
         DUPLICATE_NAME: _duplicate_names(live),
+        INVALID_NAME: _invalid_names(live),
+        LONG_DESCRIPTION: _long_descriptions(root, live),
+        **_folder_limits(root, live),
         BROKEN_LINK: _broken_links(root, live, {path: lifecycle_class for path, _name, lifecycle_class in skills}),
     }
     findings: list[AuditFinding] = []
@@ -113,6 +133,208 @@ def _duplicate_names(live: list[tuple[str, str]]) -> list[AuditFinding]:
         for name, paths in sorted(by_name.items())
         if len(paths) > 1
     ]
+
+
+def _invalid_names(live: list[tuple[str, str]]) -> list[AuditFinding]:
+    """One finding per live skill whose name a client that lists skills would refuse; the skill stays in every other route.
+
+    What it prevents: an owner who sees a skill in recall and never in the client's skill list. It only reports, so a
+    wrong finding costs the owner one look at a name.
+    """
+    return [
+        AuditFinding(
+            category=CATEGORY, severity="warn", path=path,
+            detail=(
+                f"The skill name {name[:_TARGET_CHARS]!r} is outside the Agent Skills format, so a client that lists skills "
+                "does not show it. Recall and read_page still offer it."
+            ),
+            proposed_fix=(
+                f"Name it with 1 to {vault_skills.NAME_MAX_CHARS} lowercase letters, digits and single hyphens, "
+                "such as plan-a-trip."
+            ),
+            meta={"class": INVALID_NAME, "name": name[:_TARGET_CHARS]},
+        )
+        for path, name in live
+        if not vault_skills.name_fits_format(name)
+    ]
+
+
+def _long_descriptions(root: Path, live: list[tuple[str, str]]) -> list[AuditFinding]:
+    """One finding per live skill whose description passes the format's length; recall offers only its first part.
+
+    What it prevents: an owner whose skill never fits a turn because the words that say when it fits are cut. It only
+    reports, so a wrong finding costs the owner one look at a description.
+    """
+    found: list[AuditFinding] = []
+    for path, _name in live:
+        request_budget.checkpoint()
+        page = find_corpus.CACHE.get(root / path, root)
+        skill = None if page is None else vault_skills.recognise(path, page.frontmatter)
+        if skill is None or len(skill.description) <= vault_skills.DESCRIPTION_MAX_CHARS:
+            continue
+        found.append(AuditFinding(
+            category=CATEGORY, severity="warn", path=path,
+            detail=(
+                f"The skill's description has {len(skill.description):,} characters, more than the Agent Skills format's "
+                f"{vault_skills.DESCRIPTION_MAX_CHARS:,}, so recall offers only its first {vault_skills.DESCRIPTION_MAX_CHARS:,}."
+            ),
+            proposed_fix="Shorten the description to what the skill does and when to use it, and move the rest into its steps.",
+            meta={"class": LONG_DESCRIPTION, "chars": len(skill.description)},
+        ))
+    return found
+
+
+def _folder_limits(root: Path, live: list[tuple[str, str]]) -> dict[str, list[AuditFinding]]:
+    """The folder findings of the live skills: one per skill the skills extension's limits keep unlisted, one per
+    Claude client limit a served skill breaks, and one when more skills are live than a client lists per server.
+
+    The per-server count leaves out the live skills the extension never lists for a name outside the format, a name
+    two skills share or a folder past its limits. It still counts a skill that egress would withhold: that needs each
+    skill's egress verdict and built manifest, which the audit does not compute, so the count may run high.
+
+    What they prevent: an owner who sees a skill in recall and never in the client's skill list. They only report.
+    The folders are walked and released in chunks of the extension's page size, with the budget checked between
+    chunks, so a long audit ends inside its deadline instead of after one pass over every skill.
+    """
+    limits = claude_skill_limits.load()
+    found = {LARGE_FOLDER: [], CLIENT_LIMIT: []}
+    shared = {name for name, count in Counter(name for _path, name in live).items() if count > 1}
+    unlisted = {path for path, name in live if name in shared or not vault_skills.name_fits_format(name)}
+    downloadable = egress.release_download_filter(root)
+    for start in range(0, len(live), skill_files.SKILLS_PER_PAGE):
+        request_budget.checkpoint()
+        chunk = live[start:start + skill_files.SKILLS_PER_PAGE]
+        released = skill_files.release_folders(
+            root, skill_files.walk_folders(root, [path for path, _name in chunk]), downloadable=downloadable,
+        )
+        for path, _name in chunk:
+            # A chunk of large skills sniffs many files, so the deadline is checked per skill as well.
+            request_budget.checkpoint()
+            listed = released[path]
+            if listed is None:
+                unlisted.add(path)
+                # A skill the extension's own limits already keep unlisted has no client limits to break.
+                found[LARGE_FOLDER].append(AuditFinding(
+                    category=CATEGORY, severity="warn", path=path,
+                    detail=(
+                        f"The skill's folder passes the skills extension's limits of {skill_files.SERVED_MAX_FILES} "
+                        f"files, SKILL.md included, and {skill_files.SERVED_MAX_BYTES // (1024 * 1024)} MiB, so a "
+                        "client that lists skills over MCP does not show it. Recall and read_page still offer it."
+                    ),
+                    proposed_fix="Move the files the skill does not need out of its folder.",
+                    meta={"class": LARGE_FOLDER},
+                ))
+                continue
+            _client_findings(root, path, listed.files, limits, found[CLIENT_LIMIT])
+    listable = [path for path, _name in live if path not in unlisted]
+    if len(listable) > limits.skills_per_server:
+        # First of its kind, so the cap on findings per kind never drops the one warning among the information.
+        found[CLIENT_LIMIT].insert(0, AuditFinding(
+            category=CATEGORY, severity="warn", path=listable[limits.skills_per_server],
+            detail=(
+                f"{len(listable)} skills this server lists are more than the {limits.skills_per_server} skills a Claude client "
+                "lists per server, so it may show only part of them. Recall and read_page still offer them."
+            ),
+            proposed_fix="Switch skills off by their status, or serve some of them from another server.",
+            meta={"class": CLIENT_LIMIT, "limit": "skills_per_server"},
+        ))
+    return found
+
+
+def _client_findings(
+    root: Path, path: str, files: tuple[skill_files.FolderFile, ...],
+    limits: claude_skill_limits.ClientLimits, out: list[AuditFinding],
+) -> None:
+    """One finding per Claude client limit a served skill breaks.
+
+    These limits hold only on a connector the client scans, such as a Directory connector on claude.ai; a server
+    added with `claude mcp add` is not scanned and loads the skill. So each finding is information, not a warning.
+
+    The manifest's own files are judged: a file the client never sees cannot break its limits. Unscanned types and
+    dependency lock files pass free and count nothing; every other file is scanned, so its text is sniffed once
+    (kept by `is_text` while the file's size and modification time stand) and counted. `SKILL.md` is itself a
+    scanned text file.
+    """
+    over: list[str] = []
+    refused: list[str] = []
+    scanned = 0
+    md_bytes = _skill_page_bytes(root, path)
+    if md_bytes is not None:
+        # `SKILL.md` sits at the skill folder's root, so no folder the client refuses text in can hold it.
+        scanned += md_bytes
+        if md_bytes > limits.text_file_bytes:
+            over.append(vault_skills.SKILL_FILE)
+    for file in files:
+        name = file.path.rpartition("/")[2]
+        if (f".{name.rpartition('.')[2].casefold()}" in limits.unscanned_suffixes
+                or name.casefold() in limits.dependency_lock_files):
+            continue
+        if _blocked_text(file.path, limits) or not skill_files.is_text(root, file):
+            refused.append(file.path)
+            continue
+        scanned += file.size
+        if file.size > limits.text_file_bytes:
+            over.append(file.path)
+    if over:
+        out.append(AuditFinding(
+            category=CATEGORY, severity="info", path=path,
+            detail=(
+                f"{len(over)} of the skill's files {'has' if len(over) == 1 else 'have'} more than "
+                f"{_size_text(limits.text_file_bytes)} of text, a limit a scanned connector sets per text file, so "
+                f"{_SCANNED_ONLY}"
+            ),
+            proposed_fix="Split the file, or move it out of the skill's folder.",
+            paths=over[:_SHOWN], meta={"class": CLIENT_LIMIT, "limit": "text_file"},
+        ))
+    if scanned > limits.skill_bytes:
+        out.append(AuditFinding(
+            category=CATEGORY, severity="info", path=path,
+            detail=(
+                f"The skill's scanned files total more than {_size_text(limits.skill_bytes)}, a limit a scanned "
+                f"connector sets per skill, so {_SCANNED_ONLY}"
+            ),
+            proposed_fix="Move the files the skill does not need out of its folder.",
+            meta={"class": CLIENT_LIMIT, "limit": "skill_bytes"},
+        ))
+    if refused:
+        out.append(AuditFinding(
+            category=CATEGORY, severity="info", path=path,
+            detail=(
+                f"The skill holds {len(refused)} {'file' if len(refused) == 1 else 'files'} a scanned connector "
+                f"refuses — an archive or another binary, or text in a folder such as `dist/` — so {_SCANNED_ONLY}"
+            ),
+            proposed_fix="Move the files the skill does not need out of its folder, or serve them another way.",
+            paths=refused[:_SHOWN], meta={"class": CLIENT_LIMIT, "limit": "unsupported_file"},
+        ))
+
+
+#: The end of each scanned-connector finding: the limit holds only where the client scans the skill.
+_SCANNED_ONLY = (
+    "a scanned connector, such as a Directory connector on claude.ai, refuses the skill, while a server added with "
+    "`claude mcp add` loads it. Recall and read_page still offer it."
+)
+
+
+def _size_text(byte_count: int) -> str:
+    """A byte count for a finding's text: whole KB when it reaches one, else bytes."""
+    return f"{byte_count // 1000} KB" if byte_count >= 1000 else f"{byte_count} bytes"
+
+
+def _blocked_text(path: str, limits: claude_skill_limits.ClientLimits) -> bool:
+    """A file under a folder such as `dist/`, where a scanned connector loads no text; `path` is relative to the
+    skill's folder, as the client sees it, so a skill that itself sits under such a folder is not caught."""
+    return any(part.casefold() in limits.blocked_text_folders for part in path.split("/")[:-1])
+
+
+def _skill_page_bytes(root: Path, path: str) -> int | None:
+    """The size in bytes of the `SKILL.md` file on disk, else the body's length in the corpus cache, else None (the
+    byte checks then cover only the folder's files). The served page is a little larger: the extension appends the
+    skill-block trailer, which this does not count."""
+    try:
+        return (root / path).stat().st_size
+    except OSError:
+        page = find_corpus.CACHE.get(root / path, root)
+        return None if page is None else len(page.body.encode("utf-8"))
 
 
 def _broken_links(

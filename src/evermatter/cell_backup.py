@@ -33,9 +33,13 @@ BACKUP_ROOTS = ("vault", "host")
 STATE_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES, *ORIGINAL_KEPT_COPY_NAMES)
 # The closed retention names and restic flags in the Job contract.
 DAILY_RETENTION = ("--keep-daily", "7", "--keep-weekly", "4")
+# "restore-point" tags its snapshot for a store migration and does not prune, as "none" does not.
 RETENTION = {  # nosemgrep: ep-word-set -- the backup Job's fixed retention protocol.
-    "daily": DAILY_RETENTION, "hourly": ("--keep-hourly", "24", *DAILY_RETENTION), "none": (),
+    "daily": DAILY_RETENTION, "hourly": ("--keep-hourly", "24", *DAILY_RETENTION), "none": (), "restore-point": (),
 }
+RESTORE_POINT_TAG = "store-migration-restore-point"
+# Part of the hosted-tenant-cell retention protocol: changing it is a contract change that ships in a release.
+RESTORE_POINT_SECONDS = 14 * 86400
 CENSUS_SECONDS = STORAGE_SECONDS = 10
 MANIFEST_SECONDS = 180
 COLLECT_BY_SECONDS = 720
@@ -66,6 +70,18 @@ def _run(argv: list[str], *, stdout=None) -> subprocess.CompletedProcess[bytes]:
         return subprocess.CompletedProcess(argv, 127)
 
 
+def _expired_restore_points(listing: bytes, now: float) -> list[str]:
+    """Return the ids of restore points older than the window. Raises ValueError on a listing it cannot read."""
+    expired = []
+    for snapshot in json.loads(listing):
+        taken = datetime.fromisoformat(snapshot["time"])
+        if taken.tzinfo is None or not is_sha256(snapshot["id"]):
+            raise ValueError
+        if now - taken.timestamp() > RESTORE_POINT_SECONDS:
+            expired.append(snapshot["id"])
+    return expired
+
+
 def _pruned(flags: tuple[str, ...], tag: str, started: float) -> bool:
     deadline = started + PRUNE_BY_SECONDS
     stopping = False
@@ -74,12 +90,10 @@ def _pruned(flags: tuple[str, ...], tag: str, started: float) -> bool:
         nonlocal stopping
         stopping = True
 
-    # The CLI can be PID 1. Keep the handler lightweight and forward TERM from the wait loop.
-    previous = signal.signal(signal.SIGTERM, stop)
-    try:
+    def finished(argv: list[str], stdout=None) -> bool:
         if stopping or time.monotonic() >= deadline:
             return False
-        process = subprocess.Popen(["restic", "forget", "--group-by", "", *flags, "--keep-tag", tag, "--prune"])
+        process = subprocess.Popen(argv, stdout=stdout)
         while not stopping:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -92,11 +106,26 @@ def _pruned(flags: tuple[str, ...], tag: str, started: float) -> bool:
         # Give restic a chance to release its repository lock before the Job stops.
         process.terminate()
         process.wait(timeout=PRUNE_TERM_GRACE_SECONDS)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+        return False
+
+    # The CLI can be PID 1. Keep the handler lightweight and forward TERM from the wait loop.
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        with tempfile.TemporaryFile() as listing:
+            if not finished(["restic", "snapshots", "--json", "--tag", RESTORE_POINT_TAG], stdout=listing):
+                return False
+            listing.seek(0)
+            # A listing this Job cannot read fails the prune: a guessed expiry would drop or keep the wrong point.
+            expired = _expired_restore_points(listing.read(), time.time())
+        # restic tag with no snapshot id rewrites every snapshot, so an empty list must skip the call.
+        if expired and not finished(["restic", "tag", "--remove", RESTORE_POINT_TAG, *expired]):
+            return False
+        return finished(["restic", "forget", "--group-by", "", *flags, "--keep-tag", tag,
+                         "--keep-tag", RESTORE_POINT_TAG, "--prune"])
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.TimeoutExpired):
+        return False
     finally:
         signal.signal(signal.SIGTERM, previous)
-    return False
 
 
 def _append_report(value: bytes) -> None:
@@ -204,14 +233,14 @@ def backup_main(argv: list[str]) -> int:
         return _fail("BACKUP_REPOSITORY_FAILED")
     flags = RETENTION[args.retention]
     # The current prune must keep its own snapshot even if the clock put it between older points.
-    tag = uuid4().hex if flags else None
+    tag = RESTORE_POINT_TAG if args.retention == "restore-point" else uuid4().hex if flags else None
     try:
         snapshot = _take_snapshot(cell_id, collects=collects, tag=tag)
     except (OSError, subprocess.CalledProcessError):
         return _fail("BACKUP_FAILED")
     if snapshot is None:
         return _fail("BACKUP_SNAPSHOT_ID_FAILED")
-    if tag is not None:
+    if flags:
         # Keep the new restore point visible if the Job ends before the prune or its report can finish.
         try:
             TERMINATION_LOG.write_text(f"BACKUP_PRUNE_FAILED {snapshot}", encoding="ascii")

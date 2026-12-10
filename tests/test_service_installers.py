@@ -1377,7 +1377,7 @@ def test_installers_with_different_service_roots_share_the_unit_lock(tmp_path: P
         fcntl.flock(first_installer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         refused = _invoke(env, service_root.with_name("another-root"), env_file, "--seamless", "--profile", "lean")
 
-    assert refused.returncode != 0 and "another installer holds" in refused.stderr
+    assert refused.returncode != 0 and "another installer, upgrade or name move holds" in refused.stderr
     assert not (unit_dir / "evermatter.service").exists()
     assert not Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
 

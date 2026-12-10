@@ -265,8 +265,9 @@ def _report_analytics_outer_timeout(terminal, frame, test_code, reduce_code):
             if type(started) in (int, float):
                 numbers["elapsed_since_reduce_start_s"] = now - started
         elif frame.f_code is reduce_code:
-            visited = frame.f_locals.get("visited")
-            numbers["visited"] = visited if type(visited) is int else None
+            # The visit count is a local of the scan generator this frame holds as ``rows``, running or suspended.
+            scan = getattr(frame.f_locals.get("rows"), "gi_frame", None)
+            numbers["visited"] = None if scan is None else _int_local(scan, "visited")
             deadline = getattr(frame.f_locals.get("session"), "_deadline", None)
             if type(deadline) in (int, float):
                 # Positive means overdue; negative means time remains on the native deadline.
@@ -289,6 +290,14 @@ def _analytics_preparation_windows(marks):
     return windows
 
 
+_REDUCE_COUNTERS = ("visited", "flagged", "retained", "groups")
+
+
+def _int_local(frame, name):
+    value = frame.f_locals.get(name)
+    return value if type(value) is int else None
+
+
 def _report_analytics_failure(error, started, process_started, thread_started, preparation_marks=None):
     """Report only numeric counters after failure, without tracing the measured loop."""
     numbers = {"window": "reduce-call-through-error-unwind", "wall_s": time.monotonic() - started,
@@ -307,13 +316,16 @@ def _report_analytics_failure(error, started, process_started, thread_started, p
         trace = current.__traceback__
         while trace is not None:
             frame = trace.tb_frame
-            if frame.f_code is reductions._from_rows.__code__:
-                # Fixed reducer counters exclude source rows, values and query text.
-                counters = {name: value if type(value := frame.f_locals.get(name)) is int else None
-                            for name in ("visited", "flagged", "retained")}
+            # Fixed reducer counters exclude source rows, values and query text. The scan owns the visit
+            # count and the fold owns the rest; a refusal raised in the fold leaves the scan off the trace.
+            if frame.f_code is reductions._iter_rows.__code__:
+                counters = numbers["partial_reduce"] = numbers["partial_reduce"] or dict.fromkeys(_REDUCE_COUNTERS)
+                counters["visited"] = _int_local(frame, "visited")
+            elif frame.f_code is reductions._group_rows.__code__:
+                counters = numbers["partial_reduce"] = numbers["partial_reduce"] or dict.fromkeys(_REDUCE_COUNTERS)
+                counters["flagged"], counters["retained"] = _int_local(frame, "flagged"), _int_local(frame, "retained")
                 groups = frame.f_locals.get("groups")
                 counters["groups"] = len(groups) if type(groups) is dict else None
-                numbers["partial_reduce"] = counters
             trace = trace.tb_next
     print("analytics_failure " + json.dumps(numbers, sort_keys=True), flush=True)
 

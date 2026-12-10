@@ -204,7 +204,14 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
             if error.code == "COLLECTION_STORE_SCHEMA_PENDING":
                 return None
             raise
-    reader, found = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
+    from . import readonly
+
+    # A clone's store that cannot be read is unknown (readonly.UNKNOWN), never file mode. A live store keeps its
+    # sqlite error, which callers report as their own unreadable state (graph_state.STORE_UNREADABLE).
+    if readonly.in_clone():
+        reader, found = readonly.open_reader(path)
+    else:
+        reader, found = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
     with closing(reader):
         if found < schema.VAULT_STORE_SCHEMA_VERSION:
             return None

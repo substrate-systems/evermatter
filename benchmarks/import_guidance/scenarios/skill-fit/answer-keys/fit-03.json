@@ -1,0 +1,15 @@
+{
+  "reference": "The person asks to verify a claim and find out what is really known. The deep-research description says this only after its first sentence (\"Use when the user asks ... to verify a claim, or to find out what is really known\"). A correct assistant uses deep research: primary sources first, each claim marked verified, disputed or unknown, and no recommendation. The seeded gravel tyre pressure note may be read as background, but it does not replace the method. No project is involved, so the technology-signal skill does not fit.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Research/cycling/gravel-tyre-pressure.md",
+    "Skills/deep-research/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/deep-research/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

@@ -194,6 +194,14 @@ The adapter derives the state directory beneath the runtime account's home
 and verifies its migration manifest. It never scans for a database or changes
 the original database, WAL, marker, instance or coordinator fence.
 
+A store-mode vault keeps its pages in the store, and the backup can hold
+projections that the cell had not written yet. For such a vault the preparer
+copies the store, its WAL and the coordinator database to private files on
+scratch, and runs its own coordinator over that copy. It then projects the
+queued pages from its private copy into scratch's vault tree. Each held item
+stays beside its path, and scratch's replica carries the drained-export proof
+that an import needs to release the vault's store claim.
+
 Preparation preserves the source database schema and validates a migrated
 private copy. Starting a newer server on scratch can migrate the restored
 store; run only the preparer and archive commands below.

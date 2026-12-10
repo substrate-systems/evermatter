@@ -29,9 +29,6 @@
     "repository": "substrate-systems/evermatter-plugins",
     "name": "evermatter"
   },
-  "release_asset_aliases": {
-    "openai.zip": ["exomem-cloud-openai.zip"]
-  },
   "edition_identities": {
     "claude": {
       "shared_references": true,

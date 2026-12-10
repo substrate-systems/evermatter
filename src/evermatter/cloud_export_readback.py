@@ -22,7 +22,14 @@ class CommittedExport:
 
 
 class ReadbackRefused(Exception):
-    """The request or response differs from the committed ciphertext range."""
+    """The request or response differs from the committed ciphertext range.
+
+    Its message is a fixed short phrase that names the failed check, for the executor's log. It carries
+    only a status code or a header name, never a URL, a header value, a signature or a key.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
 
 
 class ReadbackUnavailable(Exception):
@@ -31,7 +38,7 @@ class ReadbackUnavailable(Exception):
 
 def _require_current_attempt(deadline: float, active: Callable[[], bool]) -> None:
     if not active():
-        raise ReadbackRefused
+        raise ReadbackRefused("attempt no longer active")
     if asyncio.get_running_loop().time() >= deadline:
         raise ReadbackUnavailable
 
@@ -47,14 +54,18 @@ def open_readback(
     the signer adds the credential headers. `active` reads the local signal that retires the attempt.
     """
     # S3's literal null version can be overwritten when versioning is suspended.
-    if (not archive.version_id or archive.version_id == "null" or type(archive.ciphertext_bytes) is not int
-            or archive.ciphertext_bytes <= 0 or any(part in ("", ".", "..") for part in archive.object_key.split("/"))):
-        raise ReadbackRefused
+    if not archive.version_id or archive.version_id == "null":
+        raise ReadbackRefused("committed version id is missing or null")
+    if type(archive.ciphertext_bytes) is not int or archive.ciphertext_bytes <= 0:
+        raise ReadbackRefused("committed ciphertext size is not positive")
+    if any(part in ("", ".", "..") for part in archive.object_key.split("/")):
+        raise ReadbackRefused("committed object key is not a plain path")
     # The existing staging client uses path-style requests with one bucket segment.
     bucket = staging_bucket_url.raw_path.removesuffix(b"/")
     if (staging_bucket_url.scheme != "https" or not staging_bucket_url.host or staging_bucket_url.userinfo
             or staging_bucket_url.fragment or not re.fullmatch(rb"/[A-Za-z0-9][A-Za-z0-9.-]{0,62}", bucket)):
-        raise ReadbackRefused
+        raise ReadbackRefused(
+            "staging url is not https" if staging_bucket_url.scheme != "https" else "staging url is not a plain bucket url")
     target = staging_bucket_url.copy_with(raw_path=(
         bucket + b"/" + quote(archive.object_key, safe="/").encode("ascii")
         + b"?versionId=" + quote(archive.version_id, safe="").encode("ascii")
@@ -72,10 +83,30 @@ class _AuthenticatedReadback:
     sign_read: Callable[[str, str], httpx.Headers]
     active: Callable[[], bool]
 
+    def _response_difference(self, response: httpx.Response, content_range: str, length: int) -> str | None:
+        """The first check that the storage's answer fails, as a fixed phrase: a status code or a header name."""
+        if response.status_code != 206:
+            return f"response status {response.status_code}"
+        headers = response.headers
+        if headers.get("X-Amz-Version-Id") != self.archive.version_id:
+            return "response header X-Amz-Version-Id differs"
+        if headers.get("Content-Range") != content_range:
+            return "response header Content-Range differs"
+        if headers.get("Content-Length") != str(length):
+            return "response header Content-Length differs"
+        if headers.get("Content-Encoding", "identity").lower() != "identity":
+            return "response header Content-Encoding differs"
+        return None
+
     async def read(self, offset: int, length: int) -> bytes:
-        if (type(offset) is not int or type(length) is not int or not 1 <= length <= VERIFY_BLOCK_BYTES
-                or not 0 <= offset <= self.archive.ciphertext_bytes - length):
-            raise ReadbackRefused
+        if type(offset) is not int:
+            raise ReadbackRefused("range offset is not an integer")
+        if type(length) is not int:
+            raise ReadbackRefused("range length is not an integer")
+        if not 1 <= length <= VERIFY_BLOCK_BYTES:
+            raise ReadbackRefused("range length is out of bounds")
+        if not 0 <= offset <= self.archive.ciphertext_bytes - length:
+            raise ReadbackRefused("range offset is outside the object")
         _require_current_attempt(self.deadline, self.active)
         last = offset + length - 1
         request_range = f"bytes={offset}-{last}"
@@ -83,7 +114,7 @@ class _AuthenticatedReadback:
         try:
             signed = self.sign_read(str(self.target), request_range)
             if not signed.get("Authorization") or not set(signed) <= SIGNATURE_HEADERS:
-                raise ReadbackRefused
+                raise ReadbackRefused("signer returned unexpected headers")
             # Only the relay controls the URL, headers that route the request, and transport settings.
             request = httpx.Request("GET", self.target, headers=[
                 *signed.multi_items(), ("Range", request_range), ("Accept-Encoding", "identity"),
@@ -95,14 +126,12 @@ class _AuthenticatedReadback:
             )) as response:
                 if response.status_code == 429 or response.status_code >= 500:
                     raise ReadbackUnavailable
-                if (response.status_code != 206 or response.headers.get("X-Amz-Version-Id") != self.archive.version_id
-                        or response.headers.get("Content-Range") != content_range
-                        or response.headers.get("Content-Length") != str(length)
-                        or response.headers.get("Content-Encoding", "identity").lower() != "identity"):
-                    raise ReadbackRefused
+                differs = self._response_difference(response, content_range, length)
+                if differs:
+                    raise ReadbackRefused(differs)
                 async for chunk in response.aiter_raw(chunk_size=64 * 1024):
                     if len(body) + len(chunk) > length:
-                        raise ReadbackRefused
+                        raise ReadbackRefused("response body is longer than the range")
                     body.extend(chunk)
         except (TimeoutError, httpx.HTTPError, ValueError):
             # Keep provider URLs and authentication headers out of diagnostics.

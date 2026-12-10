@@ -1,18 +1,25 @@
 """log.md size-triggered rotation: capped live log, byte-exact archives.
 
 Every write op reads + rewrites log.md whole, so an unbounded activity log
-makes every write O(log size). Rotation moves the tail beyond the newest
-`LOG_ROTATE_KEEP_ENTRIES` entries into `Knowledge Base/_archive/logs/`
-(excluded from find/index walks AND the incremental index paths) — append-only
-history is preserved byte-exact, just relocated.
+makes every write O(log size). Rotation moves every entry older than the
+newest ones that fit in a quarter of the threshold (at least
+`LOG_ROTATE_KEEP_ENTRIES` while they fit in half) into
+`Knowledge Base/_archive/logs/` (excluded from find/index walks AND the
+incremental index paths) — append-only history is preserved byte-exact, just
+relocated.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 
 import pytest
 
+from evermatter import add as add_module
+from evermatter import adopt as adopt_module
+from evermatter import preserve as preserve_module
+from evermatter import schema as schema_module
 from evermatter import vault as vault_module
 from evermatter.vault import (
     LOG_ROTATE_KEEP_ENTRIES,
@@ -68,26 +75,26 @@ def test_rotation_keeps_newest_and_archives_tail_byte_exact(
 
     live = log_file.read_text(encoding="utf-8")
     assert live.startswith(HEADER)
-    assert live.count("## [") == LOG_ROTATE_KEEP_ENTRIES
+    assert log_file.stat().st_size <= 1000 // 2
     assert "Notes/probe-0000" in live  # newest-first: entry 0 is at the top
 
     archives = sorted((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))
     assert len(archives) == 1
     archived = archives[0].read_text(encoding="utf-8")
-    assert archived.count("## [") == 37
+    assert archived.count("## [") == n - live.count("## [")
     # Byte-exact preservation: live entries + archived tail == original entries.
     live_entries = live[len(HEADER):]
     tail_start = archived.find("## [")
     assert HEADER + live_entries + archived[tail_start:] == original
 
 
-def test_second_rotation_is_noop_at_entry_floor(
+def test_second_rotation_is_noop(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
     monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, log_newline)
     assert rotate_log_if_needed(vault) is not None
-    # Still over the byte threshold, but at the entry-count floor: no-op.
+    # The kept part fits in half the threshold, so nothing is left to rotate.
     assert rotate_log_if_needed(vault) is None
 
 
@@ -108,6 +115,105 @@ def test_write_log_entry_triggers_rotation(
     assert archives, "write_log_entry should have triggered a rotation"
     live = (vault / "Knowledge Base" / "log.md").read_text(encoding="utf-8")
     assert "rotation trigger probe" in live  # the new entry stays live
+
+
+def test_a_source_save_rotates_a_log_past_the_threshold(
+    vault: Path, source_schema: schema_module.SourceSchema, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saves are the log's most frequent writer; one that skipped rotation let the log grow without bound."""
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
+    log_file, seeded = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
+
+    add_module.add(vault, source_schema, content="Tide table notes.", source_type="session", title="Tide tables")
+
+    live = log_file.read_text(encoding="utf-8")
+    assert log_file.stat().st_size <= 1000 // 2
+    assert "Tide tables" in live  # the new entry stays live
+    (archive,) = (vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md")
+    # The save's entry is the newest live one, so the seeded entries resume in the archive after the rest.
+    first_archived = _entry(live.count("## [") - 1)
+    assert archive.read_text(encoding="utf-8").endswith(seeded[seeded.index(first_archived):])
+
+
+def test_a_busy_log_rotates_once_and_then_waits_for_new_activity(
+    vault: Path, source_schema: schema_module.SourceSchema, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: rotation kept a fixed count of entries, so a log of ordinary entries stayed past the threshold
+    after rotating, and every later save rotated again and wrote one more archive."""
+    monkeypatch.delenv("EVERMATTER_LOG_ROTATE_BYTES", raising=False)
+    log_file = vault / "Knowledge Base" / "log.md"
+    entries = "".join(f"## [2026-01-01] note | Notes/probe-{i:04d}\n\n{'Entry body. ' * 54}\n\n" for i in range(201))
+    log_file.write_bytes((HEADER + entries).encode("utf-8"))
+    assert log_file.stat().st_size > vault_module.LOG_ROTATE_BYTES_DEFAULT
+
+    for n in range(6):
+        add_module.add(vault, source_schema, content=f"Tide table notes {n}.", source_type="session", title=f"Tide {n}")
+
+    assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
+    assert log_file.stat().st_size < vault_module.LOG_ROTATE_BYTES_DEFAULT
+    assert "Tide 5" in log_file.read_text(encoding="utf-8")
+
+
+def test_a_log_of_large_entries_rotates_once_and_then_waits_for_new_activity(
+    vault: Path, source_schema: schema_module.SourceSchema, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: rotation kept 50 entries whatever their size, so a log whose newest 50 entries passed the
+    threshold stayed past it after rotating, and every later save rotated again and wrote one more archive."""
+    monkeypatch.delenv("EVERMATTER_LOG_ROTATE_BYTES", raising=False)
+    log_file = vault / "Knowledge Base" / "log.md"
+    entries = [f"## [2026-01-01] note | Notes/probe-{i:04d}\n\n{'Entry body. ' * 256}\n\n" for i in range(60)]
+    log_file.write_bytes((HEADER + "".join(entries)).encode("utf-8"))
+    assert len("".join(entries[:LOG_ROTATE_KEEP_ENTRIES])) > vault_module.LOG_ROTATE_BYTES_DEFAULT
+
+    for n in range(6):
+        add_module.add(vault, source_schema, content=f"Tide table notes {n}.", source_type="session", title=f"Tide {n}")
+
+    assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
+    assert log_file.stat().st_size < vault_module.LOG_ROTATE_BYTES_DEFAULT
+    assert "Tide 5" in log_file.read_text(encoding="utf-8")
+
+
+def test_an_evidence_capture_rotates_a_log_past_the_threshold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence captures write the log on their own path; one that skipped rotation let the log grow without bound."""
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
+    log_file, _ = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
+
+    preserve_module.preserve(
+        vault, scope="Harbour", category="letters", filename="tide-notice.txt",
+        content="The tide table moved an hour.", today=dt.date(2026, 1, 2),
+    )
+
+    live = log_file.read_text(encoding="utf-8")
+    assert log_file.stat().st_size <= 1000 // 2
+    assert "tide-notice.txt" in live  # the new entry stays live
+    assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
+
+
+def test_an_evidence_capture_keeps_working_when_a_small_log_cannot_rotate(vault: Path) -> None:
+    log_file, _ = _seed_log(vault, 1, "\n")
+    archive = log_file.parent / "_archive" / "logs"
+    archive.parent.mkdir(exist_ok=True)
+    archive.write_text("The archive location is occupied.", encoding="utf-8")
+
+    preserve_module.preserve(
+        vault, scope="Harbour", category="letters", filename="tide-notice.txt",
+        content="The tide table moved an hour.", today=dt.date(2026, 1, 2),
+    )
+
+    assert "tide-notice.txt" in log_file.read_text(encoding="utf-8")
+
+
+def test_an_adoption_manifest_rotates_a_log_past_the_threshold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Adoption writes the log on its own path; one that skipped rotation left an outgrown log in place."""
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
+    log_file, _ = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
+
+    report = adopt_module.adopt(vault, mode="save-manifest", today=dt.date(2026, 1, 2))
+
+    live = log_file.read_text(encoding="utf-8")
+    assert log_file.stat().st_size <= 1000 // 2
+    assert report["manifest"]["path"].removeprefix("Knowledge Base/").removesuffix(".md") in live
+    assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
 
 
 def test_log_rotation_plan_is_pure_deterministic_and_replay_stable(

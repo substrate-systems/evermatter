@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path, PurePosixPath
@@ -59,7 +59,12 @@ from .vault import (
     read_guarded_text,
     walk_vault_md,
 )
-from .writer_lease import active_manager, active_mutation_request_id, mark_active_mutation_committed
+from .writer_lease import (
+    active_manager,
+    active_mutation_request_id,
+    mark_active_mutation_committed,
+    parts_unconfirmed,
+)
 
 MAX_FILES = 8
 #: The per-file and per-call caps on a Cloud cell. The artifact broker's grants
@@ -76,7 +81,7 @@ _RETRIEVAL_DEADLINE_SECONDS = 20.0
 _BATCH_DEADLINE_SECONDS = 60.0
 #: The slowest average rate a standalone server's pull may keep beyond its fixed allowance:
 #: 2 Mbit/s, below any broadband link, so only a pull that trickles or stalls runs out.
-_MIN_BYTES_PER_SECOND = 256 * 1024
+MIN_BYTES_PER_SECOND = 256 * 1024
 #: A Cloud cell's default staged-file ceiling: 200 MiB is about 17 s of the 25 s that one 50 s call leaves for a
 #: commit, at the ~12 MiB/s that apply measured (the batch re-reads its copy 15 times); a measured volume replaces it.
 _CLOUD_ADOPTION_CEILING = 200 * 1024 * 1024
@@ -91,13 +96,68 @@ _DNS_WORKERS = threading.BoundedSemaphore(4)
 _RETRIEVAL_WORKERS = threading.BoundedSemaphore(4)
 
 
-class SafeFetchError(Exception):
-    """A stable, content-free artifact retrieval failure."""
+#: The origin headers a fetch failure or a response carries to its caller: the signals that `link-acquisition` maps.
+#: The artifact broker returns exactly these from an origin, so a Cloud cell reads the same signals a server reads.
+# nosemgrep: ep-word-set -- the closed set of protocol header names a fetch forwards as policy signals.
+SIGNAL_HEADERS = (
+    "retry-after", "cf-mitigated", "www-authenticate", "tdm-reservation", "tdm-policy", "content-type", "content-length",
+)
+#: The closed set of causes that a `SafeFetchError` may name, set where the fetcher knows the protocol or socket fact.
+# nosemgrep: ep-word-set -- closed set of fetcher fault kinds that `link_acquisition` maps to outcomes, not vocabulary.
+CAUSES = frozenset({
+    "dns", "not_public", "too_large", "redirects", "downgrade", "timeout", "tls", "reset", "status", "robots",
+    "robots_unavailable", "tdm_reserved", "not_expected", "busy", "restarted", "cancelled",
+})
 
-    def __init__(self, code: str, reason: str) -> None:
+
+class SafeFetchError(Exception):
+    """A stable, content-free artifact retrieval failure.
+
+    `cause`, `status` and `headers` carry the protocol signals of the failure (`CAUSES`, the origin's HTTP status and its
+    `SIGNAL_HEADERS`), so a caller that must tell failures apart never reads the reason text.
+    """
+
+    def __init__(
+        self, code: str, reason: str, *, cause: str | None = None, status: int | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         super().__init__(reason)
         self.code = code
         self.reason = reason
+        self.cause = cause
+        self.status = status
+        self.headers: dict[str, str] = dict(headers or {})
+
+
+def _cause_of(error: BaseException | None) -> str | None:
+    """The cause that a socket or TLS exception names; None when it names none of them."""
+    if isinstance(error, ssl.SSLError):
+        return "tls"
+    if isinstance(error, (ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected, http.client.IncompleteRead)):
+        return "reset"
+    if isinstance(error, TimeoutError):  # socket.timeout is TimeoutError
+        return "timeout"
+    return None
+
+
+def signal_headers(response: http.client.HTTPResponse) -> dict[str, str]:
+    """The `SIGNAL_HEADERS` that `response` carries, lower-cased by name."""
+    found = {}
+    for name in SIGNAL_HEADERS:
+        value = response.getheader(name)
+        if value is not None:
+            found[name] = value[:512]
+    return found
+
+
+@dataclass(frozen=True)
+class FetchResponse:
+    """The final successful response of a fetch, shown to its gate before one body byte is read."""
+
+    url: str
+    status: int
+    headers: Mapping[str, str]
+    redirects: int
 
 
 @dataclass
@@ -108,10 +168,14 @@ class FetchBudget:
     #: Each byte a pull receives moves its deadlines `1 / min_bytes_per_second` seconds
     #: later. Zero keeps them fixed, as a cell and the artifact broker's own deadline expect.
     min_bytes_per_second: int = 0
+    #: A Cloud cell's broker pulls, held to the broker grant's 100 MiB and fixed deadlines even
+    #: when this budget admits session-sized held files (add-cloud-upload-sessions D5). One
+    #: instance per call, so its total counts every pull of the call. None: pulls take this budget.
+    pull_cap: FetchBudget | None = None
 
     def validate_content_length(self, length: int) -> None:
         if length < 0 or length > self.max_file_bytes or self.total_bytes + length > self.max_total_bytes:
-            raise SafeFetchError("TOO_LARGE", "download exceeds the size limit")
+            raise SafeFetchError("TOO_LARGE", "download exceeds the size limit", cause="too_large")
 
     def consume(self, size: int) -> None:
         self.validate_content_length(size)
@@ -131,17 +195,26 @@ def fetch_budget() -> FetchBudget:
     call's handles together, as large as a session may be. It bounds a pull by a
     minimum rate rather than a fixed time: a fixed time either stops a healthy
     multi-gigabyte pull or lets a trickle run as long. A Cloud cell keeps
-    the broker-bound cap and fixed deadlines.
+    the broker-bound cap and fixed deadlines — unless its session switch is on,
+    when a held handle can be as large as a session commits (add-cloud-upload-sessions D5).
+    Its broker pulls still go through `pull_cap`, the broker's 100 MiB and fixed deadlines.
     """
     from .cloud_cell import cloud_mode_enabled
 
     if cloud_mode_enabled():
-        return FetchBudget()
+        from .cloud_origin import upload_sessions_enabled
+
+        if not upload_sessions_enabled():
+            return FetchBudget()
+        from .upload_sessions import max_bytes_from_env
+
+        cap = max_bytes_from_env()
+        return FetchBudget(max_file_bytes=cap, max_total_bytes=cap, pull_cap=FetchBudget())
     from .upload_sessions import max_bytes_from_env
 
     cap = max_bytes_from_env()
     return FetchBudget(
-        max_file_bytes=cap, max_total_bytes=cap, min_bytes_per_second=_MIN_BYTES_PER_SECOND
+        max_file_bytes=cap, max_total_bytes=cap, min_bytes_per_second=MIN_BYTES_PER_SECOND
     )
 
 
@@ -225,7 +298,7 @@ def remaining_retrieval_timeout(
     """Return the remaining absolute retrieval budget or fail content-free."""
     remaining = deadline - (clock or _monotonic)()
     if remaining <= 0:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out")
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out", cause="timeout")
     return min(_TIMEOUT_SECONDS, remaining)
 
 
@@ -257,7 +330,7 @@ def _bounded_retrieval_call(
                 cancel()
             except (AttributeError, OSError, http.client.HTTPException):
                 pass
-        return SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out")
+        return SafeFetchError("SAFE_FETCH_FAILED", "download retrieval timed out", cause="timeout")
 
     try:
         return request_budget.bounded_blocking_call(
@@ -287,8 +360,17 @@ def validate_download_url(value: object):
 
 
 def validate_redirect_url(current_url: str, location: str):
-    """Resolve and validate one redirect target under the same hostile-input rules."""
-    return validate_download_url(urljoin(current_url, location))
+    """Resolve and validate one redirect target under the same hostile-input rules.
+
+    A fragment is never sent to an origin, so one on the target is dropped, not refused; a hop
+    from https to plain http is refused under its own cause rather than as a malformed URL.
+    """
+    resolved = urljoin(current_url, location)
+    parts = urlsplit(resolved)
+    if parts.scheme.lower() == "http" and urlsplit(current_url).scheme.lower() == "https":
+        # `downgrade` names the cause for every caller; the link path's own wording comes from classify.
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download URL must use HTTPS", cause="downgrade")
+    return validate_download_url(parts._replace(fragment="").geturl())
 
 
 def _bounded_resolve(
@@ -297,7 +379,7 @@ def _bounded_resolve(
     """Bound one blocking resolver call without retaining unbounded workers."""
     timeout = remaining_retrieval_timeout(deadline)
     if not _DNS_WORKERS.acquire(timeout=timeout):
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved")
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="timeout")
     result: Queue[tuple[bool, object]] = Queue(maxsize=1)
 
     def _resolve() -> None:
@@ -312,9 +394,9 @@ def _bounded_resolve(
     try:
         succeeded, value = result.get(timeout=remaining_retrieval_timeout(deadline))
     except Empty as error:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved") from error
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="timeout") from error
     if not succeeded:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved") from value
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="dns") from value
     return value  # type: ignore[return-value]
 
 
@@ -334,20 +416,20 @@ def resolve_public_addresses(
     try:
         answers = _bounded_resolve(resolve, deadline=deadline) if deadline is not None else resolve()
     except OSError as error:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved") from error
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="dns") from error
     public: list[str] = []
     try:
         for answer in answers:
             address = ipaddress.ip_address(answer)
             if not address.is_global:
-                raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public")
+                raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public", cause="not_public")
             rendered = str(address)
             if rendered not in public:
                 public.append(rendered)
     except (TypeError, ValueError) as error:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public") from error
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public", cause="not_public") from error
     if not public:
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public")
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download destination is not public", cause="not_public")
     return tuple(public)
 
 
@@ -581,9 +663,13 @@ def stage_artifact(
     elif cloud:
         from .cloud_artifact_transport import stage_cloud_artifact
 
+        pull = budget.pull_cap or budget
         artifact = stage_cloud_artifact(
-            file, budget, index=index, lane=lane, batch_deadline=batch_deadline
+            file, pull, index=index, lane=lane, batch_deadline=batch_deadline
         )
+        if pull is not budget:
+            # The pull counted itself against the broker's cap; the call's own total counts it too.
+            budget.consume(artifact.size)
     elif directory is None:
         artifact = stage_direct_artifact(file, budget, batch_deadline=batch_deadline)
     else:
@@ -623,8 +709,24 @@ def stage_direct_artifact(
     directory: Path | None = None,
     reserve_bytes: Callable[[int], None] | None = None,
     staging_vault: Path | None = None,
+    user_agent: str | None = None,
+    max_redirects: int = MAX_REDIRECTS,
+    final_redirect_limit: Callable[[str | None], int] | None = None,
+    gate: Callable[[FetchResponse], int | None] | None = None,
+    redirect_gate: Callable[[FetchResponse], None] | None = None,
+    truncate: bool = False,
 ) -> StagedArtifact:
-    """Canonical safe fetch, also used by the isolated artifact broker."""
+    """Canonical safe fetch, also used by the isolated artifact broker.
+
+    A link fetch (`link-acquisition`) adds six optional arguments. `user_agent` names the fetcher to the origin.
+    `max_redirects` is the most redirects the loop follows; `final_redirect_limit` then takes the final response's
+    content type and returns how many of them that response may have taken, because a podcast enclosure passes more
+    measurement redirects than a page and the type is known only at the end. `gate` sees the final successful
+    response before one body byte is read, and returns a byte cap to enforce while streaming — a cap of zero stages
+    an empty artifact and reads no body — or raises. `redirect_gate` sees each hop's target and the redirect
+    response's signals before the hop is requested, and ends the fetch by raising. `truncate` cuts a body at the
+    budget instead of failing, for a reader that takes a prefix, as a crawler takes a cut robots.txt.
+    """
     file_id = _file_id(file)
     current_url = str(file.get("download_url") or "")
     redirects = 0
@@ -663,6 +765,8 @@ def stage_direct_artifact(
                     host_header = host if port == 443 else f"{host}:{port}"
                     connection.putheader("Host", host_header)
                     connection.putheader("Accept-Encoding", "identity")
+                    if user_agent is not None:
+                        connection.putheader("User-Agent", user_agent)
                     connection.endheaders()
                     response = _bounded_retrieval_call(
                         connection.getresponse,
@@ -682,22 +786,31 @@ def stage_direct_artifact(
                     last_error = error
                     connection.close()
             if response is None:
-                raise SafeFetchError("SAFE_FETCH_FAILED", "download could not be retrieved") from last_error
+                raise SafeFetchError(
+                    "SAFE_FETCH_FAILED", "download could not be retrieved", cause=_cause_of(last_error)
+                ) from last_error
             status = response.status
             if status in {301, 302, 303, 307, 308}:
                 location = response.getheader("Location")
+                signals = signal_headers(response)
                 response.close()
                 selected_connection.close()
-                if not location or redirects >= MAX_REDIRECTS:
-                    raise SafeFetchError("SAFE_FETCH_FAILED", "download redirected too many times")
+                if not location or redirects >= max_redirects:
+                    raise SafeFetchError("SAFE_FETCH_FAILED", "download redirected too many times", cause="redirects")
                 parsed_next = validate_redirect_url(current_url, location)
+                if redirect_gate is not None:
+                    redirect_gate(FetchResponse(parsed_next.geturl(), status, signals, redirects + 1))
                 current_url = parsed_next.geturl()
                 redirects += 1
                 continue
             if not 200 <= status < 300:
+                signals = signal_headers(response)
                 response.close()
                 selected_connection.close()
-                raise SafeFetchError("SAFE_FETCH_FAILED", "download response was not successful")
+                raise SafeFetchError(
+                    "SAFE_FETCH_FAILED", "download response was not successful", cause="status", status=status,
+                    headers=signals,
+                )
             content_length = response.getheader("Content-Length")
             try:
                 response_content_type = _content_type(response.getheader("Content-Type"))
@@ -705,8 +818,37 @@ def stage_direct_artifact(
                 response.close()
                 selected_connection.close()
                 raise
+            try:
+                if final_redirect_limit is not None and redirects > final_redirect_limit(response_content_type):
+                    raise SafeFetchError("SAFE_FETCH_FAILED", "download redirected too many times", cause="redirects")
+                cap = None if gate is None else gate(
+                    FetchResponse(current_url, status, signal_headers(response), redirects)
+                )
+            except BaseException:
+                response.close()
+                selected_connection.close()
+                raise
+            if cap is not None:
+                budget.max_file_bytes = min(budget.max_file_bytes, cap)
             declared_size: int | None = None
-            if content_length is not None:
+            if cap == 0:
+                # The row the gate picked keeps no body: an empty staged artifact stands for it, and nothing is read.
+                response.close()
+                selected_connection.close()
+                fd, raw_path = tempfile.mkstemp(
+                    prefix="exomem-artifact-", **({} if directory is None else {"dir": directory}))
+                empty = Path(raw_path)
+                try:
+                    os.chmod(empty, 0o600)
+                except OSError:
+                    pass
+                os.close(fd)
+                empty_digest = hashlib.sha256().hexdigest()
+                content_type = response_content_type or _content_type(file.get("mime_type"))
+                filename = str(file.get("file_name") or "").strip() or fallback_filename(
+                    empty_digest, content_type)
+                return StagedArtifact(file_id, empty, 0, empty_digest, content_type, filename)
+            if content_length is not None and not truncate:
                 try:
                     declared_size = int(content_length)
                     budget.validate_content_length(declared_size)
@@ -747,6 +889,13 @@ def stage_direct_artifact(
                             remaining_retrieval_timeout(deadline)
                             if not block:
                                 break
+                            if truncate and written + len(block) > budget.max_file_bytes:
+                                # A prefix reader takes a cut file: stop at the budget rather than fail.
+                                block = block[: budget.max_file_bytes - written]
+                                written += len(block)
+                                digest.update(block)
+                                sink.write(block)
+                                break
                             written += len(block)
                             budget.validate_content_length(written)
                             if reserve_bytes is not None:
@@ -776,7 +925,7 @@ def stage_direct_artifact(
     except (OSError, http.client.HTTPException) as error:
         if destination is not None:
             destination.unlink(missing_ok=True)
-        raise SafeFetchError("SAFE_FETCH_FAILED", "download could not be retrieved") from error
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download could not be retrieved", cause=_cause_of(error)) from error
     except BaseException:
         if destination is not None:
             destination.unlink(missing_ok=True)
@@ -822,6 +971,22 @@ def store_busy_refusal(error: OpError) -> OpError:
     resend = "Send the same files again; a file already kept comes back `already_stored`."
     return OpError(error.code, f"{error.message} — {resend}", details={**error.details, "committed": None},
                    remediation=" ".join(part for part in (error.remediation, resend) if part))
+
+
+@contextmanager
+def batch_refusal(files: object) -> Iterator[None]:
+    """Answer a refusal of a capture batch the way its command does, for `capture_source` and `preserve_artifacts`.
+
+    A store-busy refusal gets its resend answer (`store_busy_refusal`). Several files commit one by one, so one
+    that fails after a commit leaves which of them it stored unconfirmed (`writer_lease.parts_unconfirmed`). That
+    wrap stays outside the capture's own refusal, which the intake seam reads as its cause to keep the other files.
+    """
+    several = isinstance(files, list) and len(files) > 1
+    with parts_unconfirmed() if several else nullcontext():
+        try:
+            yield
+        except OpError as error:
+            raise store_busy_refusal(error) from error
 
 
 #: The three terminal states one preserved file can end in. `outcome` mirrors
@@ -2302,7 +2467,14 @@ def capture_source_correction(
     applies: the historical page hash, one successor per predecessor, canonical identity, authority and egress.
     """
     from . import add as add_module
-    from . import media_engines, media_store, media_types, reserved_paths, source_capture, source_corrections
+    from . import (
+        media_engines,
+        media_store,
+        media_types,
+        reserved_paths,
+        source_capture,
+        source_corrections,
+    )
     from .governance import raw_protection as raw_guard
 
     plan = source_corrections.prepare_correction(vault_root, correction)

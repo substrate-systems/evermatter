@@ -65,14 +65,18 @@ _CACHED_CALLERS = 1024
 NAMED_LIMIT = 5
 #: A read looks for names in this many scopes of the registration: the ones that hold its newest saves.
 _NAMED_SCOPES = 8
-#: A read ranks this many scopes of the registration, besides the caller's own, by their newest save; each costs one
-#: seek. A save in a scope past them is counted, never named.
+#: A read ranks this many scopes of the registration, besides the caller's own, by their newest save; each costs up
+#: to two seeks, one for each state it holds. A save in a scope past them is counted, never named.
 _CANDIDATE_SCOPES = 64
 #: A read whose names did not finish tries them again after this long, so one slow read does not hide them
 #: until the next commit.
 _NAMES_RETRY_SECONDS = 5.0
-#: The longest refusal message or remediation that the notice quotes.
+#: The longest refusal message or held candidate that the notice quotes. A remediation is quoted whole.
 _REASON_CHARS = 240
+#: The longest remediation that the notice quotes. A longer one is not quoted at all: the notice rides on every reply,
+#: and a cut one would hand the agent half an instruction. Shared remediations stay well under it; one that embeds
+#: registry values can grow with the vault.
+_REMEDIATION_CHARS = 600
 
 
 #: How a named save ended. They are this module's own labels for the three ways a failed row reads.
@@ -119,7 +123,11 @@ def _clip(text: str | None) -> str:
 
 
 def _named_line(save: Named) -> str:
-    """One named save as the agent repeats it to the person: plain words, with no code, reference or tool name."""
+    """One named save's line: the first sentence is for the person; the rest is for the agent.
+
+    The agent-facing part may name a tool. No error code or raw refusal text appears. When a later
+    save wrote the target, the line carries the read-and-check step instead of "correct it and send it again".
+    """
     from .write_intake_settle import DISMISSAL_OFFER, UNCONFIRMED_NEXT_STEP
 
     what = f'"{save.label}"' if save.label else "a save with no title"
@@ -132,7 +140,10 @@ def _named_line(save: Named) -> str:
         return f"Saved, but its follow-up failed: {what}. {DISMISSAL_OFFER}"
     # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
     # written to be read as it stands; a refusal that has none is told as refused, with its words in the diagnostics.
-    reason = _clip(save.remediation) or "Evermatter refused it; the diagnostics line below has its words."
+    # Quoted as written, so the agent never acts on half an instruction; only its line breaks fold into the line.
+    reason = " ".join((save.remediation or "").split())
+    if not reason or len(reason) > _REMEDIATION_CHARS:
+        reason = "Evermatter refused it; the diagnostics line below has its words."
     if save.later:
         # A later save of the same target already answered this failure, so correcting and sending it
         # again writes twice: the line carries the unsettled block's own next step instead.
@@ -223,6 +234,22 @@ class _Ask:
         #: True once the refresh succeeded; `read` is then the caller's read, or None while the vault has no store.
         self.fresh = False
         self.read: _Read | None = None
+
+
+class _DeadlineConnection:
+    """A connection facade whose every statement gets only the refresh's remaining lock-wait time."""
+
+    def __init__(self, conn: sqlite3.Connection, deadline: float) -> None:
+        self._conn = conn
+        self._deadline = deadline
+
+    def execute(self, sql: str, parameters=(), /):
+        remaining = max(0, int((self._deadline - time.monotonic()) * 1000))
+        self._conn.execute(f"PRAGMA busy_timeout={remaining}")
+        return self._conn.execute(sql, parameters)
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
 
 
 class _Counter:
@@ -341,15 +368,17 @@ class _Counter:
         """The caller's read at the store's current version: `hit` while no commit shows, else a new read."""
         from . import write_intake
 
+        # SQLite's busy timeout is per statement, so each statement gets only the time left.
         write_intake._limit_sqlite_work(conn, deadline)  # noqa: SLF001
+        bounded = _DeadlineConnection(conn, deadline)
         try:
-            version = conn.execute("PRAGMA data_version").fetchone()[0]
+            version = bounded.execute("PRAGMA data_version").fetchone()[0]
             names_only = hit is not None and hit[0] == version
             if names_only and not hit[1].retry_names(time.monotonic()):
                 return hit
             try:
-                conn.execute("BEGIN")
-                return version, _read(conn, scopes, deadline)
+                bounded.execute("BEGIN")
+                return version, _read(bounded, scopes, deadline)
             except Exception as error:
                 if not names_only or not write_intake._store_contention(error):  # noqa: SLF001
                     raise
@@ -394,8 +423,6 @@ class _Counter:
             self._close()
             self.conn = write_intake.connect(self.vault_root, mode="read", deadline=deadline)
             self.conn.isolation_level = None
-            # A lock wait on each statement would spend the same deadline repeatedly.
-            self.conn.execute("PRAGMA busy_timeout=0")
             self.opened = (stat.st_dev, stat.st_ino)
         return self.conn
 
@@ -501,8 +528,8 @@ def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> 
     """The newest failed and kept saves of the registration, from the `_NAMED_SCOPES` scopes that hold the newest.
 
     The scopes come from bounded reads of the count rows that hold a failed or kept save, the caller's own
-    first, at most `_CANDIDATE_SCOPES` of them. Each candidate is ranked by its newest save with one indexed seek,
-    so a recent failure is named whatever its scope sorts like. A save in a scope beyond the candidates is counted,
+    first, then at most `_CANDIDATE_SCOPES` further ones in sort order. Each candidate is ranked by its newest save
+    with up to two indexed seeks, so a recent failure is named whatever its scope sorts like. A save in a scope beyond the candidates is counted,
     never named.
     """
     from . import write_intake, write_intake_kept
@@ -516,7 +543,8 @@ def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> 
             (low, high, write_intake.FAILED, write_intake_kept.KEPT, 2 * (_CANDIDATE_SCOPES + len(scopes))),
         ):
             holding.setdefault(scope, set()).add(state)
-    candidates = list(holding)[:_CANDIDATE_SCOPES + len(scopes)]
+    own = [scope for scope in scopes if scope in holding]
+    candidates = own + [scope for scope in holding if scope not in own][:_CANDIDATE_SCOPES]
     if len(candidates) > _NAMED_SCOPES:
         # Not needed while every holding scope is read anyway, which keeps the usual notice to its two seeks a scope.
         candidates.sort(key=lambda scope: -_newest_seq(conn, scope, holding[scope]))

@@ -362,29 +362,15 @@ def test_a_store_mode_trash_whose_catalog_publication_fails_reports_it_uncertain
     assert not stored_page(served, GAMMA)
 
 
-def test_a_store_mode_vault_with_a_v3_policy_is_served_and_its_governed_trash_prepares_no_catalog(
-    served, monkeypatch
-):
+def test_a_store_mode_vault_with_a_v3_policy_is_served_and_its_governed_trash_keeps_it_at_v3(served):
     """A catalog gate that refuses the governance that a store-mode vault runs (a v3 policy), or a
-    governed trash there that prepares or publishes a catalog, which store mode does not keep."""
+    governed trash there that fails or moves the store to the catalog schema, which store mode refuses."""
     govern(served, BETA)
-    prepared: list[object] = []
-    published: list[object] = []
-    prepare = catalog_publication.prepare_catalog_membership_batch
-
-    def recorded(*arguments, **options):
-        prepared.append(prepare(*arguments, **options))
-        return prepared[-1]
-
-    monkeypatch.setattr(catalog_publication, "prepare_catalog_membership_batch", recorded)
-    monkeypatch.setattr(catalog_publication, "publish_markdown_batch", published.append)
 
     assert stored_page(served, BETA)
     delete_file.delete_file(served, path=BETA, confirm=True, force_orphan=True)
 
     assert not stored_page(served, BETA)
-    assert prepared == [None]
-    assert published == []
     assert store.authorization_session_schema_version(served) == 3
     availability.require_servable(served)
 

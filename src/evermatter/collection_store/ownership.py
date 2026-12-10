@@ -184,8 +184,6 @@ def _declarations(root, sid, rows, generation, planning_values, *, check=None):
         entries.append(authority.marker_entry(cid, path, sid, manifest.semantic_profile, source, layout))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
-    if not entries:
-        return None, ()
     marker = authority.parse_marker(root, json.dumps({
         "version": 2, "mode": "store", "default_authority": "file", "store_id": sid,
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",
@@ -218,14 +216,28 @@ def _coordinator_fence(client):
 
 
 def _canonical(root, conn, placement, recorded, *, private=False, restored=None, manager=None, status=None,
-               check=None):
+               check=None, empty_only=False):
     if check is not None:
         check()
+    if check is not None or empty_only:
         if conn.execute("SELECT 1 FROM store_meta WHERE key=?", (authority.PENDING_CREATE,)).fetchone():
+            if empty_only:
+                return None
             raise unavailable()
-    meta = legacy_originals.metadata(conn)
+    if empty_only and (private or recorded):
+        # A nonempty store keeps per-path admission. It needs no declaration scan for this shortcut.
+        if conn.execute("SELECT 1 FROM collections LIMIT 1").fetchone():
+            return None
+    if empty_only:
+        # The preflight needs the binding and lineage, even on an empty enrolled store.
+        meta = dict(conn.execute(
+            "SELECT key,value FROM store_meta WHERE key IN (?, ?, ?, ?)",
+            (schema.META_STORE_ID, schema.META_INSTANCE_ID, schema.META_COMMIT_SEQ, schema.META_LINEAGE),
+        ))
+    else:
+        meta = legacy_originals.metadata(conn)
     sid, instance = meta[schema.META_STORE_ID], meta[schema.META_INSTANCE_ID]
-    intent = authority.pending_create(conn) if check is None else None
+    intent = authority.pending_create(conn) if check is None and not empty_only else None
     active = False
     fence = None
     required = None
@@ -257,6 +269,9 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
                     raise unavailable()
         active = fence.enrolled and fence.store_id == sid
         if not fence.enrolled:
+            if empty_only and fence.generation:
+                # Proving retirement reads the export. Leave it to the path checks.
+                return None
             from .export import completed_retirement_binding
 
             completed = completed_retirement_binding(root, manager.client, sid, fence=fence)
@@ -287,6 +302,11 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
             raise unavailable()
         return Proof((placement, None), None)
     entries = marker["collections"]
+    if (not entries and not active and intent is None and restored is None
+            and not (recorded & state_migration._COLLECTION_STORE_COMPATIBILITY_IDS)):
+        # Only a collection-store enrolment backs an empty store; the page store's enrolment does not,
+        # and a private read of an incidental empty file stays file-only.
+        return Proof((placement, None), None)
     admitted = {entry["collection_id"] for entry in entries} if active or private else set()
     transition = None
     if intent is not None:
@@ -363,19 +383,20 @@ def read_snapshot(root):
         yield reader, proof
 
 
-def resolve(root, *, conn=None, private=False, path=None, manager=None, check=None):
-    """Read every declaration before any principal filter or candidate limit."""
+def resolve(root, *, conn=None, private=False, path=None, manager=None, check=None, empty_only=False):
+    """Prove ownership before filtering candidates. With `empty_only`, decline if a bounded proof cannot settle it."""
     root = Path(root).resolve()
     try:
         placement, recorded = enrollment(root)
         path = connection.store_path(root) if path is None else Path(path)
         placement = (*placement, str(path.resolve()))
         if conn is not None:
-            starts_snapshot = check is not None and not conn.in_transaction
+            starts_snapshot = (check is not None or empty_only) and not conn.in_transaction
             if starts_snapshot:
                 conn.execute("BEGIN")
             try:
-                return _canonical(root, conn, placement, recorded, private=private, manager=manager, check=check)
+                return _canonical(root, conn, placement, recorded, private=private, manager=manager, check=check,
+                                  empty_only=empty_only)
             finally:
                 if starts_snapshot:
                     conn.execute("ROLLBACK")
@@ -385,7 +406,11 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None, check=No
             from ..vault_portability import _checked_collection_replica_structure
             from . import replica
 
+            source = replica.replica_path(root)
             if recorded:
+                if empty_only:
+                    # A restore or export can require verifying every declaration, outside the preflight's budget.
+                    return None
                 from .export import completed_retirement_binding
 
                 manager = manager or _manager(root)
@@ -394,8 +419,9 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None, check=No
                 completed = completed_retirement_binding(root, manager.client)
                 if completed is not None:
                     return Proof((placement, "exported", completed), None)
-            source = replica.replica_path(root)
             if source.is_file():
+                if empty_only:
+                    return None
                 with _checked_collection_replica_structure(root, source_path=source) as verified:
                     reader = verified.connection
                     # Only the existing verifier's private snapshot reaches this restore admission assessment.
@@ -417,7 +443,7 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None, check=No
         with connection.ownership_reader(path, reader_pool(root, path)) as reader:
             reader.execute("BEGIN")
             return _canonical(root, reader, placement, recorded, private=private, manager=manager, status=status,
-                              check=check)
+                              check=check, empty_only=empty_only)
     except collections.CollectionError as error:
         if error.code == "COLLECTION_DISCOVERY_LIMIT":
             raise  # Only a request-bounded `check` read raises it, and no retry clears it.
@@ -447,13 +473,18 @@ class ReadScope:
         self.store_enrolled = False
         self.finished = False
         self._release_checked = False
+        self._empty_only = False
 
-    def proof(self):
+    def proof(self, *, empty_only=False):
         if self.finished:
             raise unavailable()
         if self.initial is None:
             from .preview import bound_writer, production_bound
 
+            if empty_only and self._empty_only:
+                # The earlier probe left no proof, so this scope keeps the ordinary per-path decision.
+                return None
+            self._empty_only = empty_only
             writer = bound_writer(self.root)
             # A reader snapshot needs no boundary: `finish` re-proves the binding, and a torn or changed read
             # differs there. A bound writer's connection is shared with its transactions, so it keeps the guard.
@@ -464,7 +495,7 @@ class ReadScope:
                 self.initial = resolve(self.root, conn=None if writer is None else writer.connection,
                     private=writer is not None and not production_bound(self.root),
                     path=writer.handle.path if writer is not None and not production_bound(self.root) else None,
-                    check=self.check)
+                    check=self.check, empty_only=empty_only)
         return self.initial
 
     def finish(self):
@@ -497,9 +528,11 @@ class ReadScope:
                     check()
                 writer = bound_writer(self.root)
                 private = writer is not None and not production_bound(self.root)
-                unchanged = self.initial is None or resolve(
-                    self.root, private=private, path=writer.handle.path if private else None, check=self.check
-                ).binding == self.initial.binding
+                current = None if self.initial is None else resolve(
+                    self.root, private=private, path=writer.handle.path if private else None, check=self.check,
+                    empty_only=self._empty_only,
+                )
+                unchanged = self.initial is None or (current is not None and current.binding == self.initial.binding)
                 if unchanged and (self.verify is None or self.verify()):
                     if check is not None:
                         check()
@@ -527,8 +560,9 @@ class ReadScope:
                 refusal = error
         writer = bound_writer(self.root)
         if writer is not None:
-            # A projection decision kept in this scope rests on the binding that it could not prove again.
-            writer.handle.release_cache.projections.clear()
+            # A projection decision kept in this scope, here or for the tenure's other readers, rests on the
+            # binding that it could not prove again.
+            writer.handle.release_cache.forget_projections()
         from ..governance import egress
 
         collector = egress._collector()
@@ -603,12 +637,22 @@ def file_only(root):
         if scope is not None and scope.store_enrolled:
             return False
         _, recorded = enrollment(root)
-        if "collections-store-v1" in recorded:
+        if recorded & state_migration._COLLECTION_STORE_COMPATIBILITY_IDS:
             if scope is not None:
                 # False keeps the ordinary per-path decision, so the scope can keep it without a proof.
                 scope.store_enrolled = True
             return False
         return current(root).marker is None
+    except Exception:  # noqa: BLE001 - uncertainty retains the ordinary per-path decision
+        return False
+
+
+def routes_no_path(root):
+    """Prove that every path keeps its file answer without reading the full declaration namespace."""
+    try:
+        with read_scope(root) as scope:
+            proof = scope.proof(empty_only=True)
+            return proof is not None and not proof.entries
     except Exception:  # noqa: BLE001 - uncertainty retains the ordinary per-path decision
         return False
 
