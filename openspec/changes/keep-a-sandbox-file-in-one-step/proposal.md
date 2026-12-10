@@ -10,7 +10,7 @@ This change builds on two earlier changes. `keep-originals-until-disk-full` runs
 
 ## What Changes
 
-- Keeping a file the client cannot attach is two agent steps. The agent calls `save_source` or `save_evidence` with `upload={path}`, then runs the served line exactly as given. It tells the person the first line the run prints. The client applies its normal shell permission policy.
+- Keeping a file the client cannot attach is two agent steps. The agent calls `save_source` or `save_evidence` with `upload={path}`, then runs the served line exactly as given. It tells the person the final outcome and gives the reason when the file could not be saved. The client applies its normal shell permission policy.
 - `upload` is an object of an absolute `path` and an optional `filename`. The same field definition serves both tools. The server quotes the path into the line, so the agent fills in nothing. The kept name is the path's last segment unless `filename` names another. A path that is not absolute is refused at issue, naming the field.
 - An `upload` call runs the save's own validation before it issues anything, and the declared file stands in for `files`. A refused save never becomes a spent ticket. One spec list settles the fields `upload` cannot take as sent: the ticket carries some, and each refused field is named at issue.
 - The call issues one single-use ticket bound to the validated save and the issuing session. It counts against the per-login live-ticket limit. The send alone commits the save. The reply leads with "The file is not kept yet." The run instruction and the line sit in their own field; ticket and status details sit in a marked diagnostics part.

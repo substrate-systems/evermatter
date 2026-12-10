@@ -86,10 +86,12 @@ class _AllowanceAnswer:
     body: dict
     headers: dict[str, str]
 
-    def response(self) -> JSONResponse:
+    def response(self, *, unused_ticket: bool = False) -> JSONResponse:
         # A caller can use the retry advice in `reason` without repeating it to the person.
         reason = self.body["reason"].removesuffix(f" {upload_handoff.RETRY_REMEDY}").rstrip(".")
-        return _upload_response({"outcome": upload_handoff.outcome_sentence(f"Not sent: {reason}."), **self.body},
+        retry = upload_handoff.say_ticket(reason, usable=True) if unused_ticket else self.body["reason"]
+        return _upload_response({"outcome": upload_handoff.outcome_sentence(f"Not sent: {reason}."),
+                                 **self.body, "reason": retry},
                                 status=self.status, headers=self.headers)
 
 
@@ -1924,7 +1926,7 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
                 claimed = await upload_handoff.claim_upload(
                     vault_root, ticket, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
             except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
-                return stop.answer.response()
+                return stop.answer.response(unused_ticket=True)
             except ValueError:
                 return await _handoff_spent(vault_root, ticket)
             return await _receive_ticket_upload(vault_root, request, claimed)
@@ -2672,7 +2674,7 @@ def register_transfer_routes(
                 ticket = await upload_handoff.claim_upload(
                     vault_root, presented, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
             except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
-                return stop.answer.response()
+                return stop.answer.response(unused_ticket=True)
             except ValueError:
                 return await _handoff_spent(vault_root, presented)
             return await _receive_ticket_upload(vault_root, request, ticket)

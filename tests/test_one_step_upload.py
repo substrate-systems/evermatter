@@ -382,11 +382,29 @@ def test_a_preclaim_room_refusal_names_its_reason_and_leaves_the_line_usable(upl
         with monkeypatch.context() as refused:
             refused.setattr(media_capacity, "require_room", no_room)
             rc, output = _run_line(line, tmp_path)
-        assert rc != 0 and output.startswith("Not sent: Evermatter needs more disk space for this file"), output
+        sentence, diagnostics = output.splitlines()
+        assert rc != 0 and sentence == "Not sent: Evermatter needs more disk space for this file.", output
+        assert upload_handoff.RETRY_REMEDY in json.loads(diagnostics.removeprefix("diagnostics: "))["reason"]
         assert not _stored(upload_env[0], payload)
         retried, saved = _run_line(line, tmp_path)
 
     assert retried == 0 and _stored(upload_env[0], payload), saved
+
+
+def test_an_overlength_request_names_the_limit_and_the_unused_ticket(upload_env, source_schema, monkeypatch):  # noqa: F811
+    cap = 4096
+    _lower_caps(monkeypatch, one=cap, part=cap)
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    ticket = _ticket(reply)
+    payload = b"exact recording bytes"
+
+    refused = _send(upload_env, ticket, b"x" * (1024 * 1024 + cap))
+
+    assert refused.status_code == 413, refused.text
+    assert f"{cap:,} bytes" in refused.headers[upload_handoff.OUTCOME_HEADER]
+    assert refused.json()["reason"].count(upload_handoff.RETRY_REMEDY) == 1
+    assert _send(upload_env, ticket, payload).status_code == 201
+    assert _stored(upload_env[0], payload)
 
 
 @needs_shell
