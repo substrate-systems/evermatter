@@ -42,7 +42,7 @@
   - [ ] 6.3.2 Store each cell's namespace name in an observed column written before its first namespace apply (Substrate migration and grant), use it at every cellctl create and lookup site, then fill `exo-cell-` into every empty row once that cellctl is live and while the setting is still off.
   - [ ] 6.3.3 Move the memory-health template, the operator runbooks and the rehearsal harness to the stored name, and document `IDENTITY_CONFLICT`.
     The key custody namespace count and the media pod listing read both prefixes. The per-cell commands that name `exo-cell-$CELL_ID` in the dedicated-host, node-loss, operator-access, operator-import, operator-restore and media-edge runbooks move to the stored name.
-  - [ ] 6.3.4 Rehearse a full `evm-cell-` lifecycle, then turn the setting on.
+  - [ ] 6.3.4 Rehearse a full `evm-cell-` lifecycle, then turn the setting on. Turn it on only while the live gateway image addresses cells by their stored name.
 
 ## 7. Compatibility window (optional for archive)
 
