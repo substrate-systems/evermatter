@@ -19,7 +19,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from contextlib import ExitStack, closing, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -418,6 +418,54 @@ def test_a_second_apply_on_a_migrated_vault_reports_nothing_to_migrate(env, caps
     routed = authority.read_marker(root)
     assert migrate(root, "apply") == 0
     assert printed(capsys)["verdict"] == "nothing_to_migrate" and authority.read_marker(root) == routed
+
+
+def test_the_owner_still_reads_stored_receipt_details_after_the_collections_move_to_the_store(env, capsys):
+    """An owner of a file-mode vault whose collections the store now routes, refused the details of
+    its own stored receipts, so an exact receipt read fails with AuthorizationContextUnavailable."""
+    from evermatter import write_intake
+    from evermatter.collection_store import ownership
+    from evermatter.governance.principal import effective_principal
+
+    root = legacy_vault(env)
+    assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
+    assert not ownership.routes_no_path(root)
+    assert write_intake.stored_receipt_details_admitted(root, effective_principal()) is True
+
+
+def test_release_preflight_leaves_collection_manifests_for_the_path_checks(env, capsys, monkeypatch):
+    """One read must avoid both a namespace scan and repeated preflight probes for its receipt outcomes."""
+    from evermatter.collection_store import ownership
+    from evermatter.governance import egress
+
+    root = legacy_vault(env)
+    assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
+    queries = []
+    reader = connection.ownership_reader
+
+    @contextmanager
+    def trace(*args, **kwargs):
+        with reader(*args, **kwargs) as conn:
+            conn.set_trace_callback(queries.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(connection, "ownership_reader", trace)
+    with ownership.read_scope(root), egress.disclosure_boundary(root, "search regression"):
+        compiled, gate_active = egress.gate_state(root)
+        for name in ("Harbour", "Clifftop", "Station"):
+            egress._outcome_for_decision(
+                root, f"Knowledge Base/Notes/{name}.md", decision=egress.Decision(6), policy=compiled,
+                audience="owner", outcome="release", content_hash=hashlib.sha256(name.encode()).hexdigest(),
+            )
+
+        assert gate_active
+        probes = [query for query in queries if query == "SELECT 1 FROM collections LIMIT 1"]
+        assert len(probes) == 1, queries
+        assert all("collection_manifests" not in query.lower() for query in queries)
+        assert ownership.owned(root, WORK) is not None
 
 
 def test_a_failed_proof_leaves_no_store_marker_or_fence_and_names_the_collection_and_check(
