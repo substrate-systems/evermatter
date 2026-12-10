@@ -463,7 +463,9 @@ class PageEvidence:
     nouns. Registry anchors, the resolver, other pages and the audience are not
     inputs, so a persisted copy stays exact until the page or the cue grammar
     changes. `frames` carry no origin and no registry fingerprint: the sweep
-    sets both, per identity and per call.
+    sets both, per identity and per call. A link keeps its target, not its name:
+    whether a slashed target is a path depends on the folders this audience sees,
+    so the sweep reads each name (`page_links`, `_link_keys`).
     """
 
     path: str
@@ -475,16 +477,16 @@ class PageEvidence:
     #: The whole frontmatter, kept only when `status` is not a canonical label: only
     #: the page's own registry instance can classify such a label, from its frontmatter.
     frontmatter: Mapping[str, Any] | None = None
-    #: Distinct body links that name an identity other than the page's own;
-    #: empty on a navigation page (design D4).
-    links: tuple[Wikilink, ...] = ()
+    #: The `(target, suffix)` of each distinct body link (`Wikilink`), the page's own
+    #: name included; empty on a navigation page (design D4).
+    link_targets: tuple[tuple[str, str], ...] = ()
     source_refs: tuple[str, ...] = ()
     origin_ref: str = ""
     #: Normalised targets of the page's canonical relations, for `_connected`.
     relation_keys: tuple[str, ...] = ()
-    #: Per candidate excerpt, the normalised keys of every link in a line or
-    #: clause whose visible text equals it, for `_connected`.
-    excerpt_keys: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Per candidate excerpt, the target of every link in a line or clause whose
+    #: visible text equals it, for `_connected`.
+    excerpt_links: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: Clauses that hold a relation token, in order; the only text an anchor frame can match.
     relation_clauses: tuple[str, ...] = ()
     frames: tuple[EvidenceContext, ...] = ()
@@ -538,14 +540,33 @@ def parse_link(raw_target: str, is_path: Callable[[str], bool] | None = None) ->
     target = cleaned.removesuffix(".md").strip().strip("/")
     if not target:
         return None
-    name = target
-    if "/" in target and (is_path is None or is_path(target)):
-        name = target.rsplit("/", 1)[-1]
     return Wikilink(
         target=target,
-        name=name,
+        name=link_name(target, is_path),
         suffix="" if suffix == ".md" else suffix,
     )
+
+
+def link_name(target: str, is_path: Callable[[str], bool] | None = None) -> str:
+    """The identity a link target names: its last segment when `is_path` reads it as a path
+    (see `parse_link`), the whole target otherwise."""
+    if "/" in target and (is_path is None or is_path(target)):
+        return target.rsplit("/", 1)[-1]
+    return target
+
+
+def page_links(
+    evidence: PageEvidence, is_path: Callable[[str], bool] | None = None
+) -> tuple[Wikilink, ...]:
+    """The page's distinct body links naming an identity other than its own, read by `is_path`."""
+    self_identities = _self_identities(evidence.title, evidence.path)
+    links: dict[Wikilink, None] = {}
+    for target, suffix in evidence.link_targets:
+        link = Wikilink(target=target, name=link_name(target, is_path), suffix=suffix)
+        identity = identity_key(link.name)
+        if identity and identity not in self_identities:
+            links[link] = None
+    return tuple(links)
 
 
 def page_exists(target: str, vault_root: Path, resolver: WikilinkResolver) -> bool:
@@ -1365,16 +1386,18 @@ def _target_dict(entry: RegistryEntry) -> dict[str, Any]:
     }
 
 
-def _segment_link_keys(
-    raw_segment: str, is_path: Callable[[str], bool] | None = None
-) -> set[str]:
-    """The normalised name and target of every link in one Markdown segment."""
+def _segment_link_targets(raw_segment: str) -> set[str]:
+    """The target of every link in one Markdown segment."""
+    links = (parse_link(match.group(1)) for match in find_body_wikilinks(raw_segment))
+    return {link.target for link in links if link is not None}
+
+
+def _link_keys(targets: Iterable[str], is_path: Callable[[str], bool] | None) -> set[str]:
+    """The normalised name and target of each link target, as `is_path` reads it."""
     keys: set[str] = set()
-    for match in find_body_wikilinks(raw_segment):
-        link = parse_link(match.group(1), is_path)
-        if link is not None:
-            keys.add(identity_key(link.name))
-            keys.add(identity_key(link.target))
+    for target in targets:
+        keys.add(identity_key(link_name(target, is_path)))
+        keys.add(identity_key(target))
     return keys
 
 
@@ -1411,10 +1434,8 @@ def _wanted_excerpt(excerpt: str) -> str:
     return " ".join(excerpt.split())
 
 
-def _excerpt_link_keys(
-    body: str, wanted: set[str], is_path: Callable[[str], bool] | None = None
-) -> dict[str, tuple[str, ...]]:
-    """For each wanted excerpt, the link keys of every line or clause that shows it."""
+def _excerpt_link_targets(body: str, wanted: set[str]) -> dict[str, tuple[str, ...]]:
+    """For each wanted excerpt, the link targets of every line or clause that shows it."""
     found: dict[str, set[str]] = {}
 
     def visit(segment: str) -> None:
@@ -1423,19 +1444,22 @@ def _excerpt_link_keys(
             return
         excerpt = _visible_excerpt(segment)
         if excerpt in wanted:
-            keys = _segment_link_keys(segment, is_path)
-            if keys:
-                found.setdefault(excerpt, set()).update(keys)
+            targets = _segment_link_targets(segment)
+            if targets:
+                found.setdefault(excerpt, set()).update(targets)
 
     for raw_line in body.splitlines():
         visit(raw_line)
         for raw_clause in re.split(r"[.,;!?]+", raw_line):
             visit(raw_clause)
-    return {excerpt: tuple(sorted(keys)) for excerpt, keys in sorted(found.items())}
+    return {excerpt: tuple(sorted(targets)) for excerpt, targets in sorted(found.items())}
 
 
 def _connected(
-    context: EvidenceContext, evidence: PageEvidence, target: RegistryEntry
+    context: EvidenceContext,
+    evidence: PageEvidence,
+    target: RegistryEntry,
+    is_path: Callable[[str], bool] | None,
 ) -> bool:
     """Whether this exact qualifying context visibly connects to the target."""
     identities = set(target.identities)
@@ -1443,11 +1467,8 @@ def _connected(
     identities.add(identity_key(Path(target.path).stem))
     if identities.intersection(evidence.relation_keys):
         return True
-    return bool(
-        identities.intersection(
-            evidence.excerpt_keys.get(_wanted_excerpt(context.excerpt), ())
-        )
-    )
+    targets = evidence.excerpt_links.get(_wanted_excerpt(context.excerpt), ())
+    return bool(identities.intersection(_link_keys(targets, is_path)))
 
 
 def _self_identities(title: str, rel_path: str) -> set[str]:
@@ -1505,9 +1526,7 @@ def _wanted_excerpts(
     return wanted
 
 
-def connection_keys(
-    page: Any, evidence: PageEvidence, *, is_path: Callable[[str], bool] | None = None
-) -> PageEvidence:
+def connection_keys(page: Any, evidence: PageEvidence) -> PageEvidence:
     """`evidence` with the keys `_connected` reads, from the same page's body."""
     from . import provenance
 
@@ -1516,17 +1535,11 @@ def connection_keys(
     return replace(
         evidence,
         relation_keys=_relation_target_keys(body),
-        excerpt_keys=_excerpt_link_keys(body, wanted, is_path),
+        excerpt_links=_excerpt_link_targets(body, wanted),
     )
 
 
-def page_evidence(
-    page: Any,
-    *,
-    cues: CueGrammar,
-    keys: bool = True,
-    is_path: Callable[[str], bool] | None = None,
-) -> PageEvidence:
+def page_evidence(page: Any, *, cues: CueGrammar, keys: bool = True) -> PageEvidence:
     """Everything one sweep reads from one page's own bytes (see `PageEvidence`).
 
     `keys=False` leaves the connection keys empty for a caller that adds them with
@@ -1546,7 +1559,7 @@ def page_evidence(
     frames = tuple(
         row for row in cue_frames if row.identity and row.identity not in self_identities
     )
-    links: dict[Wikilink, None] = {}
+    links: dict[tuple[str, str], None] = {}
     if Path(rel_path).name not in NAVIGATION_BASENAMES:
         # A navigation page (design D4, `capture-identities-at-write-time`)
         # lists things; it does not reach for them. Excluded from the
@@ -1554,21 +1567,18 @@ def page_evidence(
         # never anchors a finding -- and left alone for the ordinary-text
         # grammar lane, whose gates this change does not touch.
         for match in find_body_wikilinks(body):
-            link = parse_link(match.group(1), is_path)
-            if link is None:
-                continue
-            identity = identity_key(link.name)
-            if identity and identity not in self_identities:
-                links[link] = None
+            link = parse_link(match.group(1))
+            if link is not None:
+                links[(link.target, link.suffix)] = None
     evidence = replace(
         head,
-        links=tuple(links),
+        link_targets=tuple(links),
         source_refs=tuple(sorted(_source_refs(page))),
         origin_ref=_origin_ref(page),
         relation_clauses=relation_clauses,
         frames=frames,
     )
-    return connection_keys(page, evidence, is_path=is_path) if keys else evidence
+    return connection_keys(page, evidence) if keys else evidence
 
 
 def collect_evidence(
@@ -1582,6 +1592,7 @@ def collect_evidence(
     make_resolver: Callable[[Iterable[tuple[str, str]]], WikilinkResolver],
     complete: Callable[[PageEvidence], PageEvidence],
     attachment_probe: Callable[[str], bool],
+    is_path: Callable[[str], bool],
     registry: RegistryIndex | None = None,
     connection: Callable[[PageEvidence], PageEvidence] | None = None,
 ) -> list[Candidate]:
@@ -1596,6 +1607,8 @@ def collect_evidence(
     eligible head, so the body of an ineligible page is never read. `registry` is for a
     caller that already holds it; otherwise it is built from the heads' registry facts.
     `connection` is for a caller whose evidence lacks the connection keys; see `aggregate`.
+    `is_path` is `vault.slashed_path_check` over the folders of the pages this audience sees;
+    it reads each link's name here, never in the stored evidence.
     """
     pages = list(heads)
     if not pages:
@@ -1635,6 +1648,7 @@ def collect_evidence(
         entity_types=entity_types,
         attachment_probe=attachment_probe,
         grammar=frame_grammar(entity_types, registry, cues=cues),
+        is_path=is_path,
         connection=connection,
     )
 
@@ -1660,7 +1674,7 @@ def collect_pages(
     def complete(head: PageEvidence) -> PageEvidence:
         # One unit per eligible page. The sweep holds only pages it already read, so a review pass may wait here.
         foreground_priority.yield_in_bulk()
-        return page_evidence(by_path[head.path], cues=cues, keys=False, is_path=is_path)
+        return page_evidence(by_path[head.path], cues=cues, keys=False)
 
     return collect_evidence(
         [page_head(page) for page in by_path.values()],
@@ -1673,10 +1687,9 @@ def collect_pages(
         # The connection check reaches few pages, so only those read their link keys.
         complete=complete,
         attachment_probe=attachment_probe,
+        is_path=is_path,
         registry=registry,
-        connection=lambda evidence: connection_keys(
-            by_path[evidence.path], evidence, is_path=is_path
-        ),
+        connection=lambda evidence: connection_keys(by_path[evidence.path], evidence),
     )
 
 
@@ -1718,6 +1731,7 @@ def aggregate(
     entity_types: EntityTypeRegistry,
     attachment_probe: Callable[[str], bool],
     grammar: FrameGrammar | None,
+    is_path: Callable[[str], bool],
     connection: Callable[[PageEvidence], PageEvidence] | None = None,
 ) -> list[Candidate]:
     """The cross-page half of a sweep, over the evidence of the eligible pages.
@@ -1764,7 +1778,7 @@ def aggregate(
             ):
                 if context.identity and context.identity not in self_identities:
                     ordinary.setdefault(context.identity, []).append(context)
-        for link in page.links:
+        for link in page_links(page, is_path):
             identity = identity_key(link.name)
             if known(link.target):
                 continue
@@ -1844,7 +1858,7 @@ def aggregate(
             disconnected = tuple(
                 row
                 for row in rows
-                if not _connected(row, connected_evidence(row.path), resolved_target)
+                if not _connected(row, connected_evidence(row.path), resolved_target, is_path)
             )
             if not disconnected:
                 continue

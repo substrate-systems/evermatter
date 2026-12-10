@@ -205,10 +205,17 @@ def _stored_sweep(vault: Path, principal: RequestPrincipal | None) -> tuple[str,
     return _findings_text(report.findings), counters
 
 
-def _both_audiences_match_a_full_sweep(vault: Path) -> dict:
-    """Assert store == full for the owner and a restricted audience; return the owner's counters."""
+OWNER_FIRST = (None, RESTRICTED)
+RESTRICTED_FIRST = (RESTRICTED, None)
+
+
+def _both_audiences_match_a_full_sweep(
+    vault: Path, order: tuple[RequestPrincipal | None, ...] = OWNER_FIRST
+) -> dict:
+    """Assert store == full for the owner and a restricted audience, sweeping in `order`;
+    return the owner's counters."""
     counters: dict = {}
-    for principal in (None, RESTRICTED):
+    for principal in order:
         full = _full_sweep(vault, principal)
         stored, fields = _stored_sweep(vault, principal)
         assert stored == full, f"store path diverged for {principal or 'the owner'}"
@@ -281,6 +288,44 @@ def _add_a_cue_noun(vault: Path) -> None:
     )
 
 
+def _link_three_notes(vault: Path, verb: str) -> None:
+    for index in (1, 2, 3):
+        _write(
+            vault,
+            f"{NOTES}/harbour-{index}.md",
+            _page(f"Harbour {index}", f"{verb} [[Harbour/Quill Works]]."),
+        )
+
+
+def _link_into_an_empty_folder(vault: Path) -> None:
+    (vault / KB / "Harbour").mkdir()
+    _link_three_notes(vault, "See")
+
+
+def _create_the_folders_first_page(vault: Path) -> None:
+    _write(vault, f"{KB}/Harbour/plan.md", _page("Plan", "The harbour plan."))
+
+
+def _withhold_the_folder_and_edit_the_links(vault: Path) -> None:
+    scope_id, rule_id = "01ARZ3NDEKTSV4RRFFQ69G5FB1", "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    _write(
+        vault,
+        f"{KB}/_Governance/scopes/harbour.yaml",
+        f'governance_version: 1\nid: {scope_id}\nname: Harbour\npaths: ["Harbour/**"]\n',
+    )
+    _write(
+        vault,
+        f"{KB}/_Governance/rules/harbour.yaml",
+        f'governance_version: 1\nid: {rule_id}\nscope_ids: ["{scope_id}"]\n'
+        f"audience: external\nceiling: {egress.LEVEL_NONE}\n",
+    )
+    _link_three_notes(vault, "Also")
+
+
+def _edit_the_links_again(vault: Path) -> None:
+    _link_three_notes(vault, "Again")
+
+
 def _stored_pages(vault: Path, *, kind: str) -> set[str]:
     """Walk the fixture independently of the store: non-Entities or Entities pages."""
     pages = {
@@ -349,69 +394,51 @@ def test_store_path_matches_a_full_sweep_for_every_audience_across_edits(
         _, again = _stored_sweep(vault, None)
         assert again["pages_reextracted"] == 0, f"{name}: a repeat sweep re-extracted {again}"
 
-
-def _three_notes_link(vault: Path, target: str) -> None:
-    for index in (1, 2, 3):
-        _write(
-            vault, f"{NOTES}/harbour-{index}.md", _page(f"Harbour {index}", f"See [[{target}]].")
-        )
-
-
-@pytest.mark.parametrize("trust_ctime", [True, False], ids=["stat-identity", "hash-every-row"])
-def test_a_folder_that_gains_a_page_changes_a_stored_slashed_link(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trust_ctime: bool
-) -> None:
-    # While `Harbour/` holds no page, `[[Harbour/Quill Works]]` is a title; once it holds one, a path.
-    monkeypatch.setattr(vault_module, "STAT_GENERATION_TRUSTED", trust_ctime)
-    monkeypatch.setattr(entity_evidence, "RACY_WINDOW_NS", 0)
-    vault = _build(tmp_path)
-    (vault / KB / "Harbour").mkdir()
-    _three_notes_link(vault, "Harbour/Quill Works")
-    before = _full_sweep(vault, None)
-    assert '"candidate": "Harbour/Quill Works"' in before
-    assert _stored_sweep(vault, None)[0] == before
-
-    _write(vault, f"{KB}/Harbour/plan.md", _page("Plan", "The harbour plan."))
-    after = _full_sweep(vault, None)
-    assert '"candidate": "Quill Works"' in after
-    stored, _ = _stored_sweep(vault, None)
-    assert stored == after, "the store kept what the links named while the folder was empty"
-    _, again = _stored_sweep(vault, None)
-    assert again["pages_reextracted"] == 0, f"a repeat sweep re-extracted {again}"
-
-
-@pytest.mark.parametrize("trust_ctime", [True, False], ids=["stat-identity", "hash-every-row"])
-def test_a_restricted_sweep_never_reads_a_slashed_link_as_the_owner_did(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trust_ctime: bool
-) -> None:
-    # The owner sees `Harbourworks/plan.md`, so `[[Harbourworks/Quill Works]]` is a path to it; the
-    # external audience does not, so to it the link is a title, and a stored path would reveal the page.
-    monkeypatch.setattr(vault_module, "STAT_GENERATION_TRUSTED", trust_ctime)
-    monkeypatch.setattr(entity_evidence, "RACY_WINDOW_NS", 0)
-    vault = _build(tmp_path)
-    scope_id, rule_id = "01ARZ3NDEKTSV4RRFFQ69G5FB1", "01ARZ3NDEKTSV4RRFFQ69G5FB2"
-    _write(
-        vault,
-        f"{KB}/_Governance/scopes/harbourworks.yaml",
-        f'governance_version: 1\nid: {scope_id}\nname: Harbourworks\npaths: ["Harbourworks/**"]\n',
-    )
-    _write(
-        vault,
-        f"{KB}/_Governance/rules/harbourworks.yaml",
-        f'governance_version: 1\nid: {rule_id}\nscope_ids: ["{scope_id}"]\n'
-        f"audience: external\nceiling: {egress.LEVEL_NONE}\n",
-    )
-    _write(vault, f"{KB}/Harbourworks/plan.md", _page("Plan", "The harbourworks plan."))
-    _three_notes_link(vault, "Harbourworks/Quill Works")
-    restricted_full = _full_sweep(vault, RESTRICTED)
-    assert '"candidate": "Harbourworks/Quill Works"' in restricted_full
-    assert '"candidate": "Quill Works"' in _full_sweep(vault, None)
-    _stored_sweep(vault, None)
-    after_the_owner, _ = _stored_sweep(vault, RESTRICTED)
-    entity_evidence.reset(vault)
-    on_an_empty_store, _ = _stored_sweep(vault, RESTRICTED)
-    assert on_an_empty_store == restricted_full
-    assert after_the_owner == on_an_empty_store, "the restricted sweep reused the owner's reading"
+    # `[[Harbour/Quill Works]]` names `Quill Works` under a folder `Harbour/` that holds a page the
+    # audience sees, and the whole title otherwise. Each audience must get its own reading whichever
+    # audience's sweep read the page first, and a folder that gains a page changes the reading.
+    slashed = [
+        (
+            "link a slashed name while its folder holds no page",
+            _link_into_an_empty_folder,
+            OWNER_FIRST,
+            "Harbour/Quill Works",
+            "Harbour/Quill Works",
+            3,
+        ),
+        (
+            "create the first page in that folder",
+            _create_the_folders_first_page,
+            OWNER_FIRST,
+            "Quill Works",
+            "Quill Works",
+            1,
+        ),
+        (
+            "withhold that page from the external audience",
+            _withhold_the_folder_and_edit_the_links,
+            OWNER_FIRST,
+            "Quill Works",
+            "Harbour/Quill Works",
+            3,
+        ),
+        (
+            "edit the links, the external audience sweeping first",
+            _edit_the_links_again,
+            RESTRICTED_FIRST,
+            "Quill Works",
+            "Harbour/Quill Works",
+            0,
+        ),
+    ]
+    for name, mutate, order, owner_reads, restricted_reads, expected in slashed:
+        mutate(vault)
+        assert f'"candidate": "{owner_reads}"' in _full_sweep(vault, None), name
+        assert f'"candidate": "{restricted_reads}"' in _full_sweep(vault, RESTRICTED), name
+        counters = _both_audiences_match_a_full_sweep(vault, order)
+        assert counters["pages_reextracted"] == expected, f"{name}: re-extracted {counters}"
+        _, again = _stored_sweep(vault, None)
+        assert again["pages_reextracted"] == 0, f"{name}: a repeat sweep re-extracted {again}"
 
 
 def test_a_warm_sweep_of_a_large_vault_extracts_no_page_and_stays_cheap(

@@ -19,10 +19,10 @@ The store is read through and exact at call time:
   never stored.
 * A page that is not indexable, or whose path is raw-protected, stores no content. It
   is read live on every sweep.
-* Whether a slashed link (`[[Harbour/Quill Works]]`) is a path or a title depends on
-  which folders hold a page this audience may see. A row keeps each such decision its
-  extraction made; a sweep that decides one differently reads the page again.
 * Any store fault makes the caller run the full sweep for that call.
+* A row keeps each link's target, never the name the link reads as. Whether a slashed
+  link (`[[Harbour/Quill Works]]`) names a path depends on which folders hold a page
+  this audience may see, so each sweep reads the names from the folders it sees.
 
 Dropping the file changes cost only, never an answer.
 """
@@ -58,7 +58,6 @@ from .entity_recurrence import (
     CueGrammar,
     EvidenceContext,
     PageEvidence,
-    Wikilink,
 )
 from .entity_types import EntityTypeRegistry
 from .kbdir import managed_join
@@ -142,10 +141,8 @@ def _meta(vault_root: Path) -> dict[str, str]:
 
 # ---------------------------------------------------------------- storage
 
-_META_TABLE = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-#: `path_checks` is the JSON object of each slashed link target the extraction asked
-#: `vault.slashed_path_check` about and its answer, or NULL when it asked about none.
-_PAGES_TABLE = """
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pages (
     path TEXT PRIMARY KEY,
     mtime_ns INTEGER NOT NULL,
@@ -158,9 +155,8 @@ CREATE TABLE IF NOT EXISTS pages (
     state TEXT NOT NULL,
     cue_key TEXT NOT NULL,
     head TEXT,
-    facts TEXT,
-    path_checks TEXT
-)
+    facts TEXT
+);
 """
 
 _PARSED = "parsed"
@@ -212,13 +208,10 @@ def _open(path: Path, meta: Mapping[str, str]) -> sqlite3.Connection:
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute(_META_TABLE)
-        conn.execute(_PAGES_TABLE)
+        conn.executescript(_SCHEMA)
         if _stored_meta(conn) != dict(meta):
             conn.execute("BEGIN IMMEDIATE")
-            # Dropped, not emptied: another schema's table has other columns.
-            conn.execute("DROP TABLE pages")
-            conn.execute(_PAGES_TABLE)
+            conn.execute("DELETE FROM pages")
             conn.execute("DELETE FROM meta")
             conn.executemany("INSERT INTO meta VALUES (?, ?)", sorted(meta.items()))
             conn.execute("COMMIT")
@@ -265,11 +258,11 @@ def _encode(evidence: PageEvidence) -> tuple[str, str]:
         ),
     }
     facts = {
-        "links": [[link.target, link.name, link.suffix] for link in evidence.links],
+        "links": [list(link) for link in evidence.link_targets],
         "sources": list(evidence.source_refs),
         "origin": evidence.origin_ref,
         "relations": list(evidence.relation_keys),
-        "excerpts": {text: list(keys) for text, keys in evidence.excerpt_keys.items()},
+        "excerpts": {text: list(targets) for text, targets in evidence.excerpt_links.items()},
         "clauses": list(evidence.relation_clauses),
         "frames": [
             [
@@ -307,11 +300,11 @@ def _decode_facts(head: PageEvidence, facts_json: str) -> PageEvidence:
     facts = json.loads(facts_json)
     return replace(
         head,
-        links=tuple(Wikilink(*link) for link in facts["links"]),
+        link_targets=tuple((target, suffix) for target, suffix in facts["links"]),
         source_refs=tuple(facts["sources"]),
         origin_ref=facts["origin"],
         relation_keys=tuple(facts["relations"]),
-        excerpt_keys={text: tuple(keys) for text, keys in facts["excerpts"].items()},
+        excerpt_links={text: tuple(targets) for text, targets in facts["excerpts"].items()},
         relation_clauses=tuple(facts["clauses"]),
         frames=tuple(
             EvidenceContext(
@@ -490,11 +483,6 @@ def _extract(
     vault_root: Path,
 ) -> None:
     """Take each visible page's evidence from its verified row or the page, and queue the writes."""
-    # The pages this audience may see, as the sweep aggregates them: a folder that holds only withheld pages is absent.
-    # A row records what it asked, so another audience or a changed folder never reuses its answer.
-    is_path = vault.slashed_path_check(
-        vault_root, lambda: vault.kb_folder_pages(entry.rel for entry in visible)
-    )
     for entry in visible:
         row, identity = entry.row, _identity(entry.info)
         cue_key = _cue_key(entry.rel, cues)
@@ -503,10 +491,9 @@ def _extract(
             scrubs.add(entry.rel)
         matches = row is not None and row.cue_key == cue_key and row.identity == identity
         if row is not None and matches and trust_ctime and not row.racy:
-            if _take_row(conn, entry, row, is_path):
+            if _take_row(conn, entry, row):
                 continue
-            # A concurrent worker replaced the row, or this sweep reads one of its slashed links
-            # otherwise: read the page and use that read wholly.
+            # A concurrent worker replaced the row: read the page and use that read wholly.
             row, matches = None, False
         if matches:
             fields["pages_verified"] += 1
@@ -521,7 +508,7 @@ def _extract(
             row is not None
             and row.sha256 == digest
             and row.cue_key == cue_key
-            and _take_row(conn, entry, row, is_path)
+            and _take_row(conn, entry, row)
         ):
             # The same bytes under a new or racy identity: keep the facts.
             if identity != row.identity or (trust_ctime and row.racy):
@@ -535,11 +522,10 @@ def _extract(
             fields["pages_reextracted"] += 1
             if not entry.path_volatile and _unchanged(entry):
                 writes.append(
-                    _row(entry, digest, verified_at, _UNPARSEABLE, cue_key, None, None, None)
+                    _row(entry, digest, verified_at, _UNPARSEABLE, cue_key, None, None)
                 )
             continue
-        recorded, checks = _recording(is_path)
-        evidence = entity_recurrence.page_evidence(page, cues=cues, is_path=recorded)
+        evidence = entity_recurrence.page_evidence(page, cues=cues)
         entry.evidence, entry.live = evidence, True
         # A row is keyed by the walked path, so a page that names another path never takes one.
         if entry.path_volatile or evidence.path != entry.rel:
@@ -550,57 +536,35 @@ def _extract(
         fields["pages_reextracted"] += 1
         if _unchanged(entry):
             head, facts = _encode(evidence)
-            path_checks = _dumps(checks) if checks else None
-            writes.append(
-                _row(entry, digest, verified_at, _PARSED, cue_key, head, facts, path_checks)
-            )
+            writes.append(_row(entry, digest, verified_at, _PARSED, cue_key, head, facts))
 
 
-def _take_row(
-    conn: sqlite3.Connection, entry: _Visible, row: _Row, is_path: Callable[[str], bool]
-) -> bool:
+def _take_row(conn: sqlite3.Connection, entry: _Visible, row: _Row) -> bool:
     """Read the verified row's head and facts in one query bound to what the walk verified.
 
     Returns False when no row of that content and cue grammar stands any more, because
-    a concurrent worker replaced it, or when `is_path` answers a slashed link target the
-    row recorded otherwise than the row's extraction did. The caller then reads the page
-    and uses that read for both head and facts, so an old head never meets new facts.
+    a concurrent worker replaced it. The caller then reads the page and uses that read
+    for both head and facts, so an old head never meets new facts.
     """
     if row.state != _PARSED:
         # Bytes that did not decode: the page has no evidence, and the row only spares reading them.
         return True
     try:
         found = conn.execute(
-            "SELECT head, facts, path_checks FROM pages"
-            " WHERE path = ? AND sha256 = ? AND cue_key = ?",
+            "SELECT head, facts FROM pages WHERE path = ? AND sha256 = ? AND cue_key = ?",
             (entry.rel, row.sha256, row.cue_key),
         ).fetchone()
     except sqlite3.Error as error:
         raise _fault(error) from error
     if found is None:
         return False
-    head_json, facts_json, checks_json = found
+    head_json, entry.facts = found
     try:
-        checks = () if checks_json is None else tuple(json.loads(checks_json).items())
-        head = _decode_head(entry.rel, head_json)
+        entry.evidence = _decode_head(entry.rel, head_json)
     except _BAD_ROW as error:
         # The error class only: its message can quote the row's content.
         raise _bad_row(entry.rel, type(error).__name__) from error
-    if any(is_path(target) != answer for target, answer in checks):
-        return False
-    entry.evidence, entry.facts = head, facts_json
     return True
-
-
-def _recording(is_path: Callable[[str], bool]) -> tuple[Callable[[str], bool], dict[str, bool]]:
-    """`is_path`, and each answer it gives by target, for the row of the page it reads."""
-    checks: dict[str, bool] = {}
-
-    def recorded(target: str) -> bool:
-        checks[target] = answer = is_path(target)
-        return answer
-
-    return recorded, checks
 
 
 def _unchanged(entry: _Visible) -> bool:
@@ -624,10 +588,8 @@ def _row(
     cue_key: str,
     head: str | None,
     facts: str | None,
-    path_checks: str | None,
 ) -> tuple[Any, ...]:
-    identity = _identity(entry.info)
-    return (entry.rel, *identity, digest, verified_at, state, cue_key, head, facts, path_checks)
+    return (entry.rel, *_identity(entry.info), digest, verified_at, state, cue_key, head, facts)
 
 
 def _persist(
@@ -652,7 +614,7 @@ def _persist(
             conn.execute("ROLLBACK")
             log.debug("entity evidence store write skipped: another build owns the store")
             return
-        conn.executemany("INSERT OR REPLACE INTO pages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", writes)
+        conn.executemany("INSERT OR REPLACE INTO pages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", writes)
         conn.executemany(
             "UPDATE pages SET mtime_ns=?, ctime_ns=?, size=?, dev=?, ino=?, verified_at_ns=?"
             " WHERE path=?",
@@ -678,6 +640,11 @@ def _aggregate(
 ) -> list[entity_recurrence.Candidate]:
     entries = {id(entry.evidence): entry for entry in visible if entry.evidence is not None}
     walked_indexable = {entry.rel: entry.indexable for entry in visible}
+    # The pages this audience may see, as the full sweep holds them: a folder of withheld pages is absent.
+    heads = [entry.evidence for entry in visible if entry.evidence is not None]
+    is_path = vault.slashed_path_check(
+        vault_root, lambda: vault.kb_folder_pages(head.path for head in heads)
+    )
 
     def indexable(path: str) -> bool:
         # The walk answered for each walked path; a page that names another path asks here.
@@ -713,4 +680,5 @@ def _aggregate(
             make_resolver=timed_resolver,
             complete=complete,
             attachment_probe=attachment_probe,
+            is_path=is_path,
         )
