@@ -1,6 +1,6 @@
 # Writing an owner skill
 
-An owner skill is a `SKILL.md` page in the user's memory, in the Agent Skills format. This guide says how to shape one so that an agent loads it at the right time and reads only what it needs. Evermatter reports a skill that strays from it as an owner finding; a finding is advice, and no write is refused because of one.
+An owner skill is a `SKILL.md` page in the user's memory, in the Agent Skills format. This guide says how to shape one so that an agent loads it at the right time and reads only what it needs. Evermatter reports some departures from it, such as a page past the authoring limit, as owner findings; a finding is advice, and no write is refused because of one.
 
 ## Contents
 
@@ -18,7 +18,7 @@ The `description` is what the agent reads before it decides to load the skill. S
 
 ## The core page
 
-Keep `SKILL.md` under 500 lines. An agent reads the whole core every time it uses the skill, so every line costs every use.
+Keep the body of `SKILL.md` under 500 lines, the limit the Agent Skills authoring guidance sets. An agent reads the whole core every time it uses the skill, so every line costs every use.
 
 Near the top, put a short table of the skill's sections: one row per file in `references/`, saying when to read it. The agent then reads a section only on a task that needs it.
 
@@ -36,4 +36,4 @@ Put the rules that every use of the skill needs in the core: the steps, their or
 
 ## Changing a skill
 
-Edit the skill in place. Evermatter keeps every earlier version, so there is no need for a copy, a draft folder or a dated name. When a step failed or did not fit, revise that step.
+Edit the skill in place. Evermatter keeps the page's history, so there is no need for a copy, a draft folder or a dated name. When a step failed or did not fit, revise that step.
