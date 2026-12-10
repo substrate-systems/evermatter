@@ -20,7 +20,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..cloud_import import ArchiveRefused, _relative_parts
+from ..cloud_import import ArchiveRefused, member_parts
 from ..collection_store import authority, connection, replica
 from . import drained_export, marker, mode
 
@@ -99,7 +99,7 @@ def _inside(rel: str) -> bool:
     answer whether that file exists or what it holds.
     """
     try:
-        return bool(_relative_parts(rel, 0))
+        return bool(member_parts(rel, 0))
     except ArchiveRefused:
         return False
 
