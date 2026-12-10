@@ -184,7 +184,7 @@ The descriptions SHALL also disclose that:
 - root on a node can suppress or forge events before they leave it, so the record shows what it received, not everything that happened;
 - the provider account owner can regain control of a server through the provider console;
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
-- in tenant-locked mode, losing every unlock method, the recovery code and any contact code while the cell is locked loses the vault, and losing every code and the use of every sign-in factor loses it even while the cell is unlocked;
+- in tenant-locked mode, losing every unlock method, the recovery code and any contact code while the cell is locked loses the vault, and, when the account holds a passkey or an app, losing every code and the use of every sign-in factor loses it even while the cell is unlocked;
 - in tenant-locked mode, anyone with a code and access to the tenant's email can sign in as the tenant and read the vault;
 - anyone with access to the tenant's email alone, when the tenant has set up no passkey and no authenticator app, can sign in as the tenant and read the vault while the cell is unlocked;
 - in tenant-locked mode, the operator, and anyone who holds a control-database backup, holds an unlock password's wrap and check public key and could guess the password offline, while anyone else guesses online within a daily failure budget;
