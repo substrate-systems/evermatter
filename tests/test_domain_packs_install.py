@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from test_collection_store_service import service as service  # noqa: F401
 from evermatter import record_memory, vault, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
+from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.domain_packs import canonical, switch
 from evermatter.domain_packs import install as pack_install
 from evermatter.domain_packs import plan as pack_plan
@@ -48,7 +50,13 @@ def install(service, source, resolutions=None, plan_id=None):  # noqa: F811
 
 
 def confirmed_install(service, source, resolutions=None):  # noqa: F811
-    return install(service, source, resolutions, preview(service, source, resolutions)["plan_id"])
+    plan_id = preview(service, source, resolutions)["plan_id"]
+    for _ in range(5):
+        result = install(service, source, resolutions, plan_id)
+        if not result.get("paused"):
+            return result
+        time.sleep(0.25)
+    pytest.fail("The same confirmed install stayed paused.")
 
 
 def listed(service) -> list[dict]:  # noqa: F811
@@ -92,7 +100,7 @@ def second_create_refused():
     def create(self, part, page, leave_out):
         calls.append(part.id)
         if len(calls) == 2:
-            raise OpError(BUSY_CODE, "collection store handoff is in progress")
+            raise CollectionStoreError(BUSY_CODE, "runtime is still borrowed")
         return real(self, part, page, leave_out)
 
     with pytest.MonkeyPatch.context() as patch:

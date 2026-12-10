@@ -21,6 +21,7 @@ from evermatter import (
     context_catalogue,
     epistemic_graph,
     freshness,
+    semantic_contract,
     server,
     structured_collections,
     upload_tokens,
@@ -158,6 +159,21 @@ def test_upgrade_preview_reads_a_file_collection_by_its_recorded_path(vault, tmp
 
     assert shown["plan_id"]
     assert next(item["action"] for item in shown["parts"] if item["part"] == "notes") == "apply"
+
+
+def test_upgrade_preview_leaves_a_moved_collection_unconfirmed_while_the_index_is_cold(vault, tmp_path, monkeypatch):
+    installed_notes(vault, tmp_path)
+    original = vault / NOTES_PAGE
+    moved = original.parent.with_name("Moved notes")
+    original.parent.rename(moved)
+    upgraded = {**NOTE_PACK, "pack.yaml": NOTE_PACK["pack.yaml"].replace(b"1.0.0", b"2.0.0")}
+    source = write_folder(tmp_path, upgraded, "v2")
+    monkeypatch.setattr(semantic_contract, "current_reference_identity_snapshot", lambda *_args, **_kwargs: None)
+
+    shown = pack_plan.preview(vault, source, None, surface="local")
+
+    assert shown["plan_id"] is None
+    assert any(part["part"] == "notes" and "collection moved" in part["fix"] for part in shown["needs"])
 
 
 def plain_collection(vault_root: Path, *, method: str = "", body: str = "A few notes.") -> str:

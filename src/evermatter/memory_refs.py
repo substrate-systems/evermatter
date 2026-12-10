@@ -1461,6 +1461,12 @@ def owner_without_walk(vault_root: Path, value: str) -> str | None:
     page or several. A caller uses it to word a reply cheaply, never to decide one;
     `resolve_identifier_read_only` decides.
     """
+    owners = owners_without_walk(vault_root, value)
+    return owners[0] if owners is not None and len(owners) == 1 else None
+
+
+def owners_without_walk(vault_root: Path, value: str) -> tuple[str, ...] | None:
+    """Return the published owners, or None when a bounded lookup cannot establish them."""
     memory_id = parse_memory_ref(str(value or "").strip())
     if memory_id is None:
         return None
@@ -1491,7 +1497,7 @@ def owner_without_walk(vault_root: Path, value: str) -> str | None:
         rows = list(answered[memory_id])
         if projection is not None:
             rows = _apply_pending_identity(root, memory_id, rows, projection=projection)
-    return rows[0] if len(rows) == 1 else None
+    return tuple(rows)
 
 
 def _reference_owner_view_read_only(

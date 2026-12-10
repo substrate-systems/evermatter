@@ -139,9 +139,10 @@ def test_a_nested_archive_is_refused(filename):
     assert error.code == "PACK_SOURCE_INVALID" and "nested archives" in error.fix
 
 
-def test_an_uncompressed_tar_cannot_be_a_readme():
+@pytest.mark.parametrize("compression", ["", ":bz2", ":xz"])
+def test_a_tar_cannot_be_a_readme(compression):
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as archive:
+    with tarfile.open(fileobj=buffer, mode=f"w{compression}") as archive:
         archive.addfile(tarfile.TarInfo("payload"))
 
     error = refused({**files_of(), "README.md": buffer.getvalue()})

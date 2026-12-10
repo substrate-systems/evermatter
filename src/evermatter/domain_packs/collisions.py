@@ -15,6 +15,7 @@ from ..collection_store import ownership, preview
 
 # These are hints for preview. An explicit path or identity still resolves a named collection directly.
 _MAX_MATCHES = 8
+COLLECTION_UNCHECKED = "PACK_COLLECTION_UNCHECKED"
 
 
 class Inventory:
@@ -53,11 +54,14 @@ class Inventory:
                 result = self._manifest_at(recorded_page, identity)
                 if result is not None:
                     return result
-            path = memory_refs.owner_without_walk(self.root, memory_refs.memory_ref(identity))
+            owners = memory_refs.owners_without_walk(self.root, memory_refs.memory_ref(identity))
+            path = owners[0] if owners is not None and len(owners) == 1 else None
             if path is not None and path != recorded_page:
                 result = self._manifest_at(path, identity)
                 if result is not None:
                     return result
+            if recorded_page is not None and owners != ():
+                raise collections.CollectionError(COLLECTION_UNCHECKED, "the current collection path could not be verified")
         elif Path(reference).name == collections.MANIFEST_FILENAME:
             return record_memory.collection_manifest(self.root, reference)
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "no collection matched this identity or manifest path")

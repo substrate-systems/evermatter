@@ -12,6 +12,7 @@ from typing import Any
 from .. import create_file, record_memory, vault, writer_lease
 from .. import structured_collections as collections
 from ..cli_ops import OpError
+from ..collection_store.connection import CollectionStoreError
 from ..save_answer import BUSY_CODE
 from . import apply, build, canonical, collisions, switch, symbols, vocab
 from . import plan as plan_mod
@@ -89,7 +90,7 @@ def execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Rec
         run.skills()
         run.collections()
         run.finish()
-    except OpError as refusal:
+    except (OpError, CollectionStoreError) as refusal:
         # A store that is still publishing the last create refuses the next one as busy. The record names the landed
         # parts, so the install ends here as a resumable pause and a rerun continues; any other refusal is raised.
         # It never waits and retries: a wait inside a store-thread command would stall the store's own thread.

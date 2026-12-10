@@ -12,7 +12,7 @@ import io
 import os
 import re
 import stat
-import tarfile
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -345,8 +345,9 @@ def _check_files(files: Mapping[str, bytes], headers: list[_Header]) -> None:
     for name, content in files.items():
         if name == PACK_FILE or name in named:
             continue
-        if _is_archive(content):
-            raise PackError("PACK_SOURCE_INVALID", f"{name} is an archive inside the pack.", "Remove it; a pack holds no nested archives.", member=name)
+        if not _is_text(content):
+            raise PackError("PACK_SOURCE_INVALID", f"{name} is not a UTF-8 text file.",
+                            "Remove it or use a text file. A pack holds no nested archives.", member=name)
         if name == README:
             continue
         if name.rpartition("/")[2] == SKILL_FILE_NAME:
@@ -355,15 +356,13 @@ def _check_files(files: Mapping[str, bytes], headers: list[_Header]) -> None:
                         f"Declare it as a part or remove it; only {README} may stand outside the parts.", member=name)
 
 
-def _is_archive(content: bytes) -> bool:
-    if content[:4] in {b"PK\x03\x04", b"PK\x05\x06"} or content[:2] == b"\x1f\x8b":
-        return True
+def _is_text(content: bytes) -> bool:
     try:
-        # Read a TAR header without decompressing or extracting anything.
-        with tarfile.open(fileobj=io.BytesIO(content), mode="r:"):
-            return True
-    except tarfile.TarError:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
         return False
+    # UTF-8 can decode binary headers such as an uncompressed TAR, but Markdown needs no binary controls.
+    return all(character.isspace() or unicodedata.category(character) != "Cc" for character in text)
 
 
 def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:

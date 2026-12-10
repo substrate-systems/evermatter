@@ -182,6 +182,14 @@ def _plan_existing(root: Path, plan: Plan, landed: record_mod.PartRecord, part: 
     if resolution is not None:
         return _plan_resolution(root, plan, landed, part, resolution, page, inventory)
     found = assess(root, plan.pack, landed, part, bindings, kept, inventory, page)
+    if found.current == UNREADABLE:
+        fix = (f"Check {page} in the vault, then preview again." if landed.kind == KIND_SKILL
+               else f"Check {page}. If the collection moved, let the serving vault index its new path, then preview again.")
+        plan.needs.append({
+            "part": part.id,
+            "problem": f"the current contents of {part.id!r} could not be verified",
+            "fix": fix,
+        })
     plan.observed[part.id] = {"decision": found.decision, "current": found.current, "new": sorted(found.new)}
     return PartPlan(part.id, part.kind, found.decision, landed.target, page, _decision_detail(landed, part, found))
 
@@ -222,6 +230,8 @@ def hold_reason(landed: record_mod.PartRecord, current: str | None) -> tuple[str
     """Why a part is held after the comparison, as the record and the review item name it."""
     if landed.disposition == record_mod.MAPPED:
         return compare.MAPPED_CHANGED, "the pack changed this part, and your mapped part is never changed by the pack"
+    if current == UNREADABLE:
+        return compare.REVISE_REFUSED, "the current contents could not be verified; the part stays as it is"
     if current is None:
         return compare.DELETED, "you deleted this part, and the pack changed it"
     return compare.EDITED, "you changed this part, and the pack changed it too"
