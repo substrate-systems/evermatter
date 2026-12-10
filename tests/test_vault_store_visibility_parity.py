@@ -53,7 +53,7 @@ from evermatter.governance import (
     raw_protection,
 )
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import derivation, read, rederive, write
+from evermatter.vault_store import derivation, read, rederive, sensitivity_lineage, write
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -301,12 +301,44 @@ def test_raw_duplicate_owners_share_authority_without_sharing_a_verdict(tmp_path
     ]
 
 
+#: The lineage layout: a page labelled with a class that the policy selects, and notes that cite it one, two and
+#: three hops away through inheriting relations. None of them carries a tag or a path that a scope selects, so
+#: only lineage withholds the citers.
+LINEAGE_PAGES = {
+    "Knowledge Base/Notes/Clinic Visit.md": (
+        "---\ntitle: Clinic Visit\ntype: note\nsensitivity: [Health]\n---\n\nThe lighthouse lantern keeper's visit.\n"
+    ),
+    "Knowledge Base/Notes/Visit Summary.md": (
+        '---\ntitle: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n---\n\n'
+        "The lighthouse lantern keeper rested, as [[Lantern Claim]] describes.\n"
+    ),
+    "Knowledge Base/Notes/Visit Digest.md": (
+        "---\ntitle: Visit Digest\ntype: note\n---\n\nThe lighthouse lantern keeper's digest.\n\n"
+        "## Relations\n\n- refines [[Notes/Visit Summary]]\n"
+    ),
+    "Knowledge Base/Notes/Visit Review.md": (
+        '---\ntitle: Visit Review\ntype: note\nevidence: ["[[Visit Digest]]"]\n---\n\nA lighthouse lantern review.\n'
+    ),
+}
+
+
+def select_by_class(root):
+    """Replace the sample's scope selector with one that selects the `health` class, once the vault is in store
+    mode: a class selector compiles only there."""
+    scope = root / "Knowledge Base" / "_Governance" / "scopes" / "secret.yaml"
+    scope.write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\nsensitivity: [\"health\"]\n"
+    )
+
+
 @pytest.mark.parametrize("sample", sorted(READ_INVOCATIONS))
-@pytest.mark.parametrize("layout", ["homonym", "most-withheld"])
+@pytest.mark.parametrize("layout", ["homonym", "most-withheld", "lineage"])
 def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault, monkeypatch, request, sample, layout):  # noqa: F811
     """A withheld page reaches a filtering caller by name, title, count, rank or link resolution."""
     assert sample in SAMPLES, f"registered read invocation {sample} has no sample"
     hidden = {}
+    if layout == "lineage":
+        write_pages(vault, LINEAGE_PAGES)
     if layout == "most-withheld":
         # prepare_sample's path and tag policies both withhold these matches from the same caller.
         hidden = {
@@ -322,12 +354,20 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
         # A depth cap still counts the visible child folders it omits.
         arguments["max_depth"] = 0
     assert migrate_apply(vault) == 0
+    if layout == "lineage":
+        select_by_class(vault)
+        with closing(connection.open_reader(connection.store_path(vault), governed=False)) as reader:
+            assert sensitivity_lineage.unsettled(reader, None) is None, "an empty answer must not pass for a settled one"
     titles, named = page_titles(vault)
     withheld = {path: title for path, title in titles.items() if path not in named}
     homonym = "Knowledge Base/Notes/Hidden/Tide.md"
-    assert {SECRET, homonym, *hidden} <= withheld.keys()
+    if layout == "lineage":
+        assert set(LINEAGE_PAGES) <= withheld.keys()
+        assert SECRET in named, "only lineage withholds a page in this layout"
+    else:
+        assert {SECRET, homonym, *hidden} <= withheld.keys()
+        assert titles[homonym] == titles[TIDE]
     assert {ALPHA, BETA, CLAIM, LAMP, SOURCE, TIDE} <= named
-    assert titles[homonym] == titles[TIDE]
 
     # Keep overlay inputs intact so deletion cannot change the policy or schema that each reader uses.
     eligible = {path for path in titles if not rederive.is_overlay_source(vault, path)}

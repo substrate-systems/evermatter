@@ -201,7 +201,7 @@ def test_no_field_of_the_view_outlives_its_request_and_the_next_request_decides_
     with pytest.raises(AdmittedViewUnbuilt):
         view.epoch()
     with pytest.raises(AdmittedViewUnbuilt):
-        view.stale_level(OPEN, "{}")
+        view.stale_level(OPEN, "{}", None)
     with pytest.raises(AdmittedViewUnbuilt):
         view.overrides()
     with pytest.raises(AdmittedViewUnbuilt):
@@ -593,10 +593,10 @@ def test_a_worker_thread_reads_the_registry_storage_once_for_its_request_and_not
     route = {"pages": 0, "requirement": 0, "disk": 0}
     stale_level = AdmittedView.stale_level
 
-    def counted(self, path, subject):
+    def counted(self, *route_args):
         before = dict(asked)
         try:
-            return stale_level(self, path, subject)
+            return stale_level(self, *route_args)
         finally:
             route["pages"] += 1
             route["requirement"] += asked["requirement"] - before["requirement"]
