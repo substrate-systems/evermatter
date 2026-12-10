@@ -155,6 +155,7 @@ def test_upgrade_keeps_both_sources_for_valid_versions(service, tmp_path, before
 
 def test_a_skill_the_user_edited_is_held_with_both_differences_and_stays_as_it_is_while_the_pack_stays_on(service, tmp_path):  # noqa: F811
     confirmed_install(service, write_folder(tmp_path, files_of("v1"), "v1"))
+    original_source = entry_of(service).source
     edit_skill_page(service, "Tell the user the one row you wrote.", "Say nothing.")
 
     result = confirmed_upgrade(service, write_folder(tmp_path, files_of("v2"), "v2"))
@@ -170,6 +171,12 @@ def test_a_skill_the_user_edited_is_held_with_both_differences_and_stays_as_it_i
     assert any("Say nothing" in line for line in diff["base_to_yours"]["lines"])
     assert any("total pages read" in line for line in diff["base_to_pack"]["lines"])
     assert "pack.upgrade" in item.proposed_fix and "take_pack" in item.proposed_fix and "keep_mine" in item.proposed_fix
+
+    (service.root / original_source).unlink()
+    with library_scope():
+        unavailable = commands.op_review_item_context(service.root, item.ref, expected_fingerprint=item.fingerprint)["item"]
+    meta = unavailable["reasons"][0]["meta"]
+    assert original_source in meta["diff"]["base_to_pack"]["unreadable"]
 
 
 def test_an_edit_that_already_equals_the_new_version_becomes_the_new_base_without_a_hold(service, tmp_path):  # noqa: F811

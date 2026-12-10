@@ -121,7 +121,7 @@ The record holds one entry per domain pack: its id, its installed version, its s
 
 Install keeps each confirmed source as a zip under `<managed root>/_Packs/sources/`. The name is `<key>.zip`. Compute `key` as the lowercase SHA-256 digest of the exact id, a zero byte, and the exact version, encoded in UTF-8. This gives long versions a short file name and keeps versions that differ in case in separate files.
 
-The record names the current source path. Derive a past source path from the pack id and the part's base version. The record keeps a digest of the archive members' names and bytes while a part names that version as its base. Upgrade and held-item context verify the archive against that digest before using its text. A kept source exposes no skill.
+The record names the current source path. Derive a past source path from the pack id and the part's base version. The record keeps a digest of the archive members' names and bytes while a part names that version as its base. Upgrade and held-item context verify the archive against that digest before using its text. If a source is unavailable, the held item tells the owner which path to restore. A kept source exposes no skill.
 
 Every write to the record is guarded by its content hash, so two concurrent pack operations cannot overwrite each other. The record and the kept sources travel with the vault, so a backup, a move or an import keeps provenance.
 

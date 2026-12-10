@@ -249,12 +249,13 @@ def context(root: Path, item: dict[str, Any], opened: HeldPart) -> dict[str, Any
     reason = next(reason for reason in item["reasons"] if reason["category"] == CATEGORY)
     meta = reason["meta"]
     entry, part = opened.entry, opened.part
-    sources: dict[str, Pack | None] = {}
+    sources: dict[str, Pack | PackError] = {}
     pack = _pack_lines(root, opened, entry.version, sources)
     base = _pack_lines(root, opened, part.base_version, sources, old=True) if part.base_version else None
     user = _user_lines(root, _page_of(entry, part))
-    diff = {"base_to_yours": _diff(base, user, "the page of your part"),
-            "base_to_pack": _diff(base, pack, "the kept source")}
+    base_source = sources.get(part.base_version) if part.base_version else None
+    diff = {"base_to_yours": _diff(base, user, "the page of your part", base_source),
+            "base_to_pack": _diff(base, pack, "the kept source", base_source, sources.get(entry.version))}
     return {"item": {**item, "reasons": [{**reason, "meta": {**meta, "diff": diff}}]}}
 
 
@@ -295,14 +296,16 @@ def _lines(front: Mapping[str, Any], body: str) -> list[str]:
     return json.dumps(visible, indent=1, sort_keys=True, ensure_ascii=False, default=str).splitlines() + ["---", *body.strip().splitlines()]
 
 
-def _pack_lines(root: Path, opened: HeldPart, version: str, sources: dict[str, Pack | None], *, old: bool = False) -> list[str] | None:
+def _pack_lines(root: Path, opened: HeldPart, version: str, sources: dict[str, Pack | PackError], *, old: bool = False) -> list[str] | None:
     """The confirmed text of the part, with symbols resolved as the record's targets resolve them."""
     try:
         if version not in sources:
-            sources[version] = None
-            sources[version] = read_kept_version(root, opened.entry, version)
+            try:
+                sources[version] = read_kept_version(root, opened.entry, version)
+            except PackError as error:
+                sources[version] = error
         pack = sources[version]
-        if pack is None:
+        if isinstance(pack, PackError):
             return None
         part = pack.part(opened.part.id)
         dependencies = {key: record_mod.PartRecord.from_dict(opened.raw_parts[key])
@@ -327,9 +330,10 @@ def _pack_lines(root: Path, opened: HeldPart, version: str, sources: dict[str, P
         return None
 
 
-def _diff(old: list[str] | None, new: list[str] | None, new_name: str) -> dict[str, Any]:
+def _diff(old: list[str] | None, new: list[str] | None, new_name: str, *sources: Pack | PackError | None) -> dict[str, Any]:
     """A bounded unified diff; an unreadable side is said so, and never shown as an empty difference."""
     if old is None or new is None:
-        return {"lines": [], "cut": 0, "unreadable": f"{new_name} or the kept source could not be read"}
+        remedies = dict.fromkeys(source.fix for source in sources if isinstance(source, PackError))
+        return {"lines": [], "cut": 0, "unreadable": " ".join((f"{new_name} or the kept source could not be read.", *remedies))}
     lines = list(difflib.unified_diff(old, new, "base", "other", n=1, lineterm=""))
     return {"lines": lines[:DIFF_LINES], "cut": max(0, len(lines) - DIFF_LINES)}
