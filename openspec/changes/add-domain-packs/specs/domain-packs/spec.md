@@ -24,6 +24,10 @@ Each part SHALL declare a unique `id`, a `kind` of `collection`, `skill` or `voc
 - **WHEN** a part declares a kind other than `collection`, `skill` or `vocabulary`
 - **THEN** preview refuses and lists the three kinds
 
+#### Scenario: An unrecognisable skill is refused
+- **WHEN** a pack skill's name or description fails the catalogue's skill recognition
+- **THEN** preview refuses the part and says how to make it a skill
+
 ### Requirement: Symbols stand for what the target vault assigns
 
 A symbol `@<part id>` SHALL name a part of a fitting kind. A manifest field that the manifest schema types as a collection identity, and `capture.method`, SHALL take only a symbol, and a literal identity or link there SHALL be refused. In skill and manifest prose, a wiki link to another part of the pack SHALL be a symbol, and a literal link to another part's `path` SHALL be refused. Install SHALL leave any other prose link as written.
@@ -176,7 +180,7 @@ Install SHALL resolve every symbol to the identity or path that the target vault
 
 ### Requirement: Install writes parts in an order that is never half-live
 
-Install SHALL save the plan and its `plan_id` first. It SHALL add vocabulary, write skills with the shipped `retired` class status, then create collections in reference order. If references form a cycle, it SHALL add the closing references by guarded revise. It SHALL settle the parts before switching on their skills. The record SHALL show an interrupted switch, and retrying the original plan SHALL finish it.
+Install SHALL keep the source before publishing the confirmed plan. It SHALL add vocabulary, write skills with the shipped `retired` class status, then create collections in reference order. If references form a cycle, it SHALL add the closing references by guarded revise. It SHALL settle the parts before switching on their skills. The record SHALL show an interrupted switch, and retrying the original plan SHALL finish it.
 
 #### Scenario: A partial install serves no workflow
 - **WHEN** install stops before its parts settle
@@ -193,6 +197,10 @@ Running install again with the same source SHALL resume the recorded plan, check
 #### Scenario: A stop between parts resumes
 - **WHEN** install stops after it created the Books collection and before Reading sessions, and the owner runs install again with the same source
 - **THEN** the second run creates Reading sessions and Book opinions, creates no second Books collection, and marks the pack installed
+
+#### Scenario: The confirmed archive is missing on resume
+- **WHEN** the recorded plan has a missing archive and the owner resumes with the confirmed source
+- **THEN** install restores the archive before completing the plan
 
 ### Requirement: A busy store leaves the recorded plan resumable
 
@@ -338,6 +346,14 @@ For each part, upgrade SHALL compare the canonical hash as installed (B), the us
 - **WHEN** v2 changes a skill step that the user never edited
 - **THEN** the skill page keeps its identity and created time and holds the new step
 
+### Requirement: Updating a skill applies its text in one write
+
+Upgrade and `take_pack` SHALL apply a skill's body and pack-owned frontmatter in one guarded page edit. The record SHALL identify which keys the confirmed base owns. The edit SHALL preserve user fields that the new pack does not declare. Those fields SHALL remain differences from the confirmed base. Archive text SHALL affect a comparison or diff only after its digest matches the record.
+
+#### Scenario: A skill changes its body and removes a field
+- **WHEN** the new pack version changes an untouched skill's body and removes a pack-owned field
+- **THEN** the skill's new body and frontmatter land together
+
 ### Requirement: Upgrade holds every part the user changed
 
 Upgrade SHALL hold a part and keep C when C, B and N all differ, when the user deleted a part that N changes, and when a mapped part's N differs from B. It SHALL never apply a mapped part. It SHALL install a part that only N holds as install does, and SHALL leave a part that N lacks in the vault as user-owned content, marked in the record as no longer in the pack.
@@ -349,6 +365,14 @@ Upgrade SHALL hold a part and keep C when C, B and N all differ, when the user d
 #### Scenario: A part the new version drops stays
 - **WHEN** v2 no longer holds a collection that v1 installed
 - **THEN** the collection and its rows stay, and the record marks the part as no longer in the pack
+
+### Requirement: Upgrade keeps the active part kind and checks returning parts
+
+Preview SHALL refuse an active part id whose kind changes. A dropped part that returns in a later version SHALL follow the collision rules for a new part.
+
+#### Scenario: A dropped part returns to a path the user kept
+- **WHEN** a pack part returns and its previous page remains in the vault
+- **THEN** preview requires the owner to resolve the collision
 
 ### Requirement: Upgrade preview verifies the current collection
 
@@ -380,11 +404,15 @@ Upgrade's edits SHALL leave a skill's status as it is. A new skill part SHALL ar
 
 ### Requirement: A held part is a review item
 
-A held part SHALL appear in the review queue as an item of the registered `pack_part_held` family. The item SHALL name the pack, the part and both versions, SHALL show the base, the user's and the pack's versions as a bounded diff, and SHALL name the exact calls that resolve it.
+A held part SHALL appear in the owner's review queue as an item of the registered `pack_part_held` family. The list SHALL read the record without opening archives. The item SHALL name the pack, the part, both versions and the calls that resolve it. Opening one item SHALL show the base, the user's and the pack's versions as a bounded diff for that part.
 
 #### Scenario: The item shows what changed
 - **WHEN** upgrade holds the skill part
-- **THEN** the review queue lists one `pack_part_held` item for it with the diff and the calls that resolve it
+- **THEN** the owner's review queue lists one item with the calls that resolve it, and its context shows the diff
+
+#### Scenario: A restricted reader can open the installed page
+- **WHEN** a reader can open the page and lacks access to manage packs
+- **THEN** the reader receives neither the held item nor its diff
 
 ### Requirement: A held part resolves through a confirmed install or upgrade
 
@@ -408,7 +436,7 @@ The user SHALL resolve a held part in a confirmed install or upgrade as `take_pa
 
 ### Requirement: Disable never deletes data and enable restores
 
-`pack.disable` SHALL mark the pack disabled and `pack.enable` SHALL clear that mark, each then applying the skill switch rule. Neither SHALL change collections, rows, views, vocabulary entries or a skill that the user mapped.
+Disable and enable SHALL record a pending switch before changing skill statuses, and publish the final state after the writes settle. Retrying the same action SHALL finish a pending switch. Each action SHALL leave collections, rows, views, vocabulary entries and mapped skills unchanged.
 
 #### Scenario: Disable keeps every row
 - **WHEN** the owner disables the reading-list pack
@@ -417,6 +445,14 @@ The user SHALL resolve a held part in a confirmed install or upgrade as `take_pa
 #### Scenario: Enable restores the workflow
 - **WHEN** the owner enables the disabled pack and no mapped part is held
 - **THEN** the skill carries the status its pack file declares, the catalogue lists it, and capture routing names it again
+
+#### Scenario: A created skill moved
+- **WHEN** a skill's recorded path no longer holds its identity and the published index verifies its new path
+- **THEN** the switch applies to the moved page
+
+#### Scenario: The move cannot yet be verified
+- **WHEN** the current path cannot be verified
+- **THEN** the switch stays pending and says how to resume
 
 ### Requirement: Export builds a pack from selected parts
 
@@ -512,7 +548,7 @@ The system SHALL expose `pack.preview` on `inspect_memory`, and `pack.install`, 
 
 ### Requirement: Pack results lead with their outcome
 
-Each pack result SHALL lead with a short outcome that an agent can repeat to the user, and SHALL keep codes, digests, hashes and per-part detail in a marked diagnostics part. Each refusal SHALL name exactly what to change. A preview result SHALL tell the agent to show the user the skill text and the additions before it confirms.
+Each pack result SHALL lead with a short outcome that an agent can repeat to the user, and SHALL keep codes, digests, hashes and per-part detail in a marked diagnostics part. Each refusal SHALL name exactly what to change. A preview result SHALL tell the agent to show the full skill text and additions, then wait for the owner to approve that plan.
 
 #### Scenario: A plain request disables a pack
 - **WHEN** an agent with no hint is asked to turn off the reading list but keep the data

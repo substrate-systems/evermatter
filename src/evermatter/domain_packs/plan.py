@@ -137,6 +137,9 @@ def build_plan(root: Path, opened: OpenedSource, resolutions: object, *, record:
     if record is None:
         record = record_mod.read(root)
     held = record.pack(pack.id)
+    if held is not None and held.switch_pending in (record_mod.DISABLE_ACTION, record_mod.ENABLE_ACTION):
+        raise PackError("PACK_NOT_SETTLED", f"{held.id} still needs to finish switching its skills.",
+                        f"Run pack.{held.switch_pending} for {held.id}, then preview again.", pack=held.id)
     if held is not None and (held.state == record_mod.INSTALLING or held.switch_pending == "install"):
         return recorded_plan(root, pack, held, resolved, RESUME_MODE)
     if held is not None and held.switch_pending == UPGRADE_MODE:
@@ -580,7 +583,8 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
     elif plan.needs:
         outcome += f" It needs {len(plan.needs)} resolution(s) before it can be confirmed: " + "; ".join(item["fix"] for item in plan.needs[:3])
     else:
-        outcome += f" Show the skill text to the user, then call {call} with plan_id {plan.plan_id}."
+        outcome += (f" Show the full skill text and additions. Wait for the owner's approval of this plan, "
+                    f"then call {call} with plan_id {plan.plan_id}.")
     return {
         "outcome": outcome,
         "pack": {"id": pack.id, "version": pack.version, "title": pack.title, "description": pack.description},

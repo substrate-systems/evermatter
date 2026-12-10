@@ -153,6 +153,11 @@ def skill_content(part: Part, links: Mapping[str, str], *, status: str | None) -
     return front, symbols.resolve_prose(part.body, links)
 
 
+def skill_fields(part: Part) -> list[str]:
+    """The fields governed by a skill's confirmed content, independent of status."""
+    return sorted(part.frontmatter.keys() - {canonical.STATUS_KEY})
+
+
 def skill_hash(part: Part, links: Mapping[str, str]) -> str:
     return canonical.skill(part.frontmatter, symbols.resolve_prose(part.body, links))
 
@@ -195,7 +200,7 @@ def symbols_from_record(root: Path, pack: Pack, entry: record_mod.PackRecord) ->
     # The plan that install recorded names each part's page, so a caller outside the store thread needs no store read.
     pages = entry.part_pages()
     for part_record in entry.parts.values():
-        if part_record.target is None or part_record.disposition == record_mod.SKIPPED:
+        if part_record.target is None or part_record.disposition == record_mod.SKIPPED or not part_record.in_pack:
             continue
         # A part that this version of the pack no longer carries names no symbol that its parts can use.
         part = pack.find(part_record.id)

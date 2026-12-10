@@ -15,6 +15,7 @@ from textual.containers import Vertical
 from textual.widgets import SelectionList, Static
 from textual.widgets.selection_list import Selection
 
+from ...domain_packs.pack_list import domain_state_label
 from ..backend import BackendError
 from ..format import wrap
 from ..widgets import AppFooter, AppHeader, RecoveryPanel, receipt
@@ -84,7 +85,7 @@ class PacksScreen(ExomemScreen):
             # A disabled option shows in the same list but never joins the selection that apply writes.
             prompt = Text(no_wrap=True)
             prompt.append(f"{domain['id']} {domain['version']}", style=skin.text)
-            prompt.append(f" — domain pack, {domain['state']}", style=skin.dim)
+            prompt.append(f" — domain pack, {domain_state_label(domain)}", style=skin.dim)
             selection_list.add_option(Selection(prompt, f"domain:{domain['id']}", False, disabled=True))
         selection_list.focus()
         self._update_status()

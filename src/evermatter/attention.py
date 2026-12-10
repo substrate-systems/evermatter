@@ -380,12 +380,15 @@ def _rank(
     reasons_by_path: dict[str, list[dict]] = {}
     severity_by_path: dict[str, int] = {}
     display_path: dict[str, str] = {}
+    pack_fixes: dict[str, str] = {}
     for c in category_order:
         if c not in selected:
             continue
         for rank, f in enumerate(per_cat[c], start=1):
             anchor = _anchor(f)
             display_path[anchor] = f.path
+            if c == HOLD_REVIEW_CATEGORY and f.proposed_fix:
+                pack_fixes[anchor] = f.proposed_fix
             reasons_by_path.setdefault(anchor, []).append(_reason(c, rank, f))
             severity_by_path[anchor] = max(
                 severity_by_path.get(anchor, 0), _SEVERITY_RANK.get(f.severity, 0)
@@ -423,7 +426,7 @@ def _rank(
             severity=_SEVERITY_BY_RANK[severity_by_path[p]],
             categories=cats,
             reasons=reasons,
-            proposed_fix=proposed_fix,
+            proposed_fix=pack_fixes.get(p, proposed_fix),
         ))
 
     truncated = total - len(items)
@@ -498,8 +501,18 @@ def attention(
         effective_now = effective_now.replace(tzinfo=dt.UTC)
     effective_now = effective_now.astimezone(dt.UTC)
     today = today or effective_now.date()
+    audited, stored = _stored_rows(vault_root, resolved)
+    pack_coverage: dict[str, str] = {}
+    if HOLD_REVIEW_CATEGORY in audited:
+        from .domain_packs import held as pack_review
+
+        # A background pass has no serving principal and can outlive a resolved hold.
+        pack_findings, status = pack_review.findings(vault_root)
+        stored.extend(pack_findings)
+        audited = audited - {HOLD_REVIEW_CATEGORY}
+        if status:
+            pack_coverage[HOLD_REVIEW_CATEGORY] = status
     if held is None:
-        audited, stored = _stored_rows(vault_root, resolved)
         found, coverage = list(stored), None
         if audited:
             # With no held pass the request audits the vault itself: it stops at its own deadline,
@@ -519,9 +532,9 @@ def attention(
         # The held pass ran every triageable queue; its coverage is keyed by queue. Its worker
         # spells each finding's call with no serving surface bound, so a family that a stored row
         # serves is built here instead, spelled for this caller's surface.
-        audited, stored = _stored_rows(vault_root, resolved)
         found = [*(finding for finding in held.findings if finding.category in audited), *stored]
-        coverage = {k: v for k, v in (held.coverage or {}).items() if k in resolved} or None
+        coverage = {k: v for k, v in (held.coverage or {}).items() if k in audited} or None
+    coverage = {**(coverage or {}), **pack_coverage} or None
     # BEFORE fusion, deliberately. Dropping an excluded family's reasons at the
     # report edge would leave its RRF votes in the scores, so an item flagged
     # only by a quiet family would still occupy a row with no reason on it, and
@@ -600,6 +613,10 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     """
     from .governance import egress
     from .governance.principal import effective_principal
+    from .governance.raw_protection import has_unrestricted_access
+
+    if any(finding.category == HOLD_REVIEW_CATEGORY for finding in findings) and not has_unrestricted_access(vault_root, effective_principal()):
+        findings = [finding for finding in findings if finding.category != HOLD_REVIEW_CATEGORY]
 
     if any(finding.category == audit_module.RELATIONSHIP_ORPHAN for finding in findings):
         if not egress.unrestricted_content_access(vault_root, effective_principal()):
@@ -1062,6 +1079,16 @@ def _resolve_item_by_ref(
     component narrowing below returns, without the whole-vault passes.
     """
     wanted = review_state_module.parse_review_ref(reference)
+    from .domain_packs import record as pack_record
+    from .governance.principal import effective_principal
+    from .governance.raw_protection import has_unrestricted_access
+
+    if (vault_root / pack_record.record_rel()).is_file() and has_unrestricted_access(vault_root, effective_principal()):
+        # A pack partition has its own identity and never fuses with another family.
+        packs = attention(vault_root, categories=[HOLD_REVIEW_CATEGORY], limit=0, state="all", today=today, record_surfacing=False)
+        for item in packs.items:
+            if item.item_id == wanted:
+                return item
     if expected_fingerprint:
         # Only a due row's own fingerprint selects the due signal alone; a bare
         # ref keeps resolving the item the review surface lists, fused or not.

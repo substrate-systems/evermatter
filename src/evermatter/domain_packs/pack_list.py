@@ -25,6 +25,10 @@ _BOOTSTRAP_RECORD_BYTES = 128 * 1024
 _BOOTSTRAP_DOMAIN_BYTES = 1024
 
 
+def domain_state_label(entry: dict[str, Any]) -> str:
+    return "switch pending" if entry.get("switch_pending") else str(entry["state"])
+
+
 def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
     """Each installed domain pack as the record holds it, and a warning when the record does not read.
 

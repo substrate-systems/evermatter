@@ -11,13 +11,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .. import lifecycle_statuses, record_memory, vault
+from .. import lifecycle_statuses, memory_refs, record_memory, vault, vault_skills
 from ..cli_ops import OpError
-from ..set_frontmatter_field import set_frontmatter_field
+from ..set_frontmatter_field import SetFrontmatterError, set_frontmatter_field
 from ..structured_collections import CollectionError
 from . import canonical, mapped
 from . import record as record_mod
-from .format import KIND_COLLECTION, KIND_SKILL, Pack, read_zip
+from .errors import PackError
+from .format import KIND_COLLECTION, KIND_SKILL, Pack
+from .source import read_kept_version
 
 #: The reason a mapped collection part is held for differences that the pack's skill would trip over.
 BLOCKING = "blocking_differences"
@@ -31,8 +33,7 @@ def off_status() -> str:
 
 def kept_pack(root: Path, entry: record_mod.PackRecord) -> Pack:
     """The pack as the kept source holds it, so a check compares against the text that was installed."""
-    data, _guard = vault.read_guarded_bytes(Path(root), Path(root) / entry.source)
-    return read_zip(data)
+    return read_kept_version(Path(root), entry, entry.version)
 
 
 def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[str]:
@@ -61,12 +62,12 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
     return held
 
 
-def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str) -> dict[str, Any]:
+def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str, enabled: bool | None = None) -> dict[str, Any]:
     """Apply the rule, committing each changed status with its pack provenance."""
     root = Path(root)
     entry = record.packs[pack.id]
     held = refresh_holds(root, entry, pack)
-    on = entry.state != record_mod.DISABLED and not held
+    on = (entry.state != record_mod.DISABLED if enabled is None else enabled) and not held
     placeholder = off_status()
     written: list[dict[str, Any]] = []
     left_alone: list[dict[str, Any]] = []
@@ -74,11 +75,19 @@ def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str) -> dic
         # A skill that a later version dropped is the user's own now, so no pack operation writes its status.
         if part_record.kind != KIND_SKILL or part_record.disposition != record_mod.CREATED or part_record.target is None or not part_record.in_pack:
             continue
-        if not (root / part_record.target).is_file():
-            left_alone.append({"part": part_record.id, "path": part_record.target, "status": None, "note": "the page no longer exists"})
+        page = _current_skill(root, part_record)
+        if page is None:
+            left_alone.append({"part": part_record.id, "path": part_record.target, "status": None,
+                               "note": "the installed skill no longer has a live skill page"})
+            continue
+        path, text, guard = page
+        part_record.target = path
+        part_record.skill_identity = memory_refs.identity_from_markdown(text)
+        if vault_skills.recognise(path, vault.parse_frontmatter(text, strict=False)[0]) is None:
+            left_alone.append({"part": part_record.id, "path": path, "status": None,
+                               "note": "the installed page no longer declares a live skill"})
             continue
         wanted = part_record.declared_status if on else placeholder
-        text, guard = vault.read_guarded_text(root, root / part_record.target)
         current = _page_status(text)
         interrupted = part_record.switch_before_hash is not None and part_record.switch_before_hash == guard.expected_content_hash
         part_record.switch_before_hash = None
@@ -90,9 +99,12 @@ def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str) -> dic
             # A retry may decide the opposite status. Record who wrote this status in the same governed batch.
             part_record.written_status = wanted
             part_record.switch_before_hash = guard.expected_content_hash
-            set_frontmatter_field(root, path=part_record.target, field=canonical.STATUS_KEY, value=wanted, why=why, drop=drop,
-                                  expected_hash=guard.expected_content_hash,
-                                  _auxiliary_writes=(record_mod.planned_write(root, record),))
+            try:
+                set_frontmatter_field(root, path=path, field=canonical.STATUS_KEY, value=wanted, why=why, drop=drop,
+                                      expected_hash=guard.expected_content_hash,
+                                      _auxiliary_writes=(record_mod.planned_write(root, record),))
+            except SetFrontmatterError as error:
+                raise PackError(error.code, error.reason, f"Check {path}, then repeat the pack operation.") from error
             record_mod.rebind_written(root, record)
             part_record.switch_before_hash = None
             written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
@@ -100,6 +112,35 @@ def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str) -> dic
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": current,
                                "note": "the status was set by hand, so no pack operation changed it"})
     return {"on": on, "held": held, "written": written, "left_alone": left_alone}
+
+
+def _read_skill(root: Path, path: str, identity: str | None) -> tuple[str, str, vault.PathGuard] | None:
+    try:
+        text, guard = vault.read_guarded_text(root, root / path)
+    except (OSError, UnicodeError, vault.PathGuardError, vault.VaultPathError):
+        return None
+    if identity is not None and memory_refs.identity_from_markdown(text) != identity:
+        return None
+    return path, text, guard
+
+
+def _current_skill(root: Path, part: record_mod.PartRecord) -> tuple[str, str, vault.PathGuard] | None:
+    """Keep the original path fast, and verify any move through the published identity map."""
+    path = str(part.target)
+    page = _read_skill(root, path, part.skill_identity) if vault_skills.is_skill_file(path) else None
+    if page is not None:
+        return page
+    owners = (memory_refs.owners_without_walk(root, memory_refs.memory_ref(part.skill_identity))
+              if part.skill_identity else None)
+    if owners == ():
+        return None
+    if owners is not None and len(owners) == 1 and owners[0] != path:
+        page = _read_skill(root, owners[0], part.skill_identity)
+        if page is not None:
+            return page if vault_skills.is_skill_file(owners[0]) else None
+    raise PackError("PACK_SWITCH_SKILL_UNVERIFIED", f"The current page for skill {part.id!r} could not be verified.",
+                    f"Check {path}. If it moved, let the serving vault index its new path, then repeat the pack operation.",
+                    part=part.id, path=path)
 
 
 def page_status(root: Path, page: str) -> str | None:

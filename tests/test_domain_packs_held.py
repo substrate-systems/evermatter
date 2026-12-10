@@ -13,11 +13,18 @@ from test_domain_packs_install import (
     manifest_of,
 )
 
-from evermatter import attention, review_state
+from evermatter import attention, audit, commands, review_state
 from evermatter.domain_packs import held
 from evermatter.domain_packs import record as pack_record
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 pytestmark = pytest.mark.timeout(300)
+
+
+@pytest.fixture(autouse=True)
+def owner_library():
+    with library_scope():
+        yield
 
 
 def held_mapped_books(service, tmp_path):  # noqa: F811
@@ -27,17 +34,25 @@ def held_mapped_books(service, tmp_path):  # noqa: F811
     return source
 
 
-def test_a_held_part_is_one_review_item_with_both_versions_and_the_calls_that_resolve_it(service, tmp_path):  # noqa: F811
+def test_a_held_part_is_one_review_item_with_both_versions_and_the_calls_that_resolve_it(service, tmp_path, monkeypatch):  # noqa: F811
     held_mapped_books(service, tmp_path)
 
-    found, coverage = held.findings(service.root)
+    def unexpected_read(*_args, **_kwargs):
+        pytest.fail("a held-only worklist opened the corpus or a kept archive")
 
-    assert coverage is None and len(found) == 1
-    item = found[0]
-    assert item.category == "pack_part_held" and item.meta["part"] == "books" and item.meta["pack"] == "reading-list"
+    with monkeypatch.context() as listing:
+        listing.setattr(audit, "_parse_all", unexpected_read)
+        listing.setattr(held, "_pack_lines", unexpected_read)
+        report = attention.attention(service.root, categories=[held.CATEGORY])
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert "diff" not in item.reasons[0]["meta"]
+    detail = commands.op_review_item_context(service.root, item.ref, expected_fingerprint=item.fingerprint)["item"]
+    meta = detail["reasons"][0]["meta"]
+    assert meta["part"] == "books" and meta["pack"] == "reading-list"
     # The pack's text declares an optional field that the user's collection lacks, so it is a removal from the pack's text to theirs.
-    assert any("author" in line and line.startswith("-") for line in item.meta["diff"]["base_to_yours"]["lines"])
-    assert item.meta["diff"]["base_to_pack"]["lines"] == []
+    assert any("author" in line and line.startswith("-") for line in meta["diff"]["base_to_yours"]["lines"])
+    assert meta["diff"]["base_to_pack"]["lines"] == []
     for verb in ("take_pack", "keep_mine", "accept_differences"):
         assert verb in item.proposed_fix
     assert "pack.preview" in item.proposed_fix and "pack.install" in item.proposed_fix
@@ -54,6 +69,16 @@ def test_a_dismissed_item_leaves_the_part_held_and_only_a_resolution_clears_it(s
     assert len(held.findings(service.root)[0]) == 1
     confirmed_install(service, source, {"books": {"accept_differences": True}})
     assert held.findings(service.root) == ([], None)
+
+
+def test_a_restricted_reader_cannot_open_an_owner_held_item(service, tmp_path):  # noqa: F811
+    held_mapped_books(service, tmp_path)
+    owner_item = attention.attention(service.root, categories=[held.CATEGORY]).items[0]
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        assert attention.attention(service.root, categories=[held.CATEGORY]).items == []
+        with pytest.raises(ValueError, match="REVIEW_ITEM_NOT_FOUND"):
+            commands.op_review_item_context(service.root, owner_item.ref, expected_fingerprint=owner_item.fingerprint)
 
 
 def test_take_pack_adds_only_the_optional_fields_validate_accepts_and_holds_the_rest(service, tmp_path):  # noqa: F811

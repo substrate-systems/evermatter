@@ -15,13 +15,16 @@ from typing import Any
 from .. import record_memory, vault
 from ..audit import AuditFinding
 from ..cli_ops import OpError
+from ..governance.principal import effective_principal
+from ..governance.raw_protection import has_unrestricted_access
 from ..structured_collections import CollectionError
 from . import HOLD_REVIEW_CATEGORY as CATEGORY
 from . import apply, build, canonical, compare, mapped, switch, symbols
 from . import record as record_mod
 from .errors import PackError
-from .format import KIND_SKILL, Pack, read_zip
+from .format import KIND_SKILL, MAX_PART_BYTES, Pack
 from .plan import ACCEPT, RESOLVE, TAKE_PACK, Plan
+from .source import read_kept_version
 
 #: A diff that the item carries is cut here and says so, so one large manifest cannot fill the queue.
 DIFF_LINES = 40
@@ -85,8 +88,9 @@ def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed:
     """Give a part that the pack created its new version and record the part as the vault now stores it."""
     bindings = apply.bindings_from_record(root, pack, entry)
     if landed.kind == KIND_SKILL:
-        landed.base_hash = apply.edit_skill(root, str(landed.target), part, bindings,
-                                            expected_hash=before_hash, why=f"{why}: take the pack's version of {landed.id}")
+        landed.base_hash = apply.edit_skill(root, landed, part, bindings, expected_hash=before_hash,
+                                            why=f"{why}: take the pack's version of {landed.id}")
+        landed.skill_base_fields = build.skill_fields(part)
     else:
         refused = apply.revise_collection(root, str(landed.target), part, bindings, step=f"pack:{pack.id}:{landed.id}",
                                           why=f"{why}: take the pack's version of {landed.id}")
@@ -120,6 +124,7 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
     part = pack.part(landed.id)
     if landed.kind == KIND_SKILL:
         landed.base_hash = build.skill_hash(part, links)
+        landed.skill_base_fields = build.skill_fields(part)
     else:
         landed.base_hash = canonical.collection(build.resolved_front(part, identities, methods), symbols.resolve_prose(part.body, links))
     landed.base_version = pack.version
@@ -131,6 +136,8 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
 def findings(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
     """One finding per part that the record holds, read from the record alone. Coverage is ``unknown`` when the record is unreadable."""
     root = Path(vault_root)
+    if not has_unrestricted_access(root, effective_principal()):
+        return [], None
     try:
         record = record_mod.read(root)
     except PackError:
@@ -139,17 +146,13 @@ def findings(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
     for entry in record.packs.values():
         for part_record in entry.parts.values():
             if part_record.held is not None:
-                found.append(_finding(root, entry, part_record))
+                found.append(_finding(entry, part_record))
     return found, None
 
 
-def _finding(root: Path, entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> AuditFinding:
+def _finding(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> AuditFinding:
     held = part_record.held or {}
     page = _page_of(entry, part_record)
-    user = _user_lines(root, page)
-    pack = _pack_lines(root, entry.source, entry, part_record)
-    # The base is the pack's text at the version the record's base names, which an upgrade holds back from the current one.
-    base = _pack_lines(root, record_mod.source_rel(entry.id, part_record.base_version), entry, part_record) if part_record.base_version else None
     reason = held.get("reason")
     skills_off = reason == switch.BLOCKING
     return AuditFinding(
@@ -159,9 +162,26 @@ def _finding(root: Path, entry: record_mod.PackRecord, part_record: record_mod.P
         proposed_fix=_how_to_resolve(part_record, held),
         meta={"pack": entry.id, "part": part_record.id, "pack_version": entry.version, "base_version": part_record.base_version,
               "reason": reason, "blocking": held.get("blocking", []), "proposed": held.get("proposed", {}),
-              # Every version is read from a page or a kept source, never from the store, so the review runs on any thread.
-              "diff": {"base_to_yours": _diff(base, user, "the page of your part"), "base_to_pack": _diff(base, pack, "the kept source")}},
+              "review_partition": f"{CATEGORY}:{entry.id}:{part_record.id}"},
     )
+
+
+def context(root: Path, item: dict[str, Any]) -> dict[str, Any]:
+    """Read the three versions only for the owner opening a single held part."""
+    if not has_unrestricted_access(root, effective_principal()):
+        raise OpError("REVIEW_ITEM_NOT_FOUND", "no current held part for this review item")
+    reason = next(reason for reason in item["reasons"] if reason["category"] == CATEGORY)
+    meta = reason["meta"]
+    entry = record_mod.read(root).pack(meta["pack"])
+    part = entry.parts.get(meta["part"]) if entry is not None else None
+    if entry is None or part is None or part.held is None or _finding(entry, part).meta != meta:
+        raise OpError("REVIEW_ITEM_CHANGED", "the held part changed", "Refresh the worklist and open the part again.")
+    base = _pack_lines(root, entry, part, part.base_version) if part.base_version else None
+    user = _user_lines(root, _page_of(entry, part))
+    pack = _pack_lines(root, entry, part, entry.version)
+    diff = {"base_to_yours": _diff(base, user, "the page of your part"),
+            "base_to_pack": _diff(base, pack, "the kept source")}
+    return {"item": {**item, "reasons": [{**reason, "meta": {**meta, "diff": diff}}]}}
 
 
 def _how_to_resolve(part_record: record_mod.PartRecord, held: Mapping[str, Any]) -> str:
@@ -182,16 +202,17 @@ def _how_to_resolve(part_record: record_mod.PartRecord, held: Mapping[str, Any])
 
 def _page_of(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> str:
     """The page that the held part stands on, as the recorded plan names it."""
-    pages = entry.part_pages()
-    return str(pages.get(part_record.id) or part_record.target)
+    if part_record.kind == KIND_SKILL:
+        return str(part_record.target)
+    return str(entry.part_pages().get(part_record.id) or part_record.target)
 
 
 def _user_lines(root: Path, page: str) -> list[str] | None:
     """The part's text as lines from its page; None when the page cannot be read."""
     try:
-        text = vault.read_guarded_text(root, root / page)[0]
-        return _lines(*build.page_parts(text))
-    except (CollectionError, OpError, OSError, ValueError):
+        raw, _ = vault.read_bounded_guarded_bytes(root, page, limit=MAX_PART_BYTES)
+        return _lines(*build.page_parts(raw.decode("utf-8")))
+    except (CollectionError, OpError, OSError, ValueError, vault.VaultPathError):
         return None
 
 
@@ -200,14 +221,13 @@ def _lines(front: Mapping[str, Any], body: str) -> list[str]:
     return json.dumps(visible, indent=1, sort_keys=True, ensure_ascii=False, default=str).splitlines() + ["---", *body.strip().splitlines()]
 
 
-def _pack_lines(root: Path, source: str, entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -> list[str] | None:
-    """The pack's text of the part as the kept source at ``source`` holds it, with symbols resolved as the record's targets resolve them."""
+def _pack_lines(root: Path, entry: record_mod.PackRecord, part_record: record_mod.PartRecord, version: str) -> list[str] | None:
+    """The confirmed text of the part, with symbols resolved as the record's targets resolve them."""
     try:
-        data, _guard = vault.read_guarded_bytes(root, root / source)
-        pack = read_zip(data)
+        pack = read_kept_version(root, entry, version)
         part = pack.part(part_record.id)
         identities, methods, links = build.symbols_from_record(root, pack, entry)
-    except (OSError, PackError, KeyError, ValueError, OpError, CollectionError):
+    except (OSError, PackError, KeyError, ValueError, OpError, CollectionError, vault.VaultPathError):
         return None
     return _lines(build.resolved_front(part, identities, methods), symbols.resolve_prose(part.body, links))
 

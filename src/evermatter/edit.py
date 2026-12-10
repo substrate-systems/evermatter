@@ -1141,6 +1141,7 @@ def commit_edit(
     read_dependency_guards: tuple[PathGuard | DirectoryCensusGuard, ...] = (),
     retire_units: tuple[str, ...] = (),
     accepted_relation: tuple[str, str] | None = None,
+    auxiliary_writes: tuple[PlannedWrite, ...] = (),
 ) -> CommitEditResult:
     """Stage page write + opportunistic index refresh + ONE log entry; commit atomically.
 
@@ -1149,7 +1150,7 @@ def commit_edit(
     log-missing / partial-write warnings).
     """
     kb = kb_root(vault_root)
-    writes: list[PlannedWrite] = []
+    writes = list(auxiliary_writes)
     derived_auxiliary_writes: list[tuple[str, PlannedWrite]] = []
     warnings: list[str] = list(extra_warnings or [])
 

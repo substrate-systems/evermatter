@@ -25,6 +25,7 @@ RECORD_VERSION = 1
 # The four states of a pack's life that design D4 names: a closed set the record format fixes.
 INSTALLING, INSTALLED, UPGRADING, DISABLED = "installing", "installed", "upgrading", "disabled"
 STATES = (INSTALLING, INSTALLED, UPGRADING, DISABLED)  # nosemgrep: ep-word-set -- the record format's closed pack states.
+DISABLE_ACTION, ENABLE_ACTION = "disable", "enable"
 # How a part reached the vault: created by the pack, mapped onto an existing part, or skipped by the caller.
 CREATED, MAPPED, SKIPPED = "created", "mapped", "skipped"
 
@@ -46,6 +47,10 @@ class PartRecord:
     #: A skill's status as its pack file declares it (None: no status), and the status a pack operation last wrote.
     declared_status: str | None = None
     written_status: str | None = None
+    #: The installed skill still belongs to the pack if the owner moves its page.
+    skill_identity: str | None = None
+    #: The fields that the confirmed skill base owns. Older records preserve fields with unknown ownership.
+    skill_base_fields: list[str] = field(default_factory=list)
     #: A file-mode batch can stop between the record and the skill. This binds the skill's original bytes.
     switch_before_hash: str | None = None
     #: Vocabulary keys that this pack added, each with its canonical entry hash.
@@ -71,6 +76,11 @@ class PackRecord:
     parts: dict[str, PartRecord] = field(default_factory=dict)
     #: The install or upgrade that settled the parts and still needs to finish switching skills.
     switch_pending: str | None = None
+    #: The confirmed digests of previous source versions named by part bases.
+    earlier_sources: dict[str, str] = field(default_factory=dict)
+
+    def source_digest(self, version: str) -> str | None:
+        return self.plan.get("source_digest") if version == self.version else self.earlier_sources.get(version)
 
     def part_pages(self) -> dict[str, str]:
         """The landing paths recorded in the confirmed plan, keyed by part id."""
@@ -146,7 +156,8 @@ def write(root: Path, record: Record, *also: vault.PlannedWrite) -> Record:
     Returns the record as written.
     """
     try:
-        vault.batch_atomic_write([planned_write(root, record), *also], vault_root=Path(root))
+        # A file-mode batch can stop between members. Keep its source before publishing the plan that refers to it.
+        vault.batch_atomic_write([*also, planned_write(root, record)], vault_root=Path(root))
     except vault.PathGuardError as error:
         if getattr(error, "code", "") not in _GUARD_CHANGED:
             raise

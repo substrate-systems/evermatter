@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .. import create_file, record_memory, vault, writer_lease
+from .. import create_file, memory_refs, record_memory, vault, writer_lease
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..collection_store.connection import CollectionStoreError
@@ -20,7 +20,7 @@ from . import record as record_mod
 from .errors import PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY
 from .plan import CREATE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, Plan
-from .source import REMOTE, OpenedSource, open_source
+from .source import REMOTE, OpenedSource, open_source, read_kept
 
 
 def install(root: Path, source: object, resolutions: object = None, plan_id: str | None = None, *, surface: str = REMOTE) -> dict[str, Any]:
@@ -81,7 +81,7 @@ def execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Rec
     run = (run_class or _Run)(root, plan, opened)
     existing = record.pack(plan.pack.id)
     if existing is not None and existing.switch_pending is not None:
-        run.record, run.entry = record, existing
+        run.resume(record, existing)
         run.complete_switch()
         return run.result()
     run.begin(record)
@@ -120,27 +120,44 @@ class _Run:
     def begin(self, record: record_mod.Record) -> None:
         """Step 1 and 2: the confirmed plan and the kept source, written together before any part lands."""
         pack, plan = self.pack, self.plan
-        entry_source = record_mod.source_rel(pack.id, pack.version)
         existing = record.pack(pack.id)
         if existing is not None and existing.state == self.STATE:
-            self.record, self.entry = record, existing
-            self.identities = self._starting_identities()
+            self.resume(record, existing)
             return
         parts = dict(existing.parts) if existing is not None else {}
         for item in plan.parts:
-            if self.KEEPS_RECORDED_PARTS and item.id in parts:
+            if self.KEEPS_RECORDED_PARTS and item.id in parts and parts[item.id].in_pack:
                 continue
+            parts.pop(item.id, None)
             if item.action == MAP_ACTION:
                 parts[item.id] = record_mod.PartRecord(item.id, item.kind, record_mod.MAPPED, item.target, base_version=pack.version)
             elif item.action == SKIP_ACTION:
                 parts[item.id] = record_mod.PartRecord(item.id, item.kind, record_mod.SKIPPED)
+        earlier = dict(existing.earlier_sources) if existing else {}
+        if existing and (digest := existing.source_digest(existing.version)):
+            earlier[existing.version] = digest
         record.packs[pack.id] = record_mod.PackRecord(
             pack.id, pack.version, self.STATE, plan.plan_id or "", plan.record_form(),
-            [capability.as_dict() for capability in pack.capabilities], record_mod.source_rel(pack.id, pack.version), parts)
-        kept = [] if (self.root / entry_source).exists() else [record_mod.source_write(self.root, pack.id, pack.version, self.opened.zip_bytes)]
-        self.record = record_mod.write(self.root, record, *kept)
+            [capability.as_dict() for capability in pack.capabilities], record_mod.source_rel(pack.id, pack.version), parts,
+            earlier_sources=earlier)
+        self.record = record_mod.write(self.root, record, *self._kept_source())
         self._reload()
         self.identities = self._starting_identities()
+
+    def resume(self, record: record_mod.Record, existing: record_mod.PackRecord) -> None:
+        """Repair a missing archive from the same confirmed input before doing more work."""
+        self.entry = existing
+        kept = self._kept_source()
+        self.record = record_mod.write(self.root, record, *kept) if kept else record
+        self._reload()
+        self.identities = self._starting_identities()
+
+    def _kept_source(self) -> list[vault.PlannedWrite]:
+        relative = record_mod.source_rel(self.pack.id, self.pack.version)
+        if (self.root / relative).exists():
+            read_kept(self.root, relative, self.pack.digest)
+            return []
+        return [record_mod.source_write(self.root, self.pack.id, self.pack.version, self.opened.zip_bytes)]
 
     def _starting_identities(self) -> dict[str, str]:
         """The identity of each collection that exists before this run creates any: a mapped or landed one."""
@@ -190,12 +207,15 @@ class _Run:
                     raise _unexpected(part.id, f"{page} holds a page that is not this pack's skill")
             else:
                 front, body = build.skill_content(part, self.plan.links, status=placeholder)
-                create_file.create_file(self.root, path=page, content=body, frontmatter=front)
+                create_file.create_file(self.root, path=page, content=body, frontmatter=front, _assign_identity=True)
             # The base is the page as the vault stored it, so an unedited page compares equal to it later.
-            stored = canonical.skill(*build.page_parts(_page_text(self.root, page) or ""))
-            status = switch.page_status(self.root, page)
+            source = _page_text(self.root, page) or ""
+            front, body = build.page_parts(source)
+            stored = canonical.skill(front, body)
+            skill_identity = memory_refs.read_identity(front).id
             self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, page, base_hash=stored, base_version=self.pack.version,
-                                            declared_status=build.declared_status(part), written_status=status))
+                                            declared_status=build.declared_status(part), written_status=switch.page_status(self.root, page),
+                                            skill_identity=skill_identity, skill_base_fields=build.skill_fields(part)))
 
     # -- collections (step 5) --
 
@@ -295,6 +315,8 @@ class _Run:
 
     def close(self, state: str, what: str) -> None:
         """Settle the parts durably before any of their skills can be served."""
+        bases = {part.base_version for part in self.entry.parts.values() if part.in_pack}
+        self.entry.earlier_sources = {version: digest for version, digest in self.entry.earlier_sources.items() if version in bases}
         self.entry.state = state
         self.entry.switch_pending = what
         self.record = record_mod.write(self.root, self.record)

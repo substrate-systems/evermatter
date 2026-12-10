@@ -16,6 +16,7 @@ from typing import Any
 
 from .. import vault
 from . import format as pack_format
+from . import record as record_mod
 from .errors import PackError
 
 ZIP_KEY = "zip"
@@ -95,3 +96,23 @@ def _local(root: Path, path: Path) -> OpenedSource:
 def describe(source: Any) -> str:
     """A short label for a result: the path that the source named."""
     return str(next(iter(source.values()))) if isinstance(source, Mapping) and source else "the source"
+
+
+def read_kept(root: Path, relative: str, digest: str | None) -> pack_format.Pack:
+    """Verify the archived source against the plan that put it there."""
+    try:
+        if digest is None:
+            raise ValueError("the record has no confirmed digest for this source")
+        raw, _ = vault.read_bounded_guarded_bytes(root, relative, limit=pack_format.MAX_ZIP_BYTES)
+        pack = pack_format.read_zip(raw)
+        if pack.digest != digest:
+            raise ValueError("the source differs from the confirmed plan")
+        return pack
+    except (OSError, ValueError, PackError, vault.VaultPathError) as error:
+        raise PackError("PACK_KEPT_SOURCE_UNAVAILABLE", f"The confirmed source at {relative} is missing, unreadable or changed.",
+                        f"Restore {relative} from the original pack and rerun the operation.") from error
+
+
+def read_kept_version(root: Path, entry: record_mod.PackRecord, version: str) -> pack_format.Pack:
+    relative = entry.source if version == entry.version else record_mod.source_rel(entry.id, version)
+    return read_kept(root, relative, entry.source_digest(version))

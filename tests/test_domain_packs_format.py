@@ -198,6 +198,12 @@ def test_a_skill_part_needs_a_name_and_a_description():
     assert error.code == "PACK_PART_INVALID" and "no turn offers it" in error.fix
 
 
+def test_a_whitespace_description_cannot_make_a_catalogue_skill():
+    files = edited(files_of(), "skills/reading/SKILL.md",
+                   "Use when the user reports finishing a reading session or shares a view on a book they read.", "'   '")
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
 # --- vocabulary ------------------------------------------------------------------------------------------------------
 
 

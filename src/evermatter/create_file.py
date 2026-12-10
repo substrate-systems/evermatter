@@ -102,6 +102,7 @@ def create_file(
     relation_disposition: str | None = None,
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
+    _assign_identity: bool = False,
 ) -> (
     CreateFileResult
     | semantic_writes.CreationPreflight
@@ -315,7 +316,8 @@ def create_file(
             .resolve(semantic_contract.normalized_compiled_type(fm.get("type")))
             .require()
         )
-        if definition is not None and note_types.compiled(definition):
+        # A pack tracks a created skill through moves even when the skill has no compiled note type.
+        if _assign_identity or (definition is not None and note_types.compiled(definition)):
             try:
                 full_text, identity = memory_refs.add_id_to_markdown(
                     full_text, identity or memory_refs.new_id()

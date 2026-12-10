@@ -11,15 +11,29 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import edit, record_memory, vault, writer_lease
+from .. import (
+    edit,
+    find,
+    memory_refs,
+    record_memory,
+    semantic_writes,
+    temporal,
+    vault,
+    writer_lease,
+)
 from ..cli_ops import OpError
+from ..record_formats import FrontmatterSpliceError, splice_frontmatter_fields
 from ..save_answer import BUSY_CODE
-from ..set_frontmatter_field import set_frontmatter_field
+from ..set_frontmatter_field import (
+    SetFrontmatterError,
+    plan_field_project_keys,
+    prepare_field_value,
+)
 from ..structured_collections import CollectionError
 from . import build, canonical, collisions
 from . import record as record_mod
 from .errors import PackError
-from .format import KIND_SKILL, SYSTEM_KEYS, Pack, Part
+from .format import KIND_SKILL, Pack, Part
 
 #: The records module's own refusal of a revision that would move a collection's natural key, storage or schema version.
 REPRESENTATION_CODE = "IMMUTABLE_COLLECTION_REPRESENTATION"
@@ -56,36 +70,73 @@ def part_content_hash(root: Path, landed: record_mod.PartRecord, *, inventory: c
         return None
     try:
         if landed.kind == KIND_SKILL:
-            return vault.read_guarded_text(root, root / landed.target)[1].expected_content_hash
+            text, guard = vault.read_guarded_text(root, root / landed.target)
+            return guard.expected_content_hash if matches_skill_identity(landed, text) else None
         resolve = (inventory or collisions.Inventory(root)).resolve
         return vault.content_hash(resolve(landed.target, recorded_page=page)[1])
     except (OSError, UnicodeError, vault.VaultPathError, vault.PathGuardError, OpError, CollectionError):
         return None
 
 
-def edit_skill(root: Path, page: str, part: Part, bindings: Bindings, *, why: str, expected_hash: str | None = None) -> str:
-    """Edit the skill page in place to the pack's text and return the canonical hash of the page as the vault now stores it.
+def matches_skill_identity(landed: record_mod.PartRecord, text: str) -> bool:
+    return landed.skill_identity is None or memory_refs.identity_from_markdown(text) == landed.skill_identity
 
-    The page keeps its identity, created time and status: only the body and the keys that the pack's file declares change.
-    A key that the new text no longer declares stays on the page, because the page writer has no way to remove one.
-    """
-    root = Path(root)
-    path = root / page
-    text, guard = vault.read_guarded_text(root, path)
-    if expected_hash is not None and guard.expected_content_hash != expected_hash:
-        raise PackError("PACK_PLAN_CHANGED", f"{page} changed since the pack was previewed.",
-                        "Preview the resolution again.")
-    front, body = build.page_parts(text)
-    expected_hash = guard.expected_content_hash
+
+def edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings: Bindings, *,
+               why: str, expected_hash: str | None = None, expected_content: str | None = None) -> str:
+    """Land the new body and pack-owned fields in one guarded edit of the skill page."""
+    page = str(landed.target)
+    try:
+        return _edit_skill(root, landed, part, bindings, why, expected_hash, expected_content)
+    except edit.EditError as error:
+        if error.code == "STALE_EDIT":
+            raise PackError("PACK_PLAN_CHANGED", f"{page} changed since the pack was checked.", "Preview the pack again.") from error
+        raise PackError(error.code, error.reason, f"Review the skill at {page}, then repeat the pack operation.") from error
+    except (SetFrontmatterError, FrontmatterSpliceError, semantic_writes.SemanticWriteError) as error:
+        raise PackError(error.code, error.reason, f"Review the skill at {page}, then repeat the pack operation.") from error
+
+
+def _edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings: Bindings,
+                why: str, expected_hash: str | None, expected_content: str | None) -> str:
+    editable = edit.load_editable(root, str(landed.target), expected_hash=expected_hash)
+    if not matches_skill_identity(landed, editable.original_text):
+        raise edit.EditError("STALE_EDIT", ["path"], f"{editable.rel_path} no longer holds the installed skill.")
+    front, body = build.page_parts(editable.original_text)
+    current = canonical.skill(front, body)
+    if expected_content is not None and current != expected_content:
+        raise edit.EditError("STALE_EDIT", ["path"], f"{editable.rel_path} changed since the upgrade assessed it.")
     wanted_front, wanted_body = build.skill_content(part, bindings.links, status=None)
-    if _trimmed(body) not in {_trimmed(text) for text in build.body_spellings(root, wanted_body)}:
-        result = edit.edit(root, path=page, new_body=wanted_body, why=why, expected_hash=expected_hash)
-        expected_hash = result.semantic["after_hash"]
-    for key, value in wanted_front.items():
-        if key not in SYSTEM_KEYS and front.get(key) != value:
-            result = set_frontmatter_field(root, path=page, field=key, value=value, why=why, expected_hash=expected_hash)
-            expected_hash = result.semantic["after_hash"]
-    return canonical.skill(*build.page_parts(vault.read_guarded_text(root, path)[0]))
+    removed = tuple(key for key in landed.skill_base_fields if key in front and key not in wanted_front)
+    changes = {key: value for key, value in wanted_front.items() if key not in front or front[key] != value}
+    body_changed = _trimmed(body) not in {_trimmed(text) for text in build.body_spellings(root, wanted_body)}
+    if not (body_changed or changes or removed):
+        return canonical.skill({key: front[key] for key in wanted_front}, body)
+    if (changes or removed) and vault.in_curated_tree(editable.rel_path):
+        raise SetFrontmatterError("CURATED_PROTECTED", f"{editable.rel_path} is in a curated tree.")
+
+    prepared = {
+        key: prepare_field_value(root, editable.rel_path, front, key, value)
+        for key, value in {**changes, **dict.fromkeys(removed)}.items()
+    }
+    values = {key: prepared[key].value for key in changes}
+    auxiliary = (*plan_field_project_keys(root, values), *(write for field in prepared.values() for write in field.writes))
+    warnings = [warning for field in prepared.values() for warning in field.warnings]
+    date_iso = semantic_writes.resolve_reviewed_date_iso(None, temporal.now())
+    fields = splice_frontmatter_fields(editable.fm_text + "\n", {**values, "updated": date_iso}, delete_fields=removed)
+    changed = [*changes, *removed]
+    if body_changed:
+        body, link_warnings = vault.normalize_body_wikilinks(wanted_body, root, resolver=find.writer_resolver_snapshot(root))
+        warnings.extend(link_warnings)
+        changed.append("body")
+    new_text = edit.render_editable(editable, body, fields.removesuffix("\n"))
+    edit.commit_edit(root, abs_path=editable.abs_path, rel_path=editable.rel_path, new_text=new_text,
+                     date_iso=date_iso, why=why, changed=changed, extra_warnings=warnings,
+                     expected_before_hash=editable.raw_hash, auxiliary_writes=auxiliary)
+    for field in prepared.values():
+        field.record_promotions(root)
+    stored, stored_body = build.page_parts(vault.read_guarded_text(root, editable.abs_path)[0])
+    # Owner-only fields stay different from the pack's base after a confirmed resolution.
+    return canonical.skill({key: stored[key] for key in wanted_front if key in stored}, stored_body)
 
 
 def _trimmed(text: str) -> str:

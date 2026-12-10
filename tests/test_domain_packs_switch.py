@@ -11,12 +11,17 @@ from pathlib import Path
 import pytest
 from domain_pack_support import files_of, write_folder  # noqa: F401
 
-from evermatter import commands, lifecycle_statuses, record_memory, vault
+from evermatter import commands, edit, lifecycle_statuses, memory_refs, record_memory, vault
+from evermatter.cli_ops import OpError
 from evermatter.domain_packs import disable as pack_disable
 from evermatter.domain_packs import install as pack_install
 from evermatter.domain_packs import plan as pack_plan
 from evermatter.domain_packs import record as pack_record
+from evermatter.domain_packs import source as pack_source
+from evermatter.domain_packs import switch
+from evermatter.domain_packs import upgrade as pack_upgrade
 from evermatter.domain_packs.errors import PackError
+from evermatter.save_answer import BUSY_CODE
 
 SKILL_PAGE = "Knowledge Base/Skills/note-keeper/SKILL.md"
 MY_NOTES = "Knowledge Base/Records/My notes/_collection.md"
@@ -161,3 +166,139 @@ def test_an_unknown_or_unfinished_pack_is_refused_with_the_fix(vault, tmp_path):
     with pytest.raises(PackError) as unfinished:
         pack_disable.enable(vault, "note-pack")
     assert unfinished.value.code == "PACK_NOT_SETTLED" and "pack.install again" in unfinished.value.fix
+
+
+def test_a_disable_waits_for_a_moved_skill_and_resumes_after_its_path_is_verified(vault, tmp_path, monkeypatch):
+    install(vault, tmp_path)
+    original = vault / SKILL_PAGE
+    moved = original.parent.with_name("note-keeper-moved") / original.name
+    moved.parent.mkdir()
+    original.rename(moved)
+    replacement = "---\nname: independently-kept\ndescription: Some other skill.\nstatus: active\n---\n"
+    original.write_text(replacement)
+    identity = memory_refs.identity_from_markdown(moved.read_text())
+    assert identity and record_of(vault).parts["keeper"].skill_identity == identity
+
+    with monkeypatch.context() as cold:
+        cold.setattr(memory_refs, "owners_without_walk", lambda *_: None)
+        with pytest.raises(PackError) as deferred:
+            pack_disable.disable(vault, "note-pack")
+    assert deferred.value.code == "PACK_SWITCH_SKILL_UNVERIFIED"
+    assert record_of(vault).state == "installed" and record_of(vault).switch_pending == "disable"
+    with pytest.raises(PackError, match="finish switching"):
+        pack_disable.enable(vault, "note-pack")
+    assert switch.page_status(vault, moved.relative_to(vault).as_posix()) == "active"
+
+    def published_owner(_root, ref):
+        assert ref == memory_refs.memory_ref(identity)
+        return (moved.relative_to(vault).as_posix(),)
+
+    monkeypatch.setattr(memory_refs, "owners_without_walk", published_owner)
+    pack_disable.disable(vault, "note-pack")
+    assert record_of(vault).state == "disabled" and record_of(vault).switch_pending is None
+    assert switch.page_status(vault, moved.relative_to(vault).as_posix()) == switch.off_status()
+    assert original.read_text() == replacement
+
+
+def test_an_interrupted_upgrade_lands_the_whole_new_skill_and_resumes(vault, tmp_path, monkeypatch):
+    previous = skill_without_status(b"status: active\nexample: Old pack instruction.\n")
+    install(vault, tmp_path, files=previous)
+    identity = memory_refs.read_identity(vault_front(vault))
+    next_source = write_folder(tmp_path, {
+        **NOTES_PACK,
+        "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0"),
+        "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"].replace(b"wants a small note", b"wants notes").replace(
+            b"Add the note", b"Record the short note"),
+    }, "new")
+    shown = pack_plan.preview(vault, next_source, surface="local")
+    commit = edit.commit_edit
+
+    def interrupt(*args, **kwargs):
+        commit(*args, **kwargs)
+        raise OpError(BUSY_CODE, "test stopped after the skill commit")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(edit, "commit_edit", interrupt)
+        paused = pack_upgrade.upgrade(vault, next_source, plan_id=shown["plan_id"], surface="local")
+    assert paused["paused"]
+    front = vault_front(vault)
+    assert "Record the short note" in (vault / SKILL_PAGE).read_text()
+    assert "wants notes" in front["description"] and "example" not in front
+    assert memory_refs.read_identity(front) == identity and front["status"] == "active"
+
+    done = pack_upgrade.upgrade(vault, next_source, plan_id=shown["plan_id"], surface="local")
+    assert done["held"] == [] and record_of(vault).state == "installed"
+
+
+def test_upgrade_refuses_a_collection_that_reuses_a_skill_id(vault, tmp_path):
+    install(vault, tmp_path)
+    original = (vault / SKILL_PAGE).read_text()
+    manifest = NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0").replace(
+        b"kind: skill, file: skills/keeper/SKILL.md, path: Skills/note-keeper",
+        b"kind: collection, file: collections/keeper.md, path: Records/Keeper",
+    )
+    changed = write_folder(tmp_path, {
+        "pack.yaml": manifest,
+        "collections/notes.md": NOTES_PACK["collections/notes.md"],
+        "collections/keeper.md": NOTES_PACK["collections/notes.md"].replace(b"Pack notes", b"Keeper"),
+    }, "new")
+
+    with pytest.raises(PackError) as refused:
+        pack_plan.preview(vault, changed, surface="local")
+    assert refused.value.code == "PACK_PART_KIND_CHANGED"
+    assert (vault / SKILL_PAGE).read_text() == original
+
+
+def test_a_returning_part_requires_resolving_the_page_the_user_kept(vault, tmp_path):
+    install(vault, tmp_path)
+    original = (vault / SKILL_PAGE).read_bytes()
+    without_skill = write_folder(tmp_path, {
+        "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0").split(b"  - {id: keeper")[0],
+        "collections/notes.md": NOTES_PACK["collections/notes.md"],
+    }, "without-skill")
+    down = pack_plan.preview(vault, without_skill, surface="local")
+    pack_upgrade.upgrade(vault, without_skill, plan_id=down["plan_id"], surface="local")
+    assert record_of(vault).parts["keeper"].in_pack is False
+
+    returning = write_folder(tmp_path, {**NOTES_PACK, "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.2.0")}, "returning")
+    preview = pack_plan.preview(vault, returning, surface="local")
+    assert preview["plan_id"] is None and [entry["part"] for entry in preview["needs"]] == ["keeper"]
+    mapped = {"keeper": {"map": SKILL_PAGE}}
+    confirmed = pack_plan.preview(vault, returning, mapped, surface="local")
+    pack_upgrade.upgrade(vault, returning, mapped, confirmed["plan_id"], surface="local")
+
+    keeper = record_of(vault).parts["keeper"]
+    assert keeper.in_pack and keeper.disposition == pack_record.MAPPED
+    assert (vault / SKILL_PAGE).read_bytes() == original
+
+
+def test_a_substituted_base_cannot_claim_a_field_the_user_added(vault, tmp_path):
+    install(vault, tmp_path)
+    page = vault / SKILL_PAGE
+    page.write_text(page.read_text().replace("status: active\n", "status: active\nexample: Keep my field.\n"))
+    original_zip = vault / record_of(vault).source
+    substituted = skill_without_status(b"status: active\nexample: Keep my field.\n")
+    original_zip.write_bytes(pack_source.zip_bytes(substituted))
+    revised = write_folder(tmp_path, {
+        **NOTES_PACK,
+        "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0"),
+        "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"].replace(b"Add the note", b"Record the short note"),
+    }, "new")
+
+    preview = pack_plan.preview(vault, revised, surface="local")
+    upgraded = pack_upgrade.upgrade(vault, revised, plan_id=preview["plan_id"], surface="local")
+    assert upgraded["held"] == ["keeper"] and "Add the note" in page.read_text()
+
+    take_pack = {"keeper": {"take_pack": True}}
+    resolution = pack_plan.preview(vault, revised, take_pack, surface="local")
+    pack_install.install(vault, revised, take_pack, resolution["plan_id"], surface="local")
+
+    assert "Record the short note" in page.read_text()
+    assert vault_front(vault)["example"] == "Keep my field."
+
+    claims_field = write_folder(tmp_path, {
+        **skill_without_status(b"status: active\nexample: The pack asks for a different value.\n"),
+        "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.2.0"),
+    }, "claims-field")
+    claimed = pack_plan.preview(vault, claims_field, surface="local")
+    assert [part["action"] for part in claimed["parts"] if part["part"] == "keeper"] == ["hold"]

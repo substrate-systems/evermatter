@@ -99,6 +99,10 @@ def assemble(
             "REVIEW_ITEM_CHANGED: the review signal changed; refresh the worklist "
             f"and inspect {item.ref} again"
         )
+    from .domain_packs import HOLD_REVIEW_CATEGORY, held
+
+    if HOLD_REVIEW_CATEGORY in item.categories:
+        return held.context(vault_root, item.as_dict())
     target_path = str(item.path)
     if not access.is_indexable(vault_root, target_path):
         raise ValueError("PERMISSION_DENIED: review target is in an excluded tree")

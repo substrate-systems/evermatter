@@ -116,10 +116,10 @@ The record holds one entry per domain pack: its id, its installed version, its s
 - the target: a collection identity, a skill path or a registry key;
 - the disposition: `created`, `mapped` or `skipped`;
 - the base hash and the version whose kept source holds the base text;
-- for a skill, the status that its pack file declares, and the status that a pack operation last wrote;
+- for a skill, its identity, the keys its confirmed base owns, the status its pack file declares, and the status the pack last wrote;
 - whether the part is held for review.
 
-Install keeps each source it applies as a zip at `<managed root>/_Packs/sources/<id>-<version>.zip`, and the record names that path. Upgrade reads a part's base text from the kept source of the part's base version, so a held part can show its base and resolve against it. A zip is no `SKILL.md` page, so a kept source exposes no skill. A kept source stays while any part's base names its version.
+Install keeps each confirmed source as a zip at `<managed root>/_Packs/sources/<id>-<version>.zip`. The record keeps its digest while a part names that version as its base. Upgrade and held-item context verify the archive against the digest before using its text. A kept source exposes no skill. A kept source stays while any part's base names its version.
 
 Every write to the record is guarded by its content hash, so two concurrent pack operations cannot overwrite each other. The record and the kept sources travel with the vault, so a backup, a move or an import keeps provenance.
 
@@ -166,15 +166,15 @@ The user need not reshape their own collection. The `accept_differences` resolut
 
 ### D7. Install is ordered, resumable and never half-live
 
-1. Write the confirmed plan and its `plan_id` to the record with state `installing`.
-2. Keep the source at `_Packs/sources/<id>-<version>.zip`.
+1. Keep the confirmed source at `_Packs/sources/<id>-<version>.zip`.
+2. Save the confirmed plan and its `plan_id` in the record with state `installing`. File-mode writes keep the source before publishing the plan that refers to it.
 3. Add vocabulary entries through the registry save.
 4. Write each skill with the shipped status for the `retired` class, taken from `lifecycle_statuses.pack_status_for_class`. It is switched off from its first byte.
 5. Create each collection through the `records.create` path, with symbols resolved, then close any reference cycle by a guarded revise.
 6. Record each part's target and base hash as it lands.
 7. Set the pack's state to `installed` and apply the switch rule (D10).
 
-A part-way stop leaves the record naming the confirmed plan and every landed part. Running install again with the same source resumes that recorded plan. It checks the source against the recorded plan's `plan_id`, not against a plan recomputed from a vault that the first run already changed. It needs no new preview:
+A part-way stop leaves the record naming the confirmed plan and every landed part. Running install again with the same source resumes that recorded plan. Resume verifies the source against the recorded plan and recreates a missing archive from the confirmed input. It needs no new preview:
 
 - a part recorded as landed whose canonical hash still matches is skipped;
 - a target that holds the planned part with no record entry is adopted;
@@ -188,7 +188,7 @@ A collection install is a confirmed create, so it does not count toward the boun
 
 ### D8. A held part is a review item
 
-A held part appears in the review queue as an item of the registered `pack_part_held` family. Install holds a mapped part with a blocking difference, and upgrade holds a part that the user changed. The item shows the pack, the part, both versions, and the base, the user's and the pack's text as a bounded diff, and names the exact calls that resolve it. The item clears when the record no longer holds the part. Dismissing it does not resolve the part.
+A held part appears in the owner's review queue as an item of the registered `pack_part_held` family. The list reads the record for each summary and names the calls that resolve it. Opening one item reads only that part's page and kept pack versions to show the bounded diff. Restricted readers cannot see the item or its context, because a kept archive can hold text their page access does not cover. The item clears when the record no longer holds the part. Dismissing it does not resolve the part.
 
 The user resolves a held part as `take_pack` or `keep_mine`, or a held mapped part as `accept_differences` (D6), through `pack.preview` and then `pack.install` at the installed version or `pack.upgrade` at a new one. `take_pack` applies the pack's version, through the guarded revise for a collection. For a mapped collection it applies only the proposed optional fields, never the pack's whole manifest. `keep_mine` records the pack's version as the new base and keeps the user's part. A mapped part whose blocking difference remains unaccepted stays held after `take_pack` or `keep_mine`, so `keep_mine` there records the new base and nothing else. Every resolution ends by applying the switch rule (D10).
 
@@ -203,20 +203,22 @@ Preview reads a file collection at its recorded manifest path and verifies its i
 | Case | Result |
 |---|---|
 | N = B | Keep C. The pack did not change the part. |
-| C = B, N ≠ B | Apply N. A skill is edited in place, so it keeps its identity, created time and status. A collection applies through the guarded revise when `records.validate` accepts N against the current rows. Any refusal holds the part. |
+| C = B, N ≠ B | Apply N. A skill keeps its identity, created time and status. A collection applies through the guarded revise when `records.validate` accepts N against the current rows. Any refusal holds the part. |
 | C ≠ B, N = C | Record N as the new base. |
 | C ≠ B, N ≠ B, N ≠ C | Hold the part for review. The user's part stays as it is. |
 | Part deleted by the user, N ≠ B | Hold for review. |
 | Part deleted by the user, N = B | Leave it deleted. |
-| Part new in N | Install it as in D7, with the same collision rules. |
+| Part new in N, including a part that previously left the pack | Use the install collision rules. |
 | Part gone from N | Leave it in place as user-owned content and mark it in the record as no longer in the pack. |
 | Part mapped | Never apply. Hold for review when N ≠ B. |
 
 Revise's own dry run decides whether a collection change applies, not a classifier kept by hand. A change that the dry run refuses is held. That includes a new required field that existing rows lack, a presentation change outside `markdown-items` storage, and a change of natural key or storage. For the last two, the review item says that the pack version needs a new collection.
 
+An active part id keeps its kind across versions. A new kind needs a new id. For a skill, upgrade and `take_pack` replace the body and pack-owned frontmatter in one guarded page write. The record's confirmed base identifies the keys the pack owned. The edit removes dropped pack keys and keeps user fields that the new pack does not declare. A retained user field stays a difference from the confirmed base. A later pack that declares a different value holds the part until the owner decides.
+
 Upgrade's edits never touch a skill's status. A new skill part arrives with the off status. The closing step returns the pack to `installed`, or to `disabled` when it was disabled, and applies the switch rule (D10). A disabled pack therefore stays off, and a new blocking mapped difference switches the skills off.
 
-Upgrade accepts only a higher version. The same version is install's resume, and a lower one is refused naming the installed version. Upgrade writes state `upgrading`, the target version and its `plan_id` first, keeps the new source, and records each part as it lands, so it resumes as install does.
+Upgrade accepts only a higher version. The same version is install's resume, and a lower one is refused naming the installed version. Upgrade keeps the source and confirmed plan before changing parts, and resumes as install does.
 
 Upgrade is designed in full here. If no second version of a real pack exists when install ships, building upgrade may follow in a later batch of this change. The record shape and the kept sources already serve it.
 
@@ -226,7 +228,9 @@ One rule decides the status of every skill part that a pack created. The skill i
 
 The rule writes a status only where the page still carries the status that a pack operation last wrote. A status that the user set by hand is left alone and reported. The record keeps the declared status from the pack file, so enable never restores install's off placeholder and then reports the pack as enabled.
 
-`pack.disable` sets the pack's state to `disabled` and applies the rule. `pack.enable` clears that state and applies the rule. A skill that the user mapped stays the user's, and no pack operation writes its status. Collections, rows, views and vocabulary entries stay, and every row stays readable. A second operation is the counterpart that an agent finds by name. The hand run showed that "turn it back on" without one cost several calls.
+Disable and enable record a pending switch before changing any skill. After the status writes settle, they publish the final pack state and clear the pending switch. Retry the same operation to finish an interrupted switch. A skill gets a stable identity at installation. The switch verifies the identity at the recorded path or uses the published identity index to find a moved page. If it cannot verify the current owner, it keeps the switch pending and names what to check.
+
+A skill that the user mapped stays the user's. Collections, rows, views and vocabulary entries stay, and every row stays readable.
 
 Capture routing must stop naming a switched-off skill. The check lives once, in `capture_method.resolve`, so the write advisory, subject records and inspection all get it. The task context already drops a switched-off skill. Inspection reports the existing `CAPTURE_METHOD_UNAVAILABLE` finding. For a caller who may read the page, the finding's reason says the skill is switched off. A missing page and a withheld page keep one shared reason, so no answer shows that a withheld page exists.
 
@@ -286,7 +290,7 @@ Every result leads with a short outcome that an agent can repeat to the user. Co
 - **Partial install or upgrade.** The record binds the source and confirmed plan and names each landed part. A retry uses that plan, adopts a landed part that was not yet recorded, and stops at an unexpected target. The last step records the settled parts before it switches on their skills. Each status commit records its target status and the original skill hash. In file mode, a retry uses the original hash to recognise a record that landed before the skill.
 - **Drift.** A vault changed after preview no longer matches `plan_id`, and install refuses. A part changed after install is held on upgrade, never overwritten.
 - **A mapped collection that the skill cannot write.** The skills stay switched off and the part stays held until the blocking-difference check passes, so no turn runs a workflow whose writes would fail.
-- **A kept source removed by hand.** The base hash stays in the record, so the three-way comparison still works. Only the review item's diff loses the base text, and it says so.
+- **A kept base is missing or changed.** The comparison uses the base hash in the record. Skill edits use the confirmed field list, and the review item marks the archive text unavailable.
 - **A shared pack's trust.** A pack holds no code. Its skills are instructions, so preview shows their whole text and tells the agent to show it to the user before confirming. Vocabulary only adds keys. Capabilities are text, and Evermatter connects nothing.
 - **Private data in export.** Rows never leave. Identities, paths, the owner's names and links that leave the pack are refused. The vault's known names, URLs and view literals need explicit acceptance. The result states what the check does not read.
 - **A hostile archive.** The shared archive checks and the pack bounds keep a zip from reaching outside its folder or exhausting memory.

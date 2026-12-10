@@ -17,7 +17,7 @@ from test_domain_packs_install import (
     titles,
 )
 
-from evermatter import create_file, record_memory, vault, writer_lease
+from evermatter import attention, commands, create_file, record_memory, vault, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.domain_packs import apply as pack_apply
 from evermatter.domain_packs import disable as pack_disable
@@ -25,6 +25,7 @@ from evermatter.domain_packs import held, switch
 from evermatter.domain_packs import record as pack_record
 from evermatter.domain_packs import upgrade as pack_upgrade
 from evermatter.domain_packs.errors import PackError
+from evermatter.governance.principal import library_scope
 from evermatter.save_answer import BUSY_CODE
 
 # An upgrade runs store writes under a real service, so one test takes longer than the suite's 60 second default.
@@ -143,9 +144,12 @@ def test_a_skill_the_user_edited_is_held_with_both_differences_and_stays_as_it_i
     assert "Say nothing." in (service.root / SKILL_PAGE).read_text() and "total pages read" not in (service.root / SKILL_PAGE).read_text()
     assert entry_of(service).parts["reading"].held["reason"] == "edited_by_you"
     assert not front_of(service.root, SKILL_PAGE).get("status")
-    item = held.findings(service.root)[0][0]
-    assert any("Say nothing" in line for line in item.meta["diff"]["base_to_yours"]["lines"])
-    assert any("total pages read" in line for line in item.meta["diff"]["base_to_pack"]["lines"])
+    with library_scope():
+        item = attention.attention(service.root, categories=[held.CATEGORY]).items[0]
+        detail = commands.op_review_item_context(service.root, item.ref, expected_fingerprint=item.fingerprint)["item"]
+    diff = detail["reasons"][0]["meta"]["diff"]
+    assert any("Say nothing" in line for line in diff["base_to_yours"]["lines"])
+    assert any("total pages read" in line for line in diff["base_to_pack"]["lines"])
     assert "pack.upgrade" in item.proposed_fix and "take_pack" in item.proposed_fix and "keep_mine" in item.proposed_fix
 
 
@@ -224,7 +228,9 @@ def test_a_mapped_skill_is_never_changed_by_an_upgrade_and_is_held_when_the_pack
 
     assert result["held"] == ["reading"] and (service.root / mine).read_text() == page
     assert entry_of(service).parts["reading"].held["reason"] == "mapped_part_changed"
-    assert "keep_mine" in held.findings(service.root)[0][0].proposed_fix and "take_pack" not in held.findings(service.root)[0][0].proposed_fix.split("Use")[-1]
+    with library_scope():
+        proposed = held.findings(service.root)[0][0].proposed_fix
+    assert "keep_mine" in proposed and "take_pack" not in proposed.split("Use")[-1]
 
 
 def test_a_held_skill_resolves_through_an_upgrade_that_takes_the_packs_version(service, tmp_path):  # noqa: F811

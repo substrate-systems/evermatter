@@ -649,7 +649,8 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity", "skill_findings", "project_binding",
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, HOLD_REVIEW_CATEGORY,
+        "owner_identity", "skill_findings", "project_binding",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT

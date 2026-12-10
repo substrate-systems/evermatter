@@ -93,7 +93,7 @@ def _choose_pack_ids(
         print_lines.append(f"    {index}. [{marker}] {pack.get('name')} - {desc}")
     # Listed with the guidance packs, and not numbered: setup never changes an installed domain pack.
     for pack in installed or []:
-        print_lines.append(f"    -  {pack['id']} {pack['version']} - domain pack, {pack['state']}")
+        print_lines.append(f"    -  {pack['id']} {pack['version']} - domain pack, {pack_list_module.domain_state_label(pack)}")
     print_lines.append("  Press Enter to accept the marked packs, or enter numbers/IDs separated by commas.")
     for line in print_lines:
         print_fn(line)

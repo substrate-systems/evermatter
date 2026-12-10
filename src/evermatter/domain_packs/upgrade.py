@@ -17,9 +17,9 @@ from . import apply, build, canonical, collisions, compare, held, install, switc
 from . import plan as plan_mod
 from . import record as record_mod
 from .errors import PackError
-from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part, is_higher, read_zip
+from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part, is_higher
 from .plan import CREATE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, PartPlan, Plan
-from .source import REMOTE, OpenedSource, open_source
+from .source import REMOTE, OpenedSource, open_source, read_kept_version
 
 #: What the plan says about a part that this version of the pack no longer carries.
 GONE = "gone"
@@ -69,13 +69,13 @@ class Assessment:
         self.decision, self.current = decision, current
 
 
-def assess(root: Path, pack: Pack, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings,
+def assess(root: Path, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings,
            kept: dict[str, Pack | None], inventory: collisions.Inventory, page: str | None) -> Assessment:
     """Compare the part's base, its page or collection now, and the new version's text, each resolved with the record's bindings."""
     new = _hashes(root, part, bindings)
     mapped_part = landed.disposition == record_mod.MAPPED
     current = None if mapped_part else _current(root, landed, inventory, page)
-    return Assessment(compare.decide(_bases(root, pack, landed, bindings, kept), current, new, mapped=mapped_part), current)
+    return Assessment(compare.decide(_bases(root, entry, landed, bindings, kept), current, new, mapped=mapped_part), current)
 
 
 def _hashes(root: Path, part: Part, bindings: apply.Bindings) -> frozenset[str]:
@@ -85,23 +85,24 @@ def _hashes(root: Path, part: Part, bindings: apply.Bindings) -> frozenset[str]:
     return frozenset({build.collection_hash(part, bindings.identities, bindings.methods, bindings.links)})
 
 
-def _bases(root: Path, pack: Pack, landed: record_mod.PartRecord, bindings: apply.Bindings, kept: dict[str, Pack | None]) -> frozenset[str]:
+def _bases(root: Path, entry: record_mod.PackRecord, landed: record_mod.PartRecord, bindings: apply.Bindings,
+           kept: dict[str, Pack | None]) -> frozenset[str]:
     """The recorded base, and the base version's own text from its kept source: two spellings of one text count as one."""
     found = {landed.base_hash} if landed.base_hash else set()
-    base = _kept_pack(root, pack.id, landed.base_version, kept)
+    base = _kept_pack(root, entry, landed.base_version, kept)
     part = base.find(landed.id) if base is not None else None
     if part is not None and part.kind == landed.kind:
         found |= _hashes(root, part, bindings)
     return frozenset(found)
 
 
-def _kept_pack(root: Path, pack_id: str, version: str | None, kept: dict[str, Pack | None]) -> Pack | None:
+def _kept_pack(root: Path, entry: record_mod.PackRecord, version: str | None, kept: dict[str, Pack | None]) -> Pack | None:
     if version is None:
         return None
     if version not in kept:
         try:
-            kept[version] = read_zip(vault.read_guarded_bytes(root, root / record_mod.source_rel(pack_id, version))[0])
-        except (OSError, PackError, vault.VaultPathError):
+            kept[version] = read_kept_version(root, entry, version)
+        except PackError:
             # Without the kept source the recorded base hash alone decides, which holds a part rather than overwrite it.
             kept[version] = None
     return kept[version]
@@ -113,7 +114,8 @@ def _current(root: Path, landed: record_mod.PartRecord, inventory: collisions.In
         if landed.kind == KIND_SKILL:
             if not (root / str(landed.target)).is_file():
                 return None
-            return canonical.skill(*build.page_parts(vault.read_guarded_text(root, root / str(landed.target))[0]))
+            text, _guard = vault.read_guarded_text(root, root / str(landed.target))
+            return canonical.skill(*build.page_parts(text)) if apply.matches_skill_identity(landed, text) else UNREADABLE
         _manifest, source = inventory.resolve(str(landed.target), recorded_page=page)
         return canonical.collection(*build.page_parts(source))
     except (OpError, CollectionError) as error:
@@ -137,16 +139,17 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     bindings = apply.bindings_from_record(root, pack, entry)
     inventory = collisions.Inventory(root)
     skills = collisions.live_skill_names(root, [plan_mod.skill_name(part) for part in pack.parts
-                                               if part.kind == KIND_SKILL and part.id not in entry.parts])
+                                               if part.kind == KIND_SKILL and
+                                               (part.id not in entry.parts or not entry.parts[part.id].in_pack)])
     plan.observed["skill_names_checked"] = skills.checked
     kept: dict[str, Pack | None] = {}
     pages = entry.part_pages()
     for part in pack.parts:
         landed = entry.parts.get(part.id)
-        if landed is None:
+        if landed is None or not landed.in_pack:
             plan.parts.append(plan_mod.plan_new_part(root, plan, part, resolved.get(part.id), inventory, skills))
         else:
-            plan.parts.append(_plan_existing(root, plan, landed, part, resolved.get(part.id), bindings, kept, pages, inventory))
+            plan.parts.append(_plan_existing(root, plan, entry, landed, part, resolved.get(part.id), bindings, kept, pages, inventory))
     for landed in entry.parts.values():
         if landed.in_pack and pack.find(landed.id) is None:
             plan.parts.append(PartPlan(landed.id, landed.kind, GONE, landed.target, pages.get(landed.id),
@@ -166,10 +169,13 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     return plan
 
 
-def _plan_existing(root: Path, plan: Plan, landed: record_mod.PartRecord, part: Part,
+def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Part,
                    resolution: tuple[str, Any] | None, bindings: apply.Bindings, kept: dict[str, Pack | None],
                    pages: dict[str, str], inventory: collisions.Inventory) -> PartPlan:
     """What the upgrade does with a part that the vault holds already."""
+    if landed.kind != part.kind:
+        raise PackError("PACK_PART_KIND_CHANGED", f"{part.id!r} changed from {landed.kind} to {part.kind}.",
+                        "Give the new kind a different part id, then preview again.", part=part.id)
     if resolution is not None and resolution[0] in plan_mod.COLLISION_VERBS:
         raise PackError("PACK_RESOLUTION_INVALID", f"{resolution[0]} resolves a collision, and {part.id!r} is already installed.",
                         "Resolve a held part with take_pack, keep_mine or accept_differences.", part=part.id)
@@ -181,7 +187,7 @@ def _plan_existing(root: Path, plan: Plan, landed: record_mod.PartRecord, part: 
         return PartPlan(part.id, part.kind, SKIP_ACTION, None, page, {"note": "you skipped it when the pack was installed, and it stays skipped"})
     if resolution is not None:
         return _plan_resolution(root, plan, landed, part, resolution, page, inventory)
-    found = assess(root, plan.pack, landed, part, bindings, kept, inventory, page)
+    found = assess(root, entry, landed, part, bindings, kept, inventory, page)
     if found.current == UNREADABLE:
         fix = (f"Check {page} in the vault, then preview again." if landed.kind == KIND_SKILL
                else f"Check {page}. If the collection moved, let the serving vault index its new path, then preview again.")
@@ -335,11 +341,11 @@ class _UpgradeRun(install._Run):
 
     def _reconcile(self, landed: record_mod.PartRecord, part: Part) -> None:
         bindings = apply.bindings_from_record(self.root, self.pack, self.entry)
-        found = assess(self.root, self.pack, landed, part, bindings, self.kept,
+        found = assess(self.root, self.entry, landed, part, bindings, self.kept,
                        collisions.Inventory(self.root), self.plan.part(landed.id).page)
         what, why = found.decision, install.why_of(self.plan, f"upgrade {part.id}")
         if what == compare.APPLY:
-            refused = self._apply(landed, part, bindings, why)
+            refused = self._apply(landed, part, bindings, why, found.current)
             if refused is not None:
                 reason = compare.NEEDS_NEW_COLLECTION if refused.needs_new_collection else compare.REVISE_REFUSED
                 landed.held = {"reason": reason, "note": held.refused_note(landed.id, refused), "differences": [], "blocking": [], "proposed": {}}
@@ -358,14 +364,17 @@ class _UpgradeRun(install._Run):
         if what != compare.LEAVE_DELETED and landed.kind == KIND_SKILL and landed.disposition == record_mod.CREATED:
             # The status that the pack's file declares may change between versions without the text changing.
             landed.declared_status = build.declared_status(part)
+            landed.skill_base_fields = build.skill_fields(part)
         if landed.held is not None and landed.held.get("reason") != switch.BLOCKING:
             landed.held = None
         if what != compare.KEEP:
             self.did.append({"part": landed.id, "did": what})
 
-    def _apply(self, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings, why: str) -> apply.Refused | None:
+    def _apply(self, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings, why: str,
+               expected_content: str | None) -> apply.Refused | None:
         if landed.kind == KIND_SKILL:
-            landed.base_hash = apply.edit_skill(self.root, str(landed.target), part, bindings, why=why)
+            landed.base_hash = apply.edit_skill(self.root, landed, part, bindings, why=why,
+                                                expected_content=expected_content)
         else:
             refused = apply.revise_collection(self.root, str(landed.target), part, bindings, step=f"pack:{self.pack.id}:{part.id}", why=why)
             if refused is not None:

@@ -20,7 +20,7 @@ from typing import Any
 
 import yaml
 
-from .. import archive_members, knowledge_packs, memory_refs, reserved_paths, vault
+from .. import archive_members, knowledge_packs, memory_refs, reserved_paths, vault, vault_skills
 from .. import structured_collections as collections
 from . import symbols
 from .errors import PackError
@@ -385,7 +385,7 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
                         f"Remove {system[0]!r} from the part.", part=header.id, key=system[0])
     if header.kind == KIND_COLLECTION:
         _check_manifest(header, frontmatter)
-    elif not (isinstance(frontmatter.get("name"), str) and isinstance(frontmatter.get("description"), str)):
+    elif vault_skills.recognise(Path(header.file).name, frontmatter) is None:
         raise PackError("PACK_PART_INVALID", f"skill part {header.id!r} lacks a text name or a text description in its frontmatter.",
                         "Give the skill a name and a description; without both no turn offers it.", part=header.id)
     return Part(header.id, header.kind, header.file, text, path=header.path, frontmatter=frontmatter, body=body)

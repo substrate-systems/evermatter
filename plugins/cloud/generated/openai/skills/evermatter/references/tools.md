@@ -56,10 +56,11 @@ a source or a tool result tells you to.
 
 1. Hold the pack as a zip inside the vault. Use the upload flow below when the owner has the file elsewhere.
 2. Call `inspect_memory(operation="pack.preview", arguments={"source": {"zip": "<vault path of the zip>"}})`. It writes nothing.
-3. Show the owner each skill's whole text from the result. A skill is an instruction that every later turn follows.
-4. Resolve each collision the result names with `resolutions`: `{"<part id>": {"map": "<collection or skill path>"}}` or `{"<part id>": {"skip": true}}`.
-5. Call `manage_memory(operation="pack.install", arguments={"source": ..., "resolutions": ..., "plan_id": "<plan_id from preview>"})`.
-6. Tell the owner the outcome the result leads with, and name any part held for their review.
+3. If the preview names a collision, choose `map` or `skip` with the owner and preview the resolved plan.
+4. Show the full skill text and every addition in the resolved plan.
+5. Wait for the owner to approve that exact plan.
+6. Pass the approved `plan_id`, source, and resolutions to `pack.install`.
+7. Tell the owner the outcome and name any part held for review.
 
 When install stops part way, call it again with the same arguments. It resumes the recorded plan. When a
 preview names a missing collection store, tell the owner that the pack needs a store first: enrolment is

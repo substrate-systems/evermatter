@@ -348,8 +348,14 @@ def test_file_install_resumes_if_the_status_record_landed_before_the_skill(vault
             pack_install.install(vault, source, plan_id=plan_id, surface="local")
 
     assert front_of(vault, SKILL_PAGE)["status"] == switch.off_status()
-    assert pack_record.read(vault).pack("reading").switch_pending == "install"
+    pending = pack_record.read(vault).pack("reading")
+    assert pending.switch_pending == "install"
+    # Older file batches could leave the record durable without the original archive.
+    kept = vault / pending.source
+    original = kept.read_bytes()
+    kept.unlink()
     pack_install.install(vault, source, plan_id=plan_id, surface="local")
 
+    assert kept.read_bytes() == original
     assert not front_of(vault, SKILL_PAGE).get("status")
     assert pack_record.read(vault).pack("reading").switch_pending is None

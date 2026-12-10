@@ -14,7 +14,7 @@ from . import record as record_mod
 from . import switch
 from .errors import PackError
 
-DISABLE, ENABLE = "disable", "enable"
+DISABLE, ENABLE = record_mod.DISABLE_ACTION, record_mod.ENABLE_ACTION
 
 
 def disable(root: Path, pack_id: str) -> dict[str, Any]:
@@ -33,12 +33,14 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     pack = switch.kept_pack(root, entry)
     target = record_mod.DISABLED if action == DISABLE else record_mod.INSTALLED
     changed = entry.state != target
+    if entry.switch_pending is None:
+        # Persist intent before touching any skill. The final state is published only after those writes settle.
+        entry.switch_pending = action
+        record = record_mod.write(root, record)
+        entry = record.packs[pack_id]
+    summary = switch.apply(root, record, pack, why=f"pack {pack.id} {entry.version}: {action}", enabled=action == ENABLE)
     entry.state = target
-    # The mark is recorded before any status is written, so a stop between the two leaves a record that a rerun of either
-    # operation brings back in line, never a page that the record would later call a hand edit.
-    record = record_mod.write(root, record) if changed else record
-    entry = record.packs[pack_id]
-    summary = switch.apply(root, record, pack, why=f"pack {pack.id} {entry.version}: {action}")
+    entry.switch_pending = None
     record_mod.write(root, record)
     return _result(pack.title, action, changed, summary)
 
@@ -49,10 +51,12 @@ def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_m
         installed = ", ".join(sorted(record.packs)) or "none"
         raise PackError("PACK_NOT_INSTALLED", f"no pack named {pack_id!r} is installed (installed: {installed}).",
                         f"Pass the id of an installed pack to pack.{action}.", pack=pack_id)
-    if entry.switch_pending is not None:
+    if entry.switch_pending is not None and entry.switch_pending != action:
+        pending = entry.switch_pending
+        resume = (f"Run pack.{pending} for {entry.id} first." if pending in (DISABLE, ENABLE)
+                  else f"Run pack.{pending} with the original source and plan_id, then call pack.{action}.")
         raise PackError("PACK_NOT_SETTLED", f"{entry.id} {entry.version} still needs to finish switching its skills.",
-                        f"Run pack.{entry.switch_pending} with the original source and plan_id, then call pack.{action}.",
-                        pack=pack_id)
+                        resume, pack=pack_id)
     if entry.state not in (record_mod.INSTALLED, record_mod.DISABLED):
         raise PackError("PACK_NOT_SETTLED", f"{entry.id} {entry.version} is still {entry.state}, so its skills are not switched yet.",
                         f"Run pack.install again with the same source and plan_id to finish it, then call pack.{action}.",
@@ -63,15 +67,15 @@ def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_m
 def _result(title: str, action: str, changed: bool, summary: dict[str, Any]) -> dict[str, Any]:
     written, held, kept = summary["written"], summary["held"], summary["left_alone"]
     if action == DISABLE:
-        outcome = (f"Switched off {title}: its skills leave the catalogue and capture routing. "
+        outcome = (f"Switched off {title}. "
                    "Every collection, row, view and vocabulary entry stays and reads as before; pack.enable switches it back on."
                    if changed or written else f"{title} is already switched off; nothing changed.")
     elif held:
         outcome = (f"{title} is enabled, but its skills stay off: {', '.join(held)} differs from the collection it was mapped onto. "
                    "Review the held part to switch them on.")
     else:
-        outcome = (f"Switched on {title}: its skills carry the status their pack file declares."
+        outcome = (f"Switched on {title}."
                    if changed or written else f"{title} is already switched on; nothing changed.")
     if kept:
-        outcome += f" {len(kept)} skill(s) keep the status you set by hand: {', '.join(item['path'] for item in kept)}."
+        outcome += " " + " ".join(f"{item['path']}: {item['note']}." for item in kept)
     return {"outcome": outcome, "held": held, "diagnostics": {"switch": summary}}
