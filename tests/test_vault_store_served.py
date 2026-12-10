@@ -4838,7 +4838,7 @@ def _bound_ticket(reply: dict) -> str:
 
     from evermatter import upload_handoff
 
-    return re.search(r"T=(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
+    return re.search(r"T='(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
 
 
 def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_reads_its_receipt(

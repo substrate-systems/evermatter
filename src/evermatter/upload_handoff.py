@@ -475,16 +475,16 @@ _SENT_PART = ("Not sent: a part of the file could not be sent. The file is not k
 SENT_UNKNOWN = "Whether it was saved is not known yet."
 _SENT_OPEN = "Not sent: the upload could not be opened. Nothing was kept."
 _SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
-_SENT_NO_DIGEST = ("Not sent: this sandbox has no sha256sum or shasum, which a large file needs. "
-                   "Nothing was kept.")
+#: The personal line checks the sender's digest before it runs it, so every personal send needs one of the two.
+_SENT_NO_DIGEST = "Not sent: this sandbox has no sha256sum or shasum. Nothing was kept."
 _SENT_RUNNING = "This upload is already running; wait for it to finish."
 #: A rerun whose credential was spent: the line says the upload may have been saved; the status read
 #: that answers it sits on the `diagnostics:` line, where mechanics belong.
 SENT_SPENT = "This upload was already used or has expired; it may have been saved."
 _READ_STATUS = 'diagnostics: read inspect_memory operation="uploads.status" with the status the save named'
 #: The personal line's own sentences, for the fetch it makes before any sender runs. A failed fetch whose
-#: curl got no HTTP answer is the sandbox's network (`_SENT_NETWORK`); an HTTP refusal or a page that is
-#: not the sender is Evermatter's, or the deployment's in front of it.
+#: curl got no HTTP answer is the sandbox's network (`_SENT_NETWORK`); an HTTP refusal or a page whose digest
+#: is not the sender's is Evermatter's, or the deployment's in front of it.
 _SENT_NO_CURL = "Not sent: this sandbox has no curl. Nothing was kept."
 _LINE_REFUSED = "Not sent: Evermatter refused the upload. Nothing was kept."
 #: The gateway's own answers on the Cloud line, which carry no `outcome` of the cell's. A 429 and a 503 share
@@ -496,8 +496,8 @@ _CLOUD_BUSY = "Not sent: Evermatter Cloud is unavailable; try again later. Nothi
 
 #: Where a personal server serves the sender; deployments already pass `GET /upload/sessions/*`.
 SENDER_PATH = upload_sessions.SESSIONS_PATH + "/sender"
-#: The sender's first line. The served line runs a fetched file only when it starts with this, so a
-#: login page, a redirect or a captive portal is never executed.
+#: The sender's first line, which tells a reader of the served file what it is. The served line runs a fetched
+#: file only when its SHA-256 is the one the line pins, so a login page, a portal or a changed sender never runs.
 SENDER_MARKER = "#evermatter"
 _SENDER_FILE = "upload_sender.sh"
 
@@ -543,7 +543,11 @@ def personal_base(base_url: str | None = None) -> str:
 
 
 def render_sender(base: str) -> str:
-    """The sender script with this server's base, caps and sentences filled in."""
+    """The sender script with this server's base, caps and sentences filled in, exactly as the route serves it.
+
+    It ends without a newline: the line reads it through `$(...)`, which strips trailing newlines, and hashes
+    what it read, so the served bytes are the hashed bytes.
+    """
     from importlib.resources import files
 
     one, most = ticket_limit(), upload_sessions.max_bytes_from_env()
@@ -562,7 +566,7 @@ def render_sender(base: str) -> str:
         "SENT_REFUSED": _sh(_SENT_REFUSED), "SENT_NO_DIGEST": _sh(_SENT_NO_DIGEST), "SENT_SPENT": _sh(SENT_SPENT),
         "SENT_RUNNING": _sh(_SENT_RUNNING), "READ_STATUS": _sh(_READ_STATUS),
     }
-    script = files(__package__).joinpath(_SENDER_FILE).read_text(encoding="utf-8")
+    script = files(__package__).joinpath(_SENDER_FILE).read_text(encoding="utf-8").rstrip("\n")
     for name, value in fills.items():
         script = script.replace(f"@@{name}@@", value)
     if "@@" in script or not script.startswith(SENDER_MARKER + "\n"):
@@ -571,17 +575,23 @@ def render_sender(base: str) -> str:
 
 
 def _personal_line(endpoint: str, path: str, credential: str) -> str:
-    """Fetch the sender, and run it on the file only when the fetch succeeded and returned the sender.
+    """Fetch the sender, and run it on the file only when the fetch succeeded and its SHA-256 is the sender's.
 
     Piping the fetch into a shell would run an empty script after a failed fetch and half a script after
-    a cut one. `! echo` prints the sentence and still fails the line, which never calls `exit`, so it
-    cannot close an agent's persistent shell.
+    a cut one. The pinned digest keeps a page or a sender this server did not render from running with the
+    ticket. `! echo` prints the sentence and still fails the line, which never calls `exit`, so it cannot
+    close an agent's persistent shell.
     """
-    sender = shlex.quote(endpoint.removesuffix("/upload") + SENDER_PATH)
-    # The case reads curl's exit and the fetched text together: 127 is a shell with no curl, 6, 7, 28,
-    # 35 and 56 (a proxy that refuses the tunnel) got no answer from the server, and anything else is a refusal (22 under -f) or a page that is not the sender.
-    return (f"s=$(curl -fsm60 {sender} 2>/dev/null);case $?/$s in "
-            f"0/\\{SENDER_MARKER}*)T={credential} sh -c \"$s\" s {_shell_path(path)};;"
+    base = endpoint.removesuffix("/upload")
+    digest = hashlib.sha256(render_sender(base).encode("utf-8")).hexdigest()
+    # The case reads curl's exit and the fetched file's digest together: 0 with the pinned digest runs it (both
+    # tools print "<digest>  -"), 0 with no digest is a sandbox with no hash tool, 127 is a shell with no curl,
+    # 6, 7, 28, 35 and 56 (a proxy that refuses the tunnel) got no answer from the server, and anything else is
+    # a refusal (22 under -f) or a page that is not this sender.
+    return (f"s=$(curl -fsm60 {shlex.quote(base + SENDER_PATH)} 2>/dev/null);x=$?;"
+            f"h=$(printf %s \"$s\"|(sha256sum||shasum -a 256)2>/dev/null);case $x/$h in "
+            f"0/{digest}*)T={_sh(credential)} sh -c \"$s\" s {_shell_path(path)};;"
+            f"0/)! echo {_sh(_SENT_NO_DIGEST)};;"
             f"127/*)! echo {_sh(_SENT_NO_CURL)};;[67]/*|28/*|35/*|56/*)! echo {_sh(_SENT_NETWORK)};;"
             f"*)! echo {_sh(_LINE_REFUSED)};esac")
 

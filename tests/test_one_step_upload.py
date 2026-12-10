@@ -78,7 +78,7 @@ def _status(upload_env, name):  # noqa: F811
 
 def _ticket(reply: dict) -> str:
     """The save-bound ticket the personal line carries; the reply names it nowhere else."""
-    return re.search(r"T=(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
+    return re.search(r"T='(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
 
 
 def _over_mcp(upload_env, monkeypatch, tmp_path, tool: str, arguments: dict) -> dict:  # noqa: F811
@@ -673,11 +673,15 @@ REFUSED_START = "Not sent: Evermatter refused the upload. Nothing was kept."
      ("proxy-refused", NO_REACH),
      ("refused", REFUSED_START),
      ("foreign", REFUSED_START),
+     ("forged", REFUSED_START),
      ("no-curl", "Not sent: this sandbox has no curl. Nothing was kept.")],
 )
 def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
         upload_env, tmp_path, monkeypatch, answer, sentence):  # noqa: F811
-    """The sandbox's network, a missing curl and Evermatter's refusal each get their own sentence."""
+    """The sandbox's network, a missing curl and Evermatter's refusal each get their own sentence.
+
+    A page that starts like the sender but is not the bytes this server renders is never run with the ticket.
+    """
     file = tmp_path / "recording.bin"
     file.write_bytes(b"recording bytes\n")
     reply = _save_source_line(upload_env, monkeypatch, tmp_path, file)
@@ -700,7 +704,8 @@ def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
                               timeout=60, env={"PATH": str(bare), "TMPDIR": str(tmp_path)})
         rc, output = done.returncode, done.stdout + done.stderr
     else:
-        status, text = (403, "Forbidden") if answer == "refused" else (200, "<html>hi</html>")
+        status, text = {"refused": (403, "Forbidden"), "foreign": (200, "<html>hi</html>"),
+                        "forged": (200, upload_handoff.SENDER_MARKER + '\necho "ran with $T"')}[answer]
         with _listening(_sender_app(status, text)) as listener:
             line = reply["send"]["shell"].replace("https://capture.example", "http://{}:{}".format(*listener))
             rc, output = _run_line(line, tmp_path)
@@ -753,10 +758,11 @@ def test_a_refused_send_says_why_and_the_same_line_sends_again(upload_env, monke
 
 
 @needs_shell
-def test_a_parts_send_without_a_digest_tool_says_so(upload_env, monkeypatch, tmp_path):  # noqa: F811
-    _lower_caps(monkeypatch, one=16 * 1024, part=16 * 1024)
-    file = tmp_path / "large.bin"
-    file.write_bytes(_payload(40 * 1024))
+def test_a_line_in_a_sandbox_without_a_digest_tool_says_so_and_sends_nothing(
+        upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """The line checks the sender's digest before it runs it, so even a one-request file needs a digest tool."""
+    file = tmp_path / "small.bin"
+    file.write_bytes(b"recording bytes\n")
     tools = tmp_path / "tools"
     tools.mkdir()
     for tool in ("sha256sum", "shasum"):
@@ -765,11 +771,10 @@ def test_a_parts_send_without_a_digest_tool_says_so(upload_env, monkeypatch, tmp
     with _listening(upload_env[-1]) as listener:
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
-            "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
+            "title": "Small recording", "source_kind": "session", "upload": {"path": str(file)}})
         rc, output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
     assert rc != 0
-    assert output.splitlines() == ["Not sent: this sandbox has no sha256sum or shasum, which a large file needs. "
-                                   "Nothing was kept."], output
+    assert output.splitlines() == ["Not sent: this sandbox has no sha256sum or shasum. Nothing was kept."], output
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
 
 

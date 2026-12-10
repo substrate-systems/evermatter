@@ -44,7 +44,7 @@ On a personal server, a send with no `Content-Length` on a ticket that declares 
 
 ### Requirement: Evermatter serves the sender the line runs
 
-A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `Cache-Control: no-store`, filled with its caps and outcome sentences from the server's own constants. Its first line SHALL be a fixed marker. The served line SHALL run the fetched file only when its first line is that marker, and SHALL print a plain sentence and send nothing when the fetch fails or answers anything else. Its sentence SHALL tell the sandbox's failure from Evermatter's refusal.
+A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `Cache-Control: no-store`, filled with its caps and sentences from its own constants. The served line SHALL carry the SHA-256 of that exact sender and run the fetched file only when its digest matches. Otherwise it SHALL send nothing and print a plain sentence that tells the sandbox's failure from Evermatter's refusal.
 
 #### Scenario: The sandbox cannot reach Evermatter
 
@@ -58,8 +58,13 @@ A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `
 
 #### Scenario: Evermatter refuses, or something else answers
 
-- **WHEN** the fetch is refused, or answers with a page whose first line is not the sender's marker
+- **WHEN** the fetch is refused, or answers with a page whose SHA-256 is not the digest the line pins, even one that starts with the sender's marker
 - **THEN** the line runs nothing and prints "Not sent: Evermatter refused the upload. Nothing was kept."
+
+#### Scenario: The sandbox has no hash tool
+
+- **WHEN** the shell that runs the served line has neither `sha256sum` nor `shasum`
+- **THEN** it runs nothing and prints "Not sent: this sandbox has no sha256sum or shasum. Nothing was kept."
 
 #### Scenario: The sender is well formed
 
@@ -129,8 +134,8 @@ A parts send SHALL put the file's digest in `Upload-Metadata`; only a parts send
 
 #### Scenario: No digest tool
 
-- **WHEN** the sender must send parts and the sandbox has neither `sha256sum` nor `shasum`
-- **THEN** it prints a plain sentence that a large file needs one, and nothing is sent
+- **WHEN** the sender must send parts and cannot hash the file
+- **THEN** it prints "Not sent: this sandbox has no sha256sum or shasum. Nothing was kept." and nothing is sent
 
 ### Requirement: One run of an upload at a time
 
