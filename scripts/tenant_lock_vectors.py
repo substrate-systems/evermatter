@@ -922,7 +922,8 @@ def render_vectors() -> dict[str, object]:
                 "name": name,
                 "parameters": {
                     **parameters,
-                    # A version that is not an integer, such as null, has no hex form, so that case carries no convenience copy.
+                    # A version that is not an integer, such as null, has no hex form,
+                    # so that case carries no convenience copy.
                     **(
                         {"version_hex": f"{parameters['version']:02x}"}
                         if isinstance(parameters["version"], int)
