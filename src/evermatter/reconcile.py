@@ -380,14 +380,19 @@ def _settle_reference_sidecar(vault_root: Path) -> int:
     Each hold that writes a page refreshes that page's identity row, and a sidecar that is absent or at
     another schema version first rebuilds from every page: a whole-corpus read under the vault boundary,
     which kept a waiting save out for as long as the read ran. The read runs here on the job's thread
-    with no boundary held, with a check for a stop before each page read, and one short hold publishes
+    with no boundary held, with a check for a stop and a turn for any waiting request before each page read, and one short hold publishes
     it unless a writer rebuilt the sidecar since. Returns the number of sidecars it rebuilt, which the
     report counts as references refreshed, as the drift check of phase 3 would have.
     """
-    from . import memory_refs
+    from . import foreground_priority, memory_refs
+
+    def between() -> None:
+        maintenance_jobs.raise_if_stopped()
+        # The read holds no boundary, but it still competes for the interpreter with a request.
+        foreground_priority.yield_to_foreground()
 
     index = memory_refs.ReferenceIndex(vault_root)
-    rows = index.scan_if_unavailable(between=maintenance_jobs.raise_if_stopped)
+    rows = index.scan_if_unavailable(between=between)
     if rows is None:
         return 0
     published = _phase_hold(
