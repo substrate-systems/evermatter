@@ -3775,6 +3775,11 @@ def _invalid(reason: str) -> PathClassification:
     return PathClassification(PathDisposition.INVALID, reason=reason)
 
 
+def changes_path_boundaries(raw: str, normalized: str) -> bool:
+    """Whether compatibility normalisation turns a filename character into a separator."""
+    return any(raw.count(separator) != normalized.count(separator) for separator in "/\\")
+
+
 def _normalized_parts(
     value: object, *, allow_colon: bool = False
 ) -> tuple[str, ...] | PathClassification:
@@ -3784,6 +3789,8 @@ def _normalized_parts(
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         return _invalid("path spelling is invalid")
     text = unicodedata.normalize("NFKC", raw)
+    if changes_path_boundaries(raw, text):
+        return _invalid("Unicode normalisation introduces a path separator")
     if text != text.strip():
         return _invalid("path spelling is non-canonical")
     if text.startswith(("/", "\\")) or _DRIVE_RE.match(text):

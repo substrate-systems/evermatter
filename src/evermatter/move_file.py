@@ -1103,12 +1103,15 @@ def _move_file_local(
         # The held rename writes the destination under its NFKC spelling (a closed Unicode rule). Name that
         # path here, so a move onto a full-width page's own path guards the file it writes, not the source.
         folded = unicodedata.normalize("NFKC", new_rel)
-        if any(folded.count(separator) != new_rel.count(separator) for separator in "/\\"):
+        if reserved_paths.changes_path_boundaries(new_rel, folded):
             # A full-width solidus in a leaf would become a folder: refuse it rather than make one.
             raise MoveFileError(
                 code="INVALID_PATH",
                 reason=f"destination holds a character that Unicode compatibility turns into a path separator: {new_rel}",
             )
+        if PurePosixPath(folded).parent != PurePosixPath(new_rel).parent:
+            # The held rename would change the parent path too, which can address another folder.
+            raise MoveFileError("INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised")
         new_rel, new_abs = folded, vault_root / folded
     respelled = respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:

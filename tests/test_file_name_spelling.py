@@ -171,16 +171,36 @@ def test_a_move_to_a_name_whose_nfkc_form_adds_a_folder_is_refused(vault: Path) 
     assert not (vault / INSIGHTS / "A").exists()
 
 
-def test_a_name_that_nfkc_turns_into_a_folder_path_answers_not_found_to_every_door(vault: Path) -> None:
-    """`Ａ／Ｂ.md` is one file name on disk, but every door reads that path as folder `A`, file `B.md`."""
+def test_a_move_cannot_replace_the_requested_folder_with_its_compatibility_spelling(vault: Path) -> None:
+    source = f"{INSIGHTS}/{SEED_PAGE}"
+    requested = f"{INSIGHTS}/Planning（draft）"
+    other = unicodedata.normalize("NFKC", requested)
+    (vault / requested).mkdir()
+    (vault / other).mkdir()
+
+    with pytest.raises(ValueError, match="INVALID_PATH: choose a destination folder"):
+        commands.op_move_file(vault, old_path=source, new_path=f"{requested}/destination.md")
+
+    assert (vault / source).is_file()
+    assert not list((vault / requested).iterdir()) and not list((vault / other).iterdir())
+
+
+@pytest.mark.parametrize("nested_file_exists", [False, True])
+def test_a_name_that_nfkc_turns_into_a_folder_path_is_not_addressable(vault: Path, nested_file_exists: bool) -> None:
+    """A separator introduced by normalisation must never read or write another page."""
     rel = _copy_page_as(vault, INSIGHTS, "Ａ／Ｂ.md")
     before = (vault / rel).read_bytes()
-    with pytest.raises(ValueError, match="NOT_FOUND") as read_refusal:
+    nested = vault / INSIGHTS / "A" / "B.md"
+    if nested_file_exists:
+        nested.parent.mkdir()
+        nested.write_text("---\ntype: insight\n---\n\n## Observations\n\n- [note] A different note.\n", encoding="utf-8")
+    nested_before = nested.read_bytes() if nested_file_exists else None
+    with pytest.raises(ValueError, match="NOT_FOUND"):
         commands.op_read_memory(vault, path=rel)
 
-    with pytest.raises(ValueError, match="NOT_FOUND") as observe_refusal:
+    with pytest.raises(ValueError, match="NOT_FOUND"):
         commands.op_observe_memory(vault, path=rel, category="finding", content="A follow-up.")
-    with pytest.raises(ValueError, match="NOT_FOUND") as edit_refusal:
+    with pytest.raises(ValueError, match="NOT_FOUND"):
         commands.op_edit_memory(
             vault,
             path=rel,
@@ -188,9 +208,10 @@ def test_a_name_that_nfkc_turns_into_a_folder_path_answers_not_found_to_every_do
             operation={"kind": "edit_section", "heading": "Follow-up", "new_string": "A follow-up.", "create_missing": True},
         )
 
-    for refusal in (read_refusal, observe_refusal, edit_refusal):
-        assert f"file does not exist: {rel}" in str(refusal.value)
     assert (vault / rel).read_bytes() == before
+    assert (nested.read_bytes() if nested.exists() else None) == nested_before
+    names = {entry["name"] for entry in commands.op_list_directory(vault, path=INSIGHTS)["entries"]}
+    assert "Ａ／Ｂ.md" not in names and SEED_PAGE in names
 
 
 def test_a_filename_from_a_title_turns_fullwidth_punctuation_into_its_nfkc_form() -> None:
