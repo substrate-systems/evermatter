@@ -19,7 +19,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from evermatter import access, commands, find, overview, semantic_census
 from evermatter.collection_store import preview
 from evermatter.file_watcher import FileWatcher
-from evermatter.governance import artifact_census, trusted_views
+from evermatter.governance import artifact_census, egress, trusted_views
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.vault_store import derivation, projector, read, write
 from evermatter.writer_lease import invoke_command
@@ -1088,3 +1088,33 @@ def test_a_restricted_listing_keeps_a_released_page_after_a_case_only_rename(sto
     with request_scope(EXTERNAL):
         result = invoke_command(read_memory, stored_root, path="index.md")["body"]
     assert "- 2026-01-01 — [[Insights/BRIEF]]\n" in result
+
+
+def test_redaction_keeps_a_withheld_overlay_page_before_it_projects(stored_root):  # noqa: F811
+    restrict_external(stored_root, 'tags: ["secret"]')
+    bound = preview._BOUND.get()[1]
+    folder = stored_root / "Insights"
+    write.commit(bound, put("Insights/Brief.md", b"# Brief\n"))
+    assert not projector.drain(stored_root, bound)
+    settle(stored_root, bound)
+    artifact_census.withdraw(stored_root)
+    artifact_census.request_census(stored_root)
+    watcher = FileWatcher(stored_root)
+    watcher.arm_optional_recovery()
+    watcher._publish_census_if_needed()
+    assert artifact_census.published_view(stored_root) is not None
+    reference = "[[Insights/Brief.md]]"
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored_root):
+        assert egress.redact_withheld_references(stored_root, reference) == reference
+
+    pending = "Insights/BRIEF.md"
+    # Store migration can import case variants. The second page has committed ahead of its projection.
+    write.commit(bound, write.StoreChange(
+        write.Origin.MIGRATION, "test", puts=(write.PagePut(pending, b"---\ntags: [secret]\n---\n# Pending\n"),),
+    ))
+    artifact_census.note_created(stored_root, (pending,))
+    assert "BRIEF.md" not in {file.name for file in folder.iterdir()}
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored_root):
+        assert egress.redact_withheld_references(stored_root, reference) == egress.WITHHELD_REFERENCE

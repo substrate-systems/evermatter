@@ -1030,6 +1030,16 @@ class DiskMatches:
     retired: frozenset[str]
 
 
+def _stored_paths(vault_root: Path, paths: set[str]) -> frozenset[str]:
+    from ..vault_store import mode, read
+
+    if not paths or not mode.store_mode_for_reads(vault_root):
+        return frozenset()
+    # A store commit can add a name to the overlay before any file holds it. Check the same store revision as release.
+    with read.snapshot(vault_root, holder="artifact-census") as view:
+        return view.held_pages(paths).union(view.binary_records(paths))
+
+
 def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: DiskSpellings) -> DiskMatches | None:
     """The vault paths that a path-shaped token names on disk, by one no-follow check each.
 
@@ -1061,8 +1071,7 @@ def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: Di
             if relative not in indexed:
                 created.append(relative)
             for old, previous in observed.items():
-                # The canonical store can still release a page ahead of its projection.
-                if old == relative or old in census.base.unprojected:
+                if old == relative:
                     continue
                 if previous == "absent" or (
                     previous == outcome and spellings.verify(vault_root, old, relative) == relative
@@ -1070,7 +1079,7 @@ def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: Di
                     retired.add(old)
         present.append(relative)
     note_created(vault_root, created)
-    return DiskMatches(tuple(dict.fromkeys(present)), frozenset(retired))
+    return DiskMatches(tuple(dict.fromkeys(present)), frozenset(retired - _stored_paths(vault_root, retired)))
 
 
 def with_path_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
