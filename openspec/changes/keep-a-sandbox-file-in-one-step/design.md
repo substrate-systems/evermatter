@@ -67,6 +67,10 @@ The status record privately keeps the arrival save's replay key and digest. Part
 
 Ticket issue writes one new status. The serving runtime expires old status records in its existing upload sweep, outside the request path.
 
+A parts session marks arrival and extends the status in one worker write. A one-request send marks arrival in a worker before it reads the body. The status lock can wait without blocking unrelated requests.
+
+When a refused save pins the uploaded file, the pin retains the status identifier. A redeem that successfully stores those bytes marks the upload saved with the file receipt. The kept row still owns cleanup of the pin.
+
 ### The served path survives the egress scrubber
 
 The scrubber rewrites any long high-entropy run in reply text. The server splits each alphanumeric run of 32 or more characters in the quoted path with an empty quoted string, which the shell joins back, so the scrubber's pattern never matches and the guard stays unchanged.
