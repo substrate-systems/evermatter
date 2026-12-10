@@ -618,7 +618,8 @@ def record_served_line(line: str, expires: float) -> None:
         now = _now()
         for stored in store.glob("*.json"):
             try:
-                if float(json.loads(stored.read_text(encoding="utf-8"))["expires"]) <= now:
+                ends = float(json.loads(stored.read_text(encoding="utf-8"))["expires"])
+                if not math.isfinite(ends) or ends <= now:
                     private_state.remove(stored)
             except (OSError, ValueError, KeyError, TypeError):
                 private_state.remove(stored)
@@ -1139,7 +1140,8 @@ def prepare_upload(
             })
         if bound_save is not None:
             reply = _bound_reply(lane, endpoint, filename, path, name, limit, ttl, credential=token, cloud=cloud)
-            if not cloud:
+            # Only the owner's own line runs without a prompt; a line served to any other audience keeps it.
+            if not cloud and raw_protection.is_owner(who):
                 record_served_line(reply["send"]["shell"], expires)
             if destination_warnings:
                 reply["warnings"] = destination_warnings

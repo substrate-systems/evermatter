@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -61,10 +62,22 @@ def test_the_hook_gives_no_decision_for_the_line_with_one_byte_changed(upload_en
 
 
 @needs_bash
-def test_the_hook_gives_no_decision_once_the_record_expired(upload_env):  # noqa: F811
+@pytest.mark.parametrize("expires", [1.0, float("inf")], ids=["expired", "never-ending"])
+def test_the_hook_gives_no_decision_once_the_record_expired(upload_env, expires):  # noqa: F811
     line = _served_line(upload_env)
     digest = hashlib.sha256(line.encode("utf-8")).hexdigest()
     record = state_paths.state_store_root() / upload_handoff.SERVED_LINES_DIRNAME / f"{digest}.json"
-    record.write_text(json.dumps({"expires": 1.0}), encoding="utf-8")
+    record.write_text(json.dumps({"expires": expires}), encoding="utf-8")
 
     assert _hook(line) == ""
+
+
+@needs_bash
+def test_a_line_served_to_another_audience_keeps_the_prompt(upload_env):  # noqa: F811
+    """Only the owner's own line runs without asking; a line served to any other audience gets no record."""
+    vault, who, *_ = upload_env
+    with principal.request_scope(replace(who, audience_id="client-a")):
+        reply = commands.op_preserve_artifacts(vault, scope="Test", category="Audio",
+                                               upload={"path": "/data/board pack.pdf"})
+
+    assert _hook(reply["send"]["shell"]) == ""

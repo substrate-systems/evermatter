@@ -359,8 +359,10 @@ def _build(machine: Machine, state: str) -> None:
 
 
 @pytest.mark.parametrize("state", MIRROR_STATES)
-def test_the_script_mirrors_pick_the_same_name_as_the_package(machine: Machine, state: str) -> None:
+def test_the_script_mirrors_pick_the_same_name_as_the_package(
+        machine: Machine, state: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """The service scripts and the hooks cannot import the package, so each repeats the name decision."""
+    monkeypatch.delenv("EVERMATTER_STATE_ROOT", raising=False)
     _build(machine, state)
 
     shell = subprocess.run(
@@ -371,6 +373,8 @@ def test_the_script_mirrors_pick_the_same_name_as_the_package(machine: Machine, 
     assert Path(shell) == machine_paths.resolved_state_home()
     for hook in ("exomem_capture_nudge", "exomem_retrieve_nudge"):
         assert _load_hook(hook)._config_path() == mode.config_path(), hook
+    # The upload-line hook reads both names, so the package's pick must be one of them.
+    assert state_paths.state_store_root() in _load_hook("evermatter_upload_line_approval")._state_roots()
 
 
 @pytest.mark.skipif(PWSH is None, reason="pwsh is not available")

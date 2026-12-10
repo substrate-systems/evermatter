@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import stat
 import sys
@@ -69,7 +70,9 @@ def decision(event: object, *, now: float | None = None) -> dict | None:
             if not _private(folder):
                 continue
             record = json.loads((folder / f"{digest}.json").read_text(encoding="utf-8"))
-            if float(record["expires"]) > moment:
+            expires = float(record["expires"])
+            # An infinite or NaN expiry is no expiry, as `claim_upload` reads a ticket's.
+            if math.isfinite(expires) and expires > moment:
                 return {"hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "allow",
