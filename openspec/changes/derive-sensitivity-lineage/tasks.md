@@ -15,6 +15,7 @@
 - [x] 3.1 Create the owner object, the retired and debt tables, the triggers, the trusted views, the store-guard entries and the rollback registration.
 - [x] 3.2 Build the claims function, names, the page step, the row tick, growth, recheck, retired names, stamps, the claim-rules digest and the readiness mark.
 - [x] 3.3 Call the page step from the derivation and the row tick from the store thread.
+  - The fenced Records append proves its pending lineage in the write transaction, then repeats the release check.
 
 ## 4. Reads
 

@@ -50,9 +50,11 @@ The page step runs in the derivation transaction after the graph rows. For each 
 
 Alternatives: three sliced phases with a `suspect` mark (rejected: one transaction per recheck is simpler, and a hub's cone fits in one transaction under the store thread's slice); growth over a budget across ticks (rejected: it adds an unsettled state on every hub label for no measured gain; the drill decides whether a budget returns).
 
-### D4. A row write leaves a debt row; the store thread follows
+### D4. The store thread settles row debt
 
-A row write gains only the trigger row in its item transaction. The row tick derives the row's lineage on the store thread, and records the classes and claims that earlier versions held and the current one lacks on the row's history companion. A row with a debt row is absent from a restricted read until its tick.
+A trigger records each row write's debt in the item transaction. The row derivation records the classes and claims of earlier versions on the row's history companion. The store thread settles pending rows in its background tick.
+
+Under a class policy, a restricted writer can settle the collection's row debt in its item transaction. The store checks the debt queue against the existing bulk write limit before it derives any rows. It then repeats the release check against the updated lineage. A row with unproven classes remains withheld.
 
 ### D5. The kernel withholds what it cannot prove
 

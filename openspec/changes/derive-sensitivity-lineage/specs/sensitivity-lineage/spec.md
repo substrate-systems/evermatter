@@ -58,7 +58,7 @@ When a stored item that holds a class is removed, the store SHALL record its nam
 
 ### Requirement: Lineage follows every change
 
-A page derivation SHALL update the lineage of each page it derives, refreshes or removes in its own transaction, and SHALL give a new class to every transitive citer in that transaction. A Records row write SHALL leave a debt row in its item transaction through a database trigger, and the store thread SHALL derive the row's lineage after the write. At every committed snapshot, every citer SHALL hold every class its target holds.
+A page derivation SHALL update the lineage of each page it derives, refreshes or removes in its own transaction. It SHALL give a new class to every transitive citer in that transaction. A database trigger SHALL record lineage debt in the Records item transaction. The store thread SHALL derive the pending lineage. At every committed snapshot, every citer SHALL hold every class its target holds.
 
 #### Scenario: A build without the page step leaves debt
 
@@ -69,6 +69,15 @@ A page derivation SHALL update the lineage of each page it derives, refreshes or
 
 - **WHEN** the owner moves a page that many notes cite
 - **THEN** the number of lineage rows the move writes does not grow with the citers, and every citer keeps the page's classes
+
+### Requirement: Restricted row writes check derived lineage
+
+Under a class policy, the store SHALL check a restricted row write against its derived lineage before publication when the pending row count fits the bulk write limit.
+
+#### Scenario: A fenced writer saves an unclassified Records row
+
+- **WHEN** a restricted caller writes a row in an allowed collection and the pending row count fits the bulk write limit
+- **THEN** the store derives the row's lineage in the item transaction and commits if the updated release check admits the collection
 
 ### Requirement: A lost class is proven before it releases
 

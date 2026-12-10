@@ -28,4 +28,4 @@ Pages and Records rows carry sensitivity class labels, but no policy can read th
 
 ## Impact
 
-The change adds an owner object (owner version 14) with two durable tables outside it, database triggers on `page_admission` and `item_rows`, a page step in the store derivation, a row tick on the store thread, and a lineage reader in the request snapshot. A page commit is unchanged. A row write adds one debt row in its item transaction. Behaviour changes only when an owner adds a class scope. The change edits `make-vault-store-canonical` in place: its tasks 11.1 and 11.2 move here, and two of its requirements drop the sensitivity wording that this change replaces.
+The change adds an owner object (owner version 14) and two durable tables outside it. Database triggers record derivation debt. The store thread derives lineage, and request snapshots use it for release checks. A restricted write can derive its row proof before commit within the bulk write limit. Release behaviour changes when an owner adds a class scope. This change takes over tasks 11.1 and 11.2 and the corresponding sensitivity requirements from `make-vault-store-canonical`.
