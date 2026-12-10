@@ -70,9 +70,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "key-custodian" / "
 
 from keycustodian.cells import CELL_ID_RE  # noqa: E402
 
-# v4, not v3: on 2026-11-01 the v3 b2_list_keys of a live account returned 6 of
-# its 25 keys (the v4 listing returned all 25), so a v3 watcher would be blind to
-# most keys. v4 also reports a key's restriction as the `bucketIds` list.
+# v4, not v3: the v3 b2_list_keys can leave out keys that the v4 listing returns
+# (seen on 2026-11-01), so a v3 watcher would miss keys. v4 also reports a key's
+# restriction as the `bucketIds` list.
 API_VERSION = "v4"
 AUTHORIZE_URL = f"https://api.backblazeb2.com/b2api/{API_VERSION}/b2_authorize_account"
 SCHEMA_VERSION = 1

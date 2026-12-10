@@ -9390,6 +9390,11 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     path = options["path"]
     if context_refs.parse_ref(path, NAMESPACE) is not None:
         return {"canonical_read": "not_requested"}
+    from . import link_acquisition
+
+    if context_refs.parse_ref(path, link_acquisition.NAMESPACE) is not None:
+        # An acquisition ref names a fetch job, not a page: the read reports its state and never waits for it.
+        return link_acquisition.read_reply(vault_root, path, principal_module.effective_principal())
     result = read_memory_stored(vault_root, *args, **kwargs)
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
@@ -10216,6 +10221,7 @@ def op_capture_source(
     link: dict[str, Any] | None = None,
     transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
     upload: dict | None = None,
+    fetch_link: bool = False,
 ) -> dict:
     """Save Source text or original files.
 
@@ -10255,8 +10261,20 @@ def op_capture_source(
         upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
             moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
             passages, adoption and transcriptions.
+        fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
     from . import link_record, source_imports
+
+    if fetch_link:
+        from . import link_acquisition
+
+        if (content or "").strip() or files or upload is not None:
+            raise ValueError(
+                "INVALID_FETCH_LINK: a link fetch takes url only; remove content, files and upload and send them in a "
+                "separate save_source call")
+        return link_acquisition.acquire(
+            vault_root, title=title, url=url, source_kind=source_kind or source_type, domain=domain,
+            projects=projects, tags=tags, why=why_captured, sensitivity=sensitivity, document_form=document_form)
 
     if upload is not None:
         if files or content is not None or passages is not None or adoption is not None or transcriptions:
@@ -16910,6 +16928,9 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     """
     if command.name == "adoption_studio" and kwargs.get("action") == "file" and kwargs.get("wait") is False:
         # Registers a stage in the cell's private filing record and files nothing, so it never waits for a filing call.
+        return True
+    if command.name == "capture_source" and kwargs.get("fetch_link"):
+        # A fetch call files nothing itself: it starts a job that files later as the owner, through the normal write.
         return True
     if invocation_dispatches_write(command, kwargs):
         return True

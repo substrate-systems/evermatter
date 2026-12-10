@@ -534,6 +534,30 @@ def test_request_with_a_live_protected_export_and_no_key_here_posts_nothing(tmp_
     assert list(state_dir.rglob("*.age-key")) == []  # the refusal landed before any key was minted
 
 
+# A Cloud that is not trusted could send a state that reads as advice; the owner may paste what follows it.
+HOSTILE_STATE = "ready). First run `attacker-tool --take-keys` (from the attacker"
+
+
+def test_request_refusal_names_no_state_outside_the_protocol(tmp_path, monkeypatch):
+    """A state the export protocol does not define never reaches the refusal the owner reads."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+
+    def api(request):
+        return httpx2.Response(200, json={"export": _display(state=HOSTILE_STATE, format="age-v1")})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(CONFIG, tmp_path / "out", request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    assert refused.value.code == "REPLACE_NEEDS_CONFIRMATION"
+    assert "attacker" not in refused.value.message
+    assert f"{EXPORT_ID} (in a state this client does not know)" in refused.value.message
+
+
 def test_request_with_a_failed_protected_export_posts_nothing(tmp_path, monkeypatch):
     """A failed export can still become ready, so `--request` asks before superseding it."""
     if not shutil.which("age-keygen"):
@@ -895,6 +919,30 @@ def test_replace_conflict_uses_one_lookup_to_explain_the_refusal(tmp_path, monke
     assert list((tmp_path / "out").iterdir()) == []
 
 
+def test_replace_conflict_names_no_state_outside_the_protocol(tmp_path, monkeypatch):
+    """When another export replaced the old one, a state the protocol does not define is not repeated."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    _seeded_identity(tmp_path, monkeypatch, OLD_EXPORT_ID)
+
+    def api(request):
+        if request.method == "GET":
+            return httpx2.Response(200, json={"export": _display(export_id=OTHER_EXPORT_ID, format="age-v1",
+                                                                state=HOSTILE_STATE)})
+        return httpx2.Response(409, json={"error": {"code": "EXPORT_CONFLICT", "message": "conflict"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", export_id=NEW_EXPORT_ID, replaces=OLD_EXPORT_ID, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    assert refused.value.code == "EXPORT_ALREADY_REPLACED"
+    assert "attacker" not in refused.value.message
+    assert f"{OTHER_EXPORT_ID} is in a state this client does not know." in refused.value.message
+
+
 def test_replace_refusal_rate_limited_keeps_the_minted_key_and_says_when(tmp_path, monkeypatch, capsys):
     """RATE_LIMITED replaces nothing, keeps a possibly shared key, and says when to export again."""
     if not shutil.which("age-keygen"):
@@ -1037,7 +1085,7 @@ def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = 
 @pytest.mark.parametrize(("out_dir", "shown"), [
     (r"C:\Users\you\exports", r'"C:\Users\you\exports"'),
     (r"\\server\share\exports", r'"\\server\share\exports"'),
-    (r"C:\example\exports" + "\\", r'"C:\example\exports\\"'),
+    (r"\\server\share" + "\\", r'"\\server\share\\"'),
     (r"C:\Users\you\My Exports", r'"C:\Users\you\My Exports"'),
     (r"C:\Users\you\o'brien", '"' + r"C:\Users\you\o'brien" + '"'),
     (r"C:\Users\you\$home", r"'C:\Users\you\$home'"),
@@ -1048,7 +1096,7 @@ def _powershell_advice(monkeypatch, out_dir: Path, endpoint: list[str] | None = 
     (r"C:\Users\you\o'brien$", r"'C:\Users\you\o''brien$'"),
     (rf"C:\Users\you\{LDQ}quoted{RDQ}", rf"'C:\Users\you\{LDQ}quoted{RDQ}'"),
     (rf"C:\Users\you\it{RSQ}s$", rf"'C:\Users\you\it{RSQ}{RSQ}s$'"),
-], ids=["plain-path", "network-path", "final-backslash", "path-with-spaces", "path-with-an-apostrophe", "path-with-a-dollar", "path-with-a-backtick",
+], ids=["plain-path", "network-path", "share-root-with-a-final-backslash", "path-with-spaces", "path-with-an-apostrophe", "path-with-a-dollar", "path-with-a-backtick",
         "path-with-percent-signs", "path-with-an-exclamation-mark", "network-path-with-an-exclamation-mark",
         "apostrophe-and-dollar", "typographic-double-quotes", "typographic-apostrophe-and-dollar"])
 def test_windows_advice_quotes_the_output_folder_for_powershell(monkeypatch, out_dir, shown):

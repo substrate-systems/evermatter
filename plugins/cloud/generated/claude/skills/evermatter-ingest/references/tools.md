@@ -115,6 +115,28 @@ image pasted inline does not. A local client with a local token can run
 A chat app often sends a re-encoded copy of a photo without its camera metadata. Send the original
 file when the capture time or place matters.
 
+## Save a page, document or audio file by its address
+
+`save_source(title, url)` with no `content`, `files` or `options` fetches a public address and files
+what it finds. Never retype what a link holds, and never fetch it yourself.
+
+1. Find the item's `https` address with your own web search first. Evermatter fetches an address; it
+   does not search. An address over 2048 characters is refused: remove its tracking parameters.
+2. Call `save_source(title="<title>", url="<address>")`. Add `source_kind` only to replace the
+   default kind.
+3. Repeat the reply's `user_summary` to the person, then follow its `outcome`.
+4. `saved`: the original is kept, and `text` is `ready`, `pending` (extraction runs later) or `none`.
+   Tell the person which.
+5. `saved_link_only`: only the link and the note are kept, for the reason in `reason`. Never say the
+   content was saved.
+6. `already_saved`: a Source already holds the content, and nothing was fetched.
+7. `still_working`: the fetch continues after the call ends. Call `read_page(page="<ref>")` later, once.
+   Never poll it in a loop.
+8. `refused`, `failed` or `unclassified`: nothing was saved. Follow `next_step`. A feed's reply lists up to
+   five `episodes`; save one with its `enclosure_url`.
+9. A page that needs the person's login is never fetched here. Save it with the person's own browser
+   (the next section), or save the text with `content` and keep `url`.
+
 ## Save the media behind a link
 
 A post that needs the person's own login is fetched by the person's own machine, never by the service

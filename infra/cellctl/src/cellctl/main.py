@@ -383,6 +383,10 @@ def build_cluster_config() -> ClusterConfig:
     media_default_raw = json.loads(os.environ.get("CELLCTL_MEDIA_ENGINE_FLEET_DEFAULT", "[]"))
     if not isinstance(media_default_raw, list):
         raise ValueError("media engine fleet default must be a JSON array of engine names")
+    link_default = json.loads(os.environ.get("CELLCTL_LINK_ACQUISITION_FLEET_DEFAULT", "{}"))
+    link_cells = json.loads(os.environ.get("CELLCTL_LINK_ACQUISITION_CELL_SETTINGS", "{}"))
+    if not isinstance(link_default, dict) or not isinstance(link_cells, dict):
+        raise ValueError("link acquisition settings must be JSON objects")
     erasure_raw = json.loads(os.environ.get("CELLCTL_SOURCE_ERASURE_CELL_IDS", "{}"))
     if not isinstance(erasure_raw, dict) or not all(isinstance(ids, list) for ids in erasure_raw.values()):
         raise ValueError("Source erasure cell IDs must be a JSON object of identity system to cell ID array")
@@ -451,6 +455,9 @@ def build_cluster_config() -> ClusterConfig:
         protected_executor_namespace=os.environ.get("CELLCTL_PROTECTED_EXECUTOR_NAMESPACE", ""),
         media_engine_cell_ids=media_engine_cell_ids,
         media_engine_fleet_default=tuple(media_default_raw),
+        artifact_broker_metrics_namespace=os.environ.get("CELLCTL_ARTIFACT_BROKER_METRICS_NAMESPACE", ""),
+        link_acquisition_fleet_default=link_default,
+        link_acquisition_cell_settings=link_cells,
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},
         faces_hosted_cell_ids=tuple(faces_raw),
         job_egress_except=tuple(job_egress_except_raw.split(",")) if job_egress_except_raw else (),

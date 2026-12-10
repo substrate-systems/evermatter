@@ -1556,7 +1556,7 @@
     }
   },
   "save_source": {
-    "description": "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype.",
+    "description": "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, send only title and its https url.",
     "inputSchema": {
       "properties": {
         "title": {
