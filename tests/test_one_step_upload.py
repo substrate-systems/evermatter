@@ -532,9 +532,11 @@ def _curl_wrapper(tools: Path, script: str) -> None:
 
 @needs_shell
 @pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize("changed", [False, True], ids=["same-bytes", "changed-prefix"])
-def test_a_cut_parts_send_checks_the_file_before_resuming(upload_env, monkeypatch, tmp_path, shell, changed):  # noqa: F811
+@pytest.mark.parametrize("change", [None, "prefix", "size"])
+def test_a_cut_parts_send_checks_the_file_before_resuming(upload_env, monkeypatch, tmp_path, shell, change):  # noqa: F811
     _lower_caps(monkeypatch, one=16 * 1024, part=16 * 1024)
+    cap = 80 * 1024
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(cap))
     payload = _payload(70 * 1024)
     file = tmp_path / "large.bin"
     file.write_bytes(payload)
@@ -548,11 +550,14 @@ def test_a_cut_parts_send_checks_the_file_before_resuming(upload_env, monkeypatc
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
         first, cut_output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
-        if changed:
+        if change == "prefix":
             file.write_bytes(bytes((payload[0] ^ 0xff,)) + payload[1:])
+        if change == "size":
+            file.write_bytes(payload.ljust(cap + 1, b"\0"))
         rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
-        if changed:
+        if change is not None:
             assert rc != 0 and output.splitlines()[0] == "The file changed. This attempt sent nothing.", output
+            assert upload_handoff._READ_STATUS in output.splitlines()
             assert not _stored(upload_env[0], payload) and not _stored(upload_env[0], file.read_bytes())
             file.write_bytes(payload)
             rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)

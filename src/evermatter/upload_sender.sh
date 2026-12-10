@@ -60,6 +60,7 @@ header() {
 }
 unknown() { say "$SENT_UNKNOWN"; say "$READ_STATUS"; [ -z "$1" ] || diag "$1"; exit 1; }
 unreadable() { say "$SENT_FILE"; say "$READ_STATUS"; exit 1; }
+changed() { say "$SENT_CHANGED"; say "$READ_STATUS"; exit 1; }
 no_workspace() { say "$SENT_FOLDER"; say "$READ_STATUS"; exit 1; }
 clean_upload() {
   # Files stay anchored to the verified folder even if its parent is renamed or replaced.
@@ -84,11 +85,6 @@ lost() {
 [ -f "$f" ] && [ -r "$f" ] || unreadable
 s=$({ wc -c <"$f"; } 2>/dev/null | tr -d '[:space:]')
 [ -n "$s" ] || unreadable
-if [ "$s" -gt "$ONE" ] && [ "$s" -gt "$MAX" ]; then
-  # shellcheck disable=SC2059 # the server's sentence is this printf's format, with one %s for the size.
-  printf "$SENT_TOO_LARGE\n" "$s"
-  exit 1
-fi
 
 # The private folder of this upload, named from the ticket's digest so the same line finds it
 # again. It holds the lock and, for parts, the resume state.
@@ -120,9 +116,21 @@ fi
 echo "$$" >"$L/pid"
 trap 'rm -rf "$L"' EXIT
 trap 'exit 1' HUP INT TERM
+resume=
+if [ -f "$D/state" ]; then
+  size_now=$s
+  { read -r loc; read -r sec; read -r s; read -r h; } <"$D/state"
+  [ "$size_now" = "$s" ] || changed
+  resume=1
+elif [ "$s" -gt "$ONE" ] && [ "$s" -gt "$MAX" ]; then
+  # shellcheck disable=SC2059 # the server's sentence is this printf's format, with one %s for the size.
+  printf "$SENT_TOO_LARGE\n" "$s"
+  clean_upload
+  exit 1
+fi
 printf 'Authorization: Bearer %s\n' "$T" >"$D/a"
 
-if [ "$s" -le "$ONE" ] && [ ! -f "$D/state" ]; then
+if [ "$s" -le "$ONE" ] && [ -z "$resume" ]; then
   # One request. curl reads `;` and `,` in a form value as separators, so the path goes in double
   # quotes with `"` and `\` escaped. The ticket fixes the lane, the save and the kept name.
   q=$(printf %s "$f" | sed 's/[\\"]/\\&/g')
@@ -149,14 +157,8 @@ fi
 current=$(sha256sum <"$f" 2>/dev/null | cut -d ' ' -f 1)
 [ -n "$current" ] || current=$(shasum -a 256 <"$f" 2>/dev/null | cut -d ' ' -f 1)
 [ -n "$current" ] || { say "$SENT_NO_DIGEST"; exit 1; }
-size_now=$s
-if [ -f "$D/state" ]; then
-  { read -r loc; read -r sec; read -r s; read -r h; } <"$D/state"
-  if [ "$size_now" != "$s" ] || [ "$current" != "$h" ]; then
-    say "$SENT_CHANGED"
-    say "$READ_STATUS"
-    exit 1
-  fi
+if [ -n "$resume" ]; then
+  [ "$current" = "$h" ] || changed
 else
   h=$current
   c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w '%{http_code}' -X POST -H @"$D/a" -H "Tus-Resumable: $TUS" \
