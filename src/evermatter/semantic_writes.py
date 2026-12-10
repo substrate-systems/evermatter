@@ -3549,12 +3549,16 @@ class _PageAdvice:
 
         root, state, corpus = self.vault_root, self.state, self.corpus
         suggestion = _structure_suggestion(root, state, created=self.created, previous=self.previous)
+        write_advice.stop_at_deadline()
         routing, unverified = _routing_outcome(
             lambda: _records_routing(root, state, require_visible_claims=True)
         )
+        write_advice.stop_at_deadline()
         with call_spans.span("post_commit.capture_sweep"):
             sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
+        write_advice.stop_at_deadline()
         candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
+        write_advice.stop_at_deadline()
         return {
             **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
             "structure_suggestion": suggestion,
