@@ -764,8 +764,8 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
 
 #: What the agent does with a bound upload's line. Only the personal sender resumes a cut send; the Cloud line
 #: sends the whole file again, and a ticket that a save already spent is refused, so it never saves twice.
-_RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. If your shell will not run it, "
-        "tell the person so. Use its first line to decide what to do next. If the result is unknown or a previous "
+_RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. Use its first line or your shell's "
+        "refusal to decide what to do next. If the result is unknown or a previous "
         'attempt may have saved the file, read inspect_memory operation="uploads.status" with diagnostics.status '
         "before you answer. "
         "When the file is still available, save it with the step that diagnostics `next` names. Tell the person "

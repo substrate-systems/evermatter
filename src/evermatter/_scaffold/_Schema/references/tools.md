@@ -56,15 +56,13 @@ import keep the `upload_files` sequence below.
    for a kept file: `title` and `source_kind` for `save_source`, `scope` and `category` for
    `save_evidence`. `path` is the file's absolute path, starting with `/`; expand `~` yourself.
 2. Run `send.shell` exactly as given, in `sh` or `bash` with a long timeout. Follow `send.run` until
-   you can report the final outcome and the reason for any refusal. When the outcome is unknown,
-   read `inspect_memory(operation="uploads.status", arguments={"status": "<diagnostics.status>"})`
-   before you answer. Leave out the steps, the command, and the file's hash and size. Do not
-   measure or hash the file yourself.
+   you can report the final outcome and the reason for any refusal. If the outcome is unknown or an
+   earlier attempt may have saved the file, read `inspect_memory(operation="uploads.status",
+   arguments={"status": "<diagnostics.status>"})` before you answer. Leave out the steps, the
+   command, and the file's hash and size. Do not measure or hash the file yourself.
 
-When your shell will not run the line, or the line says it could not reach Evermatter or found no
-curl, tell the person plainly that the file was not sent. The sequence below sends through the same
-shell, so it does not help then. For one file, fall back to it only when an older server refuses
-the `upload` argument. A held upload works on a personal server and on Evermatter Cloud.
+For one file, use the sequence below only when an older server refuses the `upload` argument.
+A held upload works on a personal server and on Evermatter Cloud.
 
 1. Choose the lane by what the file is for: `source` for material to reason from, `evidence` for proof.
 2. Read the file's SHA-256, exact size in bytes, and name without its folder.
