@@ -107,10 +107,15 @@ the sentence; `evermatter store-mode status` names them on the host. The categor
 surface. An unreadable store reports the category's coverage as unknown, never as empty.
 
 1. Show the owner the held files and ask whether any of them belongs in the collection.
-2. With the owner's agreement, save wanted content with `record_memory` (`action=append`) or `plan_memory` (`action=add`).
-3. If the content belongs to an existing item, use `action=update` with the item's current guards.
-4. When the owner accepts the disposition of the files, preview `maintenance.collections` without a collection.
-5. Apply the preview's acknowledgement hint for that collection and give a one-line reason.
+2. With the owner's agreement, use `add_record` or `add_plan_item` to save a new item.
+3. For an existing item, use `query_records` or `query_plan_items` to get its current ID.
+4. Use that ID with `edit_record` or `edit_plan_item`.
+5. Confirm each requested save before closing the gap.
+6. Once the owner accepts the disposition, call `inspect_memory(operation="maintenance.collections")` for the acknowledgement hint.
+7. Call `manage_memory(operation="maintenance.collections")` with the acknowledgement arguments below.
+
+In `arguments`, copy `collection` and `plan_id` from the hint. Set `dry_run=false` and `acknowledge_skipped=true`.
+Give the reason for the acknowledgement in `why`.
 
 The acknowledgement leaves the held files on disk.
 
