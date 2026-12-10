@@ -32,11 +32,13 @@ _PATHS_NAMED = 20
 INTENT_NAME = "store-release.json"
 _REMEDY = ("Export the vault again with Evermatter, from Evermatter Cloud or with a local Evermatter export, "
            "and import that export: its proof lets the import release the store claim.")
-# Nothing in the archive tells a Cloud source from a local one, so the remedy names both.
-_GENERATION_REMEDY = ("The source's collection store was fenced after an earlier move, and only the coordinator "
-                      "that holds that fence can serve it. From a local install, stop the service, run "
-                      "`evermatter collections export` there, then export the vault again. From Evermatter Cloud, "
-                      "export the vault again from its source after that source drains, then import that export.")
+_GENERATION_REMEDY = (
+    "The writer fence in this archive belongs to the source coordinator. For a local source, use the "
+    "deployment guide. Stop the service and use the source coordinator's operator credential. If the vault "
+    "uses store mode, return it to file mode with `evermatter store-mode rollback`. Then preview and apply "
+    "`evermatter collections export`. Export the vault again after the fence is retired. "
+    "For Evermatter Cloud, continue using the source cell."
+)
 
 
 @dataclass(frozen=True, slots=True)

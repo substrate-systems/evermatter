@@ -68,8 +68,7 @@ WRAPPER = (
     "signal.pause()\n"
 )
 SYNTH_VAULT = images.REPO_ROOT / "scripts/synth_vault.py"
-# Recall embedding is the same work in every arm and this batch does not change it, so the paired gates lose
-# nothing, and a fresh vault's first-start recall build cannot fit any phase budget: every arm measures with it off.
+# A fresh vault's first-start dense recall build exceeds the phase budgets, so every arm uses the same recall setting.
 ARM_ENV = {"EVERMATTER_RECALL_REEMBED": "off"}
 # The recall switch does not reach a store-mode vault's vector drain. After cell-init's migration that drain
 # stamps every page again (vault_store/vectors.py), and the seed holds no vectors because recall is off, so a store

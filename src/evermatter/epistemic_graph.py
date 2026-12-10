@@ -6149,7 +6149,7 @@ class EpistemicGraphIndex:
         from .vault_store import mode
 
         if mode.store_mode_active(self.vault_root):
-            # Prevents the unpublishable pass; the caller keeps its debt for a rollback, which rebuilds the sidecar.
+            # Keep the debt for a rollback to file mode, which can publish the rebuilt sidecar.
             raise graph_sync.GraphRowsInStore()
         with foreground_priority.bulk():
             return self._rebuild_all_off_boundary_bulk(
@@ -14818,7 +14818,7 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         # the outcome with a checkpoint sampled outside that boundary.
         return GraphDispatchResult("failed", "graph_boundary_busy")
     except graph_sync.GraphRowsInStore:
-        # No pass ran. The marker stays: a rollback to file mode needs this rebuild to bring the sidecar current.
+        # A rollback to file mode needs the marker to bring the sidecar current.
         return GraphDispatchResult("not_required", "graph_rows_in_store", checkpoint)
     except graph_sync.GraphRebuildInProgress:
         if checkpoint is None:

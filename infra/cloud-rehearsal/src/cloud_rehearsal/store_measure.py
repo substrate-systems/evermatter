@@ -882,6 +882,10 @@ def encrypt(plain: Path, recipient: str, target: Path) -> None:
 
 def verdict_lines(job: str, gate_results: Mapping[str, Any], budgets: Mapping[str, Any], error: str | None) -> list[str]:
     lines = [f"store-mode-measure job {job.upper()}"]
+    if JOB_ARM_ENV[job].get("EVERMATTER_DISABLE_EMBEDDINGS") == "1":
+        lines.append("- embeddings: off in all arms. These verdicts cover lexical recall and exclude vector catch-up.")
+    else:
+        lines.append("- embeddings: on. Startup timing ends at readiness and excludes post-start vector catch-up.")
     for name, result in gate_results.items():
         route = f" (route: {result['route']})" if isinstance(result, dict) and "route" in result else ""
         lines.append(f"- {name}: {result['verdict']}{route}")
