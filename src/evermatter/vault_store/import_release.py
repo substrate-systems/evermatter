@@ -20,7 +20,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..cloud_import import ArchiveRefused, _relative_parts
+from ..cloud_import import ArchiveRefused, member_parts
 from ..collection_store import authority, connection, replica
 from . import drained_export, marker, mode
 
@@ -32,9 +32,13 @@ _PATHS_NAMED = 20
 INTENT_NAME = "store-release.json"
 _REMEDY = ("Export the vault again with Evermatter, from Evermatter Cloud or with a local Evermatter export, "
            "and import that export: its proof lets the import release the store claim.")
-_GENERATION_REMEDY = ("On the source install, run `evermatter collections export`, then export the vault again: a "
-                      "collection store fenced after an earlier move can be served only by the coordinator that "
-                      "holds that fence.")
+_GENERATION_REMEDY = (
+    "The writer fence in this archive belongs to the source coordinator. For a local source, use the "
+    "deployment guide. Stop the service and use the source coordinator's operator credential. If the vault "
+    "uses store mode, return it to file mode with `evermatter store-mode rollback`. Then preview and apply "
+    "`evermatter collections export`. Export the vault again after the fence is retired. "
+    "For Evermatter Cloud, continue using the source cell."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +103,7 @@ def _inside(rel: str) -> bool:
     answer whether that file exists or what it holds.
     """
     try:
-        return bool(_relative_parts(rel, 0))
+        return bool(member_parts(rel, 0))
     except ArchiveRefused:
         return False
 

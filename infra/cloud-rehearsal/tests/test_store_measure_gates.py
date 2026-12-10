@@ -149,6 +149,18 @@ def test_peak_rss_is_judged_against_three_quarters_of_each_limit():
     assert result["verdict"] == gates.FAIL
 
 
+def test_a_quiescence_wait_names_cpu_for_an_arm_with_empty_queues_and_queues_for_one_with_index_work():
+    # The report's quiescence record names what held a phase; a wrong reason sends the next diagnosis astray.
+    from cloud_rehearsal import store_measure
+
+    store_encoding = {"vault_store": {"mode": "store", "queued_projections": 0, "derived_pending": 0}}
+    file_indexing = {"vault_store": {"mode": "file"}, "deferred": {"lexical": {"count": 3}}}
+
+    assert store_measure.busy_reasons(store_encoding, 900.0) == ["cpu"]
+    assert store_measure.busy_reasons(file_indexing, 10.0) == ["queues"]
+    assert store_measure.busy_reasons(store_encoding, 10.0) == []
+
+
 class FakeClock:
     def __init__(self) -> None:
         self.now = 0.0

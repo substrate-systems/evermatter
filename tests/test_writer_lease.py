@@ -1089,6 +1089,35 @@ def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(top
             serve.result(timeout=_OBSERVE_SECONDS)
 
 
+def test_a_single_host_client_loads_no_certificate_store_per_lease_renewal(tmp_path: Path, monkeypatch):
+    """Defect: each request built a new opener, whose HTTPS handler loaded the default certificate store again,
+    so every renewal of an idle cell's lease paid that load (seen 2026-12-10)."""
+    import ssl
+
+    from evermatter.lease_coordinator import start_embedded
+
+    coordinator = start_embedded(tmp_path / "leases.sqlite", bearer_token="writer-token", operator_token=None)
+    contexts = []
+    construct = ssl.SSLContext.__new__
+
+    def counted(cls, *args, **kwargs):
+        contexts.append(cls)
+        return construct(cls, *args, **kwargs)
+
+    monkeypatch.setattr(ssl.SSLContext, "__new__", counted)
+    try:
+        client = writer_lease_module.LeaseCoordinatorClient(LeaseConfig(
+            url=coordinator.url, vault_id="main", replica_id="local", token="writer-token", topology="single-host"))
+        record = client.acquire()
+        for _ in range(4):
+            record = client.renew(record.fencing_token)
+            assert record.granted
+    finally:
+        coordinator.close()
+    # At most the one opener's context, however many renewals ran.
+    assert len(contexts) <= 1
+
+
 def test_readiness_measures_each_status_over_one_kept_coordinator_connection(tmp_path: Path):
     """Fresh readiness threads discarded the client's thread-local connection after every poll."""
     from evermatter import runtime_readiness

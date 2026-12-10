@@ -102,7 +102,11 @@ def _anchors(vault: Path) -> None:
 
 
 def _built(vault: Path) -> cc.ContextCatalogue:
-    _graph(vault)
+    from evermatter.vault_store import mode
+
+    # Store-mode writes already derive the graph that the catalogue reads.
+    if not mode.store_mode_active(vault):
+        _graph(vault)
     working_set_index.WorkingSetIndex(vault).rebuild()
     catalogue = cc.ContextCatalogue(vault)
     catalogue.rebuild()
