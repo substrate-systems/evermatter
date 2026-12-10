@@ -71,7 +71,8 @@ def is_workflow_state_path(rel_path: str) -> bool:
     Doors write these records for every caller, and no audience is served them. Nothing compiles
     them as policy. The match is exact, so a variant spelling stays a policy path.
     """
-    from .. import relation_review  # the review folder is its owner's constant; a top-level import would cycle
+    # Keep the review folder constant with its owner. A top-level import would cycle.
+    from .. import relation_review
 
     parts = tuple(str(rel_path or "").split("/"))
     # These are canonical path components and fixed storage folders, not a vocabulary or a meaning classifier.
@@ -1935,22 +1936,19 @@ def protective_scope_documents(compiled: Policy, scope_ids: frozenset[str]) -> d
     documents = {}
     for scope_id in sorted(scope_ids):
         scope = compiled.scopes[scope_id]
+        document: dict[str, Any] = {"governance_version": GOVERNANCE_VERSION, "id": scope_id}
         if scope.residual:
             # A residual scope has no selector, so its pinned document is only its marker.
-            documents[scope_id] = {
-                "governance_version": GOVERNANCE_VERSION, "id": scope_id, "residual": True,
-            }
-            continue
-        # Selector names belong to the canonical Scope schema, not host configuration.
-        documents[scope_id] = {
-            "governance_version": GOVERNANCE_VERSION,
-            "id": scope_id,
-            # `sensitivity` joins only when set, so a document pinned before the selector stays canonical.
-            **{field: sorted(set(getattr(scope, field))) for field in _SCOPE_SELECTOR_FIELDS
-               if field != SENSITIVITY_SELECTOR or getattr(scope, field)},
-            "exclude": {field: sorted(set(getattr(scope, f"exclude_{field}")))
-                        for field in _SCOPE_SELECTOR_FIELDS if field in _SCOPE_EXCLUDE_ALLOWED_FIELDS},
-        }
+            document["residual"] = True
+        elif scope.sensitivity:
+            # The pinned selector must stand alone, as in an authored class scope.
+            document[SENSITIVITY_SELECTOR] = sorted(set(scope.sensitivity))
+        else:
+            document.update({field: sorted(set(getattr(scope, field))) for field in _SCOPE_SELECTOR_FIELDS
+                             if field != SENSITIVITY_SELECTOR})
+            document["exclude"] = {field: sorted(set(getattr(scope, f"exclude_{field}")))
+                                   for field in _SCOPE_SELECTOR_FIELDS if field in _SCOPE_EXCLUDE_ALLOWED_FIELDS}
+        documents[scope_id] = document
     return documents
 
 
