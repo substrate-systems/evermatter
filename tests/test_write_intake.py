@@ -6747,6 +6747,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             raise auth_sessions.SessionStoreUnavailable("the issuer cannot read the session")
         return await validate(bearer)
 
+    async def validate_during_network_outage(bearer):
+        if unreadable:
+            raise auth_sessions.SessionStoreUnavailable("the issuer cannot read the session") from TimeoutError()
+        return await validate(bearer)
+
     monkeypatch.setattr(authority, "revalidate_login", check_login)
     monkeypatch.setattr(connector_boundary, "release_view", host_identity)
     # One round per lookup: the answers for an unverifiable login are under test. One block below repeats.
@@ -7006,8 +7011,10 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             await auth_sessions._validation_cache_io(cache.get, bearer)
             withhold_next = True
             with monkeypatch.context() as issuer_outage:
-                issuer_outage.setattr(authority, "_validate_authoritatively", validate_without_grace)
+                issuer_outage.setattr(authority, "_stale_grace_seconds", 60.0)
+                issuer_outage.setattr(authority, "_validate_authoritatively", validate_during_network_outage)
                 blocked = await call(settle, tool="decide_review_item")
+                assert unreadable and await authority.validate(bearer) is not None
             assert blocked["structuredContent"]["error"]["code"] == "AUTHORIZATION_CHANGED_BEFORE_RESULT"
             assert ref not in str(blocked) and "Already settled" not in str(blocked)
 
