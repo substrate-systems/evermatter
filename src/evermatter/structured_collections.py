@@ -4487,9 +4487,9 @@ def _non_path_reference_error(raw: str) -> CollectionError | None:
 
     Telling a caller who passed the collection's *title* that their path left
     the governed vault describes a path they never wrote, and sends them
-    checking a boundary that was never in question. A single segment that is
-    not the manifest filename is a name, not a route: say what a reference is,
-    and name the other spelling that works.
+    checking a boundary that was never in question. A title miss only shows
+    what the connected catalogue can resolve. Report that limit uniformly for
+    absent and withheld titles.
 
     A traversal spelled as one segment is still a traversal, though. `..`, `.`,
     a drive prefix and a NUL-bearing segment carry no separator but are not
@@ -4502,9 +4502,11 @@ def _non_path_reference_error(raw: str) -> CollectionError | None:
         return None
     return CollectionError(
         "INVALID_COLLECTION_PATH",
-        "collection reference must be a collection's title or its `_collection.md` manifest path; "
-        "no collection has this title",
-        {"remediation": "pass an existing collection's title, or its manifest path or UUID"},
+        "This collection title is unavailable in the connected catalogue.",
+        {
+            "remediation": "Check the connected vault if you used this collection before. "
+            "Use a collection title, manifest path, or UUID from the current catalogue.",
+        },
     )
 
 
