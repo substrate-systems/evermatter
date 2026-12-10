@@ -22,6 +22,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import os
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -504,19 +505,30 @@ def attention(
     today = today or effective_now.date()
     audited, stored = _stored_rows(vault_root, resolved)
     pack_coverage: dict[str, str] = {}
+    pack_other_states: Counter[str] = Counter()
     if HOLD_REVIEW_CATEGORY in audited:
         from .domain_packs import held as pack_review
         from .domain_packs import record as pack_record
+        from .governance import egress
 
         # A background pass has no serving principal and can outlive a resolved hold.
         if HOLD_REVIEW_CATEGORY not in excluded and os.path.lexists(vault_root / pack_record.record_rel()):
-            pack_limit = limit
-            if limit > 0 and state == "open":
-                # Allow a second page behind dismissed items without tying request work to ledger size.
-                decisions = state_payload.get("records", {}).values()
-                if any(row.get("family") == HOLD_REVIEW_CATEGORY for row in decisions):
-                    pack_limit += limit
-            pack_findings, status = pack_review.findings(vault_root, limit=pack_limit)
+            pack_states = review_state_module.ReviewStateStore(vault_root)
+            visible = egress.visible_page_filter(vault_root)
+
+            def select(hold: pack_review.HeldPart) -> bool:
+                if visible is not None and not visible(hold.path):
+                    return False
+                if state == "all":
+                    return True
+                _, review_id, fingerprint = pack_review.triage_identity(hold.signal())
+                current, _decision = pack_states.effective_state(review_id, fingerprint, today=today, payload=state_payload)
+                if current == state:
+                    return True
+                pack_other_states[current] += 1
+                return False
+
+            pack_findings, status = pack_review.findings(vault_root, limit=limit, select=select)
             stored.extend(pack_findings)
             if status:
                 pack_coverage[HOLD_REVIEW_CATEGORY] = status
@@ -573,6 +585,13 @@ def attention(
         report.summary.pop(HOLD_REVIEW_CATEGORY, None)
         report.note = ("More held pack items remain. Increase the limit to include them." if pack_status == "partial"
                        else "The pack record could not be read in full. Restore it from a backup, then refresh the worklist.")
+    elif pack_other_states:
+        others = pack_other_states.total()
+        if report.all_total is not None and report.state_summary is not None:
+            report.all_total += others
+            for other_state, count in pack_other_states.items():
+                report.state_summary[other_state] += count
+        report.summary[HOLD_REVIEW_CATEGORY] = report.summary.get(HOLD_REVIEW_CATEGORY, 0) + others
     return report
 
 
@@ -1328,8 +1347,12 @@ def _apply_review_state(
     annotations: dict[str, str] | None = None,
     record_surfacing: bool = True,
 ) -> AttentionReport:
+    from .domain_packs import held
+
     all_paths: list[str] = []
     for item in report.items:
+        if item.categories == [HOLD_REVIEW_CATEGORY]:
+            continue
         all_paths.append(item.path)
         for reason in item.reasons:
             all_paths.extend(reason.get("related_paths") or [])
@@ -1340,7 +1363,8 @@ def _apply_review_state(
     state_summary = {state: 0 for state in review_state_module.VALID_STATES}
 
     for item in report.items:
-        target_ref = refs[item.path]
+        pack_item = item.categories == [HOLD_REVIEW_CATEGORY]
+        target_ref = held.reference(item.reasons[0]["meta"]) if pack_item else refs[item.path]
         identity = (
             # A reference inside a longer key keeps its stored spelling (`review_state.item_id`).
             f"{identity_namespace}:{context_refs.stored(target_ref)}"
@@ -1407,12 +1431,7 @@ def _apply_review_state(
             else:
                 reason["decision"] = decision.action if decision is not None else None
         item.item_id = review_id
-        if item.categories == [HOLD_REVIEW_CATEGORY]:
-            from .domain_packs import held
-
-            item.ref = held.reference(item.reasons[0]["meta"])
-        else:
-            item.ref = review_state_module.review_ref(review_id)
+        item.ref = target_ref if pack_item else review_state_module.review_ref(review_id)
         item.target_ref = target_ref
         item.related_refs = related_refs
         item.fingerprint = signal_fingerprint

@@ -115,10 +115,18 @@ def test_a_limited_worklist_and_keyed_context_build_only_the_selected_holds(vaul
     assert result["ref"] == first.ref
     next_item = attention.attention(vault, categories=[held.CATEGORY], limit=1).items[0]
     assert next_item.ref.endswith("/reading-list/skill-01")
+    commands.op_triage_memory(vault, ref=next_item.ref, expected_fingerprint=next_item.fingerprint, action="dismiss", why="test")
+    built.clear()
+    still_open = attention.attention(vault, categories=[held.CATEGORY], limit=1)
+    assert still_open.items[0].ref.endswith("/reading-list/skill-02")
+    assert built == ["skill-02"] and still_open.total is None
+
+    commands.op_triage_memory(vault, ref=first.ref, expected_fingerprint=first.fingerprint, action="reopen")
     built.clear()
     dismissed = attention.attention(vault, categories=[held.CATEGORY], state="dismissed", limit=1)
-    assert [item.ref for item in dismissed.items] == [first.ref]
-    assert built == ["skill-00"] and dismissed.total is None
+    assert [item.ref for item in dismissed.items] == [next_item.ref]
+    assert built == ["skill-01"] and dismissed.total == 1
+    assert dismissed.all_total == 64 and dismissed.state_summary["open"] == 63
 
 
 def test_an_unreadable_pack_record_keeps_review_totals_unknown(vault):

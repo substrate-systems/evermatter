@@ -7,13 +7,14 @@ change on its own. Every resolution ends by applying the switch rule.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .. import context_refs, record_memory, vault
+from .. import context_refs, record_memory, review_state, vault
 from ..audit import AuditFinding
 from ..cli_ops import OpError
 from ..governance.principal import effective_principal
@@ -137,7 +138,7 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
 # --- the review family ----------------------------------------------------------------------------------------------
 
 
-def findings(vault_root: Path, *, limit: int = 0) -> tuple[list[AuditFinding], str | None]:
+def findings(vault_root: Path, *, limit: int = 0, select: Callable[[HeldPart], bool] | None = None) -> tuple[list[AuditFinding], str | None]:
     """Build at most the requested number of findings. The list reads no page or archive."""
     root = Path(vault_root)
     if not has_unrestricted_access(root, effective_principal()):
@@ -146,15 +147,20 @@ def findings(vault_root: Path, *, limit: int = 0) -> tuple[list[AuditFinding], s
     try:
         packs, _guard = record_mod.read_documents(root)
         for raw in packs.values():
-            for part_id, value in record_mod.part_documents(raw).items():
+            parts = record_mod.part_documents(raw)
+            for part_id, value in parts.items():
                 if not isinstance(value, dict):
                     raise ValueError("a pack part must be a keyed record")
-                if value.get("held") is None:
+                hold = value.get("held")
+                if hold is None:
                     continue
-                if limit and len(found) == limit:
-                    return found, "partial"
                 entry = record_mod.PackRecord.from_dict(raw, part_id=part_id)
-                found.append(_finding(entry, entry.parts[part_id]))
+                opened = HeldPart(entry, entry.parts[part_id], parts)
+                if select is not None and not select(opened):
+                    continue
+                if limit > 0 and len(found) == limit:
+                    return found, "partial"
+                found.append(opened.finding())
     except (PackError, ValueError, TypeError, KeyError):
         return found, "unknown"
     return found, None
@@ -164,11 +170,32 @@ def reference(meta: Mapping[str, Any]) -> str:
     return f"{context_refs.SCHEME}://{NAMESPACE}{meta['pack']}/{meta['part']}"
 
 
+def _signal(pack: str, version: str, part: str, base: str | None, hold: Mapping[str, Any]) -> dict[str, Any]:
+    # A decision belongs to this part and version of the hold, regardless of the path of its page.
+    change = json.dumps([version, base, hold], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return {"pack": pack, "part": part, "pack_version": version, "base_version": base,
+            "review_partition": f"{CATEGORY}:{pack}:{part}", "signal_version": hashlib.sha256(change.encode()).hexdigest()}
+
+
+def triage_identity(meta: dict[str, Any]) -> tuple[str, str, str]:
+    ref = reference(meta)
+    return ref, review_state.item_id(ref, partition=meta["review_partition"]), review_state.component_fingerprint(
+        target_ref=ref, reason={"category": CATEGORY, "meta": meta}, related_refs=[],
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class HeldPart:
     entry: record_mod.PackRecord
     part: record_mod.PartRecord
     raw_parts: dict[str, Any]
+
+    @property
+    def path(self) -> str:
+        return _page_of(self.entry, self.part)
+
+    def signal(self) -> dict[str, Any]:
+        return _signal(self.entry.id, self.entry.version, self.part.id, self.part.base_version, self.part.held or {})
 
     def finding(self) -> AuditFinding:
         return _finding(self.entry, self.part)
@@ -208,9 +235,8 @@ def _finding(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -
         detail=(f"Pack {entry.id} {entry.version} holds part {part_record.id}: {held.get('note') or reason or 'it differs from the pack'}"
                 + (", so the pack's skills stay off." if skills_off else ".")),
         proposed_fix=_how_to_resolve(part_record, held),
-        meta={"pack": entry.id, "part": part_record.id, "pack_version": entry.version, "base_version": part_record.base_version,
-              "reason": reason, "blocking": held.get("blocking", []), "proposed": held.get("proposed", {}),
-              "review_partition": f"{CATEGORY}:{entry.id}:{part_record.id}"},
+        meta={**_signal(entry.id, entry.version, part_record.id, part_record.base_version, held),
+              "reason": reason, "blocking": held.get("blocking", []), "proposed": held.get("proposed", {})},
     )
 
 
