@@ -395,9 +395,9 @@ class PosixHeldFilesystem(HeldFilesystem):
         file.check()
         return file
 
-    def relative_spelling(self, file: HeldFile) -> HeldResult[str]:
+    def relative_spelling(self, entry: HeldFile | HeldDirectory) -> HeldResult[str]:
         try:
-            checked = self._check_file(file)
+            checked = self._check_directory(entry) if isinstance(entry, HeldDirectory) else self._check_file(entry)
             root = Path(_readlink(f"/proc/self/fd/{self.descriptor}"))
             path = Path(_readlink(f"/proc/self/fd/{checked.descriptor}"))
             checked.check_name()

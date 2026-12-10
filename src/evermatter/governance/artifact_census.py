@@ -966,6 +966,7 @@ def _hold_spelling(
 
 def _probe(vault_root: Path, relative: str) -> held_fs.StableIdentity | str:
     """The held file's identity, `absent` or `unknown` for one vault-relative spelling."""
+    request_budget.checkpoint()
     try:
         with _hold_spelling(vault_root, relative) as (_fs, _parent, file):
             return file.identity
@@ -978,6 +979,7 @@ def _probe(vault_root: Path, relative: str) -> held_fs.StableIdentity | str:
 
 def _opened_spelling(vault_root: Path, requested: str, identity: held_fs.StableIdentity) -> str | None:
     """Read the actual directory entry without traversing unrelated directory entries."""
+    request_budget.checkpoint()
     try:
         with _hold_spelling(vault_root, requested) as (fs, parent, file):
             if file.identity != identity:
@@ -985,6 +987,18 @@ def _opened_spelling(vault_root: Path, requested: str, identity: held_fs.StableI
             actual = fs.relative_spelling(file).require()
             fs.validate_directory(parent, require_name="/" in requested).require()
             return actual if held_fs.vault_name_key(actual) == held_fs.vault_name_key(requested) else None
+    except (OSError, held_fs.HeldFsError):
+        return None
+
+
+def directory_spelling(vault_root: Path, relative: str) -> str | None:
+    """The spelling of the directory the configured path actually opens."""
+    request_budget.checkpoint()
+    try:
+        with held_fs.acquire(vault_root).require() as fs, fs.parent(relative).require() as directory:
+            actual = fs.relative_spelling(directory).require()
+            fs.validate_directory(directory).require()
+            return actual if held_fs.vault_name_key(actual) == held_fs.vault_name_key(relative) else None
     except (OSError, held_fs.HeldFsError):
         return None
 

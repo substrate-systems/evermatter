@@ -272,6 +272,33 @@ def test_an_exact_wikilink_uses_only_the_directory_the_editor_opens(vault: Path)
         assert gate.resolve(f"[[{tail}]]") == (f"{KB}/{tail}",)
 
 
+def test_a_wrapped_editor_uses_the_canonical_path_for_its_physical_folder(vault: Path, monkeypatch) -> None:
+    actual = KB.swapcase()
+    (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    if (vault / actual).exists():
+        temporary = vault / "temporary-wrapper"
+        (vault / KB).rename(temporary).rename(vault / actual)
+    tail = "Notes/Insights/Overview.md"
+    _write(vault, f"{actual}/{tail}")
+    _write(vault, f"Archive/{tail}")
+    _publish(vault)
+    if not (vault / KB / tail).exists():
+        with held_fs.acquire(vault).require() as fs:
+            backend = type(fs)
+        open_parent = backend.parent
+
+        def case_insensitive_open(fs, relative, **options):
+            return open_parent(fs, actual if relative == KB else relative, **options)
+
+        monkeypatch.setattr(backend, "parent", case_insensitive_open)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{tail}]]") == (f"{KB}/{tail}",)
+        assert gate.resolve("[[Overview]]") == (f"{KB}/{tail}",)
+
+
 def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/Café.md")
     existing = _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")
@@ -365,6 +392,36 @@ def test_hard_linked_spellings_keep_separate_release_decisions(vault: Path) -> N
     requested.hardlink_to(actual)
 
     assert _gate(vault, f"[[{RELEASED_DIR}/BRIEF.md]]") == egress.WITHHELD_REFERENCE
+
+
+def test_published_spelling_probes_stop_at_the_read_deadline(vault: Path, monkeypatch) -> None:
+    actual = f"{RELEASED_DIR}/Brief.md"
+    alias = f"{RELEASED_DIR}/BRIEF.md"
+    _write(vault, actual)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    if not (vault / alias).exists():
+        _case_insensitive_leaves(vault, monkeypatch, {alias: actual})
+    with held_fs.acquire(vault).require() as fs:
+        backend = type(fs)
+    original = backend.file
+    deadline = request_budget.RequestBudget(seconds=60)
+    opened = []
+
+    def expire_after_open(fs, parent, leaf, **options):
+        result = original(fs, parent, leaf, **options)
+        if leaf.casefold() == "brief.md":
+            opened.append(leaf)
+            deadline.deadline = time.monotonic()
+        return result
+
+    monkeypatch.setattr(backend, "file", expire_after_open)
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        with request_budget.checking(request_budget.ReadCheckpoint(deadline)):
+            with pytest.raises(request_budget.ReadBudgetExhausted):
+                gate.resolve(f"[[{alias}]]")
+    assert opened == ["BRIEF.md"]
 
 
 def test_a_withheld_path_can_contain_an_admitted_wikilink(vault: Path) -> None:

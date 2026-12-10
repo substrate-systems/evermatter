@@ -8982,9 +8982,16 @@ class _ArtifactReferenceGate:
         self.census = artifact_census.request_census(self.vault_root)
         self.filings = self.census.filings
         self.link_root = managed_join("") if vault.obsidian_uses_kb_root(self.vault_root) else ""
+        disk_root = (
+            artifact_census.directory_spelling(self.vault_root, self.link_root.rstrip("/"))
+            if self.link_root else None
+        )
+        self.link_disk_root = f"{disk_root}/" if disk_root is not None else self.link_root
 
         def link_group(paths: tuple[str, ...]) -> tuple[str, ...]:
-            return tuple(path for path in paths if self._in_editor_root(path)) if self.link_root else paths
+            if not self.link_root:
+                return paths
+            return tuple(page for path in paths if (page := self._editor_path(path)) is not None)
 
         self._link_pages = obsidian_links.IndexResolver(
             lambda key: link_group(self.census.link_group(key, markdown=True)), root_prefix=self.link_root,
@@ -9047,7 +9054,11 @@ class _ArtifactReferenceGate:
                         self._directly_named(name)
         retired = {path for disk in self._directly.values() if disk is not None for path in disk.retired}
         if retired:
-            self._confirmed_retired = frozenset(retired - artifact_census.stored_paths(self.vault_root, retired))
+            canonical = {path: self._editor_path(path) or path for path in retired}
+            owned = artifact_census.stored_paths(self.vault_root, retired.union(canonical.values()))
+            self._confirmed_retired = frozenset(
+                path for path, managed in canonical.items() if path not in owned and managed not in owned
+            )
             self._wikilinks.clear()
             self._wikilink_verdicts.clear()
 
@@ -9057,22 +9068,30 @@ class _ArtifactReferenceGate:
         # A spelling that the batch did not check may still name an unprojected canonical page.
         return disk.retired & self._confirmed_retired
 
-    def _in_editor_root(self, path: str) -> bool:
-        return path.startswith(self.link_root)
+    def _editor_path(self, path: str) -> str | None:
+        """Return the store spelling of an editor path, using only the verified wrapper alias."""
+        if path.startswith(self.link_root):
+            return path
+        if path.startswith(self.link_disk_root):
+            return self.link_root + path[len(self.link_disk_root):]
+        return None
 
     def _exact_paths(self, paths: Iterable[str], token: str) -> set[str]:
         key = held_fs.vault_name_key(token)
-        return {path for path in paths if self._in_editor_root(path) and held_fs.vault_name_key(path) == key}
+        return {page for path in paths if (page := self._editor_path(path)) is not None
+                and held_fs.vault_name_key(page) == key}
 
     def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
         key = held_fs.vault_name_key(token)
-        found = self._exact_paths(self.census.paths(key), token)
+        indexed = self.census.paths(key)
+        found = self._exact_paths(indexed, token)
         # A published census can predate the literal spelling even when it knows a normalised equivalent.
         if self.census.published and found != {token}:
             directly_named = self._directly_named(token)
             if directly_named is None:
                 return None
-            found.difference_update(self._retired(directly_named))
+            if retired := self._retired(directly_named):
+                found = self._exact_paths((path for path in indexed if path not in retired), token)
             found.update(self._exact_paths(directly_named.paths, token))
         found.update(self._exact_paths(self.tombstone_paths.get(key, ()), token))
         if found:
@@ -9082,7 +9101,7 @@ class _ArtifactReferenceGate:
 
     def _legacy_spelling(self, token: str) -> str | None:
         if self.link_root:
-            return token if self._in_editor_root(token) else None
+            return self._editor_path(token)
         return managed_form(token)
 
     def _link_candidates(self, token: str, sibling: str | None) -> tuple[str, ...] | None:
@@ -9098,7 +9117,7 @@ class _ArtifactReferenceGate:
         # Try stored wrapper spellings only after the actual editor namespace has no match.
         if legacy is None:
             return ()
-        return self._editor_candidates(token.removeprefix(self.link_root), (legacy,))
+        return self._editor_candidates(legacy.removeprefix(self.link_root), (legacy,))
 
     def _including_suffix(self, paths: tuple[str, ...] | None, extra: str | None) -> tuple[str, ...] | None:
         if paths is None or extra is None:
@@ -9110,13 +9129,15 @@ class _ArtifactReferenceGate:
         if disk is not None:
             retired = self._retired(disk)
             if retired:
-                paths = tuple(path for path in paths if path not in retired)
+                canonical = {self._editor_path(path) for path in retired}
+                paths = tuple(path for path in paths if path not in canonical)
         return tuple(dict.fromkeys((*paths, *exact))) if exact else paths
 
     def _editor_candidates(
         self, lookup: str, names: tuple[str | None, ...], *, extra_suffix: str | None = None,
     ) -> tuple[str, ...] | None:
-        spellings = tuple(dict.fromkeys(path for path in names if path is not None and self._in_editor_root(path)))
+        spellings = tuple(dict.fromkeys(page for path in names if path is not None
+                                        and (page := self._editor_path(path)) is not None))
         if obsidian_links.names_attachment(lookup):
             for path in spellings:
                 if obsidian_links.visible_attachment(path) and (exact := self._exact_link_path(path)) != ():

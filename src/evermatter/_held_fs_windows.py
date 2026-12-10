@@ -708,9 +708,9 @@ class WindowsHeldFilesystem(HeldFilesystem):
         file.check()
         return file
 
-    def relative_spelling(self, file: HeldFile) -> HeldResult[str]:
+    def relative_spelling(self, entry: HeldFile | HeldDirectory) -> HeldResult[str]:
         try:
-            checked = self._check_file(file)
+            checked = self._check_directory(entry) if isinstance(entry, HeldDirectory) else self._check_file(entry)
             root = _normalized_name(self.descriptor).rstrip("\\") + "\\"
             path = _normalized_name(checked.descriptor)
             checked.check()
