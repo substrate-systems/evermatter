@@ -12397,12 +12397,13 @@ def plan_log_content(
     log_text: str,
     live_guard: PathGuard,
     operation_token: str | None = None,
+    required: bool = False,
 ) -> LogWritePlan:
     """Plan writing already-final live-log bytes, with the deterministic rotation that their size calls for.
 
     A writer of the live log plans through here, so its write rotates a log that has passed the threshold.
     Without `operation_token` the final text names the archive, so a retry of the same write plans the same
-    archive.
+    archive. For a required audit, the publication gate checks every target, including the archive.
     """
     from .governance import connector_boundary
 
@@ -12438,7 +12439,7 @@ def plan_log_content(
         operation_token = "log-content:" + hashlib.sha256(log_bytes).hexdigest()
     token_hash = hashlib.sha256(operation_token.encode("utf-8")).hexdigest()
     archive_path = log_file.parent / "_archive" / "logs" / f"log-{token_hash[:20]}.md"
-    if not connector_boundary.effect_admission(root)(archive_path):
+    if not required and not connector_boundary.effect_admission(root)(archive_path):
         # A writer can have permission to append the live log without permission to rotate it.
         return live_plan
     archive_rel = archive_path.relative_to(root).as_posix()
@@ -12451,6 +12452,8 @@ def plan_log_content(
             current_archive = None
             archive_guard = PathGuard.capture(root, archive_rel, leaf_policy="absent")
     except (OSError, PathGuardError):
+        if required:
+            raise
         # If the archive cannot be planned safely, keep the full log and its new entry.
         return live_plan
 
@@ -12556,6 +12559,7 @@ def plan_log_entries(
         log_text=updated,
         live_guard=live_guard,
         operation_token=operation_token,
+        required=required,
     )
 
 
