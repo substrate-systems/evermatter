@@ -18,6 +18,7 @@ from test_domain_packs_install import (
 from evermatter import attention, audit, commands, review_state
 from evermatter.domain_packs import held
 from evermatter.domain_packs import record as pack_record
+from evermatter.domain_packs.errors import PackError
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 pytestmark = pytest.mark.timeout(300)
@@ -162,6 +163,19 @@ def test_a_valid_hold_can_be_opened_when_its_sibling_is_unreadable(service, tmp_
     opened = commands.op_review_item_context(service.root, item.ref, expected_fingerprint=item.fingerprint)
     assert reads == [service.root]
     assert opened["item"]["reasons"][0]["meta"]["diff"]["base_to_yours"]["lines"]
+
+
+def test_a_malformed_confirmed_plan_reports_record_recovery(service, tmp_path):  # noqa: F811
+    held_mapped_books(service, tmp_path)
+    path = service.root / pack_record.record_rel()
+    data = json.loads(path.read_bytes())
+    data["packs"]["reading-list"]["plan"] = []
+    path.write_text(json.dumps(data))
+
+    with pytest.raises(PackError) as refused:
+        commands.op_review_item_context(service.root, "evermatter://review/pack/reading-list/books")
+
+    assert refused.value.code == "PACK_RECORD_UNREADABLE"
 
 
 def test_take_pack_adds_only_the_optional_fields_validate_accepts_and_holds_the_rest(service, tmp_path):  # noqa: F811

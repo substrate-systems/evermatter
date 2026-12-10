@@ -6,6 +6,8 @@ pages, never a row. The reading-list cases need the collection store, because th
 
 from __future__ import annotations
 
+import errno
+import os
 from pathlib import Path
 
 import pytest
@@ -398,6 +400,45 @@ def test_a_failed_replacement_preserves_the_previous_export(vault, monkeypatch):
         export(vault, collections=[], accept=[item["id"] for item in first["listed"]])
 
     assert (vault / EXPORT_ZIP).read_bytes() == previous
+
+
+@pytest.mark.skipif(os.name != "posix", reason="inject a POSIX directory sync failure after rename")
+def test_export_reports_a_readable_replacement_when_directory_sync_fails(vault, monkeypatch):
+    from evermatter import _held_fs_posix
+
+    accepted_export(vault)
+    write_skill(vault, "note-keeper", "Keep a note with new wording.", "New workflow.")
+    preview = export(vault, collections=[])
+    replace, fsync = _held_fs_posix._replace, _held_fs_posix._fsync
+    replaced = False
+
+    def observe_replace(*args, **kwargs):
+        nonlocal replaced
+        result = replace(*args, **kwargs)
+        if args[1] == Path(EXPORT_ZIP).name:
+            replaced = True
+        return result
+
+    def fail_directory_sync(descriptor):
+        if replaced:
+            raise OSError(errno.EIO, "directory sync interrupted after publication")
+        return fsync(descriptor)
+
+    monkeypatch.setattr(_held_fs_posix, "_replace", observe_replace)
+    monkeypatch.setattr(_held_fs_posix, "_fsync", fail_directory_sync)
+    result = export(vault, collections=[], accept=[item["id"] for item in preview["listed"]])
+
+    assert result["written"] is True and result["durability"] == "unknown"
+    assert "new wording" in exported_pack(vault).part("keeper").frontmatter["description"]
+
+
+def test_a_selected_title_cannot_substitute_for_an_unselected_link_target(vault):
+    (vault / "Knowledge Base/note-keeper.md").write_text("The unselected note.\n")
+    write_skill(vault, "note-keeper", "Keep a note.", "Read [[note-keeper]].")
+
+    result = export(vault, collections=[])
+
+    assert not result["written"] and any(item["kind"] == "link_outside" for item in result["refused"])
 
 
 def test_the_existing_file_download_serves_the_export_zip(vault, monkeypatch):

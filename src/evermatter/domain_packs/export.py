@@ -17,7 +17,9 @@ import yaml
 
 from .. import (
     capture_method,
+    find,
     memory_refs,
+    page_names,
     record_memory,
     relation_registry,
     reserved_paths,
@@ -28,6 +30,7 @@ from .. import (
 )
 from .. import vocabulary as vocabularies
 from ..cli_ops import OpError
+from ..vault_store import read
 from ..vocabulary import registry
 from . import build, export_checks, source, symbols
 from . import format as pack_format
@@ -36,6 +39,7 @@ from .errors import PackError
 from .export_checks import LISTED, REFUSED, Finding, Text
 
 WRITTEN, NEEDS_ACCEPTANCE, REFUSED_STATUS = "written", "needs_acceptance", "refused"
+PUBLICATION_UNCERTAIN = "publication_uncertain"
 #: The pack file's own name in a finding, where a part id would say which part holds the text.
 PACK_PART = pack_format.PACK_FILE
 # A part id from a title: format shaping (the slug form `symbols.SLUG` fixes), not a reading of the title's meaning.
@@ -104,6 +108,11 @@ def export(
             f"Nothing was written yet: {len(waiting)} item{'s' if len(waiting) != 1 else ''} need the user's say. "
             "Show the user each item in listed, then export again with accept set to the ids the user accepts."))
     written = _write(root, pack_id, version, data, to)
+    if "durability" in written:
+        location = written["path"]
+        outcome = (f"The new zip is readable at {location}. Its durability could not be verified."
+                   if written["written"] else f"Publication at {location} could not be verified. Check the file before exporting again.")
+        return _result(PUBLICATION_UNCERTAIN, findings, parts, outcome, files=files, written=written)
     return _result(WRITTEN, findings, parts, (
         f"Exported {title} {version} to {written['path']}. The name check misses the cases in not_covered, "
         "so check the pack before the user shares it."), files=files, written=written)
@@ -208,25 +217,24 @@ def _check_capabilities(capabilities: Sequence[Mapping[str, Any]], parts: list[_
 def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
     """Write each part's text with symbols for the selected parts; the findings are what names a part outside the selection."""
     by_identity = {part.identity: part.id for part in parts if part.identity}
-    by_name: dict[str, str] = {}
-    for part in parts:
-        if part.page is not None:
-            target = build.link_target(part.page)
-            for spelling in (target, target.rpartition("/")[0], part.title):
-                by_name.setdefault(spelling.casefold(), part.id)
     pages = {part.page: part.id for part in parts if part.page}
+    resolver = find.borrow_query_resolver(root, schedule_rebuild=False)
 
     def part_of(page: str) -> str | None:
-        identity = memory_refs.parse_memory_ref(page) or memory_refs.normalize_id(page)
-        return by_identity.get(identity) if identity else by_name.get(symbols.below_managed_root(page).casefold())
+        # A selected part's title does not prove which page the link names in this vault.
+        try:
+            resolved = page_names.resolve_page(root, page, serve_stale=True, resolver_for=lambda: resolver)
+            target = next((path for path in page_names.path_spellings(resolved) if read.holds_file(root, path)), None)
+        except (OSError, ValueError, OpError):
+            return None
+        return pages.get(target) if target is not None else None
 
     def identity_of(value: str) -> str | None:
         return by_identity.get(memory_refs.parse_memory_ref(value) or memory_refs.normalize_id(value) or "")
 
     def method_of(value: str) -> str | None:
         page, _anchor = vault.split_wikilink_target(value)
-        # The cheap local match first; the vault's own resolver only for a method that names a skill some other way.
-        return part_of(page) or pages.get(capture_method.locate(root, value) or "")
+        return part_of(page)
 
     findings: list[Finding] = []
     for part in parts:
@@ -330,12 +338,25 @@ def _write(root: Path, pack_id: str, version: str, data: bytes, to: str | None) 
             if error.code != "MISSING":
                 raise
             previous = None
+    except (OSError, reserved_paths.ReservedPathLeafError) as error:
+        raise _write_refusal(rel, error) from error
+    try:
         # Keep the last export until the complete replacement is ready to publish.
         reserved_paths.publish_generic_bytes(root, rel, data, expected_identity=previous,
                                              before_install=writer_lease.validate_active_write_fence)
     except (OSError, reserved_paths.ReservedPathLeafError) as error:
-        raise PackError("PACK_EXPORT_WRITE_FAILED", f"The zip could not be published at {rel} ({error}).",
-                        "Check the export folder, then repeat pack.export.") from error
+        try:
+            observed = reserved_paths.read_generic_bytes(root, rel, max_bytes=pack_format.MAX_ZIP_BYTES)
+        except reserved_paths.ReservedPathLeafError as unreadable:
+            if unreadable.code == "MISSING" and previous is None:
+                raise _write_refusal(rel, error) from error
+            return {"path": rel, "written": None, "durability": "unknown"}
+        if observed.identity == previous:
+            raise _write_refusal(rel, error) from error
+        visible = observed.data == data
+        if visible:
+            writer_lease.mark_active_mutation_committed()
+        return {"path": rel, "written": True if visible else None, "durability": "unknown"}
     writer_lease.mark_active_mutation_committed()
     written: dict[str, Any] = {"path": rel}
     if target is not None:
@@ -347,6 +368,11 @@ def _write(root: Path, pack_id: str, version: str, data: bytes, to: str | None) 
                             "Pass a path in a folder that exists and that you may write to.") from error
         written["local_path"] = str(target)
     return written
+
+
+def _write_refusal(rel: str, error: Exception) -> PackError:
+    return PackError("PACK_EXPORT_WRITE_FAILED", f"The zip could not be published at {rel} ({error}).",
+                     "Check the export folder, then repeat pack.export.")
 
 
 def _local_target(root: Path, target: Path, name: str) -> Path:

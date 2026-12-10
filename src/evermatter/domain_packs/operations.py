@@ -13,7 +13,7 @@ from typing import Any
 from .. import capabilities, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import ownership, preview, runtime
-from ..governance import raw_protection
+from ..governance import egress
 from ..governance.principal import effective_principal
 from . import disable as disable_mod
 from . import export as export_mod
@@ -82,7 +82,7 @@ def _surface() -> str:
 
 def _require_owner(root: Path) -> None:
     # Pack operations are owner-only: an installed skill changes what every later turn serves.
-    if not raw_protection.has_unrestricted_access(root, effective_principal()):
+    if not egress.unrestricted_content_access(root, effective_principal()):
         raise PackError("PACK_OWNER_ONLY", "only the owner can manage domain packs, so nothing ran.",
                         "Ask the owner to run this from their own connection.")
 

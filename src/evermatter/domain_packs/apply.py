@@ -154,10 +154,14 @@ def _trimmed(text: str) -> str:
     return "\n".join(text.replace("\r\n", "\n").strip("\n").splitlines())
 
 
-def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bindings, *, step: str, why: str) -> Refused | None:
+def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bindings, *, step: str, why: str,
+                      expected_content: str | None = None, expected_hash: str | None = None) -> Refused | None:
     """Revise the collection to the pack's manifest when the revise's dry run accepts it, else return the refusal and change nothing."""
-    _manifest, text = record_memory.collection_manifest(root, collection_id)
     try:
+        manifest, text = record_memory.collection_manifest(root, collection_id)
+        if ((expected_content is not None and canonical.collection(*build.page_parts(text)) != expected_content)
+                or (expected_hash is not None and vault.content_hash(text) != expected_hash)):
+            return Refused("PACK_PART_CHANGED", "the collection changed after the pack checked it")
         revised = build.revision_text(part, text, identities=bindings.identities, methods=bindings.methods, links=bindings.links)
         checked = record_memory.record_memory(root, action="validate", collection=collection_id, manifest_text=revised)
     except CollectionError as refusal:
@@ -170,7 +174,8 @@ def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bind
     try:
         with writer_lease.mutation_step(step):
             record_memory.record_memory(root, action="revise", collection=collection_id, manifest_text=revised, why=why,
-                                        **checked["lifecycle_guards"])
+                                        expected_manifest_hash=manifest.manifest_version.hash,
+                                        expected_container_hash=checked["lifecycle_guards"]["expected_container_hash"])
     except CollectionError as refusal:
         # The rows or the manifest moved between the dry run and the revise: the part is held, never half applied.
         return Refused(refusal.code, refusal.reason)

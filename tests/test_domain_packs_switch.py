@@ -21,6 +21,7 @@ from evermatter import (
     vault,
 )
 from evermatter.cli_ops import OpError
+from evermatter.domain_packs import apply as pack_apply
 from evermatter.domain_packs import disable as pack_disable
 from evermatter.domain_packs import install as pack_install
 from evermatter.domain_packs import plan as pack_plan
@@ -29,6 +30,7 @@ from evermatter.domain_packs import source as pack_source
 from evermatter.domain_packs import switch
 from evermatter.domain_packs import upgrade as pack_upgrade
 from evermatter.domain_packs.errors import PackError
+from evermatter.governance.principal import library_scope
 from evermatter.save_answer import BUSY_CODE
 
 SKILL_PAGE = "Knowledge Base/Skills/note-keeper/SKILL.md"
@@ -287,6 +289,76 @@ def test_upgrade_binds_its_confirmation_to_a_verified_moved_skill(vault, tmp_pat
     assert "Record the short note" in moved.read_text() and record_of(vault).parts["keeper"].target == path
     manifest, _ = record_memory.collection_manifest(vault, record_of(vault).parts["notes"].target)
     assert capture_method.resolve(vault, manifest.capture_method).path == path
+
+
+@library_scope()
+def test_upgrade_holds_a_collection_edited_after_comparison(vault, tmp_path, monkeypatch):
+    install(vault, tmp_path)
+    files = {**NOTES_PACK, "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"2.0.0"),
+             "collections/notes.md": NOTES_PACK["collections/notes.md"].replace(b"Small notes.", b"Pack upgrade text.")}
+    source = write_folder(tmp_path, files, "upgrade")
+    shown = pack_plan.preview(vault, source, surface="local")
+    revise = pack_apply.revise_collection
+
+    def owner_edits_first(root, identity, part, bindings, **kwargs):
+        _, text = record_memory.collection_manifest(root, identity)
+        edited = text.replace("Small notes.", "Notes kept for the second lesson.")
+        guards = record_memory.record_memory(root, action="validate", collection=identity, manifest_text=edited)["lifecycle_guards"]
+        record_memory.record_memory(root, action="revise", collection=identity, manifest_text=edited, why="owner edit", **guards)
+        return revise(root, identity, part, bindings, **kwargs)
+
+    monkeypatch.setattr(pack_apply, "revise_collection", owner_edits_first)
+    result = pack_upgrade.upgrade(vault, source, plan_id=shown["plan_id"], surface="local")
+
+    assert result["held"] == ["notes"]
+    _, text = record_memory.collection_manifest(vault, record_of(vault).parts["notes"].target)
+    assert "Notes kept for the second lesson." in text
+
+
+@library_scope()
+def test_a_governed_move_keeps_rewritten_skill_links_equivalent_to_the_base(vault, tmp_path, monkeypatch):
+    helper = "Knowledge Base/Skills/helper/SKILL.md"
+    moved = "Knowledge Base/Skills/helper-moved/SKILL.md"
+    files = {**NOTES_PACK,
+             "pack.yaml": NOTES_PACK["pack.yaml"] + b"  - {id: helper, kind: skill, file: skills/helper/SKILL.md, path: Skills/helper}\n",
+             "skills/helper/SKILL.md": b"---\nname: helper\ndescription: Help with notes.\n---\n\nHelp with notes.\n",
+             "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"] + b"\nSee [[@helper]].\n"}
+    install(vault, tmp_path, files=files)
+    (vault / moved).parent.mkdir()
+    commands.op_move_file(vault, helper, moved)
+    assert "helper-moved/SKILL" in (vault / SKILL_PAGE).read_text()
+    helper_ref = memory_refs.memory_ref(memory_refs.identity_from_markdown((vault / moved).read_text()))
+    owners = memory_refs.owners_without_walk
+    monkeypatch.setattr(memory_refs, "owners_without_walk", lambda root, ref: (moved,) if ref == helper_ref else owners(root, ref))
+    upgrade = {**files, "pack.yaml": files["pack.yaml"].replace(b"1.0.0", b"2.0.0"),
+               "skills/keeper/SKILL.md": files["skills/keeper/SKILL.md"].replace(b"Add the note", b"Record the short note")}
+    source = write_folder(tmp_path, upgrade, "upgrade")
+
+    shown = pack_plan.preview(vault, source, surface="local")
+
+    assert next(item["action"] for item in shown["parts"] if item["part"] == "keeper") == "apply"
+
+
+@library_scope()
+def test_held_diff_keeps_the_installed_link_to_a_removed_part(vault, tmp_path):
+    install(vault, tmp_path)
+    page = vault / SKILL_PAGE
+    installed = page.read_text()
+    linked_line = next(line for line in installed.splitlines() if "Add the note" in line)
+    page.write_text(installed.replace("Add the note", "Keep this note"))
+    files = {"pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"2.0.0").replace(
+        b"  - {id: notes, kind: collection, file: collections/notes.md, path: Records/Notes}\n", b""),
+        "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"].replace(
+            b"Add the note to [[@notes]].", b"Record a short summary.")}
+    source = write_folder(tmp_path, files, "upgrade")
+    shown = pack_plan.preview(vault, source, surface="local")
+    result = pack_upgrade.upgrade(vault, source, plan_id=shown["plan_id"], surface="local")
+    assert result["held"] == ["keeper"]
+
+    detail = commands.op_review_item_context(vault, "evermatter://review/pack/note-pack/keeper")
+
+    diff = detail["item"]["reasons"][0]["meta"]["diff"]
+    assert f"-{linked_line}" in diff["base_to_pack"]["lines"]
 
 
 def test_upgrade_refuses_a_collection_that_reuses_a_skill_id(vault, tmp_path):

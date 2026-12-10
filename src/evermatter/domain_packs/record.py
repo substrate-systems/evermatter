@@ -104,6 +104,7 @@ class PackRecord:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any], *, part_id: str | None = None) -> PackRecord:
+        raw = pack_document(raw)
         raw_parts = part_documents(raw)
         if part_id is not None:
             raw_parts = {part_id: raw_parts[part_id]} if part_id in raw_parts else {}
@@ -176,6 +177,17 @@ def part_documents(pack: Any) -> dict[str, Any]:
     if not isinstance(parts, dict):
         raise ValueError("pack parts must be keyed records")
     return parts
+
+
+def pack_document(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict) or not all(isinstance(raw.get(key), str) for key in ("id", "version", "state", "plan_id", "source")):
+        raise ValueError("a pack record must name its identity, state, plan and source")
+    if not isinstance(raw.get("plan"), dict) or not isinstance(raw.get("earlier_sources", {}), dict):
+        raise ValueError("pack provenance must hold a plan and keyed source digests")
+    parts = raw["plan"].get("parts", [])
+    if not isinstance(parts, list) or any(not isinstance(part, dict) or not isinstance(part.get("id"), str) for part in parts):
+        raise ValueError("a pack plan must name its parts")
+    return raw
 
 
 def render(packs: dict[str, PackRecord]) -> str:

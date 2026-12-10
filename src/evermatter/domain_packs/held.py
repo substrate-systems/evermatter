@@ -17,8 +17,8 @@ from typing import Any
 from .. import context_refs, record_memory, review_state, vault
 from ..audit import AuditFinding
 from ..cli_ops import OpError
+from ..governance import egress
 from ..governance.principal import effective_principal
-from ..governance.raw_protection import has_unrestricted_access
 from ..structured_collections import CollectionError
 from . import HOLD_REVIEW_CATEGORY as CATEGORY
 from . import HOLD_REVIEW_NAMESPACE as NAMESPACE
@@ -62,7 +62,7 @@ def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: r
         said = (f"Accepted {len(accepted or [])} difference(s) for {landed.id}: the pack's skill may fail to write rows "
                 "until you adapt the skill or the collection.")
     elif verb == TAKE_PACK and mapped_part:
-        said = _take_pack(root, pack, entry, landed, part)
+        said = _take_pack(root, pack, landed, part, expected_hash=before_hash)
     elif verb == TAKE_PACK:
         refused = _apply_created(root, pack, entry, landed, part, before_hash, why)
         if refused is not None:
@@ -96,7 +96,7 @@ def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed:
         landed.skill_base_fields = build.skill_fields(part)
     else:
         refused = apply.revise_collection(root, str(landed.target), part, bindings, step=f"pack:{pack.id}:{landed.id}",
-                                          why=f"{why}: take the pack's version of {landed.id}")
+                                          why=f"{why}: take the pack's version of {landed.id}", expected_hash=before_hash)
         if refused is not None:
             return refused
         landed.base_hash = apply.stored_collection_hash(root, str(landed.target))
@@ -105,16 +105,20 @@ def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed:
     return None
 
 
-def _take_pack(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Any) -> str:
+def _take_pack(root: Path, pack: Pack, landed: record_mod.PartRecord, part: Any, *, expected_hash: str | None) -> str:
     """Add the optional pack fields that ``validate`` accepts to the mapped collection; never the pack's whole manifest."""
-    _manifest, text = record_memory.collection_manifest(root, landed.target)
+    manifest, text = record_memory.collection_manifest(root, landed.target)
+    if vault.content_hash(text) != expected_hash:
+        raise PackError("PACK_PART_CHANGED", f"Your {landed.id} collection changed after preview.", "Preview the resolution again.")
     found = mapped.differences(part.frontmatter, _front(text))
     proposed, revised = mapped.proposal(root, landed.target, text, part.frontmatter, found)
     if revised is None:
         return f"The pack has no optional field to add to your {landed.id} collection; it was left as it is."
     guards = record_memory.record_memory(root, action="inspect", collection=landed.target)["lifecycle_guards"]
     record_memory.record_memory(root, action="revise", collection=landed.target, manifest_text=revised,
-                                why=f"pack {pack.id} {pack.version}: add the pack's optional fields {', '.join(sorted(proposed))}", **guards)
+                                why=f"pack {pack.id} {pack.version}: add the pack's optional fields {', '.join(sorted(proposed))}",
+                                expected_manifest_hash=manifest.manifest_version.hash,
+                                expected_container_hash=guards["expected_container_hash"])
     return f"Added {', '.join(sorted(proposed))} to your {landed.id} collection."
 
 
@@ -141,7 +145,7 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
 def findings(vault_root: Path, *, limit: int = 0, select: Callable[[HeldPart], bool] | None = None) -> tuple[list[AuditFinding], str | None]:
     """Build at most the requested number of findings. The list reads no page or archive."""
     root = Path(vault_root)
-    if not has_unrestricted_access(root, effective_principal()):
+    if not egress.unrestricted_content_access(root, effective_principal()):
         return [], None
     found: list[AuditFinding] = []
     try:
@@ -208,7 +212,7 @@ def lookup(root: Path, ref: str) -> HeldPart:
         raise ValueError("INVALID_REVIEW_REFERENCE: expected a pack id and part id")
     pack_id, part_id = keys
     missing = "REVIEW_ITEM_NOT_FOUND: no current held part for this review item"
-    if not has_unrestricted_access(root, effective_principal()):
+    if not egress.unrestricted_content_access(root, effective_principal()):
         raise ValueError(missing)
     packs, _guard = record_mod.read_documents(root)
     if pack_id not in packs:
@@ -303,11 +307,22 @@ def _pack_lines(root: Path, opened: HeldPart, version: str, sources: dict[str, P
         part = pack.part(opened.part.id)
         dependencies = {key: record_mod.PartRecord.from_dict(opened.raw_parts[key])
                         for key in part.depends_on if key in opened.raw_parts}
+        if old:
+            dependencies = {key: replace(dependency, in_pack=True) for key, dependency in dependencies.items()}
         entry = replace(opened.entry, parts=dependencies)
         bindings = apply.bindings_from_record(root, pack, entry)
         if old:
             bindings = apply.base_bindings(opened.part, bindings)
-        return _lines(build.resolved_front(part, bindings.identities, bindings.methods), symbols.resolve_prose(part.body, bindings.links))
+        front = build.resolved_front(part, bindings.identities, bindings.methods)
+        body = symbols.resolve_prose(part.body, bindings.links)
+        if old:
+            digest = canonical.skill if part.kind == KIND_SKILL else canonical.collection
+            spellings = build.body_spellings(root, body, read_only=True) if part.kind == KIND_SKILL else (body,)
+            for spelling in spellings:
+                if digest(front, spelling) == opened.part.base_hash:
+                    return _lines(front, spelling)
+            return None
+        return _lines(front, body)
     except (OSError, PackError, KeyError, ValueError, TypeError, OpError, CollectionError, vault.VaultPathError):
         return None
 

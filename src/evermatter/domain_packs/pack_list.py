@@ -7,12 +7,13 @@ file or the record of installed packs.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from .. import knowledge_packs, vault
+from ..governance import egress
 from ..governance.principal import RequestPrincipal
-from ..governance.raw_protection import has_unrestricted_access
 from . import record as record_mod
 from .errors import PackError
 
@@ -78,7 +79,7 @@ def bootstrap_list(root: Path, selection: dict, principal: RequestPrincipal, *, 
     """Give the owner a bounded state summary. Pack details stay on the pack and setup surfaces."""
     entries = _guidance(selection, selected_only=selected_only)
     warnings = list(selection["warnings"])
-    if not has_unrestricted_access(root, principal):
+    if not egress.unrestricted_content_access(root, principal):
         return {"packs": entries, "warnings": warnings}
     domain, complete = _domain_summary(root)
     if not complete:
@@ -88,7 +89,7 @@ def bootstrap_list(root: Path, selection: dict, principal: RequestPrincipal, *, 
 
 def _domain_summary(root: Path) -> tuple[list[dict[str, Any]], bool]:
     rel = record_mod.record_rel()
-    if not (root / rel).is_file():
+    if not os.path.lexists(root / rel):
         return [], True
     try:
         raw, _ = vault.read_bounded_guarded_bytes(root, rel, limit=_BOOTSTRAP_RECORD_BYTES)
@@ -96,9 +97,8 @@ def _domain_summary(root: Path) -> tuple[list[dict[str, Any]], bool]:
         entries = []
         size = 0
         for key in sorted(packs):
-            entry = {"kind": DOMAIN, **{field: packs[key][field] for field in ("id", "version", "state")}}
-            if not all(isinstance(value, str) for value in entry.values()):
-                return entries, False
+            pack = record_mod.pack_document(packs[key])
+            entry = {"kind": DOMAIN, **{field: pack[field] for field in ("id", "version", "state")}}
             if packs[key].get("switch_pending"):
                 entry["switch_pending"] = True
             size += len(json.dumps(entry)) + 2

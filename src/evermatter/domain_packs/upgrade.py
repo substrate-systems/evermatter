@@ -82,7 +82,7 @@ def assess(root: Path, entry: record_mod.PackRecord, landed: record_mod.PartReco
         current = skill_hashes[landed.id]
     else:
         current = _current(root, landed, inventory, page)
-    return Assessment(compare.decide(_bases(root, entry, landed, bindings, kept), current, new, mapped=mapped_part), current)
+    return Assessment(compare.decide(_bases(root, entry, landed, bindings, kept, current), current, new, mapped=mapped_part), current)
 
 
 def _hashes(root: Path, part: Part, bindings: apply.Bindings) -> frozenset[str]:
@@ -93,7 +93,7 @@ def _hashes(root: Path, part: Part, bindings: apply.Bindings) -> frozenset[str]:
 
 
 def _bases(root: Path, entry: record_mod.PackRecord, landed: record_mod.PartRecord, bindings: apply.Bindings,
-           kept: dict[str, Pack | None]) -> frozenset[str]:
+           kept: dict[str, Pack | None], current: str | None) -> frozenset[str]:
     """The recorded base, and the base version's own text from its kept source: two spellings of one text count as one."""
     found = {landed.base_hash} if landed.base_hash else set()
     base = _kept_pack(root, entry, landed.base_version, kept)
@@ -102,6 +102,11 @@ def _bases(root: Path, entry: record_mod.PackRecord, landed: record_mod.PartReco
         # A collection has one canonical spelling. Its recorded base still names the previous method path.
         if part.kind == KIND_SKILL or not found:
             found |= _hashes(root, part, apply.base_bindings(landed, bindings))
+        if part.kind == KIND_SKILL and landed.base_skill_paths and current not in found:
+            # A governed move can rewrite an inbound link without editing the dependent skill's own text.
+            moved = _hashes(root, part, bindings)
+            if current in moved:
+                found |= moved
     return frozenset(found)
 
 
@@ -411,7 +416,8 @@ class _UpgradeRun(install._Run):
             landed.base_hash = apply.edit_skill(self.root, landed, part, bindings, why=why,
                                                 expected_content=expected_content)
         else:
-            refused = apply.revise_collection(self.root, str(landed.target), part, bindings, step=f"pack:{self.pack.id}:{part.id}", why=why)
+            refused = apply.revise_collection(self.root, str(landed.target), part, bindings, step=f"pack:{self.pack.id}:{part.id}",
+                                              why=why, expected_content=expected_content)
             if refused is not None:
                 return refused
             landed.base_hash = apply.stored_collection_hash(self.root, str(landed.target))

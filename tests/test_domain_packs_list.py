@@ -17,7 +17,7 @@ def install_record(vault, state=record.DISABLED):
     """A record that holds one installed pack, as an install leaves it."""
     current = record.read(vault)
     current.packs["reading-list"] = record.PackRecord(
-        id="reading-list", version="1.0.0", state=state, plan_id="p" * 64, plan={"parts": {}},
+        id="reading-list", version="1.0.0", state=state, plan_id="p" * 64, plan={"parts": []},
         capabilities=[CAPABILITY], source=record.source_rel("reading-list", "1.0.0"),
     )
     record.write(vault, current)
@@ -56,6 +56,15 @@ def test_a_record_that_does_not_read_is_a_warning_not_an_empty_list_of_installed
         listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
 
     assert [entry["kind"] for entry in listing["packs"]] == ["guidance"]
+    assert "installed pack summary is incomplete" in " ".join(listing["warnings"])
+
+
+def test_a_directory_at_the_pack_record_path_makes_bootstrap_incomplete(vault):
+    (vault / record.record_rel()).mkdir(parents=True)
+
+    with request_scope(owner_principal(surface="mcp")):
+        listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
+
     assert "installed pack summary is incomplete" in " ".join(listing["warnings"])
 
 
