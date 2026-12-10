@@ -32,9 +32,9 @@ Once an intake row records that a save's effect is unknown, an identical call SH
 - **THEN** its version guard refuses it with `committed: false`
 - **AND** the row holds the edit once
 
-### Requirement: The idempotency claim of an unknown save ends only where a row records it
+### Requirement: The idempotency claim of an unknown save holds only while a row holds the save
 
-An identical call SHALL end the unknown idempotency claim of its own identity only when the intake records the outcome: a row or a closed-call record that names the claim, or else a kept row or a closed-call record of the same call within the caller's reach. A row that ended applied SHALL answer it as saved for the call's retry window from that settlement. Any other row or record SHALL let the call run, unless the row is read-first. Without one the claim SHALL stay fail-closed.
+When an identical call of a save that the intake can keep meets the unknown idempotency claim of its own identity, the claim SHALL end and the call SHALL run, unless a row of that call in the claim's client registration holds it: a read-first save within its window, a save applied within the call's retry window from its settlement, or a claim that may still commit. A call that the intake cannot keep SHALL keep its fail-closed claim.
 
 #### Scenario: A kept save whose outcome is unknown runs again
 
@@ -49,19 +49,20 @@ An identical call SHALL end the unknown idempotency claim of its own identity on
 - **AND** the same call arrives
 - **THEN** the call commits once
 
-#### Scenario: An earlier release's kept save runs again
+#### Scenario: An earlier release's kept save whose claim was left running runs again
 
-- **WHEN** an upgraded store holds a kept observation that an earlier release left with an unknown outcome, and no row names its claim
+- **WHEN** an upgraded store holds a kept observation that an earlier release left with an unknown outcome
+- **AND** its claim was left running with its owner released
 - **AND** the same login sends the same call
 - **THEN** the call commits once
 - **AND** the kept row leaves the notice
 
-#### Scenario: A save that could not be kept stays fail-closed
+#### Scenario: A save that could not be kept runs again
 
-- **WHEN** a covered save ends `MUTATION_OUTCOME_UNKNOWN` and the intake could not write its row
+- **WHEN** a covered append ends `MUTATION_OUTCOME_UNKNOWN` and the intake could not write its row
 - **AND** the same call arrives
-- **THEN** no write runs
-- **AND** the reply tells the agent to read the target before it tells the person anything
+- **THEN** the call runs as a new save
+- **AND** the reply tells the agent once to tell the person if the target now holds the entry twice
 
 #### Scenario: A save settled as landed answers as saved
 
@@ -75,11 +76,26 @@ An identical call SHALL end the unknown idempotency claim of its own identity on
 - **AND** the same call arrives after the call's retry window from that settlement
 - **THEN** the call runs as a new save
 
+#### Scenario: A landed save runs again after its row is removed
+
+- **WHEN** the agent settled a kept save whose outcome was unknown as `landed`
+- **AND** the intake removed the applied row seven days later
+- **AND** the same call then arrives
+- **THEN** the call runs as a new save
+
 #### Scenario: A dismissal ends the claim
 
-- **WHEN** the person dismissed a kept save whose outcome was unknown
+- **WHEN** the person dismissed a kept save whose outcome was unknown, which an earlier release left
 - **AND** the same call arrives
 - **THEN** the call runs as a new save
+- **AND** the notice does not name the dismissed save again
+
+#### Scenario: A superseded save from an earlier release runs again
+
+- **WHEN** an upgraded store holds a kept edit that an earlier release left with an unknown outcome
+- **AND** the agent settled it as `superseded`
+- **AND** the same login sends the same call
+- **THEN** the call commits once
 
 #### Scenario: A save that ends unknown again is named again
 
@@ -88,36 +104,11 @@ An identical call SHALL end the unknown idempotency claim of its own identity on
 - **THEN** the notice names the new not-confirmed save
 - **AND** the superseded save stays out of the notice
 
-#### Scenario: Another mutation keeps its unknown claim
+#### Scenario: A call that the intake cannot keep keeps its unknown claim
 
-- **WHEN** a mutation that no intake row records ends with an unknown outcome
+- **WHEN** a mutation that the intake cannot keep ends with an unknown outcome
 - **AND** the same call arrives
 - **THEN** the reply is `MUTATION_OUTCOME_UNKNOWN` and no write runs
-
-### Requirement: A closed save leaves a record that ends its claim
-
-A dismissal or a `superseded` settlement of a save whose outcome is unknown SHALL write a closed-call record in the same transaction: the call's scope, command and digest, and the claim that a dismissed row names. The record SHALL hold no arguments, title or reference, and no list, count, notice or lookup by reference SHALL show it. It SHALL be kept as long as the unknown claims are.
-
-#### Scenario: An earlier release's kept save that the person dismissed runs again
-
-- **WHEN** an upgraded store holds a kept observation that an earlier release left with an unknown outcome, and no row names its claim
-- **AND** the person dismisses it
-- **AND** the same login sends the same call
-- **THEN** the call commits once
-- **AND** the store keeps none of the dismissed save's arguments
-
-#### Scenario: An earlier release's kept save that the agent superseded runs again
-
-- **WHEN** an upgraded store holds a kept edit that an earlier release left with an unknown outcome, and no row names its claim
-- **AND** the agent settles it as `superseded`
-- **AND** the same login sends the same call
-- **THEN** the call commits once
-
-#### Scenario: A dismissed save is not shown again
-
-- **WHEN** the person dismissed a save whose outcome was unknown
-- **THEN** no notice, `unsettled_writes` entry, review list or count names it
-- **AND** a lookup of its reference answers as a missing reference
 
 ### Requirement: A save whose target may have changed is not sent again
 
