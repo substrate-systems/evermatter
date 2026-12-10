@@ -316,7 +316,8 @@ def validate_prf_output(output: bytes) -> None:
         raise ValueError("PRF output must be 32 bytes")
 
 
-# The stored fields: version 0x13 and the 32-byte output are fixed by version 1, not stored.
+# The stored fields. Version 1 fixes version 0x13 and the 32-byte output, so a row may omit them; one
+# that carries them must hold them.
 # A refused-parameter override that leaves its key out of the case, to model a row with a missing field.
 ABSENT_FIELD = object()
 ARGON2_ROW_FIELDS = ("memory_cost_kib", "iterations", "lanes")
@@ -334,9 +335,9 @@ def validate_argon2_parameters(parameters: dict[str, int]) -> None:
     memory = parameters["memory_cost_kib"]
     iterations = parameters["iterations"]
     lanes = parameters["lanes"]
-    version = parameters["version"]
+    version = parameters.get("version", 0x13)
     salt_length = parameters["salt_length"]
-    output_length = parameters["output_length"]
+    output_length = parameters.get("output_length", 32)
     if not ARGON2_BOUNDS["memory_cost_kib"][0] <= memory <= ARGON2_BOUNDS["memory_cost_kib"][1]:
         raise ValueError(ARGON2_MEMORY_REASON)
     if not ARGON2_BOUNDS["iterations"][0] <= iterations <= ARGON2_BOUNDS["iterations"][1]:
