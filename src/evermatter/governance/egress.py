@@ -2826,6 +2826,10 @@ def _decide_path(
             scope_ids = membership_module.evaluate_path_only(
                 vault_root, rel_path, policy, artifact_copy=artifact_copy
             ).require_classified()
+        except membership_module.ClassesUnproven:
+            scope_ids = _unproven_classes_scopes(vault_root, who)
+            if scope_ids is None:
+                return None
         except membership_module.MembershipUnresolved:
             return None
     else:
@@ -2843,6 +2847,10 @@ def _decide_path(
                     # Undecodable Markdown retains the ordinary read refusal.
                     return None
                 scope_ids = found
+            except membership_module.ClassesUnproven:
+                scope_ids = _unproven_classes_scopes(vault_root, who)
+                if scope_ids is None:
+                    return None
             except membership_module.MembershipUnresolved:
                 # Same fail-closed signal as the stat failure above: no decision,
                 # so every consumer withholds. Reached on a TOCTOU race — the page
@@ -9746,6 +9754,16 @@ def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
         scopes, policy=basis.policy, audience=basis.who.audience_id, purpose=basis.purpose,
         active_grants=basis.policy.grants,
     ).level
+
+
+def _unproven_classes_scopes(vault_root: Path, who: RequestPrincipal) -> frozenset[str] | None:
+    """The scopes that decide an item whose sensitivity classes the store cannot prove yet, or None to withhold it.
+
+    A caller from whom nothing is withheld reads the item in no scope, as in file mode, where it gets no filter at
+    all; a bound store decides the owner's pages too. Any other caller gets no decision, so every consumer withholds
+    the item.
+    """
+    return None if caller_restricted(vault_root, principal=who) else frozenset()
 
 
 def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str]) -> dict[str, int]:

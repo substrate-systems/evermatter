@@ -1564,7 +1564,7 @@ def owner_view(root: Path, limit: int = 20) -> dict[str, Any] | None:
     from ..governance import egress, policy
     from . import read
 
-    if not policy.load(root).class_scope_ids or egress.restricted_release_filter(root) is not None:
+    if not policy.load(root).class_scope_ids or egress.caller_restricted(root):
         return None
     with read.snapshot(root) as view:
         conn = view.connection
@@ -1812,7 +1812,9 @@ def gate(conn: sqlite3.Connection, root: Path) -> Gate:
     """The gate of a read of `conn`'s snapshot by the current caller."""
     from ..governance import egress
 
-    filtering = egress.restricted_release_filter(root) is not None
+    # Not `restricted_release_filter`: a bound store filters the owner's walk too, and the owner may read every
+    # item and write while lineage settles.
+    filtering = egress.caller_restricted(root)
     return Gate(filtering, overlay(conn, root) if filtering else Overlay(None, frozenset()))
 
 

@@ -411,6 +411,16 @@ def named_exception_paths(conn: sqlite3.Connection) -> frozenset[str]:
     return frozenset(path for (path,) in conn.execute(sql, (page_admission.FACTS_VERSION,)))
 
 
+def unresolved_paths(conn: sqlite3.Connection) -> frozenset[str]:
+    """The stored pages whose row for their current bytes is unresolved, at `conn`'s snapshot."""
+    rows, pages = (trusted_views.source(conn, table) for table in ("page_scope_set", "store_pages"))
+    # The state is a literal, not a parameter, so the statement reads only the partial index's rows.
+    return frozenset(path for (path,) in conn.execute(
+        f"SELECT s.path FROM {rows} s JOIN {pages} p ON p.path = s.path AND p.sha256 = s.sha256 "  # noqa: S608
+        f"WHERE s.state = '{UNRESOLVED}'"
+    ))
+
+
 @dataclass(frozen=True, slots=True)
 class CurrentRow:
     """One page's stored scope set, proven current."""

@@ -2030,12 +2030,20 @@ class OperationAuthorization:
                            for grant in active if member in grant.membership]
             return self._scopes_decision(basis, inputs.scopes, mutation=mutation, capture=inputs.capture,
                                          key=lambda: self._decision_key(subject), granted=granted)
+        except membership.ClassesUnproven:
+            # Before UNDECIDED, which holds its base class.
+            if basis.subject.sensitivity != () and not egress.caller_restricted(self.root, principal=self.who):
+                # Nothing is withheld from this caller, so classes that the store cannot prove decide nothing: the
+                # owner reads and writes a row whose lineage is pending or unreadable as before.
+                unclassified = replace(basis.subject, sensitivity=())
+                return self._subject_decision(replace(subject, basis=replace(basis, subject=unclassified)),
+                                              session=session, mutation=mutation)
+            # Withheld for this operation only, as UNDECIDED: the row tick proves the classes soon.
+            self.undecided += 1
+            return Decision(0)
         except connector_boundary.UNDECIDED:
             # Withheld for this operation only: the input may read again on the next one.
             self.undecided += 1
-            return Decision(0)
-        except membership.MembershipUnresolved:
-            # A row whose lineage the store cannot prove yet is absent from a class policy's read, never a refusal.
             return Decision(0)
 
     def _lineage_serves(self, row_id) -> bool:

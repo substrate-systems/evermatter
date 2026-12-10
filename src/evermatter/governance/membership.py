@@ -99,7 +99,9 @@ class MembershipOutcome:
     def require_classified(self) -> frozenset[str]:
         if self.state == "classified":
             return self.scope_ids
-        raise MembershipUnresolved(
+        # ClassesUnproven is defined below; the method runs only after the module has loaded.
+        unresolved = ClassesUnproven if self.reason == _LINEAGE_UNPROVEN else MembershipUnresolved
+        raise unresolved(
             f"non-Markdown membership is unresolved: {self.reason or 'unknown'}"
         )
 
@@ -148,6 +150,17 @@ class MetadataSubject:
     sensitivity: tuple[str, ...] | None = None
 
 
+#: The reason of a binary's outcome whose classes the store cannot prove.
+_LINEAGE_UNPROVEN = "lineage_unproven"
+
+
+class ClassesUnproven(MembershipUnresolved):
+    """The store cannot prove the item's sensitivity classes: a class scope cannot place it.
+
+    A decision for a caller from whom nothing is withheld may treat the item as unclassified; any other withholds it.
+    """
+
+
 def class_scopes(policy: Policy, classes: tuple[str, ...] | None) -> frozenset[str]:
     """The class scopes that an item with effective `classes` belongs to.
 
@@ -157,7 +170,7 @@ def class_scopes(policy: Policy, classes: tuple[str, ...] | None) -> frozenset[s
     if not policy.class_scope_ids:
         return frozenset()
     if classes is None or sensitivity_classes.UNKNOWN in classes:
-        raise MembershipUnresolved("the item's sensitivity classes are not proven yet")
+        raise ClassesUnproven("the item's sensitivity classes are not proven yet")
     held = frozenset(classes)
     return frozenset(key for key in policy.class_scope_ids if not held.isdisjoint(policy.scopes[key].sensitivity))
 
@@ -294,7 +307,7 @@ def _scope_matches(scope: Scope, subject: MetadataSubject) -> bool:
 def class_scopes_of(scope: Scope, classes: tuple[str, ...] | None) -> frozenset[str]:
     """`{scope.id}` when the class scope `scope` selects an item with effective `classes`, else empty."""
     if classes is None or sensitivity_classes.UNKNOWN in classes:
-        raise MembershipUnresolved("the item's sensitivity classes are not proven yet")
+        raise ClassesUnproven("the item's sensitivity classes are not proven yet")
     return frozenset((scope.id,)) if not frozenset(classes).isdisjoint(scope.sensitivity) else frozenset()
 
 
@@ -563,7 +576,7 @@ def evaluate_path_only(
     try:
         lineage = class_scopes(policy, sensitivity_lineage.file_classes(Path(vault_root), rel_path))
     except MembershipUnresolved:
-        return MembershipOutcome("unresolved", outcome.scope_ids | policy.class_scope_ids, "lineage_unproven")
+        return MembershipOutcome("unresolved", outcome.scope_ids | policy.class_scope_ids, _LINEAGE_UNPROVEN)
     return replace(outcome, scope_ids=outcome.scope_ids | lineage)
 
 
