@@ -9702,6 +9702,29 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
     )
 
 
+def browse_folder_concealment(vault_root: Path) -> Callable[[str], bool]:
+    """Whether the caller's policy explicitly withholds a folder by its own path."""
+    basis: ReleaseBasis | None = None
+
+    def concealed(path: str) -> bool:
+        nonlocal basis
+        if basis is None:
+            basis = release_basis(vault_root)
+        if basis.withheld or basis.policy.empty:
+            return False
+        try:
+            scopes = membership_module.evaluate_path_selectors(
+                vault_root, path, basis.policy, known_directory=True,
+            )
+        except membership_module.MembershipUnresolved:
+            return False
+        return bool(basis.denied.intersection(scopes)) or decide(
+            scopes, audience=basis.who.audience_id, purpose=basis.purpose, policy=basis.policy,
+        ).level < RELEASE_FLOOR
+
+    return concealed
+
+
 def browse_omission_visibility(vault_root: Path) -> Callable[[str], tuple[bool, bool]]:
     """For an observed read failure, decide whether to report it and whether to name it."""
     from .. import document_containers
@@ -9736,7 +9759,9 @@ def browse_omission_visibility(vault_root: Path) -> Callable[[str], tuple[bool, 
             return False, False
         # A failed read cannot establish its parent binding or earn a content grant. An anonymous
         # notice needs permission under every possible scope when the page metadata is unavailable.
-        scopes = membership.scope_ids if membership.state == "classified" else basis.policy.scopes
+        scopes = membership.scope_ids if membership.state == "classified" else membership.possible_scope_ids
+        if scopes is None:
+            return False, False
         decision = decide(scopes, audience=basis.who.audience_id, purpose=basis.purpose,
                           policy=basis.policy, active_grants=())
         return decision.level >= RELEASE_FLOOR, False

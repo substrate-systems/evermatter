@@ -228,8 +228,11 @@ def _list_directory(
     keep = egress.cut_release_filter(vault_root, egress.restricted_release_filter(
         vault_root, on_path_unavailable=unavailable_before_release.add,
     ))
+    folder_concealed = egress.browse_folder_concealment(vault_root)
     if rel_path:
-        if keep is not None and _withheld_target(vault_root, rel_path, keep, include_hidden, collapsed):
+        if keep is not None and _withheld_target(
+            vault_root, rel_path, keep, include_hidden, collapsed, folder_concealed=folder_concealed,
+        ):
             raise ListDirectoryError(
                 code="NOT_FOUND", reason=f"path does not exist: {rel_path}"
             )
@@ -276,7 +279,8 @@ def _list_directory(
                 remember_omission(relative_path, "directory" if is_dir else "file")
             return name_allowed
         allowed = keep is None or not _withheld_target(
-            vault_root, child_rel, keep, include_hidden, collapsed, is_dir=is_dir
+            vault_root, child_rel, keep, include_hidden, collapsed, is_dir=is_dir,
+            folder_concealed=folder_concealed,
         )
         if not allowed and child_rel in unavailable_before_release:
             remember_omission(relative_path, "directory" if is_dir else "file")
@@ -447,15 +451,16 @@ def _withheld_target(
     include_hidden: bool,
     collapsed: dict[str, bool],
     *,
+    folder_concealed: Callable[[str], bool],
     is_dir: bool | None = None,
 ) -> bool:
     """True when the caller may not see this file, or anything in this folder.
 
     A folder is withheld when it holds at least one listable file the caller
     may not see and none it may: in a vault without those files the folder
-    would not exist. An empty folder, or one holding only unlisted files, is
-    listed as it always was. Files are decided lazily, in walk order, and the
-    walk stops at the first visible one.
+    would not exist. A folder with no listable files can still be withheld by
+    a scope that selects the folder itself. Files are decided lazily, in walk
+    order, and the walk stops at the first visible one.
     """
     if is_dir is None:
         from .vault_store import read
@@ -486,7 +491,7 @@ def _withheld_target(
             break
         withheld_seen = True
     else:
-        result = withheld_seen
+        result = withheld_seen or folder_concealed(rel_path)
     collapsed[rel_path] = result
     return result
 

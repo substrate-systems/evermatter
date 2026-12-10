@@ -47,6 +47,18 @@ def _govern_browse(vault: Path, audience: str, selector: str = _PATH_SCOPE) -> N
     )
 
 
+def _deny_unrelated_folder_to_owner(vault: Path) -> None:
+    governance = vault / "Knowledge Base" / "_Governance"
+    (governance / "scopes" / "unrelated.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Unrelated\npaths: ["Notes/Unrelated/**"]\n',
+        encoding="utf-8",
+    )
+    (governance / "rules" / "unrelated-owner.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+        "audience: owner\nceiling: 0\n", encoding="utf-8",
+    )
+
+
 def test_a_large_folder_returns_one_bounded_page_with_a_cursor(vault: Path) -> None:
     _write_notes(vault, [f"note-{index:04d}" for index in range(201)])
 
@@ -109,6 +121,7 @@ def test_an_unsafe_name_is_reported_once_among_paged_entries(vault: Path) -> Non
     pytest.param(_PATH_SCOPE, True, id="path-scope"),
     pytest.param(_TAG_SCOPE, True, id="tag-scope"),
     pytest.param(_PATH_SCOPE, False, id="only-unsafe-name"),
+    pytest.param(_TAG_SCOPE, False, id="only-unsafe-name-under-mixed-policy"),
 ])
 def test_governed_owner_browse_reports_unsafe_names_without_disclosing_them(
     vault: Path, selector: str, readable_sibling: bool,
@@ -117,6 +130,8 @@ def test_governed_owner_browse_reports_unsafe_names_without_disclosing_them(
 
     _write_notes(vault, ["a／b", "z-note"] if readable_sibling else ["a／b"])
     _govern_browse(vault, "external", selector)
+    if selector == _TAG_SCOPE and not readable_sibling:
+        _deny_unrelated_folder_to_owner(vault)
     expected = [f"{_BULK}/z-note.md"] if readable_sibling else []
 
     with library_scope():
@@ -138,11 +153,40 @@ def test_governed_owner_browse_reports_unsafe_names_without_disclosing_them(
                 commands.op_browse_memory(vault, path=_BULK)
             assert _paths(page) == []
             assert "outcome" not in page and "diagnostics" not in page
+            whole = commands.op_list_directory(vault, path=_BULK)
+            (vault / _BULK / "a／b.md").unlink()
+            assert page == commands.op_browse_memory(vault, path=_BULK, mode="list")
+            assert whole == commands.op_list_directory(vault, path=_BULK)
             return
         overview = commands.op_browse_memory(vault, path=_BULK)
     assert _paths(page) == [f"{_BULK}/z-note.md"]
     assert "outcome" not in page and "diagnostics" not in page
     assert not overview["warnings"]
+
+
+@pytest.mark.parametrize(("browse", "options"), [
+    pytest.param(commands.op_list_directory, {}, id="direct-list"),
+    pytest.param(commands.op_browse_memory, {"mode": "list"}, id="paged-list"),
+    pytest.param(commands.op_browse_memory, {}, id="overview"),
+])
+def test_an_external_caller_cannot_distinguish_a_concealed_folder_from_a_missing_one(
+    vault: Path, browse, options: dict,
+) -> None:
+    _write_notes(vault, ["a／b"])
+    _govern_browse(vault, "external", 'paths: ["Notes/Bulk", "Notes/Bulk/**"]')
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        parent = commands.op_browse_memory(vault, path="Knowledge Base/Notes", mode="list")
+        with pytest.raises(ValueError) as concealed:
+            browse(vault, path=_BULK, **options)
+        (vault / _BULK / "a／b.md").unlink()
+        (vault / _BULK).rmdir()
+        assert parent == commands.op_browse_memory(vault, path="Knowledge Base/Notes", mode="list")
+        with pytest.raises(ValueError) as missing:
+            browse(vault, path=_BULK, **options)
+
+    assert str(concealed.value) == str(missing.value)
+    assert str(missing.value).startswith("NOT_FOUND:")
 
 
 def test_an_anonymous_omission_is_reported_on_its_own_page(vault: Path) -> None:
@@ -170,6 +214,7 @@ def test_an_anonymous_omission_is_reported_on_its_own_page(vault: Path) -> None:
     pytest.param(_PATH_SCOPE, True, id="path-scope"),
     pytest.param(_TAG_SCOPE, True, id="tag-scope"),
     pytest.param(_PATH_SCOPE, False, id="only-unreadable-file"),
+    pytest.param(_TAG_SCOPE, False, id="only-unreadable-file-under-mixed-policy"),
 ])
 def test_owner_browse_reports_a_file_already_unreadable_when_the_call_starts(
     vault: Path, selector: str | None, readable_sibling: bool,
@@ -179,6 +224,8 @@ def test_owner_browse_reports_a_file_already_unreadable_when_the_call_starts(
     _write_notes(vault, ["a-locked", "z-note"] if readable_sibling else ["a-locked"])
     if selector is not None:
         _govern_browse(vault, "external", selector)
+    if selector == _TAG_SCOPE and not readable_sibling:
+        _deny_unrelated_folder_to_owner(vault)
     expected = [f"{_BULK}/z-note.md"] if readable_sibling else []
     locked = vault / _BULK / "a-locked.md"
     try:

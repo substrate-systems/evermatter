@@ -1241,6 +1241,20 @@ def test_metadata_projection_keeps_residual_completion(vault: Path) -> None:
     assert membership.evaluate_metadata_selectors(subject, compiled) == frozenset()
 
 
+def test_unread_metadata_retains_the_residual_until_membership_is_certain(vault: Path) -> None:
+    _residual_vault(vault)
+    _write_scope(vault, "path", f'governance_version: 1\nid: {_SECOND_RESIDUAL}\npaths: ["Notes/Placed/**"]\n')
+    compiled = policy.load(vault)
+
+    unplaced = membership.evaluate_path_only(vault, "Knowledge Base/Notes/asset.bin", compiled, resolve_bytes=False)
+    placed = membership.evaluate_path_only(vault, "Knowledge Base/Notes/Placed/asset.bin", compiled, resolve_bytes=False)
+
+    assert unplaced.scope_ids == frozenset()
+    assert unplaced.possible_scope_ids == {_MATTER, _RESIDUAL}
+    assert placed.scope_ids == {_SECOND_RESIDUAL}
+    assert placed.possible_scope_ids == {_MATTER, _SECOND_RESIDUAL}
+
+
 def test_a_page_leaves_the_residual_scope_once_another_scope_selects_it(vault: Path) -> None:
     compiled = _residual_vault(vault)
     page = _write_page(vault, "Knowledge Base/Notes/moving.md", "project: elsewhere")
