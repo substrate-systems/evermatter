@@ -904,7 +904,7 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
     from evermatter import latency_watch, structured_collections
     from evermatter.collection_store import capability
     from evermatter.governance import store as governance_store
-    from evermatter.governance.principal import OWNER_AUDIENCE, request_scope
+    from evermatter.governance.principal import OWNER_AUDIENCE, owner_principal, request_scope
     from evermatter.vault_store import sensitivity_lineage
 
     collection = "acdd5def-9d79-4fe9-aaa5-0b125dc5119e"
@@ -914,9 +914,13 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
     records = sqlite_text(manifest_text()).replace(CID, collection).replace("title: Work", "title: Survey Budget").replace(
         "    count: {type: integer}\n", "    about: {type: link, relation: cites}\n")
     citation = structured_collections.record_ref(collection, row_key)
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     stop_writer()
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
         writer = CollectionWriter(root, handle)
+        with request_scope(owner_principal()):
+            writer.create_collection(manifest, records, why=WHY, scaffold=False)
+            published = writer.append_record(collection, item_key=row_key, item={"title": "Survey budget"}, why=WHY)
         write.commit(writer, put(source_path, b"---\ntitle: Survey Budget\ntype: note\n"
                                  b"sensitivity: [financial]\n---\n\nThe survey budget.\n"))
         for start in range(0, links, 200):
@@ -929,7 +933,6 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
         derivation.drain(root, writer)
 
     restrict_external(root, 'sensitivity: ["financial"]')
-    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     bound_principal = grant_writer(root, tmp_path, monkeypatch, writable_paths=["Records/**"],
                                    capture_paths=["Knowledge Base/Records/Inbox"], assign_public_vocabulary=True)
     principal = bound_principal(OWNER_AUDIENCE)
@@ -959,10 +962,6 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
         return counts
 
     with store_thread(root, startup_seconds=WARM_TIMEOUT_SECONDS, shutdown_seconds=120):
-        call(root, "record_memory", action="create", manifest_path=manifest, manifest_text=records, why=WHY)
-        published = call(root, "record_memory", action="append", collection=collection, item_key=row_key,
-                         item={"title": "Survey budget"}, why=WHY)
-        assert published["outcome"] == "committed"
         run = projector.store_thread_runner(root)
 
         def settle():

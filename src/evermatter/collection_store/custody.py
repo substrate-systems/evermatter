@@ -121,6 +121,15 @@ def _vault_application_sync(vault: Path, evidence) -> str | None:
     return f"vault sync plugin {sorted(found)[0]} is enabled" if found else None
 
 
+def _custody_evidence(vault: Path) -> dict[str, tuple[str, ...]]:
+    from ..governance.principal import owner_local_producer
+    from .preview import unbound
+
+    # Custody must read the owner's sync registry before a store checkout exists.
+    with unbound(), owner_local_producer(vault, "collection_store_custody"):
+        return sync_providers.evidence(vault)
+
+
 def verify(vault_root) -> Custody:
     """Verify single-host/no-sync custody of the vault, its marker and the live store."""
     try:
@@ -129,7 +138,7 @@ def verify(vault_root) -> Custody:
         store_directory = _resolved(state_paths.vault_state_dir(Path(vault_root)))
         if _overlap(vault, state_root) or _overlap(vault, store_directory):
             return Custody(False, "the live store and the vault overlap")
-        evidence = sync_providers.evidence(vault)
+        evidence = _custody_evidence(vault)
         for root in _configured_roots(evidence):
             if _overlap(root, vault) or _overlap(root, store_directory):
                 return Custody(False, f"configured sync root {root} overlaps the vault or live store")
@@ -171,7 +180,7 @@ def backup_sync_warning(vault_root, destination) -> str | None:
     """
     try:
         target = _resolved(destination)
-        evidence = sync_providers.evidence(_resolved(vault_root))
+        evidence = _custody_evidence(_resolved(vault_root))
         for root in _configured_roots(evidence):
             if target.is_relative_to(root):
                 return f"the destination is inside configured sync root {root}"

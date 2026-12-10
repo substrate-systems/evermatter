@@ -1184,9 +1184,11 @@ def _rules_moved(conn: sqlite3.Connection, root: Path) -> bool:
     meta = dict(conn.execute(
         "SELECT key, value FROM store_meta WHERE key IN (?, ?)", (READY, DIGEST),
     ).fetchall())
-    if meta.get(READY) != "1" or meta.get(DIGEST) == claim_rules(root).digest():
+    if meta.get(READY) != "1":
         return False
-    return rederive.read(conn).state == rederive.CURRENT
+    with _owner_lineage_inputs(root):
+        changed = meta.get(DIGEST) != claim_rules(root).digest()
+    return changed and rederive.read(conn).state == rederive.CURRENT
 
 
 def settle(root: Path, writer) -> str:

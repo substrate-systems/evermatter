@@ -3515,7 +3515,6 @@ class StoreServer:
 
     def _run(self):
         from ..command_surface import canonical_request_id, peek_request_id
-        from ..governance.principal import library_scope
         from ..writer_lease import active_mutation_request_id
 
         try:
@@ -3525,9 +3524,7 @@ class StoreServer:
                 foreground_priority.yield_to_foreground(max_wait=self._yield_allowance(time.monotonic()))
                 now = time.monotonic()
                 if self.runtime is None and now >= self._retry_at:
-                    # Custody reads the owner's sync registry before any caller has reached the store.
-                    with library_scope():
-                        self._open()
+                    self._open()
                     with self._condition:
                         self._open_tried = True
                         self._condition.notify_all()
