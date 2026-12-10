@@ -2878,6 +2878,8 @@ class LeaseCoordinatorClient:
         self.config = config
         # Each thread keeps its own connection, so no request waits on another thread's.
         self._kept = threading.local()
+        self._opener_lock = threading.Lock()
+        self._single_host_opener: urllib.request.OpenerDirector | None = None
 
     def acquire(self, *, collection_store_capability: str | None = None) -> LeaseRecord:
         body = {
@@ -3166,13 +3168,16 @@ class LeaseCoordinatorClient:
             raise _coordinator_unavailable_error(exc) from None
 
     def _open_request(self, request: urllib.request.Request):
-        open_request = urllib.request.urlopen
-        if self.config.topology == "single-host":
-            # Proxies and cross-origin redirects must not move local authority off-host.
-            open_request = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
-            ).open
-        return open_request(request, timeout=self._request_timeout())
+        if self.config.topology != "single-host":
+            return urllib.request.urlopen(request, timeout=self._request_timeout())
+        with self._opener_lock:
+            if self._single_host_opener is None:
+                # Reuse the TLS context across renewals and keep local authority off proxies and other origins.
+                self._single_host_opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
+                )
+            opener = self._single_host_opener
+        return opener.open(request, timeout=self._request_timeout())
 
     def _request_timeout(self) -> float:
         checkpoint = request_budget.store_read_checkpoint()
