@@ -27,6 +27,7 @@ from evermatter import (
     skill_findings,
     skill_serving,
     skills_extension,
+    vault,
     vault_skills,
 )
 from evermatter.governance import principal
@@ -348,6 +349,36 @@ def test_a_skill_the_extension_never_lists_does_not_count_toward_a_clients_per_s
 def _listed(root: Path) -> list[str]:
     listed = skills_extension.list_skills(root, principal.owner_principal(surface="library"), None)
     return [entry["frontmatter"]["name"] for entry in listed["skills"]]
+
+
+def test_a_stable_skill_name_with_spaces_is_reported_as_invalid(skills_vault):
+    _write(skills_vault, BAD, '---\nname: " padded "\ndescription: Use for a padding check.\n---\n\n# Check\n')
+    _refresh(skills_vault)
+
+    findings, coverage, _ = skill_findings.check(skills_vault)
+    assert coverage == "complete"
+    assert [finding.meta for finding in findings if finding.path == BAD] == [
+        {"class": skill_findings.INVALID_NAME, "name": " padded "},
+    ]
+    assert "padded" not in _listed(skills_vault)
+
+
+def test_a_skill_with_frontmatter_past_its_expansion_budget_is_reported_and_withheld(skills_vault, monkeypatch):
+    monkeypatch.setattr(vault, "_SKILL_FRONTMATTER_BYTES", 1200)
+    _write(skills_vault, BAD, (
+        "---\nname: bad\ndescription: Use for an expansion check.\n"
+        "common: &label Repeat this shared caption across the sample categories.\n"
+        "categories: [*label, *label, *label, *label]\n---\n\n# Check\n"
+    ))
+    _refresh(skills_vault)
+
+    findings = [finding for finding in _findings(skills_vault) if finding.path == BAD]
+    assert [finding.meta for finding in findings] == [
+        {"class": skill_findings.WITHHELD, "reason": skill_serving.FRONTMATTER_LIMIT},
+    ]
+    assert "size or nesting limit" in findings[0].detail
+    listed = _listed(skills_vault)
+    assert "bad" not in listed and "alpha" in listed
 
 
 @pytest.mark.parametrize(

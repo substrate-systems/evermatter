@@ -588,6 +588,8 @@ def test_skill_inspection_reads_canonical_references_even_when_their_projections
     ]
     (content,) = skills_extension.read_skill_file(stored, owner, "example", "steps.md").contents
     assert content.content == fixture[reference].decode()
+
+    (stored / page).write_bytes(b"Stale page\n" * 10_000)
     findings, coverage, _ = skill_findings.check(stored)
     assert (findings, coverage) == ([], "complete")
 

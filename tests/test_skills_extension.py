@@ -29,7 +29,7 @@ from test_skills_context import (
     skills_vault,  # noqa: F401 - the fixture `trip_vault` builds on
 )
 
-from evermatter import served_context, server, skill_block, skill_files, skills_extension
+from evermatter import served_context, server, skill_block, skill_files, skills_extension, vault
 from evermatter.governance import egress, lifecycle, principal
 from evermatter.governance import policy as policy_module
 
@@ -131,6 +131,22 @@ def test_a_skill_whose_frontmatter_holds_a_date_that_does_not_exist_drops_alone_
     names = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
 
     assert "plan-a-trip" not in names and "book-a-hotel" in names
+
+
+def test_lexical_refresh_keeps_the_other_skills_after_a_loader_nesting_error(trip_vault, monkeypatch):
+    load = vault.yaml_safe_load
+    header = f"name: plan-a-trip\ndescription: {DESCRIPTION}\n"
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\n{header}---\n\n# Updated trip plan\n")
+
+    def load_with_nesting_error(text):
+        if text.rstrip() == header.rstrip():
+            raise RecursionError("YAML constructor reached its nesting limit")
+        return load(text)
+
+    monkeypatch.setattr(vault, "yaml_safe_load", load_with_nesting_error)
+    _refresh(trip_vault)
+
+    assert "book-a-hotel" in {entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]}
 
 
 def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skill_from_this_server(trip_vault):

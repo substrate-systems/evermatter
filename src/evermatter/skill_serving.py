@@ -27,6 +27,7 @@ KEY_COLLISION = "key_collision"
 CREDENTIAL = "credential"
 LONG_KEY = "long_key"
 UNREADABLE = "unreadable"
+FRONTMATTER_LIMIT = "frontmatter_limit"
 
 #: YAML refuses an implicit key whose text, as written, passes 1,024 characters, and the served front matter writes
 #: every key as one: a longer key makes the served page unreadable to every YAML reader.
@@ -97,6 +98,8 @@ def _page(page: str) -> Page | Withheld:
         bare = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False, width=sys.maxsize)
         long_key = _long_key(frontmatter)
     except vault.FrontmatterError as error:
+        if error.code == "SKILL_FRONTMATTER_LIMIT":
+            return Withheld(FRONTMATTER_LIMIT)
         return Withheld(KEY_COLLISION if error.code == "DUPLICATE_FRONTMATTER_KEY" else NO_JSON)
     except _KeyCollision:
         return Withheld(KEY_COLLISION)

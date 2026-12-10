@@ -8746,6 +8746,47 @@ class _DuplicateYamlKey(yaml.YAMLError):
     pass
 
 
+class _SkillFrontmatterLimit(yaml.YAMLError):
+    """The skill header exceeds the work the extension can spend on its front matter."""
+
+
+# One extension list sends up to 50 headers. Bound each header's input and expansion before constructing it.
+_SKILL_FRONTMATTER_BYTES = 64 * 1024
+_SKILL_FRONTMATTER_DEPTH = 64
+
+
+def _check_skill_yaml_tree(root: yaml.Node) -> None:
+    """Check the composed graph before YAML merge and transport expansion copy its nodes."""
+    active: set[yaml.Node] = set()
+
+    @functools.cache
+    def weight(node: yaml.Node) -> tuple[int, int]:
+        if node in active or len(active) >= _SKILL_FRONTMATTER_DEPTH:
+            raise _SkillFrontmatterLimit()
+        active.add(node)
+        size, depth = 8, 1
+        if isinstance(node, yaml.ScalarNode):
+            # Charge for a possible Unicode escape for each input byte, plus the structure of each occurrence.
+            size += 6 * len(node.value.encode("utf-8"))
+            children = ()
+        elif isinstance(node, yaml.MappingNode):
+            children = (child for pair in node.value for child in pair)
+        else:
+            children = node.value
+        for child in children:
+            child_size, child_depth = weight(child)
+            size += child_size
+            depth = max(depth, 1 + child_depth)
+            if size > _SKILL_FRONTMATTER_BYTES or depth > _SKILL_FRONTMATTER_DEPTH:
+                raise _SkillFrontmatterLimit()
+        if size > _SKILL_FRONTMATTER_BYTES:
+            raise _SkillFrontmatterLimit()
+        active.remove(node)
+        return size, depth
+
+    weight(root)
+
+
 class _UniqueKeySafeLoader(_YAML_SAFE_LOADER):
     pass
 
@@ -8781,11 +8822,19 @@ _UniqueKeySafeLoader.add_constructor(
 
 
 class _UniqueAuthoredKeySafeLoader(_YAML_SAFE_LOADER):
-    """Reject duplicate authored keys while keeping the YAML merge-key precedence."""
+    """Check a bounded skill header while keeping the YAML merge-key precedence."""
 
     def __init__(self, stream):
+        if len(stream) > _SKILL_FRONTMATTER_BYTES or len(stream.encode("utf-8")) > _SKILL_FRONTMATTER_BYTES:
+            raise _SkillFrontmatterLimit()
         super().__init__(stream)
         self._checked_mappings: set[yaml.MappingNode] = set()
+
+    def get_single_node(self):
+        node = super().get_single_node()
+        if node is not None:
+            _check_skill_yaml_tree(node)
+        return node
 
     def flatten_mapping(self, node):
         merged = False
@@ -8828,8 +8877,8 @@ class FrontmatterError(ValueError):
 
 # PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
 MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError)
-# Catch the IndexError for `!!int ''` at the parser boundary, where an index error can only come from the loader.
-FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError)
+# Catch the loader's index error for an empty tagged integer or recursion error for deeply nested construction here.
+FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError, RecursionError)
 
 
 def yaml_safe_load(text: str):
@@ -8927,7 +8976,7 @@ def parse_frontmatter(
     Ordinary strict readers treat such a document as a
     plain note, so one stray note never blocks a vault-wide write.
 
-    `allow_merge_overrides` checks authored keys before a merge expands them in ordinary strict reads.
+    `allow_merge_overrides` selects the bounded skill reader in strict mode. It checks authored keys before merging.
     `reject_invalid_values` keeps a constructor failure distinct from an empty mapping for admission readers.
     """
     strict = strict or custody
@@ -8953,6 +9002,8 @@ def parse_frontmatter(
             )
         else:
             fm = yaml_safe_load(fm_text)
+    except _SkillFrontmatterLimit as error:
+        raise FrontmatterError("SKILL_FRONTMATTER_LIMIT", "skill frontmatter exceeds its size or nesting limit") from error
     except _DuplicateYamlKey as error:
         if strict:
             raise FrontmatterError(

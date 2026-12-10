@@ -95,7 +95,6 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | N
         kinds = {
             **_page_findings(root, (path for path, name, _class in rows if not name), behind),
             DUPLICATE_NAME: _duplicate_names(live),
-            INVALID_NAME: _invalid_names(live),
             LONG_DESCRIPTION: _long_descriptions(root, live),
             **_folder_limits(root, live, behind),
             BROKEN_LINK: _broken_links(root, live, {path: lifecycle_class for path, _name, lifecycle_class in skills}),
@@ -165,28 +164,21 @@ def _duplicate_names(live: list[tuple[str, str]]) -> list[AuditFinding]:
     ]
 
 
-def _invalid_names(live: list[tuple[str, str]]) -> list[AuditFinding]:
-    """One finding per live skill whose name a client that lists skills would refuse; the skill stays in every other route.
-
-    What it prevents: an owner who sees a skill in recall and never in the client's skill list. It only reports, so a
-    wrong finding costs the owner one look at a name.
-    """
-    return [
-        AuditFinding(
-            category=CATEGORY, severity="warn", path=path,
-            detail=(
-                f"The skill name {name[:_TARGET_CHARS]!r} is outside the Agent Skills format, so a client that lists skills "
-                "does not show it. Recall and read_page still offer it."
-            ),
-            proposed_fix=(
-                f"Name it with 1 to {vault_skills.NAME_MAX_CHARS} lowercase letters, digits and single hyphens, "
-                "such as plan-a-trip."
-            ),
-            meta={"class": INVALID_NAME, "name": name[:_TARGET_CHARS]},
-        )
-        for path, name in live
-        if not vault_skills.name_fits_format(name)
-    ]
+def _invalid_name(path: str, name: str) -> AuditFinding:
+    """Explain why a client that lists skills refuses the name."""
+    shown = name[:_TARGET_CHARS]
+    return AuditFinding(
+        category=CATEGORY, severity="warn", path=path,
+        detail=(
+            f"The skill name {shown!r} is outside the Agent Skills format, so a client that lists skills "
+            "does not show it. Recall and read_page still offer it."
+        ),
+        proposed_fix=(
+            f"Name it with 1 to {vault_skills.NAME_MAX_CHARS} lowercase letters, digits and single hyphens, "
+            "such as plan-a-trip."
+        ),
+        meta={"class": INVALID_NAME, "name": shown},
+    )
 
 
 def _long_descriptions(root: Path, live: list[tuple[str, str]]) -> list[AuditFinding]:
@@ -227,9 +219,13 @@ def _folder_limits(root: Path, live: list[tuple[str, str]], behind: set[str]) ->
     and digest calculation to the extension.
     """
     limits = claude_skill_limits.load()
-    found = {LARGE_FOLDER: [], WITHHELD: [], CLIENT_LIMIT: []}
+    invalid = {path: name for path, name in live if not vault_skills.name_fits_format(name)}
+    found = {
+        LARGE_FOLDER: [], WITHHELD: [], CLIENT_LIMIT: [],
+        INVALID_NAME: [_invalid_name(path, name) for path, name in invalid.items()],
+    }
     shared = {name for name, count in Counter(name for _path, name in live).items() if count > 1}
-    unlisted = {path for path, name in live if name in shared or not vault_skills.name_fits_format(name)}
+    unlisted = set(invalid) | {path for path, name in live if name in shared}
     candidates = [(path, name) for path, name in live if path not in unlisted]
     downloadable = egress.release_download_filter(root)
     for start in range(0, len(candidates), skill_files.SKILLS_PER_PAGE):
@@ -267,10 +263,16 @@ def _folder_limits(root: Path, live: list[tuple[str, str]], behind: set[str]) ->
             if isinstance(page, skill_serving.Withheld):
                 unlisted.add(path)
                 found[WITHHELD].append(_withheld(path, page))
-            elif page.frontmatter.get("name") != name or not isinstance(page.frontmatter.get("description"), str):
+                continue
+            recognised = vault_skills.recognise(path, page.frontmatter)
+            authored_name = page.frontmatter.get("name")
+            if recognised is None or recognised.name != name:
                 # The current page no longer matches the catalogue row.
                 unlisted.add(path)
                 behind.add(path)
+            elif isinstance(authored_name, str) and not vault_skills.name_fits_format(authored_name):
+                unlisted.add(path)
+                found[INVALID_NAME].append(_invalid_name(path, authored_name))
             else:
                 inspectable[path] = listed.files
         # Check canonical file prefixes across the chunk in one pass and retain only their text flags.
@@ -330,6 +332,10 @@ _WITHHELD_TEXT = {
     skill_serving.UNREADABLE: (
         "The server cannot read one of the skill's files",
         "Make the file readable to the server, or move it out of the skill's folder.",
+    ),
+    skill_serving.FRONTMATTER_LIMIT: (
+        "The skill's front matter exceeds the size or nesting limit",
+        "Shorten the front matter and simplify its aliases and nested values.",
     ),
 }
 
@@ -445,11 +451,11 @@ def _blocked_text(path: str, limits: claude_skill_limits.ClientLimits) -> bool:
 
 
 def _skill_page_bytes(root: Path, path: str) -> int | None:
-    """The size in bytes of the `SKILL.md` file on disk, else the body's length in the corpus cache, else None (the
+    """The size in bytes of the canonical skill page, else the body's length in the corpus cache, else None (the
     byte checks then cover only the folder's files). The served page is a little larger: the extension appends the
     skill-block trailer, which this does not count."""
     try:
-        return (root / path).stat().st_size
+        return find_corpus.page_stat(root / path, root).st_size
     except OSError:
         page = find_corpus.CACHE.get(root / path, root)
         return None if page is None else len(page.body.encode("utf-8"))

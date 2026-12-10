@@ -14,7 +14,7 @@ Today it is less capable than a client's own skill in two ways:
 - **Skills through the MCP skills extension.** The server serves each visible, live skill through the final MCP skills extension (SEP-2640). Claude Code, which supports it in beta, then lists Evermatter skills beside its own (whether claude.ai's own chat does is checked in task 4.4): the agent uses one when it fits, and the person can call it by name. A caller with a restricted view keeps the catalogue route. A skill page or file that a release rule caps below full disclosure is not served, because a read hands over its complete bytes.
 - **Folder files in the skill block.** The skill block lists the files in the skill's folder, so the agent can load a reference or read a script when the skill calls for it.
 - **Owner findings.** Inspection reports a skill the extension withholds because of its name, front matter, folder limits, or a file it cannot open. It warns when the server lists more skills than a Claude client can show. It also reports long descriptions and the lower limits that apply on scanned connectors.
-- **Malformed front matter.** If the YAML reader rejects a value, catalogue and lexical refresh continue with the other pages. Inspection tells the owner to correct the front matter.
+- **Malformed front matter.** If the YAML reader rejects a value or reaches its recursion limit, catalogue and lexical refresh continue with the other pages. Inspection tells the owner to correct the front matter. The extension and inspection also apply a budget to the skill's YAML before expanding it.
 - **Use evidence.** The use report counts reads of skill pages as `extension_reads`. The installed check observes whether the client loads and follows a skill.
 
 The catalogue, the skill leads and the hook's render are unchanged.
@@ -32,6 +32,6 @@ No per-turn model judgment is added. The judgment's recorded results are in the 
 
 The extension and inspection share the front-matter checks in `skill_serving`. Inspection uses bounded reads from `skill_files`. The two front-matter parsers in `vault` and `find_corpus` handle YAML construction errors at the parser boundary. The extension, skill block, and use report keep their existing registration and evidence paths.
 
-The change adds no model call, ranker or threshold, and no list decides fit. The author's description stays the only text that decides fit, and the agent decides, as it does for a client's own skill. The client limits, with the file types a scanned connector passes and the dependency lock-file names, live in one data file, `claude_skill_limits.json`; the lock-file names go beyond what the client documentation lists.
+The change adds no model call, ranker or threshold for deciding fit. The author's description stays the only text that decides fit, and the agent decides, as it does for a client's own skill. The client limits, with the file types a scanned connector passes and the dependency lock-file names, live in one data file, `claude_skill_limits.json`; the lock-file names go beyond what the client documentation lists.
 
 Undo: revert the change. It migrates no stored data. The invocation rows it adds are additive, and a reverted build leaves them unread (design, D7).

@@ -38,6 +38,10 @@ Inspection SHALL report a front-matter problem or a file it cannot open once per
 - **WHEN** a live skill's front matter holds a value with no JSON spelling, a key beyond the YAML implicit key limit as written, or a credential the scrubber detects
 - **THEN** `skills/list` holds the owner's other skills but not that one, inspection reports it once with the reason and the fix, and the skill takes no place in the per-server count
 
+#### Scenario: An expanded header exceeds its budget
+- **WHEN** a skill's front matter exceeds the serving reader's input, nesting, or expansion budget, or has a cyclic alias
+- **THEN** the reader stops before constructing the front matter, the extension still lists the other eligible skills, and inspection reports the affected skill's front matter limit
+
 #### Scenario: A skill with a file the server cannot read is withheld and reported
 - **WHEN** the vault's file layer refuses to read one file of a live skill's folder
 - **THEN** `skills/list` holds the owner's other skills but not that one, and inspection reports it once, naming the file
