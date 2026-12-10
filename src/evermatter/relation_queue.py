@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -246,6 +246,9 @@ class RelationFit:
         self._vocabulary = vocabulary_topics.PageTieSelection(self._root, relation_registry.SPEC.name)
         self._ties: dict[str, frozenset[str]] = {}
         self._bullets: dict[str, tuple[Any, ...]] = {}
+        self._authored_pages: dict[str, Any | None] = {}
+        self._authored_snapshot: semantic_contract_module.ReferenceIdentitySnapshot | None = None
+        self._authored_links: dict[str, semantic_contract_module.ReferenceWikilinkResolution] | None = None
         self._menus: dict[tuple[Any, ...], tuple[relation_registry.RelationRegistry, tuple[dict[str, Any], ...]]] = {}
         self._basis = basis or note_types.Basis(self._root)
         self._entity_types: Any = None
@@ -291,6 +294,33 @@ class RelationFit:
             document = _relation_document(page, self._root, registry=self.registry(page))
             self._bullets[page.rel_path] = tuple(document.canonical_note_relations)
         return self._bullets[page.rel_path]
+
+    def authored_page(self, rel_path: str) -> Any | None:
+        return self._authored_pages[rel_path] if rel_path in self._authored_pages else _page_for(self._root, rel_path)
+
+    def prepare_authored_links(self, page: Any, candidates: Iterable[dict[str, Any]]) -> None:
+        """Resolve one open-review request's forward and backward authored links together."""
+        registry = self.registry(page)
+        targets = {epistemic_graph_module._page_rel(str(candidate.get("to") or ""))
+                   for candidate in candidates if registry.is_bare(str(candidate.get("relation_type") or ""))}
+        self._authored_pages = {path: _page_for(self._root, path) for path in sorted(targets)}
+        pages = [page, *(other for other in self._authored_pages.values() if other is not None)]
+        self._authored_snapshot = semantic_contract_module.current_reference_identity_snapshot(self._root)
+        self._authored_links = semantic_contract_module.resolve_reference_wikilinks(
+            self._root, self._authored_snapshot,
+            (str(relation.target or "") for source in pages for relation in self.note_relations(source)),
+        )
+
+    def authored_links(self, targets: tuple[str, ...]) -> Iterable[semantic_contract_module.ReferenceWikilinkResolution]:
+        if self._authored_links is None:
+            snapshot = semantic_contract_module.current_reference_identity_snapshot(self._root)
+            return semantic_contract_module.resolve_reference_wikilinks(self._root, snapshot, targets).values()
+        unavailable = semantic_contract_module.ReferenceWikilinkResolution("unavailable")
+        if self._authored_snapshot is None or not semantic_contract_module.reference_identity_snapshot_is_current(
+            self._root, self._authored_snapshot,
+        ):
+            return (unavailable,)
+        return (self._authored_links.get(target, unavailable) for target in targets)
 
     def _kind(self, page: Any) -> relation_endpoints.PageKind | None:
         # Mirrors `semantic_contract.endpoint_page_kind` for a parsed page rather than a write state.
@@ -589,21 +619,17 @@ def _authors_toward(
     matching_relations = tuple(relation for relation in bullets if accepts(relation.kind))
     if not matching_relations:
         return False
-    snapshot = semantic_contract_module.current_reference_identity_snapshot(vault_root)
-    if snapshot is None:
-        return None
-    resolutions = semantic_contract_module.resolve_reference_wikilinks(
-        vault_root, snapshot, (str(relation.target or "") for relation in matching_relations),
-    )
-    for resolution in resolutions.values():
+    targets = tuple(str(relation.target or "") for relation in matching_relations)
+    if fit is None:
+        snapshot = semantic_contract_module.current_reference_identity_snapshot(vault_root)
+        resolutions = semantic_contract_module.resolve_reference_wikilinks(vault_root, snapshot, targets).values()
+    else:
+        resolutions = fit.authored_links(targets)
+    for resolution in resolutions:
         if resolution.status == "unavailable":
             return None
         if resolution.status == "resolved" and resolution.path == target:
             return True
-    if not semantic_contract_module.reference_identity_snapshot_is_current(
-        vault_root, snapshot
-    ):
-        return None
     return False
 
 
@@ -647,7 +673,7 @@ def _current_pair_is_settled(
     forward = _authors_toward(vault_root, page, target, accepts=registry.is_specific, fit=fit)
     if forward:
         return True
-    other = _page_for(vault_root, target)
+    other = fit.authored_page(target) if fit is not None else _page_for(vault_root, target)
     if other is None:
         return forward
     other_registry = (
@@ -1238,6 +1264,7 @@ def open_reviews(
             epistemic_graph_module._page_rel(str(candidate.get("to") or ""))
             for candidate in candidates
         ))
+        eligible = []
         for candidate in candidates:
             identity = candidate_identity(candidate)
             if _is_placeholder_target(vault_root, str(candidate.get("to") or "")):
@@ -1246,6 +1273,10 @@ def open_reviews(
             if exact_refs is None:
                 unsettled.add(identity)
                 continue
+            eligible.append((candidate, identity, exact_refs))
+        if eligible:
+            fit.prepare_authored_links(page, (candidate for candidate, _, _ in eligible))
+        for candidate, identity, exact_refs in eligible:
             reason, enriched = _classify_current(
                 vault_root,
                 page,

@@ -101,16 +101,30 @@ def link_target(vault_root, target):
 
 @canonical_read
 def stored_link_targets(vault_root, targets):
-    """The requested names reserved by rows this in-process store request can read."""
-    from .. import get_page, request_budget
-    from ..query_engine import reference_resolution, runtime
+    """The requested names reserved by rows this request can read."""
+    from .. import get_page
+    from . import ownership, runtime
 
-    writer = bound_writer(vault_root)
-    if writer is None or _CHECKING_LINK.get():
+    if _CHECKING_LINK.get():
         return set()
     spellings = {target: get_page.spellings(target) for target in targets}
-    paths = {path for forms in spellings.values() for path in forms}
+    paths = {path for forms in spellings.values() for path in forms if ownership.relevant(path)}
     if not paths:
+        return set()
+    return runtime.read_served(vault_root, lambda: _stored_link_targets(vault_root, spellings, paths))
+
+
+def _stored_link_targets(vault_root, spellings, paths):
+    from .. import request_budget
+    from ..query_engine import reference_resolution, runtime
+    from . import ownership
+
+    writer = bound_writer(vault_root)
+    if writer is None:
+        if any(ownership.owned(vault_root, path) is not None for path in paths):
+            raise collections.CollectionError(
+                collections.STORE_UNAVAILABLE, "The collection store could not check the retired link paths.",
+            )
         return set()
     checking = _CHECKING_LINK.set(True)
     try:

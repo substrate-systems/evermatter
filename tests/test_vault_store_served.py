@@ -168,6 +168,34 @@ def commit(root, **change):
     )
 
 
+def test_recall_does_not_count_a_retired_alias_as_an_ordinary_relation(stored, service):
+    from test_collection_store_migration import WORK
+
+    from evermatter.collection_store import conversion, preview
+    from evermatter.governance.principal import library_scope
+
+    with library_scope():
+        (retired,) = store_rows(stored, (
+            "SELECT i.view_path FROM items i JOIN collections c USING(collection_id) "
+            "WHERE c.manifest_path = ? LIMIT 1"
+        ), WORK)[0]
+        assert conversion.convert(stored, WORK, why="Retire the item view")["phase"] == "complete"
+        title = retired.removesuffix(".md")
+        origin = "Knowledge Base/Notes/Retired origin.md"
+        commit(stored, puts=(
+            write.PagePut("Knowledge Base/Notes/Retired title.md", f"---\ntitle: {title}\n---\n\n# Former item\n".encode()),
+            write.PagePut(origin, (
+                f"# Retired origin\n\n## Claim\n- relations: derived_from: [[{retired}]]\n\n"
+                "The archived signal has no ordinary page endpoint.\n"
+            ).encode()),
+        ))
+        assert preview.bound_writer(stored) is None
+        arguments = dict(query="archived signal", mode="keyword", scope="kb-only", result_level="unit", limit=2, graph=False)
+        assert origin in {hit["parent_path"] for hit in commands.op_ask_memory(stored, **arguments)["hits"]}
+        filtered = commands.op_ask_memory(stored, filters={"unit.dimension": {"$eq": "provenance"}}, **arguments)
+        assert filtered["hits"] == []
+
+
 def test_a_collection_snapshot_and_its_page_reads_share_the_same_commit(stored, service):
     server = runtime._server(stored)
     earlier = b"# Earlier page\n"
