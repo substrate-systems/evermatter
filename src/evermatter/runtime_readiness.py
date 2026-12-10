@@ -899,8 +899,19 @@ def runtime_readiness(
         originals=_measure_originals(configured_vault),
         original_storage=original_pool.held_activation(),
         matrix_warm=readiness.matrix_warm_state(),
-        vault_store=_measure_vault_store(configured_vault),
+        vault_store=_vault_store_at_start,
     )
+
+
+# Read once at start, not per probe: only cell-init changes the mode and the outcome, and it runs before this
+# process, so a per-probe read would tie the kubelet's health check to the store for the same answer.
+_vault_store_at_start: dict[str, str | None] | None = None
+
+
+def measure_vault_store_at_start(vault: Path) -> None:
+    """Hold the serving process's ``vault_store`` block; a block it could not read at start stays unknown."""
+    global _vault_store_at_start
+    _vault_store_at_start = _measure_vault_store(vault)
 
 
 def _measure_vault_store(vault: Path | None) -> dict[str, str | None] | None:

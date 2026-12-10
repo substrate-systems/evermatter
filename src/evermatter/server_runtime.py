@@ -185,6 +185,9 @@ def initialize_runtime(
 
         cell_lease.embed_in_store_mode("serve", vault_root)
     availability.require_servable(vault_root)
+    from . import runtime_readiness
+
+    runtime_readiness.measure_vault_store_at_start(vault_root)
     source_schema = schema.load_source_schema(vault_root)
     log.info("vault=%s source_types=%s", vault_root, source_schema.source_types)
 
