@@ -8970,9 +8970,15 @@ class _ArtifactReferenceGate:
         def link_group(paths: tuple[str, ...]) -> tuple[str, ...]:
             return tuple(path for path in paths if path.startswith(self.link_root)) if self.link_root else paths
 
-        self._link_pages = obsidian_links.IndexResolver(lambda key: link_group(self.census.link_group(key, markdown=True)))
-        self._link_files = obsidian_links.IndexResolver(lambda key: link_group(self.census.link_group(key, markdown=False)))
-        self._link_filings = obsidian_links.IndexResolver(lambda key: link_group(self.filings.link_group(key, markdown=False)))
+        self._link_pages = obsidian_links.IndexResolver(
+            lambda key: link_group(self.census.link_group(key, markdown=True)), root_prefix=self.link_root,
+        )
+        self._link_files = obsidian_links.IndexResolver(
+            lambda key: link_group(self.census.link_group(key, markdown=False)), root_prefix=self.link_root,
+        )
+        self._link_filings = obsidian_links.IndexResolver(
+            lambda key: link_group(self.filings.link_group(key, markdown=False)), root_prefix=self.link_root,
+        )
         self.tombstone_paths, self.tombstone_literals = artifact_census.tombstone_aliases(
             self.tombstones, managed_root_rel()
         )
@@ -8996,11 +9002,15 @@ class _ArtifactReferenceGate:
 
     def prepare_text(self, texts: Iterable[str]) -> None:
         """Collect disk retirements and check canonical ownership once for this response."""
+        from ..vault_store import read
+
+        if read.request_memo(self.vault_root) is None:
+            return  # Only the release request's own snapshot can establish store absence.
         for text in texts:
             if "[[" not in text:
                 continue  # The wikilink grammar fixes this opening delimiter.
             self._ensure_index()
-            if not self.census.published or not self._store_mode():
+            if not self.census.published:
                 return
             for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
                 token = match.group()

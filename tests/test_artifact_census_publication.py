@@ -240,6 +240,22 @@ def test_a_managed_relative_wikilink_keeps_both_editor_suffix_matches(vault: Pat
         assert gate.resolve(f"[[{managed}]]") == (managed,)
 
 
+def test_a_wrapped_editor_wikilink_uses_paths_relative_to_the_editor(vault: Path) -> None:
+    tail = "Notes/Insights/Overview.md"
+    managed = f"{KB}/{tail}"
+    archived = f"{KB}/Archive/{managed}"
+    (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _write(vault, managed)
+    _write(vault, archived)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
+        assert gate.resolve(f"[[{tail}]]") == (managed,)
+        assert gate.resolve(f"[[{managed}]]") == (archived,)
+
+
 def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/Café.md")
     existing = _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")

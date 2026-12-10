@@ -150,9 +150,11 @@ class IndexResolver:
     alone costs n squared.
     """
 
-    def __init__(self, index: Index | Callable[[str], Sequence[str]]) -> None:
+    def __init__(self, index: Index | Callable[[str], Sequence[str]], *, root_prefix: str = "") -> None:
         # A published census supplies groups on demand without building another index over the whole vault.
         self._lookup = index if callable(index) else index.get
+        # A caller can keep canonical paths in the result while the keys follow the editor's root.
+        self._root_prefix = root_prefix
         self._keyed: dict[str, tuple[dict[str, set[str]], dict[str, set[str]]]] = {}
 
     def _group(self, key: str) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
@@ -162,7 +164,7 @@ class IndexResolver:
             exact: dict[str, set[str]] = {}
             tails: dict[str, set[str]] = {}
             for path in self._lookup(key) or ():
-                parts = vault_name_key(_without_suffix(path)).split("/")
+                parts = vault_name_key(_without_suffix(path.removeprefix(self._root_prefix))).split("/")
                 exact.setdefault("/".join(parts), set()).add(path)
                 for depth in range(1, len(parts)):
                     tails.setdefault("/".join(parts[-depth:]), set()).add(path)
