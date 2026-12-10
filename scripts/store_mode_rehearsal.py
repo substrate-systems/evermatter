@@ -2392,6 +2392,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         require_linux()
+        # Every directory the run and its children create holds a state root or tokens, and the
+        # product refuses a group- or world-writable runtime state root, so a caller's umask of
+        # 0002 made the sidecar build fail with GRAPH_SYNC_REBUILD_LOCK_UNAVAILABLE.
+        os.umask(0o077)
         return int(args.handler(args))
     except Refusal as refusal:
         print(f"refused: {refusal}", file=sys.stderr)
