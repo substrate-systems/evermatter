@@ -357,9 +357,7 @@ def request_rebuild(vault_root: Path) -> bool:
 
     def _run() -> None:
         try:
-            # The scan shares CPU with foreground calls. The bulk pass still makes progress among them.
-            with foreground_priority.bulk():
-                ReferenceIndex(Path(vault_root)).rebuild_all(between=foreground_priority.yield_in_bulk)
+            ReferenceIndex(Path(vault_root))._rebuild_scheduled()
         except Exception:  # noqa: BLE001 - best effort; the next reader retries
             log.warning("background reference sidecar rebuild failed", exc_info=True)
         finally:
@@ -628,46 +626,65 @@ class ReferenceIndex:
                         conn.close()
                         raise
 
-    def rebuild_all(self, *, between: Callable[[], None] | None = None) -> dict[str, int]:
+    def rebuild_all(self) -> dict[str, int]:
         from . import freshness
 
         # A full corpus scan. Exact receipts exist so an ordinary governed
         # write never moves this counter.
         freshness.note_custody_rebuild(_CUSTODY_SEAM)
-        return self._replace_rows(*_scan_rows(self.vault_root, between=between))
+        return self._replace_rows(*_scan_rows(self.vault_root))
+
+    def _rebuild_scheduled(self) -> None:
+        from . import freshness
+
+        with contextlib.closing(self._connect()) as conn:
+            version = conn.execute("PRAGMA data_version").fetchone()
+            freshness.note_custody_rebuild(_CUSTODY_SEAM)
+            # The scan shares CPU with requests and holds no database transaction while it yields.
+            with foreground_priority.bulk():
+                rows = _scan_rows(self.vault_root, between=foreground_priority.yield_in_bulk)
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                # A receipt may change owners during the scan. Keep its rows and retry on a miss.
+                if conn.execute("PRAGMA data_version").fetchone() == version:
+                    self._write_rows(conn, *rows)
 
     def _replace_rows(
         self,
         entries: list[tuple[str, str | None, str, str, str]],
         priors: list[PriorRow],
     ) -> dict[str, int]:
-        conn = self._connect()
-        try:
-            with conn:
-                conn.execute("DELETE FROM identities")
-                conn.execute("DELETE FROM prior_paths")
-                conn.executemany(
-                    "INSERT INTO prior_paths(prior_path, path, prior_stem) VALUES (?, ?, ?)",
-                    priors,
-                )
-                conn.execute(
-                    "INSERT OR REPLACE INTO ref_meta(key, value) VALUES (?, ?)",
-                    ("schema_version", str(SCHEMA_VERSION)),
-                )
-                conn.executemany(
-                    "INSERT INTO identities(path, exomem_id, raw_id, source_hash, status) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    entries,
-                )
-                duplicate_ids = _duplicate_ids(conn)
-                indexed = conn.execute(
-                    "SELECT COUNT(*) FROM identities WHERE status = 'valid'"
-                ).fetchone()[0]
-                malformed = conn.execute(
-                    "SELECT COUNT(*) FROM identities WHERE status = 'malformed'"
-                ).fetchone()[0]
-        finally:
-            conn.close()
+        with contextlib.closing(self._connect()) as conn, conn:
+            return self._write_rows(conn, entries, priors)
+
+    @staticmethod
+    def _write_rows(
+        conn: sqlite3.Connection,
+        entries: list[tuple[str, str | None, str, str, str]],
+        priors: list[PriorRow],
+    ) -> dict[str, int]:
+        conn.execute("DELETE FROM identities")
+        conn.execute("DELETE FROM prior_paths")
+        conn.executemany(
+            "INSERT INTO prior_paths(prior_path, path, prior_stem) VALUES (?, ?, ?)",
+            priors,
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ref_meta(key, value) VALUES (?, ?)",
+            ("schema_version", str(SCHEMA_VERSION)),
+        )
+        conn.executemany(
+            "INSERT INTO identities(path, exomem_id, raw_id, source_hash, status) "
+            "VALUES (?, ?, ?, ?, ?)",
+            entries,
+        )
+        duplicate_ids = _duplicate_ids(conn)
+        indexed = conn.execute(
+            "SELECT COUNT(*) FROM identities WHERE status = 'valid'"
+        ).fetchone()[0]
+        malformed = conn.execute(
+            "SELECT COUNT(*) FROM identities WHERE status = 'malformed'"
+        ).fetchone()[0]
         return {
             "indexed": int(indexed),
             "duplicates": len(duplicate_ids),
