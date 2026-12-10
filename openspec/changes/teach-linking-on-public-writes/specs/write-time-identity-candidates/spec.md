@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The write surface teaches linking
-The `content` of `remember` and `replace_memory` and the listed `add_observation.text` and `create_note.content` descriptions SHALL carry one shared sentence that lists no entity types: wikilink each identity the text names, even with no page, and create the Entity of one the text is about, as capture allows. The shipped capture texts SHALL permit an Entity for a stable identity central to the note or recurring, SHALL NOT require recurrence, and SHALL stay byte-identical with their packaged copies.
+The `content` of `remember` and `replace_memory` and the listed `add_observation.text` and `create_note.content` descriptions SHALL carry one shared sentence that lists no entity types: wikilink each identity the text names, even with no page, and create the Entity of one the text is about as capture allows. The shipped capture texts SHALL permit an Entity for a stable identity central to the note or recurring, SHALL NOT require recurrence, and SHALL equal their packaged copies byte for byte.
 
 #### Scenario: A client with only the tool schema is told
 - **WHEN** a client reads the `remember` tool's schema and nothing else
