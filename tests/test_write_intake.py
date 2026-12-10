@@ -439,9 +439,10 @@ def test_a_v1_intake_reopens_uncertain_history_without_rebuilding_its_indexes(
     write_intake.stop(vault)
     key = ref.removeprefix(write_intake.REF_PREFIX)
     with write_intake._write(vault) as database:
+        # Leave no terminal for the uncertain generation that the earlier schema contains.
         database.execute(
             "UPDATE intake SET state='failed', commit_reached=1, error_code='MUTATION_OUTCOME_UNKNOWN', "
-            "outcome=NULL, finished_at=accepted_at-origin_ttl-1 WHERE id=?",
+            "outcome=NULL, generation=generation+1, finished_at=accepted_at-origin_ttl-1 WHERE id=?",
             (key,),
         )
         # A newer, confirmed refusal keeps the unknown effect outside the one-row startup sample.

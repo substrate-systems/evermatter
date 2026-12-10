@@ -69,7 +69,7 @@ def can_infer_replay_effect(vault_root: Path, claim: _Claim, *, seconds: float) 
     try:
         keys = claim_keys(vault_root, claim.id, claim.generation, claim.principal, claim.replay_key, deadline=deadline)
         state, _ = stands(vault_root, keys, deadline)
-    except (OSError, sqlite3.Error, OpError, TimeoutError, ValueError):
+    except (OSError, sqlite3.Error, OpError, KeyError, TypeError, ValueError):
         return False
     return state in ("final", "applied")  # nosemgrep: ep-word-membership -- closed claim proof states
 
