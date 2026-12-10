@@ -182,6 +182,15 @@ cellctl:
   # for it: the default then changes no existing cell's render and restarts no pod.
   # Empty keeps every engine off in a cell that mediaEngineCellIds does not name.
   mediaEngineFleetDefault: []
+  # The link-acquisition setting (acquire-sources-from-links): a JSON object with the keys
+  # "column" (personal, hosted or business), "routes" and "hosts". Each of routes and hosts maps
+  # a route name or a host suffix to "off" or "link-only". Empty keeps the cell's own column
+  # (hosted on Cloud) with no override. linkAcquisitionFleetDefault applies to every cell,
+  # including a cell created later. linkAcquisitionCellSettings maps a cell ID to a setting
+  # that wins, key by key, over the fleet default for that cell. A change restarts only the
+  # cells whose rendered setting changes. The runtime rejects an unknown column or route.
+  linkAcquisitionFleetDefault: {}
+  linkAcquisitionCellSettings: {}
   # Identity system -> the cells whose owner enabled captured-Source erasure for it
   # (erase-captured-source), e.g. {"<identity system>": ["<cell id>"]}. Add a cell
   # only when its owner enables erasure. A change restarts only the cells it names.
@@ -533,6 +542,20 @@ artifactBroker:
   # cells cloudGateway.uploadCellIds selects it as the upload key too.
   publicKeySecretName: exomem-artifact-broker-public-key
   publicKeySecretKey: public-key
+  # acquire-sources-from-links D11: the link-fetch pools, apart from attachment fetches, and the table of
+  # used acquire grants. The starting sizes serve the 10,000-cell target, where acquisitions are interactive
+  # and occasional. scratchMiB is the broker pod's /tmp emptyDir: at saturation it holds the link pools
+  # (4 large slots of 200 MiB, 8 small of 25 MiB) and the attachment fetches (4 of 100 MiB), about
+  # 1400 MiB, so the default leaves about 400 MiB of headroom. The saturation alert drives any
+  # resizing; raise scratchMiB with the slots.
+  acquire:
+    smallSlots: 8
+    largeSlots: 4
+    usedGrants: 16384
+    # slotsPerCell backs the cell's own in-flight bound (one small and one large fetch per vault): a
+    # cell over it answers busy rather than holding the fleet's slots.
+    slotsPerCell: 2
+    scratchMiB: 1792
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
@@ -619,7 +642,7 @@ cloudGateway:
   artifactSigningKeySecretName: exomem-cloud-artifact-signing-key
   artifactSigningKeySecretKey: signing-key
   # Cells that serve the exact-byte upload handoff (docs/runbooks/cloud-upload-handoff.md).
-  # This one list selects them for the gateway (EXOMEM_CLOUD_UPLOAD_CELL_IDS) and for
+  # This one list selects them for the gateway (EVERMATTER_CLOUD_UPLOAD_CELL_IDS) and for
   # cellctl, which gives exactly these cells the public half of the signing pair
   # (artifactBroker.publicKeySecretName) as their upload key, so the two selections cannot
   # differ. Every cell gets that public half as its proof key, whenever the gateway holds
@@ -663,9 +686,9 @@ cloudGateway:
   hostname: ""
   # Further public hostnames that the gateway serves and accepts, after `hostname`.
   # Each gets the same routes and a place in the certificate and the DNS-01 solver, and
-  # the gateway accepts its MCP URL (EXOMEM_CLOUD_MCP_URLS: `hostname` first, then these in
+  # the gateway accepts its MCP URL (EVERMATTER_CLOUD_MCP_URLS: `hostname` first, then these in
   # order). `hostname` stays the one that discovery offers new clients and that
-  # EXOMEM_CLOUD_MCP_URL names. Empty renders exactly as with one hostname.
+  # EVERMATTER_CLOUD_MCP_URL names. Empty renders exactly as with one hostname.
   # A token is bound to the resource URL it was issued for, so a host change keeps
   # the old host served and accepted until its tokens are gone:
   #   Before cutover: hostname = the old host, additionalHostnames = [the new host].
@@ -677,15 +700,15 @@ cloudGateway:
   # every listed hostname, and every listed hostname's DNS record must be DNS-only
   # (not proxied), as the primary's is.
   # Before setting this list, the gateway image and the Substrate web app must both run
-  # a release that reads EXOMEM_CLOUD_MCP_URLS, with the same list on both. An older
-  # gateway reads only EXOMEM_CLOUD_MCP_URL, so the swap would make it refuse every token
+  # a release that reads EVERMATTER_CLOUD_MCP_URLS, with the same list on both. An older
+  # gateway reads only EVERMATTER_CLOUD_MCP_URL, so the swap would make it refuse every token
   # issued for the old host and sign out every connected client.
   # One certificate covers every listed name, and cert-manager renews none of them while
   # any one fails DNS-01. After each change, check that the Certificate is Ready with every
   # name; remove a name that fails.
   additionalHostnames: []
-  # Substrate's public origin (EXOMEM_PUBLIC_BASE_URL), and the MCP path on
-  # `hostname` the gateway serves (EXOMEM_CLOUD_MCP_URL is https://hostname+path).
+  # Substrate's public origin (EVERMATTER_PUBLIC_BASE_URL), and the MCP path on
+  # `hostname` the gateway serves (EVERMATTER_CLOUD_MCP_URL is https://hostname+path).
   publicBaseUrl: ""
   # The product site's origin (EVERMATTER_SITE_ORIGIN), such as https://evermatter.ai.
   # The gateway names the OAuth issuer of the app origin that each accepted MCP host
@@ -718,7 +741,7 @@ cloudGateway:
   # transfer_memory MCP tools by calling the Substrate web API at publicBaseUrl.
   # On adds egress TCP 443 to public addresses (every range in
   # cells.jobEgressExcept stays denied) and sets
-  # EXOMEM_CLOUD_TRANSFER_TOOLS_ENABLED. Off, the gateway egress and env are
+  # EVERMATTER_CLOUD_TRANSFER_TOOLS_ENABLED. Off, the gateway egress and env are
   # unchanged and tool calls pass through to the cell. Turn it on only with a
   # gateway image that implements the tools.
   transferTools:

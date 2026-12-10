@@ -7,6 +7,7 @@ provider, and a test pack row gives it the `original` policy. Everything else is
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import io
 import json
@@ -19,18 +20,30 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 from duplicate_fixtures import index
-from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
-
-from evermatter import held_uploads, link_providers, state_paths, upload_handoff, upload_sessions
-from evermatter.__main__ import _save_main
-from evermatter.governance import raw_protection
-from evermatter.vault import parse_frontmatter
+from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by name
+    _ASGISyncTransport,
+    _mcp_client,
+    upload_env,
+)
 
 # The `link` extra is not in the lean test environment; a job that installs it runs this module.
+# The skips run before the `evermatter` imports below because `link_save` itself imports `av` and `yt_dlp`.
 av = pytest.importorskip("av")
 pytest.importorskip("yt_dlp")
+
 from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
 from yt_dlp.globals import extractors  # noqa: E402
+
+from evermatter import (  # noqa: E402
+    held_uploads,
+    link_providers,
+    link_save,
+    state_paths,
+    upload_sessions,
+)
+from evermatter.__main__ import _save_main  # noqa: E402
+from evermatter.governance import raw_protection  # noqa: E402
+from evermatter.vault import parse_frontmatter  # noqa: E402
 
 SIGNATURE = "SIGNED-MEDIA-SECRET"
 COOKIE = "LOGIN-COOKIE-SECRET"
@@ -187,7 +200,7 @@ def site(monkeypatch, tmp_path):
 @pytest.fixture
 def service(upload_env, monkeypatch, tmp_path):  # noqa: F811
     """The real tool surface and upload routes, with the one-shot limit lowered so the file goes in resumable parts."""
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 1024)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "1024")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 4096)
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(1_000_000))
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
@@ -365,6 +378,61 @@ def test_the_same_media_under_another_address_is_reported_as_already_saved_not_a
     assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
 
 
+def test_a_link_only_source_does_not_stop_the_download_that_gives_the_link_its_content(
+    site, service, capsys
+):
+    """A `citation-record` holds no content, so the duplicate check lets the command download the item."""
+    vault, client, _transport = service
+    canonical = f"http://127.0.0.1:{site.port}/posts/743933"
+
+    async def cite() -> None:
+        async with client:
+            await client.call_tool(
+                "save_source",
+                {
+                    "title": "A paid video post",
+                    "url": canonical,
+                    "content": f"{canonical}\n\nread later",
+                    "document_form": "citation-record",
+                    "detail": "full",
+                },
+            )
+
+    asyncio.run(cite())
+    index(vault)
+
+    code, out, err = _save(site, service, capsys, "--note", "for the talk")
+
+    assert code == 0, err
+    assert out.startswith("Saved:") and site.media_requests > 0
+    front, _body, *_ = parse_frontmatter((vault / _source_path(out)).read_text(encoding="utf-8"))
+    assert front["url"] == canonical
+
+
+def test_a_service_that_names_no_holds_content_keeps_the_old_stop(site, service, capsys, monkeypatch):
+    """A service older than the link-acquisition change sends no `holds_content`; a match still stops the run."""
+    vault = service[0]
+    real_call = link_save._call
+
+    async def older(client, tool, arguments):
+        body = await real_call(client, tool, arguments)
+        if tool == "inspect_memory":
+            for source in body.get("sources", []):
+                source.pop("holds_content", None)
+        return body
+
+    monkeypatch.setattr(link_save, "_call", older)
+    code, out, err = _save(site, service, capsys, "--note", "first")
+    assert code == 0, err
+    index(vault, _source_path(out))
+    downloads = site.media_requests
+
+    code, out, err = _save(site, service, capsys, "--note", "second")
+
+    assert code == 0, err
+    assert "nothing was downloaded" in out and site.media_requests == downloads
+
+
 def test_a_link_with_no_media_row_saves_its_text_under_the_rows_kind_and_names_the_source(
     site, service, capsys
 ):
@@ -384,6 +452,7 @@ def test_a_link_with_no_media_row_saves_its_text_under_the_rows_kind_and_names_t
     where = _source_path(out)
     front, body, *_ = parse_frontmatter((vault / where).read_text(encoding="utf-8"))
     assert front["source_type"] == "article" and "read later" in body
+    assert front["document_form"] == "citation-record"
     assert site.media_requests == 0
 
 

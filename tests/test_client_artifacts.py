@@ -2805,7 +2805,7 @@ def test_a_slow_but_healthy_desktop_pull_earns_time_with_each_byte(
     from evermatter import client_artifacts, held_uploads  # noqa: F401
 
     monkeypatch.setattr(client_artifacts, "_RETRIEVAL_DEADLINE_SECONDS", 1.0)
-    monkeypatch.setattr(client_artifacts, "_MIN_BYTES_PER_SECOND", 1000)
+    monkeypatch.setattr(client_artifacts, "MIN_BYTES_PER_SECOND", 1000)
     monkeypatch.setattr(client_artifacts, "_CHUNK_SIZE", 1000)
     original_mkstemp = tempfile.mkstemp
     monkeypatch.setattr(client_artifacts.tempfile, "mkstemp", lambda **_kwargs: original_mkstemp(dir=tmp_path))
@@ -2829,7 +2829,7 @@ def test_a_later_file_in_a_desktop_call_keeps_the_time_earlier_files_earned(
 
     monkeypatch.setattr(client_artifacts, "_RETRIEVAL_DEADLINE_SECONDS", 1.0)
     monkeypatch.setattr(client_artifacts, "_BATCH_DEADLINE_SECONDS", 1.0)
-    monkeypatch.setattr(client_artifacts, "_MIN_BYTES_PER_SECOND", 1000)
+    monkeypatch.setattr(client_artifacts, "MIN_BYTES_PER_SECOND", 1000)
     monkeypatch.setattr(client_artifacts, "_CHUNK_SIZE", 1000)
 
     with _download_url(monkeypatch, _paced(10, 1000, 0.2)) as first:
@@ -2851,7 +2851,7 @@ def test_a_trickling_desktop_pull_still_stops_and_leaves_no_bytes(
     from evermatter import client_artifacts, held_uploads  # noqa: F401
 
     monkeypatch.setattr(client_artifacts, "_RETRIEVAL_DEADLINE_SECONDS", 1.0)
-    monkeypatch.setattr(client_artifacts, "_MIN_BYTES_PER_SECOND", 1000)
+    monkeypatch.setattr(client_artifacts, "MIN_BYTES_PER_SECOND", 1000)
     monkeypatch.setattr(client_artifacts, "_CHUNK_SIZE", 100)
     original_mkstemp = tempfile.mkstemp
     monkeypatch.setattr(client_artifacts.tempfile, "mkstemp", lambda **_kwargs: original_mkstemp(dir=tmp_path))

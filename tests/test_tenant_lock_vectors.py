@@ -10,23 +10,14 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("cryptography", reason="tenant lock vectors need cryptography")
-try:
-    from cryptography.exceptions import UnsupportedAlgorithm
-    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
-except ImportError:
-    pytest.skip("cryptography build lacks Argon2id", allow_module_level=True)
-try:
-    Argon2id(salt=bytes(16), length=32, iterations=1, lanes=4, memory_cost=32).derive(b"probe")
-except UnsupportedAlgorithm:
-    pytest.skip("cryptography OpenSSL lacks Argon2id", allow_module_level=True)
-
 pytestmark = pytest.mark.reads_repository_docs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GENERATOR_PATH = REPO_ROOT / "scripts" / "tenant_lock_vectors.py"
 VECTORS_PATH = REPO_ROOT / "docs" / "contracts" / "tenant-lock-v1-vectors.json"
 
+# The generator imports cryptography, a declared dev dependency. A missing or Argon2id-less build
+# must fail this module, because a skip would silently remove the drift check on the vectors.
 spec = importlib.util.spec_from_file_location("tenant_lock_vectors", GENERATOR_PATH)
 assert spec is not None and spec.loader is not None
 tenant_lock_vectors = importlib.util.module_from_spec(spec)
@@ -64,6 +55,31 @@ def test_refused_argon2_parameters_are_rejected_before_derivation() -> None:
             tenant_lock_vectors.validate_argon2_parameters(parameters)
         assert str(raised.value) == case["reason"]
         assert case["refuse_before_deriving"] is True
+
+
+def test_upper_bound_password_case_is_accepted_and_reproduced() -> None:
+    for case in vectors()["password"]["upper_bound_cases"]:
+        tenant_lock_vectors.validate_argon2_parameters(
+            {
+                "memory_cost_kib": case["memory_cost_kib"],
+                "iterations": case["iterations"],
+                "lanes": case["lanes"],
+                "version": case["version"],
+                "salt_length": len(bytes.fromhex(case["salt_hex"])),
+                "output_length": case["output_length_bytes"],
+            }
+        )
+        assert case["must_accept"] is True
+        normalised = unicodedata.normalize("NFKC", case["input"])
+        assert normalised == case["normalised_input"]
+        assert normalised.encode("utf-8").hex() == case["normalised_utf8_hex"]
+        output = tenant_lock_vectors.argon2id_derive(
+            bytes.fromhex(case["normalised_utf8_hex"]),
+            case["memory_cost_kib"],
+            case["iterations"],
+            case["lanes"],
+        )
+        assert output.hex() == case["argon2id_output_hex"]
 
 
 def test_refused_prf_output_lengths_are_rejected_before_hkdf() -> None:
@@ -139,7 +155,7 @@ def test_published_signin_vector_is_reproduced() -> None:
 
 def test_vector_wire_shapes() -> None:
     data = vectors()
-    assert re.fullmatch(r"[a-z2-7]{16}", data["deterministic_inputs"]["cell_id"])
+    assert tenant_lock_vectors.CELL_ID_RE.fullmatch(data["deterministic_inputs"]["cell_id"])
     assert data["prf"]["eval_first_length_bytes"] == 60
     assert len(bytes.fromhex(data["prf"]["eval_first_hex"])) == 60
     for case in data["hkdf"]["cell_bound_cases"]:

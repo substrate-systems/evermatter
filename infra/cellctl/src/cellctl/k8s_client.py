@@ -100,6 +100,7 @@ from .manifests import (
     snapshot_backup_name,
 )
 from .media_edge import ACTIVE_SET_NAME, EdgeEvidence, read_edge_evidence
+from .setting_alias import canonical_name
 from .state import (
     INIT_REFUSAL_CODES,
     NODE_CORE_ABSENT,
@@ -1097,7 +1098,7 @@ class ClusterClient:
             statefulset_replicas = statefulset.spec.replicas
             env_entries = (getattr(containers[0], "env", None) or []) if containers else []
             media_engines_rendered = next(
-                (entry.value for entry in env_entries if entry.name == MEDIA_ENGINES_ENV), None
+                (entry.value for entry in env_entries if canonical_name(entry.name) == MEDIA_ENGINES_ENV), None
             )
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision

@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from cellctl.setting_alias import CANONICAL_PREFIX, EMITTED_PREFIX
 from cellctl.storage_config import LocalStorage
 
 from . import cellctl_seccomp, images, tls
@@ -359,7 +360,7 @@ def _find(documents: list[dict[str, Any]], kind: str, name: str) -> dict[str, An
 
 
 # What the pinned Substrate gateway requires at startup: REQUIRED_GATEWAY_ENV
-# (validateGatewayEnvironment) and what loadExomemCloudConfig reads.
+# (validateGatewayEnvironment) and what loadExomemCloudConfig reads, under the gateway's own names.
 GATEWAY_REQUIRED_ENV = (
     "DATABASE_URL",
     "EXOMEM_PUBLIC_BASE_URL",
@@ -375,8 +376,17 @@ GATEWAY_REQUIRED_ENV = (
 )
 
 
+def _gateway_reads(name: str) -> str:
+    """The name the gateway reads a rendered setting as."""
+    # Substrate #352 (env-aliases.ts) adopts EVERMATTER_X as EXOMEM_X before the check above; KB_MCP_ is no
+    # gateway alias. Reading names this way holds whichever prefix the chart writes.
+    if name.startswith(EMITTED_PREFIX):
+        return CANONICAL_PREFIX + name[len(EMITTED_PREFIX):]
+    return name
+
+
 def missing_gateway_env(container: dict[str, Any]) -> list[str]:
-    present = {entry["name"] for entry in container.get("env", [])}
+    present = {_gateway_reads(entry["name"]) for entry in container.get("env", [])}
     return [name for name in GATEWAY_REQUIRED_ENV if name not in present]
 
 
@@ -416,7 +426,8 @@ def apply(stack: Stack, config: PlatformConfig, *, cellctl_secrets: dict[str, di
     if missing:
         raise RuntimeError(
             "infra/helm/platform/templates/cloud-gateway.yaml renders a gateway without environment the pinned "
-            f"Substrate gateway requires at startup: {', '.join(missing)}"
+            f"Substrate gateway requires at startup, under its {CANONICAL_PREFIX} or {EMITTED_PREFIX} name: "
+            f"{', '.join(missing)}"
         )
 
     # Namespaces and the policy first, then Secrets, then workloads.

@@ -393,13 +393,19 @@ def _iter_rows(session, collection_id: str, shape: _Shape, layout, predicate: st
             semantic = frozenset((name,))
     sql, decode = _scan_sql(session, collection_id, layout, predicate, read, semantic_fields=semantic)
     project = session._project_values
-    visited = 0
+    # Resolved once per scan rather than per row: the loop below runs for every admitted row.
+    identity = layout.identity if layout is not None and layout.encoding == typed_storage.TYPED_V2 else None
+    if identity is not None:
+        from ..collection_store.native_identity import decode as decode_identity
+    check, check_every, visited = session.check, _CHECK_EVERY, 0
     cursor = session.connection.execute(sql, (collection_id,))
     try:
+        # One row at a time: a fetched batch would hold every row's payload before the first is decoded,
+        # and no query limit charges that memory.
         for row in cursor:
             visited += 1
-            if not visited % _CHECK_EVERY:
-                session.check()
+            if not visited % check_every:
+                check()
             try:
                 values = decode(row)
             except (typed_storage.TypedStorageError, ValueError, TypeError) as error:
@@ -407,10 +413,8 @@ def _iter_rows(session, collection_id: str, shape: _Shape, layout, predicate: st
             if project is not None:
                 values = project(values)
             item_key = row[0]
-            if layout is not None and layout.encoding == typed_storage.TYPED_V2 and type(item_key) is bytes:
-                from ..collection_store.native_identity import decode as decode_identity
-
-                item_key = decode_identity(item_key, layout.identity)
+            if identity is not None and type(item_key) is bytes:
+                item_key = decode_identity(item_key, identity)
             yield item_key, values, None
     finally:
         cursor.close()
@@ -432,14 +436,18 @@ def _group_rows(limits, shape: _Shape, rows, after: str | None, *, include=None,
     groups, retained, flagged = {}, 0, 0
     empty_group = rollups.group_text({}, ())
     latest, bucket_keys = shape.latest, {}
+    # Bound once: this loop runs for every admitted row.
+    locate = None if basis is None else basis.locate
+    others, group_text, max_state = shape.others, rollups.group_text, limits.max_state_bytes
+    filtered_values = tuple(value for value in shape.values if value.where is not None)
 
     def plain(value):
         return None if value is UNRESOLVED else value
 
     for item_key, values, context in rows:
         order = None
-        if basis is not None:
-            located = basis.locate(values, ordered=latest)
+        if locate is not None:
+            located = locate(values, ordered=latest)
             if located is None:
                 flagged += 1
                 continue
@@ -455,7 +463,7 @@ def _group_rows(limits, shape: _Shape, rows, after: str | None, *, include=None,
                 continue
         if include is not None and include(context) is not True:
             continue
-        identity = (bucket, rollups.group_text(values, shape.others) if shape.others else empty_group)
+        identity = (bucket, group_text(values, others) if others else empty_group)
         group = groups.get(identity)
         if group is None:
             if len(groups) == limits.max_groups:
@@ -474,9 +482,7 @@ def _group_rows(limits, shape: _Shape, rows, after: str | None, *, include=None,
         accumulators = group[2]
         for name, kind, extremes in reduced:
             retained += accumulators[name].add(plain(values.get(name)), kind, item_key, order, extremes)
-        for value in shape.values:
-            if value.where is None:
-                continue
+        for value in filtered_values:
             if wheres.get(value.name, lambda context: False)(context) is not True:
                 continue
             filtered = group[3]["filtered"]
@@ -488,7 +494,7 @@ def _group_rows(limits, shape: _Shape, rows, after: str | None, *, include=None,
             kind = shape.kinds[shape.fields.index(public)]
             retained += accumulator.add(plain(values.get(public)), kind, item_key, order,
                                         value.op in EXTREMES)
-        if retained > limits.max_state_bytes:
+        if retained > max_state:
             raise QueryError("QUERY_COST_LIMIT")
     return groups, flagged
 

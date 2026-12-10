@@ -975,25 +975,25 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
                 or not 0 < descriptor["ttl_seconds"] <= upload_tokens.DEFAULT_TTL
                 or type(descriptor["max_bytes"]) is not int
                 or descriptor["max_bytes"] <= 0
-                or (not resumable and descriptor["max_bytes"] > upload_handoff.MAX_BYTES)):
+                or (not resumable and descriptor["max_bytes"] > upload_sessions.max_bytes_from_env())):
             raise ValueError("invalid upload handoff descriptor")
         endpoint = upload_handoff.upload_endpoint(descriptor["upload_url"])
         base = endpoint.removesuffix("/upload")
         if resumable:
             transfer = descriptor["resumable"]
             size = descriptor["size_bytes"]
-            if (descriptor["lane"] != "source" or type(size) is not int or size != descriptor["max_bytes"]
+            if (type(size) is not int or size != descriptor["max_bytes"]
                     or transfer["create_url"] != base + upload_sessions.SESSIONS_PATH
                     or transfer["protocol"] != f"tus {upload_sessions.TUS_VERSION}"
                     # A descriptor may name either spelling while writers flip.
                     or str(transfer["resend_header"]).lower()
                     not in {spelling.lower() for spelling in wire_headers.spellings(upload_sessions.SECRET_HEADER)}
                     or not isinstance(transfer["metadata"], list)
-                    or sorted(transfer["metadata"]) != sorted(upload_sessions.required_metadata("source"))
+                    or sorted(transfer["metadata"]) != sorted(upload_sessions.TICKET_METADATA)
                     or type(transfer["max_part_bytes"]) is not int
                     or not 0 < transfer["max_part_bytes"] <= upload_sessions.MAX_PATCH_BYTES
                     or type(transfer["max_bytes"]) is not int or size > transfer["max_bytes"]):
-                raise ValueError("invalid resumable Source descriptor")
+                raise ValueError("invalid resumable upload descriptor")
         expected = validate_sha256(descriptor["expected_sha256"])
         if args.lane is not None and args.lane != descriptor["lane"]:
             raise ValueError("--lane must match the handoff")
@@ -1028,6 +1028,7 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
                                     return _send_upload_session(
                                         client, base, token, stream, name, {}, digest, size,
                                         max_part_bytes=transfer["max_part_bytes"], delegated=True, as_held=held,
+                                        saved=isinstance(descriptor.get("saves_to"), dict),
                                         current=lambda: handle.version() == version,
                                         on_receipt=on_receipt,
                                     )
@@ -1035,30 +1036,33 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
                                 print("attach: upload acknowledgement unavailable; use the same handoff to resume",
                                       file=sys.stderr)
                                 return 1
-                    data = filesystem.read(handle, max_bytes=descriptor["max_bytes"]).require()
-                    if version != handle.version():
-                        raise ValueError("file changed while reading")
-        digest = hashlib.sha256(data).hexdigest()
-        if digest != expected:
-            raise ValueError("file bytes do not match expected_sha256")
+                    if version.size > descriptor["max_bytes"] or not isinstance(handle.descriptor, int):
+                        raise ValueError("file is larger than the handoff takes")
+                    # The request streams the body from the held file, so a file never sits whole in memory.
+                    with os.fdopen(os.dup(handle.descriptor), "rb") as body:
+                        digest = hashlib.file_digest(body, "sha256").hexdigest()
+                        if digest != expected or handle.version() != version:
+                            raise ValueError("file bytes do not match expected_sha256")
+                        body.seek(0)
+                        try:
+                            with httpx.Client(
+                                transport=transport, trust_env=False, follow_redirects=False,
+                                timeout=httpx.Timeout(30.0, read=300.0, write=300.0),
+                            ) as client:
+                                response = client.post(
+                                    endpoint, headers={"Authorization": f"Bearer {token}"},
+                                    files={"file": (name, body, mimetypes.guess_type(name)[0] or "application/octet-stream")},
+                                    data={"hold": "1", "lane": descriptor["lane"],
+                                          **({"filename": name} if "filename" in descriptor else {})},
+                                )
+                        except httpx.HTTPError:
+                            print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying",
+                                  file=sys.stderr)
+                            return 1
     except (OSError, ValueError, TypeError, KeyError, held_fs.HeldFsError):
         print("attach: invalid handoff or file; use a regular file within --root with the expected SHA-256", file=sys.stderr)
         return 2
 
-    try:
-        with httpx.Client(
-            transport=transport, trust_env=False, follow_redirects=False,
-            timeout=httpx.Timeout(30.0, read=300.0, write=300.0),
-        ) as client:
-            response = client.post(
-                endpoint, headers={"Authorization": f"Bearer {token}"},
-                files={"file": (name, data, mimetypes.guess_type(name)[0] or "application/octet-stream")},
-                data={"hold": "1", "lane": descriptor["lane"],
-                      **({"filename": name} if "filename" in descriptor else {})},
-            )
-    except httpx.HTTPError:
-        print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying", file=sys.stderr)
-        return 1
     try:
         payload = response.json()
     except ValueError:
@@ -1075,7 +1079,7 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descript
         return 1
     if (payload.get("lane") != descriptor["lane"]
             or payload.get("hash_algorithm") != "sha256" or payload.get("hash") != digest
-            or type(payload.get("size")) is not int or payload["size"] != len(data)
+            or type(payload.get("size")) is not int or payload["size"] != version.size
             or (saved and (payload.get("state") not in ("stored", "already_stored")
                            or not isinstance(payload.get("stored_path"), str)))
             or (not saved and (payload.get("state") != "held"
@@ -1141,6 +1145,15 @@ def _matches_held_handle(receipt: object, sha256: str, size: int) -> bool:
     )
 
 
+def _matches_saved_row(receipt: object, sha256: str, size: int) -> bool:
+    """Whether a session that saves on arrival stored exactly the bytes that were sent."""
+    return (
+        isinstance(receipt, dict) and receipt.get("state") in ("stored", "already_stored")
+        and isinstance(receipt.get("stored_path"), str) and receipt.get("hash_algorithm") == "sha256"
+        and receipt.get("hash") == sha256 and type(receipt.get("size")) is int and receipt["size"] == size
+    )
+
+
 def _attach_resumable(client, base: str, token: str, source: Path, name: str, fields: dict) -> int:
     """Send an ordinary local upload through the same session client."""
     import hashlib
@@ -1153,7 +1166,8 @@ def _attach_resumable(client, base: str, token: str, source: Path, name: str, fi
 
 def _send_upload_session(
     client, base: str, token: str, handle, name: str, fields: dict, sha256: str, size: int,
-    *, max_part_bytes: int | None = None, delegated: bool = False, as_held: bool = False, current=None,
+    *, max_part_bytes: int | None = None, delegated: bool = False, as_held: bool = False, saved: bool = False,
+    current=None,
     on_receipt=_print_receipt,
 ) -> int:
     """Send a file in bounded parts. The saved session can reconcile the last acknowledged offset."""
@@ -1312,7 +1326,14 @@ def _send_upload_session(
             return _attach_refused(state, payload, retained_source=delegated)
         if payload.get("state") == upload_sessions.COMMITTED:
             receipt = payload.get("receipt")
-            if delegated and not (_matches_held_handle if as_held else _matches_source_receipt)(receipt, sha256, size):
+            if saved and isinstance(receipt, dict) and isinstance(receipt.get("save"), dict):
+                # The bytes arrived but the save did not store them; the receipt's `next` says what keeps them.
+                print(json.dumps(receipt, ensure_ascii=False))
+                print(f"attach: the file arrived but was not saved ({receipt['save'].get('code')}); "
+                      f"{receipt.get('next', '')}", file=sys.stderr)
+                return 1
+            matches = _matches_saved_row if saved else _matches_held_handle if as_held else _matches_source_receipt
+            if delegated and not matches(receipt, sha256, size):
                 print("attach: the upload receipt does not match the file bytes", file=sys.stderr)
                 return 1
             if not delegated:

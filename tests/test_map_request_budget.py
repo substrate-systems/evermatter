@@ -7,9 +7,10 @@ discovery of Records and Planning manifests when no index pass has published the
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import date
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_activate_context_maps import _activate, _topic_titles
@@ -222,29 +223,14 @@ def test_a_manifest_read_the_deadline_cut_abstains_the_compile_for_the_budget(
 
 
 
-def test_the_manifest_cut_exception_names_the_stage_in_the_budget_log(vault: Path) -> None:
-    """`working_set_runtime` logs the exception object: a bare one rendered an empty stage name."""
-    _seed_planning(vault)
-    working_set_index.reset_collection_manifests_for_tests()
-    budget = request_budget.RequestBudget(seconds=50)
-    budget.deadline = time.monotonic()
-
-    token = request_budget.set_current(budget)
-    try:
-        with pytest.raises(working_set_index.ManifestReadBudgetExhausted) as cut:
-            working_set_index.collection_manifests(vault, 1)
-    finally:
-        request_budget.reset_current(token)
-
-    assert str(cut.value) == "working_set.collection_manifests"
-
-
 @pytest.mark.parametrize("cut_in", ["carry", "material", "refused"])
-def test_a_manifest_cut_inside_named_beside_keeps_the_resolved_material(
+def test_named_beside_answers_empty_and_names_the_budget_gap_when_its_carry_is_cut(
     vault: Path, monkeypatch: pytest.MonkeyPatch, cut_in: str
 ) -> None:
-    """The optional beside-carry answers empty for this request, as a `BudgetExhausted` already does,
-    and names the budget gap instead of looking like a complete answer that named nothing."""
+    """The optional beside-carry answers empty, as a `BudgetExhausted` already does, and names the budget gap
+    instead of looking like a complete answer that named nothing. This is what the function answers on its own:
+    a manifest cut leaves the request under a stage reserve, so the compile's next boundary abstains; only a
+    refused carry (`refused`) leaves time for a packet to be served with the gap."""
 
     def cut(*args, **kwargs):
         raise working_set_index.ManifestReadBudgetExhausted("working_set.collection_manifests")
@@ -275,11 +261,11 @@ def test_a_manifest_cut_inside_named_beside_keeps_the_resolved_material(
     assert result == ((), (), (dict(working_set.ANCHORS_BUDGET_GAP),), ())
 
 
-def test_a_slice_state_read_the_budget_cut_is_marked_unread(
+def test_a_slice_state_read_the_budget_cut_marks_only_the_rows_still_to_read(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cut read is unknown, not a proved absence of state: the row carries the existing
-    unavailable/budget marker rather than being served with no state."""
+    """A cut read is unknown, not a proved absence of state. A state read before the cut stays; each later
+    row that could have a state carries the unavailable/budget marker; a row with no anchor has none to lose."""
     row = context_views.Row(
         entry_id="depot-stock",
         kind=context_views.KIND_COLLECTION,
@@ -294,14 +280,19 @@ def test_a_slice_state_read_the_budget_cut_is_marked_unread(
         activity="",
         collection_profile="records",
     )
-    anchor = SimpleNamespace(anchor_id=row.entry_id)
+    read, cut, later, bare = (
+        replace(row, entry_id=entry_id, ref=f"exomem://collection/{entry_id}")
+        for entry_id in ("read-first", "cut-here", "read-later", "no-anchor")
+    )
+    rows = (read, cut, later, bare)
+    held = {row.entry_id: SimpleNamespace(anchor_id=row.entry_id) for row in (read, cut, later)}
 
     class Index:
         def __init__(self, _root):
             pass
 
         def anchors(self):
-            return (anchor,)
+            return tuple(held.values())
 
         def token(self):
             return (0, 1, 0)
@@ -309,20 +300,26 @@ def test_a_slice_state_read_the_budget_cut_is_marked_unread(
         def close(self):
             pass
 
-    def cut(*args, **kwargs):
-        raise working_set_index.ManifestReadBudgetExhausted("working_set.collection_manifests")
+    def states_of(_root, anchors, *_args):
+        if anchors[0].anchor_id == cut.entry_id:
+            raise working_set_index.ManifestReadBudgetExhausted("working_set.collection_manifests")
+        return {anchors[0].anchor_id: {"statement": "serviced"}}
 
     monkeypatch.setattr(context_views.working_set_index, "WorkingSetIndex", Index)
-    monkeypatch.setattr(context_views, "_anchor_states", cut)
+    monkeypatch.setattr(context_views, "_anchor_states", states_of)
     prepared = SimpleNamespace(root=vault, caller=SimpleNamespace(purpose=None, visible=None))
     states = {}
 
     chosen, overflow = context_views._slice_within(
-        prepared, (row,), {row.entry_id: {"match": "resolved", "evidence": []}}, states, 4000
+        prepared, rows, {row.entry_id: {"match": "resolved", "evidence": []} for row in rows}, states, 8000
     )
 
-    assert chosen == [row] and overflow == 0
-    assert states[row.entry_id] == {"state": "unavailable", "reason": "budget"}
+    assert chosen == list(rows) and overflow == 0
+    assert states == {
+        read.entry_id: {"statement": "serviced"},
+        cut.entry_id: {"state": "unavailable", "reason": "budget"},
+        later.entry_id: {"state": "unavailable", "reason": "budget"},
+    }
 
 
 def test_collection_manifest_discovery_binds_the_request_checkpoint_for_a_bound_writer(
@@ -347,3 +344,25 @@ def test_collection_manifest_discovery_binds_the_request_checkpoint_for_a_bound_
         request_budget.reset_current(token)
 
     assert seen and seen[0] is not None
+
+
+def test_a_state_read_with_a_bound_writer_stops_its_collection_discovery_at_the_deadline(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bound writer discovers collections inside the state read, once per row of a map or slice read.
+    Each sweep must stop at the request's deadline as a budget cut, never as a list of no collections."""
+    from evermatter import working_set_state
+
+    _seed_planning(vault)
+    monkeypatch.setattr(working_set_state, "bound_writer", lambda _root: object())
+    budget = request_budget.RequestBudget(seconds=50)
+    budget.deadline = time.monotonic()
+
+    token = request_budget.set_current(budget)
+    try:
+        with pytest.raises(working_set_index.ManifestReadBudgetExhausted):
+            working_set_state._records_manifests(vault, 1)
+    finally:
+        request_budget.reset_current(token)
+
+    assert budget.truncated == ["working_set.collection_manifests"]

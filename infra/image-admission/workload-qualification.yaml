@@ -70,6 +70,19 @@ spec:
         (!has(variables.pod.initContainers) || variables.pod.initContainers.all(c, c.image in params.spec.images)) &&
         (!has(variables.pod.ephemeralContainers) || variables.pod.ephemeralContainers.all(c, c.image in params.spec.images))
       message: The workload needs an image qualified by the current cell release floor.
+    # A cell image reads EVERMATTER_ setting names from release 0.206.0 (cellctl setting_alias.EVERMATTER_READERS_RELEASE;
+    # test_the_settings_release_floor_equals_cellctls pins the copy). The platform chart's cellctl policy holds a pod to
+    # the prefix of its first container's cell ID, so an older image named that way would start outside Cloud mode.
+    # Only the release verifier writes the release map, so cellctl cannot choose the names for an image on its own.
+    # An image missing from the map is refused by the first rule, so this one skips it rather than fail on the lookup.
+    # The floor covers init containers too: the platform policy holds cell-init to the same prefix, and no rule ties
+    # its image to the serving container's.
+    - expression: >-
+        !variables.pod.containers[0].?env.orValue([]).exists(e, e.name == 'EVERMATTER_CLOUD_CELL_ID') ||
+        (variables.pod.containers + variables.pod.?initContainers.orValue([])).all(c,
+          !(c.image in params.spec.images) ||
+          semver(params.spec.images[c.image]).compareTo(semver('0.206.0')) >= 0)
+      message: A cell workload that names its settings EVERMATTER_ needs an image qualified at release 0.206.0 or later.
     # Under the floor, a container that holds the repository credential may run only the fixed backup, restore,
     # original-offer or verification command, with no retention other than hourly, none or restore-point (a store
     # migration's tagged pre-upgrade backup, which does not prune). The vectors and checks

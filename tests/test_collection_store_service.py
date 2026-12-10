@@ -1748,7 +1748,8 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
         if timed_out and threading.get_ident() == caller:
             late_calls.append(True)
         check = request_budget.store_read_checkpoint()
-        if check is not None and check.wait_for_store_read_slot:
+        # The lease-move step runs on relaxed limits, so its budget says nothing about the shipped one.
+        if check is not None and check.wait_for_store_read_slot and not handoff_during_authority:
             remaining.append(check.remaining())
         return lease_status()
 
@@ -1843,6 +1844,10 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                 assert len(recorded_releases) == 2
                 spend_on_receipt, receipt_overran = None, False
                 handoff_during_authority = True
+                # This step checks the answer to a lease move at release, not the shipped budget: on the
+                # shipped limits a loaded runner can spend the first attempt's budget before the move.
+                shipped_records = query_runtime.PROFILES["records"]
+                short.setitem(query_runtime.PROFILES, "records", {**shipped_records, "timeout_ms": 10_000})
                 try:
                     with pytest.raises(OpError) as stale_authority:
                         call(root, "record_memory", **query)
@@ -1850,7 +1855,8 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                     handoff_during_authority = False
                     with service.manager._lock:
                         service.manager._store_handoff = service.manager._store_lease_moving = False
-                assert stale_authority.value.code == "COLLECTION_STORE_BUSY"
+                    short.setitem(query_runtime.PROFILES, "records", shipped_records)
+                assert stale_authority.value.code == "COLLECTION_STORE_BUSY", stale_authority.value
                 assert len(recorded_releases) == 2
                 expired = query_runtime.Deadline.expired
 

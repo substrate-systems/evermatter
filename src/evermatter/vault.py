@@ -9569,19 +9569,15 @@ def _catch_up_inbound(
 def inbound_rebuild_needed(vault_root: Path, *, check_patch_chain: bool = False) -> bool:
     """Whether only an owner build can restore this vault's index.
 
-    A managed preview checks without waiting for the index lock. A reseed or
-    expired history needs a build even when a prior checkpoint is resident.
+    A reseed or expired history needs a build even when a prior checkpoint is resident.
     """
     if _store_inbound_mode(vault_root):
         return False  # a commit writes the store's rows: nothing builds them
     root = str(vault_root.resolve())
-    if not _INBOUND_INDEX_LOCK.acquire(blocking=not check_patch_chain):
-        return False
-    try:
+    # A blocking read: the background build asks this, and a busy lock is not a "not needed".
+    with _INBOUND_INDEX_LOCK:
         cached = _INBOUND_INDEX.get(root)
         checkpoint = cached[1].checkpoint if cached is not None else None
-    finally:
-        _INBOUND_INDEX_LOCK.release()
     return checkpoint is None or (
         check_patch_chain and not freshness.consumer_delta_available(vault_root, "vault", checkpoint)
     )
