@@ -62,6 +62,10 @@ log = logging.getLogger(__name__)
 _WRITE_INDEXES: ContextVar[dict[int, tuple[Any, bool, Any]] | None] = ContextVar(
     "capture_sweep_write_indexes", default=None
 )
+#: The slashed-link folder checks built inside `one_registry_index`, by corpus: `(corpus, filtered, check)`.
+_WRITE_PATH_CHECKS: ContextVar[dict[int, tuple[Any, bool, Any]] | None] = ContextVar(
+    "capture_sweep_write_path_checks", default=None
+)
 
 #: How long a caller must have been quiet for the next durable write to count as
 #: the start of an episode. A module constant with NO environment knob: a tunable
@@ -693,18 +697,31 @@ def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
-    """One request's folder check for slashed links, over the pages the writer may see.
+    """One write's folder check for slashed links, over the pages the writer may see.
 
     A folder that holds only pages `visible` withholds reads as absent (`vault.slashed_path_check`);
     `None` for a corpus without a vault root or resolver maps, which reads a slashed link as a path.
+    Inside `one_registry_index` the first advisory's check, and so its folder index, serves the
+    others, as the registry index does: they ask with the same writer's view.
     """
+    built = _WRITE_PATH_CHECKS.get()
+    known = None if built is None else built.get(id(corpus))
+    if known is not None and known[0] is corpus and known[1] == (visible is not None):
+        return known[2]
     from . import vault
 
     root = getattr(corpus, "vault_root", None)
     by_key = getattr(corpus, "resolver_candidates_by_key", None)
-    if root is None or by_key is None:
-        return None
-    return vault.slashed_path_check(Path(root), lambda: vault.candidate_folder_pages(by_key), visible)
+    check = (
+        None
+        if root is None or by_key is None
+        else vault.slashed_path_check(
+            Path(root), lambda: vault.candidate_folder_pages(by_key), visible
+        )
+    )
+    if built is not None:
+        built[id(corpus)] = (corpus, visible is not None, check)
+    return check
 
 
 def _linked_identities(
@@ -933,7 +950,7 @@ def _proactive_capture_permitted() -> bool:
 
 @contextmanager
 def one_registry_index() -> Iterator[None]:
-    """Build the registry index once for the advisories of one write.
+    """Build the registry index and the slashed-link folder check once for the advisories of one write.
 
     A write's post-commit advisories (`block`, `entity_candidate`, `undeclared_referents`) read the
     same corpus, the same entity types and the writer's own view, and no commit runs between them,
@@ -941,9 +958,11 @@ def one_registry_index() -> Iterator[None]:
     batch commits first and builds its own.
     """
     token = _WRITE_INDEXES.set({})
+    checks = _WRITE_PATH_CHECKS.set({})
     try:
         yield
     finally:
+        _WRITE_PATH_CHECKS.reset(checks)
         _WRITE_INDEXES.reset(token)
 
 
