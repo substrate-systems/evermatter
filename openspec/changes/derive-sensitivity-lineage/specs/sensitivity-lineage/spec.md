@@ -47,6 +47,11 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 - **WHEN** a note cites a title that no item holds and no retired name holds
 - **THEN** the note gains no class from it, and the owner's status lists the claim
 
+#### Scenario: A classified source shares its title with its citer
+
+- **WHEN** a note cites a title shared by itself and a classified source
+- **THEN** the note inherits the source's classes
+
 ### Requirement: A removed item's classes stay under its retired names
 
 When a stored item that holds a class is removed, the store SHALL record its names and classes as retired names in durable store data. No pass SHALL rebuild or prune retired names. A store-mode rollback SHALL keep them and export them with the audit trail, and a new migration SHALL restore them.
@@ -72,11 +77,11 @@ A page derivation SHALL update the lineage of each page it derives, refreshes or
 
 ### Requirement: Restricted row writes check derived lineage
 
-Under a class policy, the store SHALL check a restricted row write against its derived lineage before publication when the pending row count fits the bulk write limit.
+Under a class policy, the store SHALL check a restricted row write against derived lineage before publication. In that transaction, the store MAY settle debt when the pending row count fits the bulk write limit and each row needs at most one new row version and one manifest revision. The background tick SHALL settle older debt.
 
 #### Scenario: A fenced writer saves an unclassified Records row
 
-- **WHEN** a restricted caller writes a row in an allowed collection and the pending row count fits the bulk write limit
+- **WHEN** a restricted caller appends a row in an allowed collection and the pending row count fits the bulk write limit
 - **THEN** the store derives the row's lineage in the item transaction and commits if the updated release check admits the collection
 
 ### Requirement: A lost class is proven before it releases
@@ -92,6 +97,11 @@ A class that an item loses SHALL stay until a recheck on the store thread proves
 
 - **WHEN** the owner removes a label while other pages keep saving
 - **THEN** the recheck completes within a bounded number of store-thread ticks
+
+#### Scenario: A citation still supports a removed own label
+
+- **WHEN** an owner removes an own label and the item still cites a source that holds its class
+- **THEN** the class remains on the item and its citers during and after recheck
 
 ### Requirement: An item whose classes the store cannot prove is withheld
 
@@ -126,14 +136,29 @@ Under a class policy, a filtering read SHALL refuse with the retry outcome and s
 - **WHEN** a registry edit leaves the claim-rules digest equal
 - **THEN** no filtering read refuses
 
+#### Scenario: Pending edits can pass a class through a retired name or another pending page
+
+- **WHEN** a pending edit can inherit a class from a retired name or another pending edit
+- **THEN** the overlay withholds the affected citers until derivation proves their classes
+
+#### Scenario: An existing claim names a row that was just created
+
+- **WHEN** a caller reads a citer of a newly created row whose lineage debt has not settled
+- **THEN** the overlay withholds the citer until derivation proves its classes
+
 ### Requirement: A read that shows an earlier version of a row decides on its history classes
 
-A Records row SHALL keep a history companion that holds the classes that its earlier versions held or cited and its current version does not. A read that shows an earlier version of a row SHALL decide on the row's effective classes plus its history classes, and SHALL give a caller denied a history class the existing withheld shape for those revisions.
+A Records row SHALL keep a history companion that holds earlier own classes, citations, and collection floors. The store SHALL rebuild former floors from the manifest versions that applied during the row's lifetime. A read that shows an earlier version SHALL decide on the row's current and historical classes. A caller denied a history class SHALL receive the existing withheld shape for those revisions.
 
 #### Scenario: A row drops its classified source
 
 - **WHEN** a row that bound a source labelled `health` is edited to drop that binding
 - **THEN** its current version is released to a caller denied `health`, and both collection history events and record history withhold its earlier versions
+
+#### Scenario: A rebuild preserves a row's old collection floor
+
+- **WHEN** the owner removes a collection floor after a row has held it and the store rebuilds lineage
+- **THEN** the former floor still protects the row's history
 
 ### Requirement: The owner sees why lineage withholds
 

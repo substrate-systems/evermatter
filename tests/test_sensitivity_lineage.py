@@ -169,6 +169,17 @@ def test_a_claim_written_before_its_target_resolves_when_the_target_arrives(stor
     reads_as_fresh(stored)
 
 
+def test_a_citer_that_shares_a_name_with_its_source_inherits_the_class(stored, writer):  # noqa: F811
+    """The citer's own name can mask a second, classified match for the same claim."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {
+        CLINIC: LABELLED,
+        SUMMARY: note('title: Clinic Visit\ntype: note\nsources: ["[[Clinic Visit]]"]\n'),
+    })
+
+    assert withheld_from_external(stored, [CLINIC, SUMMARY]) == {CLINIC, SUMMARY}
+
+
 def test_a_moved_or_deleted_source_keeps_classifying_its_citer(stored, writer):  # noqa: F811
     """Defect: a move, a deletion or a new page at the old name releases a note that still discloses the source."""
     restrict_external(stored, HEALTH)
@@ -211,6 +222,19 @@ def test_a_removed_label_releases_its_citers_at_the_next_recheck(stored, writer)
     assert classes(stored, SUMMARY) == classes(stored, TWIN) == ()
     assert withheld_from_external(stored, [CLINIC, SUMMARY, TWIN]) == set()
     reads_as_fresh(stored)
+
+
+def test_removing_an_own_label_keeps_the_class_while_a_cited_source_still_holds_it(stored, writer):  # noqa: F811
+    """Removing the citer's own label can expose it if the stored proof conflates own and cited support."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {CLINIC: LABELLED, SUMMARY: note("title: Visit Summary\ntype: note\nsensitivity: [health]\n")})
+    source = 'title: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n'
+    commit(writer, {SUMMARY: note(source + "sensitivity: [health]\n")})
+
+    commit(writer, {SUMMARY: note(source)})
+    assert withheld_from_external(stored, [CLINIC, SUMMARY]) == {CLINIC, SUMMARY}
+    settle_lineage(stored, writer)
+    assert classes(stored, SUMMARY) == ("health",)
 
 
 def test_only_the_owner_removes_a_class_label(stored, writer):  # noqa: F811
@@ -294,6 +318,59 @@ def test_a_body_edit_to_a_cited_page_adds_no_refusal(stored, writer, monkeypatch
     with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
         reader.execute("BEGIN")
         assert sensitivity_lineage.overlay(reader, stored) == sensitivity_lineage.Overlay(None, frozenset())
+
+
+def test_a_pending_claim_on_a_retired_name_withholds_unchanged_citers(stored, writer, monkeypatch):  # noqa: F811
+    """A pending page can gain a retired class before its unchanged citer's stored classification moves."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {
+        CLINIC: LABELLED,
+        SUMMARY: note("title: Visit Summary\ntype: note\n"),
+        TWIN: note('title: Visit Twin\ntype: note\nsources: ["[[Visit Summary]]"]\n'),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "retire the source", deletes=(write.PageDelete(CLINIC),),
+    ))
+    monkeypatch.setattr(derivation, "committed", lambda *_arguments: None)
+    commit(writer, {SUMMARY: note('title: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n')})
+
+    assert withheld_from_external(stored, [SUMMARY, TWIN, OPEN]) == {SUMMARY, TWIN}
+
+
+def test_a_class_that_spreads_across_two_pending_pages_withholds_unchanged_citers(stored, writer, monkeypatch):  # noqa: F811
+    """A new claim can name a page whose label is also pending, leaving an unchanged citer's old proof stale."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {
+        CLINIC: UNLABELLED,
+        SUMMARY: note("title: Visit Summary\ntype: note\n"),
+        TWIN: note('title: Visit Twin\ntype: note\nsources: ["[[Visit Summary]]"]\n'),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    monkeypatch.setattr(derivation, "committed", lambda *_arguments: None)
+    commit(writer, {
+        CLINIC: LABELLED,
+        SUMMARY: note('title: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n'),
+    })
+
+    assert withheld_from_external(stored, [CLINIC, SUMMARY, TWIN, OPEN]) == {CLINIC, SUMMARY, TWIN}
+
+
+def test_a_pending_name_resolves_a_classified_reverse_claim_and_withholds_its_citers(stored, writer, monkeypatch):  # noqa: F811
+    """A pending name can give an unchanged citer a class through a reverse claim it did not write."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {
+        CLINIC: note('title: Clinic Visit\ntype: note\nsensitivity: [health]\nsuperseded_by: ["[[Next Appointment]]"]\n'),
+        SUMMARY: note("title: Visit Summary\ntype: note\n"),
+        TWIN: note('title: Visit Twin\ntype: note\nsources: ["[[Visit Summary]]"]\n'),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    assert withheld_from_external(stored, [SUMMARY, TWIN, OPEN]) == set()
+
+    monkeypatch.setattr(derivation, "committed", lambda *_arguments: None)
+    commit(writer, {SUMMARY: note("title: Next Appointment\ntype: note\n")})
+
+    assert withheld_from_external(stored, [SUMMARY, TWIN, OPEN]) == {SUMMARY, TWIN}
 
 
 def test_a_file_holds_the_classes_of_its_page_and_of_the_pages_that_embed_it(stored, writer):  # noqa: F811
@@ -443,6 +520,77 @@ def test_a_row_that_binds_a_labelled_page_is_withheld_and_keeps_its_earlier_vers
     with request_scope(OWNER):
         history = record_memory(served, "history", collection=CID, item_key=FOLLOW_UP)
     assert "Clinic follow-up" in str(history), "the owner reads every version"
+
+
+def test_a_rebuild_keeps_the_former_collection_floor_on_row_history(served, writer):  # noqa: F811
+    """A rebuild can lose the history restriction when an earlier row got its class only from the collection floor."""
+    from test_collection_store_writer import CID, manifest_text
+
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
+
+    restrict_external(served, HEALTH)
+    declaration = manifest_text()
+    with request_scope(OWNER):
+        guards = writer.inspect_collection(CID)["lifecycle_guards"]
+        writer.revise_collection(CID, manifest_text=declaration.replace("title: Work", "title: Work\n" + HEALTH),
+                                 why="protect new records", **guards)
+        first = writer.append_record(CID, item={"title": "Clinic follow-up"}, item_key=FOLLOW_UP, why="capture")
+        assert first["sensitivity"]["classes"] == ["health"]
+        settle_lineage(served, writer)
+        writer.update_record(CID, item_key=FOLLOW_UP, changes={"title": "Harbour follow-up"},
+                             expected_container_hash=first["after_container_hash"],
+                             expected_item_version=first["after_item_hash"], why="correct")
+        guards = writer.inspect_collection(CID)["lifecycle_guards"]
+        writer.revise_collection(CID, manifest_text=declaration, why="retire the collection floor", **guards)
+        settle_lineage(served, writer)
+        reads_as_fresh(served)
+
+    with request_scope(EXTERNAL), pytest.raises(OpError, match="RECORD_NOT_FOUND"):
+        record_memory(served, "history", collection=CID, item_key=FOLLOW_UP)
+
+    with request_scope(OWNER), writer.handle.transaction() as txn:
+        sensitivity_lineage.rebuild(txn, served)
+    with request_scope(OWNER):
+        settle_lineage(served, writer)
+    # This is the class proof that collection history uses to admit an earlier row version.
+    (history_classes,) = writer.connection.execute(
+        f"SELECT {sensitivity_lineage.row_classes_sql('r.row_id', 'r.row_version', history=True)} FROM item_rows r "
+        "WHERE r.collection_id = ? AND r.item_key = ?", (CID, FOLLOW_UP),
+    ).fetchone()
+    assert sensitivity_lineage.decoded(history_classes) == ("health",)
+    with request_scope(EXTERNAL):
+        query = record_memory(served, "query", collection=CID)
+        assert "Harbour follow-up" in str(query)
+        with pytest.raises(OpError, match="RECORD_NOT_FOUND"):
+            record_memory(served, "history", collection=CID, item_key=FOLLOW_UP)
+
+
+def test_an_inserted_row_withholds_its_existing_citers_until_lineage_settles(served, writer):  # noqa: F811
+    """An existing citation may name a new Records row before the store has derived an edge to it."""
+    from test_collection_store_writer import CID
+
+    from evermatter import structured_collections
+
+    source = "Knowledge Base/Sources/Clinic Scan.md"
+    cited = structured_collections.record_ref(CID, FOLLOW_UP)
+    restrict_external(served, HEALTH)
+    commit(writer, {
+        source: note(f"title: Clinic Scan\ntype: source\n{HEALTH}\n"),
+        SUMMARY: note(f'title: Visit Summary\ntype: note\nsources: ["{cited}"]\n'),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    settle_lineage(served, writer)
+    assert withheld_from_external(served, [SUMMARY, OPEN]) == set()
+
+    with request_scope(OWNER):
+        writer.append_record(CID, item={"title": "Clinic follow-up"}, item_key=FOLLOW_UP,
+                             sources=(source,), why="capture")
+
+    assert sensitivity_lineage.row_debt(writer.connection, limit=1)
+    assert withheld_from_external(served, [SUMMARY, OPEN]) == {SUMMARY}
+    settle_lineage(served, writer)
+    assert withheld_from_external(served, [SUMMARY, OPEN]) == {SUMMARY}
 
 
 def test_an_owner_rename_of_a_citer_writes_its_new_name_into_no_page_a_restricted_reader_reads(served, writer):  # noqa: F811

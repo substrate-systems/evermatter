@@ -15,7 +15,7 @@ Terms:
 
 ## Goals / Non-Goals
 
-Goals: a filtering caller under a class policy receives no item that holds the class and no item written from one, on every registered read; every read equals the same read on the vault without the withheld items; unknown stays visible to the owner.
+Under a class policy, filtering reads exclude withheld items and their inheriting citers. The governance kernel's existing exceptions still apply, including approved bridge abstractions. The owner can inspect unknowns.
 
 Non-goals: per-version history classes, a mask or owner unlink, an owner operation that drops a retired name, `sources` as a Records tool argument, and case-blind path selectors. Each is deferred.
 
@@ -25,7 +25,7 @@ Non-goals: per-version history classes, a mask or owner unlink, an owner operati
 
 One owner object, owner version 14, holds the derived tables. Only the store thread writes them.
 
-- `sensitivity_items(item_id, key, content, generation)`: one row per item. `key` is the page path, `row:<row_id>`, or `history:<row_id>`. `content` is the page hash or row version the lineage was derived from. `generation` rises when the effective classes change.
+- `sensitivity_items(item_id, key, content, generation)` holds one row per item. `key` is the page path or the row or history key. `content` pins the derivation to the page hash or the row and collection manifest versions. `generation` rises when the effective classes change.
 - `sensitivity_support(item_id, class, basis)`: one row per class an item holds. `basis` is the closed set `own`, `cited`. A reserved unknown marker that no registry token can equal stands for "unknown".
 - `sensitivity_names(lookup_key, item_id, prior)`: the lookup keys an item answers to. `prior` marks a key kept from a path the item had before a move.
 - `sensitivity_claims(stater, lookup_key, reverse)`: the claims an item states. `reverse` puts the claim on the other item.
@@ -42,19 +42,19 @@ Alternatives: a read-time class view composed at every deciding route (rejected:
 
 ### D2. Claims resolve by name and take every match
 
-One function reads an item's claims; it names no relation and no class. A claim names every item that answers to one of its lookup keys (the conservative path, stem and title keys of the graph's dependency lookup, identities, canonical references and prior paths) and every matching retired name. An ambiguous claim, a namesake and a reused path therefore only add classes.
+One function reads an item's claims from declared relations. A claim matches the graph's path, stem and title keys, identities, canonical references, prior paths, and retired names. The store drops an edge to the citing item itself. Other items that match the same name still contribute their classes.
 
 ### D3. Growth is synchronous; a removal is proven lazily
 
-The page step runs in the derivation transaction after the graph rows. For each item it derives, refreshes or removes, it replaces own classes, claims, names and edges, then gives each new class to every transitive citer in one recursive statement. A lost class queues a recheck work row. One store-thread tick handles one recheck per transaction: it takes the class holders that reach the item, keeps those reachable from an `own` holder, a retired name or a holder outside that set, and deletes the rest. A cycle with no support therefore loses the class whole. Invariant at every committed snapshot: every citer holds every class its target holds.
+The page step updates lineage in the derivation transaction after the graph rows. Each new class reaches every transitive citer in one recursive statement. Removing an own label keeps its class as provisional cited support and queues a recheck. The store thread rechecks reachability from an own holder or a retired name and removes unsupported classes. Every committed snapshot keeps each target's classes on all its citers.
 
 Alternatives: three sliced phases with a `suspect` mark (rejected: one transaction per recheck is simpler, and a hub's cone fits in one transaction under the store thread's slice); growth over a budget across ticks (rejected: it adds an unsettled state on every hub label for no measured gain; the drill decides whether a budget returns).
 
 ### D4. The store thread settles row debt
 
-A trigger records each row write's debt in the item transaction. The row derivation records the classes and claims of earlier versions on the row's history companion. The store thread settles pending rows in its background tick.
+A trigger records each row write's debt in the item transaction. The store thread settles pending rows in its background tick. The history companion keeps former row classes, claims, and collection floors. A rebuild recovers the floors from immutable manifest versions, beginning with the row's creation transaction. A floor that changed between row versions still protects its history.
 
-Under a class policy, a restricted writer can settle the collection's row debt in its item transaction. The store checks the debt queue against the existing bulk write limit before it derives any rows. It then repeats the release check against the updated lineage. A row with unproven classes remains withheld.
+Under a class policy, a restricted writer can settle the collection's row debt in its item transaction. The store first checks the row debt queue against the bulk write limit. It derives rows at most one row version and one manifest revision past their last proof, and then repeats the release check. Other rows wait for the background tick and remain withheld while unproven. These checks bound the versions examined. The store-load drill measures the cost of graph propagation.
 
 ### D5. The kernel withholds what it cannot prove
 
@@ -68,7 +68,7 @@ The transaction that changes an item's effective classes adds the page's path an
 
 ### D7. Unsettled lineage refuses, and a write's reply withholds
 
-A filtering read under a class policy refuses with the retry outcome when a page debt row remains, the readiness mark is absent, the claim-rules digest differs, or the request overlay exceeds its bound. A pending page whose bytes add a class, a claim or a name puts its transitive citers in the request overlay, withheld for that request.
+A filtering read under a class policy refuses with the retry outcome when page derivation debt remains, the readiness mark is absent, the claim-rules digest differs, or the request overlay exceeds its bound. The overlay follows stored and retired names. It also checks recently written row identities and view names before their edges exist. It withholds items that could inherit classes through these pending changes.
 
 ### D8. Only the owner removes a class label under a class policy
 
@@ -76,7 +76,7 @@ The write boundary compares the stored own classes with the proposed bytes and r
 
 ## Risks / Trade-offs
 
-- Store-thread and item-transaction costs are unmeasured. The store-load drill's class layouts measure them; the plan names a fallback for each bar.
+- The store-load drill measures store-thread and item-transaction costs. If page writes exceed the run-to-run spread, move page lineage to the background tick and withhold pages until it runs. If row triggers exceed the Records spread, record one debt entry per transaction and resolve it through `audit_effects`. If filtering refusals exceed 1% in the contended cell, narrow the overlay to affected item and class pairs.
 - Name-based resolution over-restricts where names collide. It cannot under-restrict.
 - A vault rebuilt from Markdown alone loses retired names, and file mode keeps no lineage.
 - History over-restricts: a row that ever cited a classified source keeps its earlier versions restricted.

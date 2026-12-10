@@ -526,7 +526,9 @@ def page_scope(root: Path, path: str, frontmatter: dict, *, registry_scope: str 
     compiled = policy.load(root) if compiled_policy is None else compiled_policy
     page = find_types.ParsedPage(path=Path(root) / path, rel_path=path,
                                 frontmatter=semantic_contract._thaw(frontmatter), body="", title="", mtime=0)
-    scopes = membership._evaluate_markdown_scopes(membership.markdown_subject(page), compiled)
+    # Vocabulary placement uses the page's selectors. Class scopes restrict release after placement.
+    subject = replace(membership.markdown_subject(page), sensitivity=())
+    scopes = membership._evaluate_markdown_scopes(subject, compiled)
     candidates = set(scopes).intersection(document["private"])
     destinations_of, selections = _page_bindings(document)
     destinations = {scope for folder, scope in destinations_of.items() if _contains(folder, path)}

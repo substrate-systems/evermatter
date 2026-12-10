@@ -14,6 +14,7 @@ Records row ticks are its one lineage call. Names, titles and classes are invent
 from __future__ import annotations
 
 import json
+from pathlib import PurePosixPath
 
 import pytest
 from granted_writer import grant_writer
@@ -83,10 +84,13 @@ def settle_rows(root, bound):
 
 
 def fence(root, tmp_path, monkeypatch, folder):
-    """The owner, signed in through a connector client that the host denies the health scope and lets write the
-    knowledge-base `folder`, which is also its inbox. Call it after the test writes its policy."""
+    """The owner through a client that can write `folder` and cannot see the health scope."""
+    # Existing notes can carry lineage. The empty inbox can prove the capture namespace's path-only floor.
+    inbox = f"Knowledge Base/{folder}/Inbox"
+    (root / inbox).mkdir(parents=True, exist_ok=True)
     return grant_writer(root, tmp_path, monkeypatch, writable_paths=[f"{folder}/**"],
-                        capture_paths=[f"Knowledge Base/{folder}"], protected=[SECRET])(OWNER_AUDIENCE)
+                        capture_paths=[inbox], protected=[SECRET],
+                        assign_public_vocabulary=True)(OWNER_AUDIENCE)
 
 
 # ------------------------------------------------------------------------------------------- task 6.1: routes
@@ -106,9 +110,14 @@ def test_the_connector_deny_list_keeps_a_note_that_inherits_a_denied_class_from_
     assert connector_boundary.permits(stored, OPEN, fenced)
 
 
+def move_into_inbox(root, path):
+    page = PurePosixPath(path)
+    return commands.op_move_file(root, path, (page.parent / "Inbox" / page.name).as_posix())
+
+
 DOORS = {
     "overwrite": lambda root, path: commands.op_create_file(root, path, "Replaced.\n", overwrite=True),
-    "move": lambda root, path: commands.op_move_file(root, path, path.replace(".md", " Moved.md")),
+    "move": move_into_inbox,
     "trash": lambda root, path: commands.op_delete(root, path, confirm=True),
 }
 
@@ -122,6 +131,11 @@ def test_a_confined_writer_cannot_overwrite_move_or_trash_a_note_that_inherits_a
     class only through what it cites, as if the note held nothing but the Notes scope."""
     restrict_external(served, HEALTH)
     commit(writer, {CLINIC: clinic(LABELS[variant]), SUMMARY: CITING, OPEN: WALK})
+    if door == "overwrite":
+        from evermatter.vault_store import projector
+
+        # The existing overwrite path checks the file view before opening the stored page.
+        projector.Projector(served, run=lambda step: step(writer)).run_pass()
     fenced = fence(served, tmp_path, monkeypatch, "Notes")
 
     with request_scope(fenced):
@@ -130,6 +144,23 @@ def test_a_confined_writer_cannot_overwrite_move_or_trash_a_note_that_inherits_a
         DOORS[door](served, OPEN)  # the same door admits a note that the client may write
 
     assert stored_body(served, SUMMARY) == CITING
+
+
+def test_a_confined_writer_cannot_trash_an_inbox_note_after_its_source_gains_a_class(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    """The inbox's path allowance can outlive a class inherited after capture."""
+    inbox_note = "Knowledge Base/Notes/Inbox/Visit Summary.md"
+    restrict_external(served, HEALTH)
+    commit(writer, {CLINIC: clinic(), inbox_note: CITING})
+    fenced = fence(served, tmp_path, monkeypatch, "Notes")
+    assert connector_boundary.permits(served, inbox_note, fenced)
+
+    commit(writer, {CLINIC: clinic(LABELS["inherited"])})
+    with request_scope(fenced), pytest.raises(ValueError, match="WRITE_REFUSED: target is unavailable"):
+        commands.op_delete(served, inbox_note, confirm=True)
+
+    assert stored_body(served, inbox_note) == CITING
 
 
 @pytest.mark.parametrize("variant", sorted(LABELS))

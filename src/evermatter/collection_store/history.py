@@ -714,7 +714,7 @@ class PageContext:
         self.manifest_subject = self.make(self.path, None, self.path, "collection", raw, version, digest, "manifest")
         basis = self.manifest_subject.basis
         # An event shows a row's earlier versions, so it reads the classes they held too (the history companion).
-        self.history_classes = (sensitivity_lineage.row_classes_sql("i.row_id")
+        self.history_classes = (sensitivity_lineage.row_classes_sql("i.row_id", "i.row_version", history=True)
                                 if sensitivity_lineage.owner_tables_present(conn) else "NULL")
         # A window keeps decisions that a row's inherited classes made, which move without a row write.
         rows_stamp = sensitivity_lineage.stamp(conn, sensitivity_lineage.ROWS_STAMP + manifest.collection_id)

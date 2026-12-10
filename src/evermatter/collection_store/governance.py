@@ -682,7 +682,7 @@ def _row_columns(conn: sqlite3.Connection, *, history: bool = False) -> str:
 
     if not sensitivity_lineage.owner_tables_present(conn):
         return f"{_ROW_COLUMNS},NULL"
-    return f"{_ROW_COLUMNS},{sensitivity_lineage.row_classes_sql('row_id', None if history else 'row_version')}"
+    return f"{_ROW_COLUMNS},{sensitivity_lineage.row_classes_sql('row_id', 'row_version', history=history)}"
 
 #: The held subject includes the quarantine of corrections to a summary view.
 _HELD_SUBJECT_COLUMNS = (

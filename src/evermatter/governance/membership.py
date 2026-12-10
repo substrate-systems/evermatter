@@ -1078,7 +1078,7 @@ def cached_snapshot_membership(
 
 
 def evaluate_snapshot(
-    page: ParsedPage, policy: Policy, *, content_hash: str
+    page: ParsedPage, policy: Policy, *, content_hash: str, authored: bool = False
 ) -> frozenset[str]:
     """Evaluate membership for immutable bytes already held by the caller.
 
@@ -1093,7 +1093,7 @@ def evaluate_snapshot(
         return frozenset()
     if (edge := _edge_of(page)) is not None:
         inherited = _inherited_page_scopes(page, edge, policy)
-        classes = effective_classes(page.vault_root, page.rel_path, policy, content_hash)
+        classes = () if authored else effective_classes(page.vault_root, page.rel_path, policy, content_hash)
         if edge.kind == PART_EDGE:
             # A part claims its scope parent, so its own effective classes already hold the parent's.
             return inherited | class_scopes(policy, classes)
@@ -1101,6 +1101,10 @@ def evaluate_snapshot(
             page, policy, _registry_assignment(page.vault_root, page.rel_path, policy), classes,
         )
     inherited = _container_membership(page, policy)
+    if authored:
+        # A writer's new bytes have no stored lineage. The existing target has its own release check.
+        assigned = _registry_assignment(page.vault_root, page.rel_path, policy)
+        return (inherited or frozenset()) | _page_membership(page, policy, assigned, ())
     if inherited is not None:
         return inherited | _page_membership(page, policy, _registry_assignment(page.vault_root, page.rel_path, policy))
     key = _snapshot_key(page.vault_root, page.rel_path, policy, content_hash)

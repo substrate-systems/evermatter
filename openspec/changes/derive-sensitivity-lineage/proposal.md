@@ -10,7 +10,7 @@ Pages and Records rows carry sensitivity class labels, but no policy can read th
 - The store derives lineage for every item: its own classes plus the classes of every item that its inheriting claims name. The store thread keeps it in every store vault.
 - The kernel reads stored effective classes as a subject input. An item whose classes the store cannot prove is withheld; when the store cannot prove lineage for the vault, a filtering read refuses with the retry outcome.
 - A removed item's classes stay under its retired names in durable store data.
-- Records rows, their earlier versions and binaries join lineage.
+- Records rows, their history and binaries join lineage. Row history keeps the collection floors that applied to it.
 - Under a class policy, only the owner removes a class label.
 - The owner sees lineage state, causes and counts in `memory_settings`, `store-mode status` and `doctor`.
 
@@ -28,4 +28,4 @@ Pages and Records rows carry sensitivity class labels, but no policy can read th
 
 ## Impact
 
-The change adds an owner object (owner version 14) and two durable tables outside it. Database triggers record derivation debt. The store thread derives lineage, and request snapshots use it for release checks. A restricted write can derive its row proof before commit within the bulk write limit. Release behaviour changes when an owner adds a class scope. This change takes over tasks 11.1 and 11.2 and the corresponding sensitivity requirements from `make-vault-store-canonical`.
+The change adds an owner object (owner version 14) and two tables outside it. Database triggers record derivation debt. The store thread derives lineage, and request snapshots use it for release checks. A restricted write can derive its row proof before commit when the pending row count and version gaps fit the write limits. Release behaviour changes when an owner adds a class scope. This change takes over tasks 11.1 and 11.2 and the corresponding sensitivity requirements from `make-vault-store-canonical`.
