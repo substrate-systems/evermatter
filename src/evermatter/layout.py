@@ -1038,9 +1038,12 @@ def allocate(placements: Iterable[Placement]) -> Allocations:
                 )
                 break
             number += 1
-    by_path: dict[str, list[str]] = {}
+    by_path: dict[tuple[str, str], list[str]] = {}
     for allocation in chosen.values():
-        by_path.setdefault(free_name_key(allocation.new_path), []).append(allocation.current_path)
+        parent, _, filename = allocation.new_path.rpartition("/")
+        # Compatibility punctuation can distinguish folders. Only filenames share the NFKC lookup key.
+        key = vault_name_key(parent), free_name_key(filename)
+        by_path.setdefault(key, []).append(allocation.current_path)
     for group in by_path.values():
         if len(group) > 1:
             unmappable.extend(

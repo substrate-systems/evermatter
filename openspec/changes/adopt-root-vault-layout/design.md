@@ -132,7 +132,7 @@ Two sets of names answer two questions:
 - **Name uniqueness** counts owned Markdown pages outside the machinery folders, so a trashed page never holds a name.
 - **Link uniqueness** counts every Markdown file that Obsidian sees, machinery folders included.
 
-The writer's vault-wide check and the link check use the NFC-casefold key (`held_fs.vault_name_key`). The writer also checks the destination folder by NFKC and case folding (`vault.free_name_key`). That check prevents two spellings in one folder from making both files ambiguous to path readers. The relayout uses the free-name key for allocation and for its final path collision check.
+The writer's vault-wide check and the link check use the NFC-casefold key (`held_fs.vault_name_key`). The writer also checks filenames within the destination folder by NFKC and case folding (`vault.free_name_key`). That check prevents two spellings in one folder from making both files ambiguous to path readers. The relayout uses the free-name key for filenames. Its final path check compares parent paths under NFC and case folding.
 
 Browsing keeps the requested folder's spelling. Reading or editing a Markdown file folds its filename to NFKC within that folder.
 

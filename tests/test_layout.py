@@ -286,6 +286,16 @@ def test_unregistered_notes_folder_keeps_its_level_is_named_and_its_pages_keep_t
     assert (placed.name_class, placed.fixed_because) == (NameClass.FIXED, FixedBecause.OUTSIDE_AREA)
 
 
+def test_relayout_keeps_fixed_files_in_distinct_compatibility_spelled_folders(registry):
+    paths = ("Notes/Planning（draft）/summary.md", "Notes/Planning(draft)/summary.md")
+    pages = [_place(registry, f"{KB}/{path}") for path in paths]
+
+    allocation = layout.allocate(pages)
+
+    assert not allocation.unmappable
+    assert {page.new_path for page in allocation.placed} == set(paths)
+
+
 def test_other_folders_keep_their_managed_relative_path(registry):
     placed = _place(
         registry, f"{KB}/Entities/People/ada.md", type_value="entity", title="Ada Lovelace"
