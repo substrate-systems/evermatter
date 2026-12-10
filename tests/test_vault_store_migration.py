@@ -2019,10 +2019,9 @@ def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without
     assert migrate_apply(vault) == 0, capsys.readouterr().err
 
 
-def test_maintain_reconcile_repairs_an_earlier_body_offset_even_with_a_current_checkpoint(vault, capsys):
-    """Retrying migration after a current reconcile fails if the old parse survives the checkpoint shortcut."""
-    assert cli._simple_maintain_main(["--reconcile", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["data"]["lexical_status"] == "current"
+def test_maintain_reconcile_repairs_an_earlier_body_offset_even_with_a_current_checkpoint(vault, capsys, monkeypatch):
+    """A warm reconcile repairs legacy offsets without scanning all page JSON on every later run."""
+    assert lexstore.refresh(vault) == lexstore.REFRESH_CURRENT
     structure = lexical_structure(vault, ALPHA)
     assert type(structure["source_body_start"]) is int
     structure["source_body_start"] = None
@@ -2032,5 +2031,20 @@ def test_maintain_reconcile_repairs_an_earlier_body_offset_even_with_a_current_c
     assert cli._simple_maintain_main(["--reconcile", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["lexical_status"] == "current"
     assert type(lexical_structure(vault, ALPHA)["source_body_start"]) is int
+
+    store = lexstore.get_store(vault)
+    connect = type(store)._connect_setup
+    queries = []
+
+    def trace(self):
+        conn = connect(self)
+        conn.set_trace_callback(queries.append)
+        return conn
+
+    monkeypatch.setattr(type(store), "_connect_setup", trace)
+    assert cli._simple_maintain_main(["--reconcile", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["lexical_status"] == "current"
+    assert not [query for query in queries if query.startswith("SELECT path") and "structure_json" in query]
+
     stop_writer()
     assert migrate_apply(vault) == 0, capsys.readouterr().err

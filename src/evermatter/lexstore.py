@@ -7283,6 +7283,9 @@ def _structure_with_body_offset(raw: str | None) -> dict[str, Any] | None:
     return None
 
 
+_BODY_OFFSET_REPAIR = "source_body_offset_repair_v1"
+
+
 def page_rows(
     vault_root: Path,
     rel: str,
@@ -10969,9 +10972,10 @@ class LexicalStore:
             # Barrier already held by `ensure_fresh`; reconcile without re-taking it.
             self._ensure_synced(conn, "vault", None, barrier_held=True)
             self._ensure_synced(conn, "kb", None, barrier_held=True)
-            if repair_legacy_structure:
-                # The recall checkpoint attests source changes, not the output of an older parser.
-                # Only explicit maintenance pays for the scan.
+            if repair_legacy_structure and conn.execute(
+                "SELECT 1 FROM meta WHERE key = ?", (_BODY_OFFSET_REPAIR,),
+            ).fetchone() is None:
+                # The recall checkpoint attests source changes. The upgrade stamps the parser repair once per catalogue.
                 reparse = frozenset(
                     rel for rel, structure_json in conn.execute(
                         "SELECT path, structure_json FROM pages WHERE structure_json IS NOT NULL"
@@ -10979,6 +10983,8 @@ class LexicalStore:
                 )
                 if reparse:
                     self._heal_delta(conn, reparse=reparse)
+                with conn:
+                    conn.execute("INSERT INTO meta(key, value) VALUES (?, 'done')", (_BODY_OFFSET_REPAIR,))
         finally:
             conn.close()
 

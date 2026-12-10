@@ -107,9 +107,10 @@ the sentence; `evermatter store-mode status` names them on the host. The categor
 surface. An unreadable store reports the category's coverage as unknown, never as empty.
 
 1. Show the owner the held files and ask whether any of them belongs in the collection.
-2. With the owner's agreement, save wanted content with `record_memory` or `plan_memory` and `action=add`.
-3. When the owner accepts the disposition of the files, preview `maintenance.collections` without a collection.
-4. Apply the preview's acknowledgement hint for that collection and give a one-line reason.
+2. With the owner's agreement, save wanted content with `record_memory` (`action=append`) or `plan_memory` (`action=add`).
+3. If the content belongs to an existing item, use `action=update` with the item's current guards.
+4. When the owner accepts the disposition of the files, preview `maintenance.collections` without a collection.
+5. Apply the preview's acknowledgement hint for that collection and give a one-line reason.
 
 The acknowledgement leaves the held files on disk.
 

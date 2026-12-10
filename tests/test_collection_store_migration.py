@@ -434,7 +434,8 @@ def test_the_owner_still_reads_stored_receipt_details_after_the_collections_move
 
 
 def test_release_preflight_leaves_collection_manifests_for_the_path_checks(env, capsys, monkeypatch):
-    """The gate runs before search has paths to check, so a routed vault must not load the full namespace there."""
+    """One read must avoid both a namespace scan and repeated preflight probes for its receipt outcomes."""
+    from evermatter.collection_store import ownership
     from evermatter.governance import egress
 
     root = legacy_vault(env)
@@ -452,10 +453,19 @@ def test_release_preflight_leaves_collection_manifests_for_the_path_checks(env, 
                 conn.set_trace_callback(None)
 
     monkeypatch.setattr(connection, "ownership_reader", trace)
-    _policy, gate_active = egress.gate_state(root)
+    with ownership.read_scope(root), egress.disclosure_boundary(root, "search regression"):
+        compiled, gate_active = egress.gate_state(root)
+        for name in ("Harbour", "Clifftop", "Station"):
+            egress._outcome_for_decision(
+                root, f"Knowledge Base/Notes/{name}.md", decision=egress.Decision(6), policy=compiled,
+                audience="owner", outcome="release", content_hash=hashlib.sha256(name.encode()).hexdigest(),
+            )
 
-    assert gate_active
-    assert all("collection_manifests" not in query.lower() for query in queries)
+        assert gate_active
+        probes = [query for query in queries if query == "SELECT 1 FROM collections LIMIT 1"]
+        assert len(probes) == 1, queries
+        assert all("collection_manifests" not in query.lower() for query in queries)
+        assert ownership.owned(root, WORK) is not None
 
 
 def test_a_failed_proof_leaves_no_store_marker_or_fence_and_names_the_collection_and_check(

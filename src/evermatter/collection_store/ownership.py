@@ -481,6 +481,10 @@ class ReadScope:
         if self.initial is None:
             from .preview import bound_writer, production_bound
 
+            if empty_only and self._empty_only:
+                # The earlier probe left no proof, so this scope keeps the ordinary per-path decision.
+                return None
+            self._empty_only = empty_only
             writer = bound_writer(self.root)
             # A reader snapshot needs no boundary: `finish` re-proves the binding, and a torn or changed read
             # differs there. A bound writer's connection is shared with its transactions, so it keeps the guard.
@@ -492,7 +496,6 @@ class ReadScope:
                     private=writer is not None and not production_bound(self.root),
                     path=writer.handle.path if writer is not None and not production_bound(self.root) else None,
                     check=self.check, empty_only=empty_only)
-                self._empty_only = empty_only
         return self.initial
 
     def finish(self):
