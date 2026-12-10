@@ -602,7 +602,8 @@ def _stored_receipt(
         key: value
         for key, value in (
             ("file_id", artifact.file_id), ("ref", outcome.get("ref")), ("path", path),
-            ("page", outcome.get("page")), ("cite", outcome.get("cite")),
+            ("page", outcome.get("page")), ("sidecar_path", outcome.get("sidecar_path")),
+            ("stored_path", outcome.get("stored_path")), ("cite", outcome.get("cite")),
             ("state", outcome.get("state") if reused_copy(outcome) else None),
             ("hash", outcome.get("hash")), ("hash_algorithm", outcome.get("hash_algorithm")),
         )
@@ -2813,6 +2814,7 @@ def preserve_artifacts(
                     "state": "stored",
                     "stored_path": stored_path,
                     "path": stored_path,
+                    "sidecar_path": payload.get("sidecar_path"),
                     "ref": payload.get("ref"),
                     "size": payload.get("size"),
                     "hash": payload.get("hash"),

@@ -1308,10 +1308,11 @@ def _saved_parts_answer(vault_root: Path, who: principal_module.RequestPrincipal
     """Project a cached receipt for the login and policy of this GET."""
     with principal_module.request_scope(who):
         diagnostics = cached["diagnostics"]
-        receipt = upload_handoff.visible_saved_receipt(vault_root, diagnostics.get("receipt"))
+        receipt = diagnostics.get("receipt")
         if isinstance(receipt, Mapping) and client_artifacts.reused_copy(receipt):
             return _saved_answer(_reused_upload_answer(vault_root, receipt, diagnostics["status"],
                                                        title_requested=title_requested))
+        receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
         outcome = cached["outcome"] if receipt else "Saved the file."
         return _saved_answer({"outcome": outcome, "diagnostics": {**diagnostics, "receipt": receipt}})
 
@@ -1371,9 +1372,10 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *
             fields["diagnostics"] = save["diagnostics"]
     published = upload_handoff.update_status(vault_root, name, **fields)
     if published is not None and published.get("state") == "saved":
-        receipt = upload_handoff.visible_saved_receipt(vault_root, published.get("receipt", "pending"))
+        receipt = published.get("receipt", "pending")
         if isinstance(receipt, Mapping) and client_artifacts.reused_copy(receipt):
             return _reused_upload_answer(vault_root, receipt, name, title_requested=title_requested)
+        receipt, _ = upload_handoff.visible_saved_receipt(vault_root, receipt)
         return {"outcome": "Saved the file.", "diagnostics": {"receipt": receipt, "status": name}}
     return None
 
@@ -1836,8 +1838,7 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
     if refusal is not None and refusal.get("state") in ("failed", "unknown") and row.get("file"):
         if (found := upload_handoff.reused_save(vault_root, name)) is not None:
             # The save found the file already saved and spent the hold; only its reply was lost.
-            visible = upload_handoff.visible_saved_receipt(vault_root, found)
-            return _reused_upload_answer(vault_root, visible, name, title_requested=bool(save["arguments"].get("title")))
+            return _reused_upload_answer(vault_root, found, name, title_requested=bool(save["arguments"].get("title")))
         elif refusal["state"] == "failed" and held_uploads.live(vault_root, row["file"]["download_url"]) is None:
             # A save that wrote nothing leaves its hold; a spent hold means the file went where no reply says.
             refusal = {**refusal, "state": "unknown"}
@@ -1877,26 +1878,11 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
 def _reused_upload_answer(vault_root: Path, receipt: Mapping[str, Any], status: str, *,
                           title_requested: bool) -> dict:
     """Name the earlier save using its own title and receipt."""
-    title = _page_title(vault_root, receipt.get("page"))
+    visible, title = upload_handoff.visible_saved_receipt(vault_root, receipt, include_title=True)
     brought = "title and details" if title_requested else "details"
     return {"outcome": upload_handoff.outcome_sentence(
                 f"Already saved{' as ' + title if title else ''}; this save's {brought} were not added."),
-            "diagnostics": {"receipt": receipt, "status": status}}
-
-
-def _page_title(vault_root: Path, page: object) -> str | None:
-    """The display title of the page at `page` when the caller may read it, else None."""
-    from . import duplicates, source_imports, vault
-
-    if not isinstance(page, str):
-        return None
-    try:
-        if duplicates.withheld(vault_root, page):
-            return None
-        stored = reserved_paths.read_generic_bytes(vault_root, page, max_bytes=source_imports.MAX_RECEIPT_PAGE_BYTES)
-        return vault.display_title_from_bytes(stored.data, page)
-    except Exception:  # noqa: BLE001 - a busy or unreadable page leaves the answer without its title, never fails the send
-        return None
+            "diagnostics": {"receipt": visible, "status": status}}
 
 
 def _handoff_unavailable() -> JSONResponse:

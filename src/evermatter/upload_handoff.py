@@ -254,21 +254,24 @@ def status_name_of(ticket_key: str | None) -> str | None:
     return status_name(ticket_key) if isinstance(ticket_key, str) else None
 
 
-def visible_saved_receipt(vault_root: Path, receipt: object, *, record: bool = True) -> object:
-    """Keep attribution only when the current recipient can read the saved artifact."""
+def visible_saved_receipt(
+    vault_root: Path, receipt: object, *, record: bool = True, include_title: bool = False,
+) -> tuple[object, str | None]:
+    """Release the receipt and, when asked, read its title from the disclosed page snapshot."""
     from . import source_imports, vault
     from .collection_store.connection import CollectionStoreError
     from .governance import egress, lifecycle, policy
 
     if not isinstance(receipt, Mapping):
-        return receipt
-    page = receipt.get("page")
+        return receipt, None
+    page = receipt.get("page") or receipt.get("sidecar_path")
     if page is not None and (not isinstance(page, str) or not page.casefold().endswith(".md")):
-        return _withheld_receipt(receipt)
+        return _withheld_receipt(receipt), None
     originals = dict.fromkeys(path for path in (receipt.get("stored_path"), receipt.get("path"))
                               if isinstance(path, str) and path and path != page)
-    if page is None and not originals:
-        return _withheld_receipt(receipt)
+    if page is None and (not originals or receipt.get("cite") or receipt.get("ref")):
+        return _withheld_receipt(receipt), None
+    title = None
     try:
         with policy.request_policy_snapshot():
             compiled = policy.load(vault_root)
@@ -276,17 +279,19 @@ def visible_saved_receipt(vault_root: Path, receipt: object, *, record: bool = T
             if any(egress._release_level_for_path_only_snapshot(
                 vault_root, path, policy=compiled, resolve_bytes=False,
             ) != policy.DISCLOSURE_MAX for path in originals):
-                return _withheld_receipt(receipt)
+                return _withheld_receipt(receipt), None
             if page is not None:
                 raw, guard = vault.read_bounded_guarded_bytes(vault_root, page, limit=source_imports.MAX_RECEIPT_PAGE_BYTES)
                 if egress.release_level_for(vault_root, page, record=record, policy=compiled,
                                             page_snapshot=raw) != policy.DISCLOSURE_MAX:
-                    return _withheld_receipt(receipt)
+                    return _withheld_receipt(receipt), None
                 guard.recheck(vault_root)
-            return receipt
+                if include_title:
+                    title = vault.display_title_from_bytes(raw, page)
+            return receipt, title
     except (OSError, ValueError, CollectionStoreError, lifecycle.LifecycleError):
         pass
-    return _withheld_receipt(receipt)
+    return _withheld_receipt(receipt), None
 
 
 def _withheld_receipt(receipt: Mapping) -> dict:
@@ -496,7 +501,7 @@ def read_status(vault_root: Path, name: object) -> dict:
                 record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
             record = {**record, **settled}
             if record.get("state") == "saved" and "receipt" in record:
-                record["receipt"] = visible_saved_receipt(vault_root, record["receipt"], record=False)
+                record["receipt"], _ = visible_saved_receipt(vault_root, record["receipt"], record=False)
             hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound")
             answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
             if record.get("state") == "held" and "hold_expires" in record:

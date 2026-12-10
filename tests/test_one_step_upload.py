@@ -782,14 +782,17 @@ def test_head_and_get_report_the_same_uncertain_save_after_parts_commit(
     assert head.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_UNKNOWN
 
 
+@pytest.mark.parametrize("lane", ["source", "evidence"])
 def test_a_saved_parts_receipt_checks_current_disclosure_without_reading_the_original(
-        upload_env, source_schema, monkeypatch):  # noqa: F811
+        upload_env, source_schema, monkeypatch, lane):  # noqa: F811
     from evermatter.governance import egress
     from evermatter.governance.policy import DISCLOSURE_MIN
 
     _lower_caps(monkeypatch, one=16 * 1024, part=48 * 1024)
     payload = _payload(40 * 1024)
-    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    upload = {"path": "/data/recording.bin"}
+    reply = (_save_source(upload_env, source_schema, upload=upload) if lane == "source" else
+             _save_evidence(upload_env, upload=upload))
     opened = _open_session(upload_env, _ticket(reply), len(payload), payload=payload)
     assert opened.status_code == 201, opened.text
     url = opened.headers["Location"]
@@ -812,20 +815,21 @@ def test_a_saved_parts_receipt_checks_current_disclosure_without_reading_the_ori
                 pytest.fail(f"The session did not finish: {get.text}")
             assert get.json()["outcome"] != "Saved the file."
             saved = _status(upload_env, status_name)["receipt"]
-            page = saved["page"]
+            page = saved["page"] if lane == "source" else saved["sidecar_path"]
             original = saved["stored_path"]
-            assert get.json()["receipt"]["diagnostics"]["page"] == page
+            attribution = "page" if lane == "source" else "cite"
+            assert get.json()["receipt"]["diagnostics"][attribution] == saved[attribution]
             release = egress.release_level_for
             path_release = egress._release_level_for_path_only_snapshot
             denied = False
 
             def page_level(root, path, **kwargs):
                 assert path == page and kwargs.get("page_snapshot"), path
-                return release(root, path, **kwargs)
+                return DISCLOSURE_MIN if denied and lane == "evidence" else release(root, path, **kwargs)
 
             def original_level(root, path, **kwargs):
                 assert path == original and kwargs.get("resolve_bytes") is False, path
-                return DISCLOSURE_MIN if denied else path_release(root, path, **kwargs)
+                return DISCLOSURE_MIN if denied and lane == "source" else path_release(root, path, **kwargs)
 
             monkeypatch.setattr(egress, "release_level_for", page_level)
             monkeypatch.setattr(egress, "_release_level_for_path_only_snapshot", original_level)
