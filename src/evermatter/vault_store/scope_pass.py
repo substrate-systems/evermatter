@@ -174,7 +174,9 @@ def settle(
     outcome, basis = _due(conn, root, retry, now)
     if outcome != rederive.READY or basis is None:
         return outcome
-    with writer.handle.transaction() as tx:
+    # The scope rows and the pass's cursor are the vault store's own: a kept projection decision reads a collection's
+    # rows, the policy and the view's bytes, never `page_scope_set`, `scope_set` or `scope_set_queue`.
+    with writer.handle.transaction(collection_free=True) as tx:
         # Every batch may change the rows that a page view reads, with no revision of its own (`rederive.SCOPE_ROWS`).
         tx.execute(
             "INSERT INTO store_meta(key, value) VALUES (?, '1') "
