@@ -858,18 +858,6 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     return saved
 
 
-def _keep_status_with_session(vault_root: Path, record: dict) -> None:
-    """Keep a bound ticket's status record while its session lives, and through the hold its commit makes."""
-    from . import held_uploads
-
-    target = record.get("target") or {}
-    handoff = record.get("source_handoff") or {}
-    if upload_handoff.bound_to_save(target) and handoff:
-        name = upload_handoff.status_name_of(handoff["ticket_sha256"])
-        upload_handoff.extend_status(vault_root, name,
-                                     float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
-
-
 def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager: Any, preserve_module: Any) -> dict:
     target = record["target"]
     try:
@@ -2361,6 +2349,7 @@ async def _serve_session_create(
                 except upload_handoff.SourceOriginBusy:
                     return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)
                 if existing is not None:
+                    await run_in_threadpool(upload_sessions.keep_status, vault_root, existing[0].record)
                     return opened(*existing)
                 # The answer `/upload` gives every refused claim, so the sender reads one sentence on both routes.
                 spent = await _handoff_spent(vault_root, token)
@@ -2524,7 +2513,7 @@ async def _serve_upload_session(
     finally:
         new_offset, complete = await run_in_threadpool(patch.close)
     if new_offset > offset:
-        await run_in_threadpool(_keep_status_with_session, vault_root, session.record)
+        await run_in_threadpool(upload_sessions.keep_status, vault_root, session.record)
     if refusal is not None:
         return _tus_refusal(
             refusal.code, refusal.reason, refusal.status, **refusal.headers, **{"Upload-Offset": str(new_offset)}

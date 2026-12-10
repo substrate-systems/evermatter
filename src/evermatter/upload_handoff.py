@@ -287,7 +287,8 @@ def _merged(record: dict, fields: Mapping[str, object]) -> dict | None:
 def extend_status(vault_root: Path, name: str, until: float) -> None:
     """Keep a ticket's status record to at least `until`: an upload in parts can outlast the ticket's window."""
     _change_status(vault_root, name,
-                   lambda record: {**record, "expires": until} if float(record.get("expires", 0)) < until else None)
+                   lambda record: {**record, "expires": until} if record.get("state") in _UNSETTLED
+                   and float(record.get("expires", 0)) < until else None)
 
 
 def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: str) -> None:
@@ -422,7 +423,7 @@ def read_status(vault_root: Path, name: object) -> dict:
         store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
         record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
         if float(record.get("expires", 0)) <= _now():
-            private_state.remove(store / f"{name}.json")
+            # The serving sweep checks expiry under the status lock before it removes a record.
             return answer
         if record.get("binding") and record["binding"] == held_uploads.principal_binding(
             principal.effective_principal()
@@ -588,6 +589,7 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
 
 #: The sentences the sender and the served lines print; the first one a failure leads with.
 _SENT_FILE = "The file could not be read. This attempt sent nothing."
+_SENT_CHANGED = "The file changed. This attempt sent nothing."
 _SENT_FOLDER = "Not sent: the sandbox could not open a private upload folder."
 _SENT_NETWORK = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
 _SENT_PART = ("Not sent: a part of the file could not be sent. The file is not kept yet; "
@@ -688,7 +690,8 @@ def render_sender(base: str) -> str:
         "STATE_SAVED": _sh(upload_sessions.STATE_SAVED), "STATE_FAILED": _sh(upload_sessions.FAILED),
         "STATE_RETRYABLE": _sh(upload_sessions.RETRYABLE), "STATE_RECEIVING": _sh(upload_sessions.RECEIVING),
         "STATE_VERIFYING": _sh(upload_sessions.VERIFYING), "STATE_COMMITTING": _sh(upload_sessions.COMMITTING),
-        "SENT_FILE": _sh(_SENT_FILE), "SENT_FOLDER": _sh(_SENT_FOLDER), "SENT_NETWORK": _sh(_SENT_NETWORK),
+        "SENT_FILE": _sh(_SENT_FILE), "SENT_CHANGED": _sh(_SENT_CHANGED),
+        "SENT_FOLDER": _sh(_SENT_FOLDER), "SENT_NETWORK": _sh(_SENT_NETWORK),
         # The sender's printf fills the measured size into the one %s.
         "SENT_TOO_LARGE": _sh(f"Not sent: the file is %s bytes and Evermatter keeps one file of at most "
                               f"{max(one, most):,} bytes. Nothing was kept."),

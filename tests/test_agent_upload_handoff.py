@@ -1978,6 +1978,7 @@ def test_an_expired_status_gets_the_not_found_answer(upload_env):
     record = json.loads(path.read_text(encoding="utf-8"))
     private_state.write_record(store, ticket["status"], {**record, "expires": 0.0}, temp_suffix=".part")
     assert _status(upload_env, who, ticket["status"])["state"] == "not_found"
+    assert path.exists()  # only the sweep removes status records, so a read cannot race a fresh extension
 
 
 def test_an_unused_ticket_reads_expired_once_its_link_is_dead(upload_env, monkeypatch):

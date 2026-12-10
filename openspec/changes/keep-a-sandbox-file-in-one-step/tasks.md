@@ -48,8 +48,8 @@
 
 ## 4. Skill text: the short sequence
 
-- [x] 4.1 Shrink "Keep a file that has no file handle" in `src/evermatter/_scaffold/_Schema/references/tools.md` to two steps: call the save with `upload={path}`, then run `send.shell` exactly as given and tell the person the first line it prints. When it says the outcome is not known, read `uploads.status` before answering; when the file is held or kept, save it with the step that diagnostics `next` names. When the shell will not run the line, or the line fails before it reaches Evermatter, tell the person plainly. Several files at once and an archive import keep the `upload_files` sequence, which is the fallback only for an older server that refuses `upload`.
-      Verify: the section names `upload` with `path`, the served line, the status read, the redeem, the plain failure and the fallback trigger.
+- [x] 4.1 Give "Keep a file that has no file handle" in `src/evermatter/_scaffold/_Schema/references/tools.md` two steps. Call the save with `upload={path}`, then run `send.shell` exactly as given. Follow `send.run` until the person can hear the final outcome and the reason for any refusal. When the outcome is unknown, read `uploads.status` before answering. Several files at once and an archive import keep the `upload_files` sequence, which is also the fallback when an older server refuses `upload`.
+      Verify: the section names the `upload` path, the served line, the status read, `send.run`, and the fallback trigger.
 - [x] 4.2 Update `_FILE_GUIDE` in `src/evermatter/public_surface.py` to the same flow.
       Verify: the guide names `upload` and the same fallback trigger.
 

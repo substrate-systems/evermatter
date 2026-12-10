@@ -806,6 +806,8 @@ def _create_locked(
         descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0), 0o600)
         os.close(descriptor)
         try:
+            # A session can wait for its first part past the original ticket's expiry.
+            keep_status(vault_root, record)
             _write_record(store, record)
         except BaseException:
             _remove(part)
@@ -1117,6 +1119,15 @@ def _ticket_status_name(record: dict) -> str | None:
     from . import upload_handoff
 
     return upload_handoff.status_name_of(_ticket_key(record))
+
+
+def keep_status(vault_root: Path, record: dict) -> None:
+    """Keep a bound ticket's status through an open session and the hold its commit makes."""
+    from . import held_uploads, upload_handoff
+
+    if record.get("state") in _LIVE and upload_handoff.bound_to_save(record["target"]):
+        if (name := _ticket_status_name(record)) is not None:
+            upload_handoff.extend_status(vault_root, name, float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
 
 
 def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:

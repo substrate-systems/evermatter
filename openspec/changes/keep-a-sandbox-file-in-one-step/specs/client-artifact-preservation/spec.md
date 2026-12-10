@@ -124,10 +124,16 @@ A parts send SHALL put the file's digest in `Upload-Metadata`; only a parts send
 - **WHEN** a parts send stops before its last part and the same line is run again
 - **THEN** it resumes at the offset the server reports, and the save commits once when the last part lands
 
+#### Scenario: The local file changed between runs
+
+- **WHEN** the current file differs from the digest recorded at the start of the parts upload
+- **THEN** the line reports that the file changed and sends nothing on this attempt
+- **AND** it keeps the earlier session available and gives the `status` read
+
 #### Scenario: No digest tool
 
 - **WHEN** the sender must send parts and cannot hash the file
-- **THEN** it prints "Not sent: this sandbox has no sha256sum or shasum." and nothing is sent
+- **THEN** it prints "Not sent: this sandbox has no sha256sum or shasum." and exits non-zero without sending the file
 
 ### Requirement: One run of an upload at a time
 
@@ -235,7 +241,7 @@ A Cloud `upload` reply SHALL serve one inline line that measures the file and re
 #### Scenario: A measured file over the cell's cap
 
 - **WHEN** the Cloud line measures the file over the cell's cap
-- **THEN** it refuses before any byte moves, says nothing was kept, and names the cap and the file's size
+- **THEN** it refuses before any byte moves and names the cap and the file's size
 
 ### Requirement: The Cloud line names the gateway's own answers
 
@@ -249,7 +255,7 @@ The Cloud line SHALL print a plain sentence for each answer the gateway gives it
 #### Scenario: The gateway refuses the ticket
 
 - **WHEN** the gateway answers 401 for the line's ticket
-- **THEN** the line says Evermatter Cloud refused the upload as used, expired or copied wrong, never that the file was sent, and prints the `status` read
+- **THEN** the line prints "Evermatter Cloud refused this upload ticket." and gives the `status` read
 
 ### Requirement: A send that streams past its cap is cut and keeps its ticket
 

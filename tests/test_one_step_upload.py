@@ -193,6 +193,18 @@ def test_the_status_of_a_parked_bound_parts_save_names_its_own_send_line(upload_
     assert "run the same send line" in status["retry"].lower()
 
 
+def test_an_open_parts_session_keeps_its_status_before_the_first_part(upload_env, source_schema, monkeypatch):  # noqa: F811
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.wav"})
+    name = reply["diagnostics"]["status"]
+    opened = _open_session(upload_env, _ticket(reply), upload_sessions.ticket_request_max_bytes() + 1)
+    assert opened.status_code == 201, opened.text
+
+    later = upload_handoff._now() + upload_sessions.TTL_SECONDS // 2
+    monkeypatch.setattr(upload_handoff, "_now", lambda: later)
+
+    assert _status(upload_env, name)["state"] == "arriving"
+
+
 def test_the_reply_leads_with_the_outcome_and_carries_the_ticket_only_in_the_line(upload_env):  # noqa: F811
     reply = _save_evidence(upload_env, upload={"path": "/data/photo.jpg"})
 
@@ -520,7 +532,8 @@ def _curl_wrapper(tools: Path, script: str) -> None:
 
 @needs_shell
 @pytest.mark.parametrize("shell", SHELLS)
-def test_a_cut_parts_send_resumes_when_the_line_is_run_again(upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
+@pytest.mark.parametrize("changed", [False, True], ids=["same-bytes", "changed-prefix"])
+def test_a_cut_parts_send_checks_the_file_before_resuming(upload_env, monkeypatch, tmp_path, shell, changed):  # noqa: F811
     _lower_caps(monkeypatch, one=16 * 1024, part=16 * 1024)
     payload = _payload(70 * 1024)
     file = tmp_path / "large.bin"
@@ -535,7 +548,14 @@ def test_a_cut_parts_send_resumes_when_the_line_is_run_again(upload_env, monkeyp
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
         first, cut_output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
+        if changed:
+            file.write_bytes(bytes((payload[0] ^ 0xff,)) + payload[1:])
         rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
+        if changed:
+            assert rc != 0 and output.splitlines()[0] == "The file changed. This attempt sent nothing.", output
+            assert not _stored(upload_env[0], payload) and not _stored(upload_env[0], file.read_bytes())
+            file.write_bytes(payload)
+            rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
 
     assert first != 0 and cut.exists(), cut_output
     assert cut_output.splitlines()[0].startswith("Not sent: a part of the file could not be sent."), cut_output
@@ -995,8 +1015,10 @@ def test_a_rerun_while_the_first_run_lives_stops_and_spends_nothing(upload_env, 
         # A first run that is still alive holds the lock with its process id.
         first_run = subprocess.Popen(["sleep", "60"])
         try:
-            lock = _resume_folder(tmp_path, _ticket(reply)) / "lock"
-            lock.mkdir(parents=True)
+            workspace = _resume_folder(tmp_path, _ticket(reply))
+            workspace.mkdir(mode=0o700)
+            lock = workspace / "lock"
+            lock.mkdir()
             (lock / "pid").write_text(f"{first_run.pid}\n")
             rc, output = _run_line(reply["send"]["shell"], tmp_path)
         finally:

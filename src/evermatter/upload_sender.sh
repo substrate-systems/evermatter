@@ -20,6 +20,7 @@ RECEIVING=@@STATE_RECEIVING@@
 VERIFYING=@@STATE_VERIFYING@@
 COMMITTING=@@STATE_COMMITTING@@
 SENT_FILE=@@SENT_FILE@@
+SENT_CHANGED=@@SENT_CHANGED@@
 SENT_FOLDER=@@SENT_FOLDER@@
 SENT_TOO_LARGE=@@SENT_TOO_LARGE@@
 SENT_NETWORK=@@SENT_NETWORK@@
@@ -121,7 +122,7 @@ trap 'rm -rf "$L"' EXIT
 trap 'exit 1' HUP INT TERM
 printf 'Authorization: Bearer %s\n' "$T" >"$D/a"
 
-if [ "$s" -le "$ONE" ]; then
+if [ "$s" -le "$ONE" ] && [ ! -f "$D/state" ]; then
   # One request. curl reads `;` and `,` in a form value as separators, so the path goes in double
   # quotes with `"` and `\` escaped. The ticket fixes the lane, the save and the kept name.
   q=$(printf %s "$f" | sed 's/[\\"]/\\&/g')
@@ -144,14 +145,20 @@ fi
 
 # Parts: a resumable session the same ticket opens. The state file keeps its location, secret, size
 # and digest, so a rerun of the same line resumes at the offset the server reports.
+# Rehash before resuming so the server's previously accepted prefix cannot hide a local change.
+current=$(sha256sum <"$f" 2>/dev/null | cut -d ' ' -f 1)
+[ -n "$current" ] || current=$(shasum -a 256 <"$f" 2>/dev/null | cut -d ' ' -f 1)
+[ -n "$current" ] || { say "$SENT_NO_DIGEST"; exit 1; }
+size_now=$s
 if [ -f "$D/state" ]; then
   { read -r loc; read -r sec; read -r s; read -r h; } <"$D/state"
+  if [ "$size_now" != "$s" ] || [ "$current" != "$h" ]; then
+    say "$SENT_CHANGED"
+    say "$READ_STATUS"
+    exit 1
+  fi
 else
-  # Only parts hash the file. The session names its digest at open and the server checks the joined parts
-  # against it, so a file that changed between resumed runs fails instead of saving a spliced copy.
-  h=$(sha256sum <"$f" 2>/dev/null | cut -d ' ' -f 1)
-  [ -n "$h" ] || h=$(shasum -a 256 <"$f" 2>/dev/null | cut -d ' ' -f 1)
-  [ -n "$h" ] || { say "$SENT_NO_DIGEST"; clean_upload; exit 1; }
+  h=$current
   c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w '%{http_code}' -X POST -H @"$D/a" -H "Tus-Resumable: $TUS" \
     -H "Upload-Length: $s" -H "Upload-Metadata: sha256 $(printf %s "$h" | base64 | tr -d '[:space:]')" \
     "$B/upload/sessions")
