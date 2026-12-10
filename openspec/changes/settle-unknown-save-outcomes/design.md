@@ -238,7 +238,7 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 
 - A save that meets no retained row reads nothing more. The uncontended path adds no read.
 - An identical call of an unresolved row reads that row, as today, with three more columns. Claim checks at resend or replay take one namespace lookup and up to two claim reads, all indexed and bounded by one deadline. An identical call or a `superseded` settlement that meets an unclassified row parses that row's arguments once, up to 4 MiB, on that path only.
-- An unknown terminal of a call that the intake can keep adds up to three indexed intake reads. Two seek by the claim's key, and one reads the call over the claim's client registration. A verified family can also need an indexed alias lookup for each of the at most 65 kept candidates. The path writes nothing beyond the new attempt.
+- An unknown terminal of a call that the intake can keep adds up to three indexed intake reads. Two seek by the claim's key, and one reads the call over the claim's client registration. A verified family can also need an indexed alias lookup for each of the at most 65 kept candidates. Legacy classification can recheck both claim keys within the same deadline before it records the mark.
 - A reply reads `read_first` and `read_first_at` with each row that it names: at most five in `unsettled_writes` and five in the notice. It parses no stored arguments, so read-first adds two integer columns to the 100 ms read.
 - The classification at write time works on arguments that are already in memory.
 - The later-save mark checks up to two target indexes for an unresolved save. A match updates the unresolved rows on that target across scopes.

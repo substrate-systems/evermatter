@@ -29,7 +29,7 @@ service = test_collection_store_service.service
 
 _APPEND = dict(action="append", collection=CID, item={"title": "Receipted row"}, item_key=LATER, why="receipt")
 # An untitled row append is named by the collection it targets, as the notice names it.
-_PENDING_LEAD = f'Not confirmed yet: the save of "{CID}"'
+_SUMMARY = f"Not confirmed yet: Evermatter is still finishing {CID} and will tell you the outcome on your next call."
 
 
 @pytest.fixture(autouse=True)
@@ -91,7 +91,7 @@ def test_a_request_past_the_ceiling_answers_not_confirmed_yet_and_its_late_commi
         elapsed = time.monotonic() - started
 
         assert 0.9 <= elapsed < 2.5
-        assert reply["user_summary"].startswith(_PENDING_LEAD)
+        assert reply["user_summary"] == _SUMMARY
         assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
         # The receipt holds the head while its request runs here: the drainer does not replay it.
         time.sleep(1.0)
@@ -130,7 +130,7 @@ def test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm
         finally:
             request_budget.reset_current(token)
         assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
-        assert reply["user_summary"].startswith(_PENDING_LEAD)
+        assert reply["user_summary"] == _SUMMARY
         assert [row["state"] for row in _rows(root)] == ["queued"]
         # The release check cannot confirm the login either, so the reply carries the save's own receipt.
         assert delivery.check_release(sender, has_unsettled=False) is False
@@ -276,8 +276,7 @@ def test_a_request_that_ends_uncertain_while_the_receipt_is_written_leaves_the_r
     finally:
         write_intake.stop(root)
 
-    assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
-    assert reply["user_summary"].startswith(_PENDING_LEAD)
+    assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX) and reply["user_summary"] == _SUMMARY
     assert _rows(root) == [{"state": "queued", "attempts": 0, "commit_reached": 1, "replay_key": 1,
                             "has_arguments": 1, "error": None, "kept_custody": 0}]
 
@@ -304,7 +303,7 @@ def test_an_open_receipt_whose_request_ended_unknown_commits_once_on_the_same_ca
     write_intake.start(root)
     release = _hold_the_append(monkeypatch, then=lambda *_args, **_kwargs: (_ for _ in ()).throw(_LOST))
     try:
-        assert _slow_save(root, "receipt-then-unknown")["user_summary"].startswith(_PENDING_LEAD)
+        assert _slow_save(root, "receipt-then-unknown")["user_summary"] == _SUMMARY
         release.set()
         _wait_for(lambda: [row["state"] for row in _rows(root)] == ["failed"])
         monkeypatch.setattr(CollectionWriter, "append_record", append)
@@ -331,7 +330,7 @@ def test_an_open_receipts_claim_that_commits_after_its_row_ended_unknown_ends_th
     write_intake.start(root)
     release = _hold_the_append(monkeypatch)
     try:
-        assert _slow_save(root, "receipt-claim-commits-late")["user_summary"].startswith(_PENDING_LEAD)
+        assert _slow_save(root, "receipt-claim-commits-late")["user_summary"] == _SUMMARY
         with sqlite3.connect(write_intake.store_path(root)) as conn:
             conn.execute("UPDATE intake SET state = 'failed', error_code = 'MUTATION_OUTCOME_UNKNOWN', "
                          "outcome = '{\"outcome_unknown\": true}', finished_at = ?", (time.time(),))

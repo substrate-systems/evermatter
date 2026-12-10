@@ -3137,16 +3137,17 @@ class Admission:
 
     def _open_receipt_reply(self, started: float, reason: str, *, hold: bool = False) -> tuple[dict[str, Any], OpenReceipt | None]:
         """The reply of an uncertain save, and its receipt when this call wrote one that its request settles."""
-        from .write_intake_kept import pending_save_summary
-
         assert self.identity is not None
         reply = self._accept(reason=reason, started=started, settles_through=self.identity, hold_head=hold)
         intake_id = str(reply["queued_write"]["ref"]).removeprefix(REF_PREFIX)
         receipt = None
         if hold and _receipt_request_runs(intake_id):
             receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl)
-        title = _stored_title(self.arguments, self.command) or ""
-        reply = {**reply, "committed": None, "user_summary": pending_save_summary(title)}
+        title = _stored_title(self.arguments, self.command) or "this save"
+        # This call returns an open receipt that can answer the caller's next request.
+        reply = {**reply, "committed": None, "user_summary": (
+            f"Not confirmed yet: Evermatter is still finishing {title} and will tell you the outcome on your next call."
+        )}
         return reply, receipt
 
     def _known_answer(

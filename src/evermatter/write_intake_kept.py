@@ -1368,6 +1368,7 @@ def classify_unresolved(conn: sqlite3.Connection, intake_id: str, generation: in
     keeps no mark: the sweep classifies the row later."""
     from .write_intake_access import unresolved_effect_sql
 
+    # A new unresolved finish needs fresh claim evidence for its replay generation.
     try:
         conn.execute(
             "UPDATE intake SET read_first = ?, claim_read_at = NULL, "
@@ -1735,8 +1736,8 @@ def pending_save_summary(title: str) -> str:
     """Describe a save whose claim may still write."""
     from .write_intake_settle import named
 
-    return (f"Not confirmed yet: the save of {named(title)} may still finish. "
-            "Read the target later to check what landed.")
+    subject = f"the save of {named(title)}" if title.strip() else "the earlier save"
+    return f"Not confirmed yet: {subject} may still finish. Read the target later to check what landed."
 
 
 def held_read_first_refusal(title: str, *, ref: str | None = None) -> Exception:

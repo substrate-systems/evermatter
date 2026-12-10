@@ -322,6 +322,12 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
 _WHY_CHARS = 1000
 
 
+def _pending_settlement(title: str = "") -> dict[str, Any]:
+    from .write_intake_kept import pending_save_summary
+
+    return {"state": "applying", "committed": None, "user_summary": pending_save_summary(title)}
+
+
 def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dict[str, Any]:
     """Complete a `landed` or `superseded` settlement in the agent's call (OpenSpec settle-unknown-save-outcomes,
     decision 6). Neither runs a save or deletes content, so neither waits for the person, and both run on a Cloud
@@ -356,12 +362,12 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
             # Check the earlier writer before taking the intake write lock. If the check ends the row,
             # the write below answers from that outcome and cannot supersede a save that already landed.
             if write_intake_unknown.settle_by_claims(vault_root, observed, deadline=deadline) == "open":
-                return write_intake_kept.not_confirmed_yet("")
+                return _pending_settlement()
         if (outcome == SUPERSEDED and observed is not None and observed["read_first_mark"] is None
                 and write_intake_unknown._classify_met(  # noqa: SLF001 - share legacy classification with the queue
                     vault_root, observed, now=now, window=0, deadline=deadline,
                 ) == "open"):
-            return write_intake_kept.not_confirmed_yet("")
+            return _pending_settlement()
         with write_intake._write(vault_root) as conn:  # noqa: SLF001
             # The read-first mark below names the late columns, which a store of an earlier release lacks.
             write_intake_kept._add_late_columns(conn)  # noqa: SLF001
@@ -382,7 +388,7 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
             if not row["kept_custody"]:
                 current = write_intake_unknown.read_unknown_row(conn, intake_id)
                 if observed is None or current["generation"] != observed["generation"] or current["claim_read_at"] is None:
-                    return write_intake_kept.not_confirmed_yet(row["title"] or "")
+                    return _pending_settlement(row["title"] or "")
             if outcome == LANDED:
                 # The state that a target check match writes, arguments kept; `finished_at` starts the applied
                 # answer's window. Its kept files go, as the person's own `landed` settlement releases them.
