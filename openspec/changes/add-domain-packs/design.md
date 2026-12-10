@@ -180,6 +180,8 @@ A part-way stop leaves the record naming the confirmed plan and every landed par
 - a target that holds the planned part with no record entry is adopted;
 - any other existing target stops the resume and names the part.
 
+When the store declines a step as busy, the operation returns a resumable pause. The caller retries the recorded plan after the store settles. Waiting inside the operation would hold the same service thread that must finish publication.
+
 Install of a pack already at that version changes nothing, with one exception: a request that resolves a held part applies that resolution. Until step 7, every skill of the pack is switched off, so no turn serves a workflow whose collections are missing. Each written part's history names the pack, its version and the operation.
 
 A collection install is a confirmed create, so it does not count toward the bound on agent-initiated creates.
@@ -195,6 +197,8 @@ The review family ships with install, not with the deferrable upgrade, because i
 ### D9. Upgrade is a three-way comparison per part
 
 For each part, upgrade resolves the new version with the record's bindings. It compares three canonical hashes: B, the base as installed; C, the user's current part; N, the new version's part.
+
+Preview reads a file collection at its recorded manifest path and verifies its identity. If the collection moved, the published identity index can supply the new path. Only a settled lookup can establish absence. A cold or ambiguous lookup leaves the plan open until the vault can verify the collection. This keeps preview bounded after a move and avoids treating uncertainty as a deletion.
 
 | Case | Result |
 |---|---|

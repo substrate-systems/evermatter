@@ -48,6 +48,8 @@ A symbol `@<part id>` SHALL name a part of a fitting kind. A manifest field that
 
 A pack SHALL hold no rows, no `SKILL.md` outside a skill part, no nested archives and no file that its parts do not name, except a `README.md`. A pack SHALL hold at most 64 parts, 256 KiB per part file and 4 MiB in all, and a zip SHALL hold at most 256 entries. A zip SHALL pass the shared archive checks for member names, symbolic links and bounded extraction before any entry is read.
 
+A `README.md` SHALL be UTF-8 text without binary control characters.
+
 #### Scenario: A hostile archive stays inside its folder
 - **WHEN** a zip holds an entry whose path leaves the pack root, a symbolic link, a nested archive, or more than the bounds allow
 - **THEN** preview refuses and writes no entry anywhere
@@ -191,6 +193,14 @@ Running install again with the same source SHALL resume the recorded plan, check
 #### Scenario: A stop between parts resumes
 - **WHEN** install stops after it created the Books collection and before Reading sessions, and the owner runs install again with the same source
 - **THEN** the second run creates Reading sessions and Book opinions, creates no second Books collection, and marks the pack installed
+
+### Requirement: A busy store leaves the recorded plan resumable
+
+When the store refuses an install or upgrade step as busy, the operation SHALL return a resumable pause and preserve the recorded plan.
+
+#### Scenario: The store is still publishing the previous part
+- **WHEN** the store refuses the next part as busy after the plan was recorded
+- **THEN** the operation reports that it paused and how to resume the same plan
 
 ### Requirement: Install of an installed version only resolves held parts
 
@@ -339,6 +349,14 @@ Upgrade SHALL hold a part and keep C when C, B and N all differ, when the user d
 #### Scenario: A part the new version drops stays
 - **WHEN** v2 no longer holds a collection that v1 installed
 - **THEN** the collection and its rows stay, and the record marks the part as no longer in the pack
+
+### Requirement: Upgrade preview verifies the current collection
+
+Upgrade preview SHALL verify a file collection's identity at the recorded path or use a bounded lookup for its current path. When it cannot verify the current part or establish its absence, it SHALL leave the plan incomplete and name the next action.
+
+#### Scenario: An installed collection may have moved
+- **WHEN** the recorded collection path is missing and the identity lookup cannot verify its current path
+- **THEN** preview names the part and leaves the plan incomplete
 
 ### Requirement: Revise's dry run decides whether a collection change applies
 
