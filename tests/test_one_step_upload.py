@@ -875,6 +875,25 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
                         kept = _status(upload_env, status_name)
                         assert (kept["state"], kept["kept_as"]) == ("kept", kept_ref), kept
                         assert "retry" not in kept and pins[0].read_bytes() == payload
+                    if ending == "expire":
+                        lstat = Path.lstat
+
+                        def released_after_snapshot(path, *args, **kwargs):
+                            if path == pins[0]:
+                                raise FileNotFoundError(path)
+                            return lstat(path, *args, **kwargs)
+
+                        with monkeypatch.context() as released:
+                            released.setattr(Path, "lstat", released_after_snapshot)
+                            raced = _status(upload_env, status_name)
+                        assert raced["state"] == "unknown" and "kept_as" not in raced, raced
+                        # The intake row can apply with a replacement file and have no receipt for this upload.
+                        with write_intake._write(vault) as conn:
+                            conn.execute("UPDATE intake SET state = ? WHERE id = ?", (
+                                write_intake.APPLIED, kept_ref.removeprefix(write_intake.REF_PREFIX),
+                            ))
+                        applied = _status(upload_env, status_name)
+                        assert applied["state"] == "unknown" and "receipt" not in applied, applied
                     if ending == "dismiss-after-expiry":
                         write_intake.dismiss(vault, kept_ref, effect_checked=True)
                     if ending.startswith("dismiss"):

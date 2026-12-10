@@ -547,8 +547,6 @@ def _expired_pin_status(vault_root: Path, record: dict) -> dict:
         if ended["state"] == "failed":
             ended = {**ended, "reason": "the upload ended and its kept file is no longer available"}
         return {**fields, **ended}
-    if custody == "saved":
-        return {**fields, "state": "saved", "receipt": "pending"}
     return {**fields, "state": "unknown", "next": _READ_AGAIN}
 
 

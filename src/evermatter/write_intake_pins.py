@@ -558,7 +558,7 @@ def held_by(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:
     return pinned_ids(row[0] if row is not None else None)
 
 
-def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "saved", "missing", "unknown"]:
+def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "missing", "unknown"]:
     """Read whether a kept save still holds the single file of its parts upload."""
     from . import context_refs, write_intake, write_intake_kept
     from .cli_ops import OpError
@@ -572,9 +572,8 @@ def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "saved", "miss
             row = conn.execute("SELECT state, file_states FROM intake WHERE id = ?", (intake_id,)).fetchone()
         if row is None:
             return "missing"
-        if row["state"] == write_intake.APPLIED:
-            return "saved"
-        if row["state"] == write_intake_kept.REDEEMING:
+        # A redeem may substitute another file. Only a receipt bound to this upload can prove it was saved.
+        if row["state"] not in (write_intake_kept.KEPT, write_intake.FAILED):  # nosemgrep: ep-word-membership -- intake states
             return "unknown"
         store = vault_state_dir(vault_root) / STORE_DIRNAME
         # A discarded row can leave orphan bytes. Check the row before inspecting its pin.
@@ -586,10 +585,9 @@ def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "saved", "miss
                     continue
                 if stat.S_ISREG(mode):
                     return "kept"
-        return "missing"
-    except FileNotFoundError:
-        return "missing"
-    except (OSError, sqlite3.Error, TimeoutError, ValueError, RuntimeError, OpError):
+        # A pin can be released after this snapshot by a redeem that updates the upload's own status.
+        return "unknown"
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, OpError):
         return "unknown"
 
 
