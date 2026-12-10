@@ -8941,7 +8941,6 @@ class _ArtifactReferenceGate:
         self.tombstone_literals = artifact_census.LiteralAliases()
         # Path-shaped tokens that the census lacked, checked on disk once each.
         self._directly: dict[str, artifact_census.DiskMatches | None] = {}
-        self._spellings = artifact_census.DiskSpellings()
         self._stored: bool | None = None
         self._confirmed_retired: frozenset[str] = frozenset()
         self._wikilinks: dict[tuple[str, str | None], tuple[str, ...] | None] = {}
@@ -9007,7 +9006,7 @@ class _ArtifactReferenceGate:
 
     def _directly_named(self, token: str) -> artifact_census.DiskMatches | None:
         if token not in self._directly:
-            self._directly[token] = artifact_census.direct_paths(self.vault_root, token, self.census, self._spellings)
+            self._directly[token] = artifact_census.direct_paths(self.vault_root, token, self.census)
         return self._directly[token]
 
     def _store_mode(self) -> bool:
@@ -9167,12 +9166,19 @@ class _ArtifactReferenceGate:
         A proposed original that an ordinary file holds is in `found` already. `None` means one page was unreadable.
         """
         judged = set(found)
-        for logical in proposed:
-            if logical not in judged:
-                filed = self._filing(logical)
-                if filed is None:
-                    return None
-                judged.update(filed)
+        unread = [logical for logical in proposed if logical not in judged and logical not in self._filed]
+        batch: AbstractContextManager[None] = nullcontext()
+        if len(unread) > 1 and self._store_mode():
+            companions = (path for logical in unread for path in originals.companion_paths(logical))
+            batch = reserved_paths.prefetch_generic_pages(self.vault_root, companions, max_bytes=8 * 1024 * 1024)
+        with batch:
+            for logical in proposed:
+                request_budget.checkpoint()
+                if logical not in judged:
+                    filed = self._filing(logical)
+                    if filed is None:
+                        return None
+                    judged.update(filed)
         return tuple(sorted(judged))
 
     @staticmethod

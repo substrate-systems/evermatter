@@ -1115,6 +1115,34 @@ def test_a_restricted_listing_checks_case_only_renames_in_one_store_batch(stored
     assert all(all(f"'{old}'" in query for old in renamed) for query in ownership_reads)
 
 
+def test_attachment_suffix_resolution_batches_its_stored_companions(stored_root):  # noqa: F811
+    restrict_external(stored_root, 'tags: ["secret"]')
+    bound = preview._BOUND.get()[1]
+    paths = [f"Insights/Site {number}/Brief.pdf" for number in range(8)]
+    companions = tuple(
+        write.PagePut(f"{path}.md", f"---\nevidence_file: {path}\n---\n# Brief\n".encode())
+        for path in paths
+    )
+    write.commit(bound, write.StoreChange(write.Origin.GOVERNED, "test", puts=companions))
+    assert not projector.drain(stored_root, bound)
+    settle(stored_root, bound)
+    artifact_census.withdraw(stored_root)
+    assert all(not (stored_root / path).exists() for path in paths)
+
+    statements = []
+    with request_scope(EXTERNAL), read.request_snapshot(stored_root), read.snapshot(stored_root) as snapshot:
+        snapshot.connection.set_trace_callback(statements.append)
+        try:
+            gate = egress._ArtifactReferenceGate(stored_root, principal=None, purpose=None)
+            assert gate.resolve("[[Brief.pdf]]") == tuple(f"{path}.md" for path in paths)
+        finally:
+            snapshot.connection.set_trace_callback(None)
+    body_reads = [query for query in statements if "body FROM" in query
+                  and any(f"'{path}.md'" in query for path in paths)]
+    assert len(body_reads) == 1
+    assert all(f"'{path}.md'" in body_reads[0] for path in paths)
+
+
 def test_redaction_keeps_a_withheld_overlay_page_before_it_projects(stored_root):  # noqa: F811
     restrict_external(stored_root, 'tags: ["secret"]')
     bound = preview._BOUND.get()[1]

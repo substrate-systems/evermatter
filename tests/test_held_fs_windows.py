@@ -102,6 +102,11 @@ def test_windows_probe_and_relative_leaf_round_trip(tmp_path: Path) -> None:
             assert filesystem.directory_version(parent).require() == changed
             with filesystem.file(parent, "two.txt", access="mutate").require() as two:
                 assert filesystem.link(two, parent, "three.txt").ok
+            with filesystem.parent("PARENT").require() as variant:
+                with filesystem.file(variant, "TWO.TXT").require() as two:
+                    assert filesystem.relative_spelling(two).require() == "parent/two.txt"
+                with filesystem.file(variant, "THREE.TXT").require() as three:
+                    assert filesystem.relative_spelling(three).require() == "parent/three.txt"
             with filesystem.file(parent, "three.txt", access="mutate").require() as three:
                 assert filesystem.unlink(three).ok
 

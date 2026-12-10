@@ -27,7 +27,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -954,74 +954,39 @@ def note_touched(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> N
     _note(vault_root, paths, created=False)
 
 
-def _probe_failed(error: held_fs.HeldFsError | None) -> str:
-    # A missing leaf, a non-file leaf (a link or a directory) and a malformed
-    # path are not a file. Any other refusal leaves the question open.
-    return "absent" if error is not None and error.code in {"MISSING", "UNSAFE_PATH"} else "unknown"
+@contextmanager
+def _hold_spelling(
+    vault_root: Path, relative: str,
+) -> Iterator[tuple[held_fs.HeldFilesystem, held_fs.HeldDirectory, held_fs.HeldFile]]:
+    parent_path, _, leaf = relative.rpartition("/")
+    with held_fs.acquire(vault_root).require() as fs, fs.parent(parent_path or ".").require() as parent:
+        with fs.file(parent, leaf).require() as file:
+            yield fs, parent, file
 
 
 def _probe(vault_root: Path, relative: str) -> held_fs.StableIdentity | str:
     """The held file's identity, `absent` or `unknown` for one vault-relative spelling."""
-    parent_path, _, leaf = relative.rpartition("/")
     try:
-        acquired = held_fs.acquire(Path(vault_root))
-        if not acquired.ok:
-            return _probe_failed(acquired.error)
-        with acquired.require() as filesystem:
-            parent = filesystem.parent(parent_path or ".")
-            if not parent.ok:
-                return _probe_failed(parent.error)
-            with parent.require() as directory:
-                found = filesystem.file(directory, leaf)
-                if not found.ok:
-                    return _probe_failed(found.error)
-                with found.require() as file:
-                    return file.identity
-    except (OSError, held_fs.HeldFsError):
+        with _hold_spelling(vault_root, relative) as (_fs, _parent, file):
+            return file.identity
+    except held_fs.HeldFsError as error:
+        # A non-file leaf or malformed spelling names no file. An I/O refusal leaves it unknown.
+        return "absent" if error.code in {"MISSING", "UNSAFE_PATH"} else "unknown"
+    except OSError:
         return "unknown"
 
 
-class DiskSpellings:
-    """Held directory entries reused during one artifact gate pass."""
-
-    def __init__(self) -> None:
-        self._directories: dict[str, tuple[held_fs.FileVersion, dict[str, list[str]]]] = {}
-
-    def _names(self, fs: held_fs.HeldFilesystem, parent: str, name: str) -> list[str] | None:
-        with fs.parent(parent or ".").require() as directory:
-            version = fs.directory_version(directory).require()
-            saved = self._directories.get(parent)
-            if saved is not None and saved[0] == version:
-                names = saved[1]
-            else:
-                names = {}
-                with closing(fs.iter_names(directory)) as entries:
-                    for entry in entries:
-                        request_budget.checkpoint()
-                        names.setdefault(held_fs.vault_name_key(entry), []).append(entry)
-                if fs.directory_version(directory).require() != version:
-                    return None
-                self._directories[parent] = version, names
-        return names.get(held_fs.vault_name_key(name), [])
-
-    def verify(self, vault_root: Path, requested: str, indexed: str) -> str | None:
-        """Verify differing path components when both spellings opened the same file."""
-        parts: list[str] = []
-        try:
-            with held_fs.acquire(vault_root).require() as fs:
-                for name, known in zip(requested.split("/"), indexed.split("/"), strict=True):
-                    if name != known:
-                        matches = self._names(fs, "/".join(parts), name)
-                        if matches is None:
-                            return None
-                        if name not in matches:
-                            if len(matches) != 1:
-                                return None
-                            (name,) = matches
-                    parts.append(name)
-        except (OSError, held_fs.HeldFsError):
-            return None
-        return "/".join(parts)
+def _opened_spelling(vault_root: Path, requested: str, identity: held_fs.StableIdentity) -> str | None:
+    """Read the actual directory entry without traversing unrelated directory entries."""
+    try:
+        with _hold_spelling(vault_root, requested) as (fs, parent, file):
+            if file.identity != identity:
+                return None
+            actual = fs.relative_spelling(file).require()
+            fs.validate_directory(parent, require_name="/" in requested).require()
+            return actual if held_fs.vault_name_key(actual) == held_fs.vault_name_key(requested) else None
+    except (OSError, held_fs.HeldFsError):
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1040,7 +1005,7 @@ def stored_paths(vault_root: Path, paths: set[str]) -> frozenset[str]:
         return view.held_pages(paths).union(view.binary_records(paths))
 
 
-def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: DiskSpellings) -> DiskMatches | None:
+def direct_paths(vault_root: Path, token: str, census: CensusView) -> DiskMatches | None:
     """The vault paths that a path-shaped token names on disk, by one no-follow check each.
 
     The token is vault-relative, or relative to the knowledge base folder. A
@@ -1062,10 +1027,9 @@ def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: Di
             key = held_fs.vault_name_key(relative)
             indexed = tuple(path for path in census.paths(key) if held_fs.vault_name_key(path) == key)
             observed = {path: _probe(vault_root, path) for path in indexed if path != relative}
-            equivalent = next((path for path in observed if observed[path] == outcome), None)
-            if equivalent is not None:
+            if outcome in observed.values():
                 # The same inode can have different directory entries or have been renamed since publication.
-                if (spelling := spellings.verify(vault_root, relative, equivalent)) is None:
+                if (spelling := _opened_spelling(vault_root, relative, outcome)) is None:
                     return None
                 relative = spelling
             if relative not in indexed:
@@ -1074,7 +1038,7 @@ def direct_paths(vault_root: Path, token: str, census: CensusView, spellings: Di
                 if old == relative:
                     continue
                 if previous == "absent" or (
-                    previous == outcome and spellings.verify(vault_root, old, relative) == relative
+                    previous == outcome and _opened_spelling(vault_root, old, outcome) == relative
                 ):
                     retired.add(old)
         present.append(relative)

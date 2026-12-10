@@ -59,6 +59,7 @@ FILE_OPEN = 1
 FILE_CREATE = 2
 FILE_OPEN_IF = 3
 OPEN_EXISTING = 3  # Win32 disposition for CreateFileW, separate from NtCreateFile.
+VOLUME_NAME_NT = 2  # GetFinalPathNameByHandleW with FILE_NAME_NORMALIZED (zero).
 FILE_DIRECTORY_FILE = 0x00000001
 FILE_NON_DIRECTORY_FILE = 0x00000040
 FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020
@@ -191,6 +192,7 @@ if os.name == "nt":  # pragma: no cover - executed by windows-latest
     GetFileInformationByHandle = ctypes.windll.kernel32.GetFileInformationByHandle
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     CreateFileW = _kernel32.CreateFileW
+    GetFinalPathNameByHandleW = _kernel32.GetFinalPathNameByHandleW
     CloseHandle = ctypes.windll.kernel32.CloseHandle
     FlushFileBuffers = _kernel32.FlushFileBuffers
 
@@ -248,6 +250,8 @@ if os.name == "nt":  # pragma: no cover - executed by windows-latest
         c_void_p,
     ]
     CreateFileW.restype = c_void_p
+    GetFinalPathNameByHandleW.argtypes = [c_void_p, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    GetFinalPathNameByHandleW.restype = wintypes.DWORD
     CloseHandle.argtypes = [c_void_p]
     CloseHandle.restype = wintypes.BOOL
     FlushFileBuffers.argtypes = [c_void_p]
@@ -261,6 +265,7 @@ else:  # pragma: no cover - keeps Linux imports syntactically safe
     GetFileInformationByHandleEx = None
     GetFileInformationByHandle = None
     CreateFileW = None
+    GetFinalPathNameByHandleW = None
     CloseHandle = None
     FlushFileBuffers = None
 
@@ -661,6 +666,19 @@ class WindowsHeldFile(HeldFile):
             self.closed = True
 
 
+def _normalized_name(descriptor: int) -> str:
+    assert GetFinalPathNameByHandleW is not None
+    handle = _native(descriptor)
+    buffer = create_unicode_buffer(260)
+    size = GetFinalPathNameByHandleW(handle, buffer, len(buffer), VOLUME_NAME_NT)
+    if size >= len(buffer):
+        buffer = create_unicode_buffer(size)
+        size = GetFinalPathNameByHandleW(handle, buffer, len(buffer), VOLUME_NAME_NT)
+    if not 0 < size < len(buffer):
+        raise OSError("the held file's normalized name is unavailable")
+    return buffer.value
+
+
 class WindowsHeldFilesystem(HeldFilesystem):
     def __init__(self, root: Path, descriptor: int, capabilities: Capabilities) -> None:
         self._root = root
@@ -689,6 +707,18 @@ class WindowsHeldFilesystem(HeldFilesystem):
             raise OSError(errno.ESTALE, "held file is unavailable")
         file.check()
         return file
+
+    def relative_spelling(self, file: HeldFile) -> HeldResult[str]:
+        try:
+            checked = self._check_file(file)
+            root = _normalized_name(self.descriptor).rstrip("\\") + "\\"
+            path = _normalized_name(checked.descriptor)
+            checked.check()
+            if not checked.named or not path.startswith(root):
+                return HeldResult(error=HeldFsError("UNSAFE_PATH", "held file is outside the root"))
+            return HeldResult(value=path[len(root):].replace("\\", "/"))
+        except OSError as error:
+            return HeldResult(error=_error(error))
 
     def parent(
         self,

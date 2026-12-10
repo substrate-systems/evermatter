@@ -284,6 +284,19 @@ def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(
     assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
+def _case_insensitive_leaves(vault: Path, monkeypatch: pytest.MonkeyPatch, aliases: dict[str, str]) -> None:
+    """Make a byte-exact volume open each alias through the same held file as its native spelling."""
+    with held_fs.acquire(vault).require() as fs:
+        backend = type(fs)
+    original = backend.file
+    names = {Path(alias).name: Path(actual).name for alias, actual in aliases.items()}
+
+    def open_leaf(fs, parent, leaf, **options):
+        return original(fs, parent, names.get(leaf, leaf), **options)
+
+    monkeypatch.setattr(backend, "file", open_leaf)
+
+
 def test_a_case_insensitive_open_keeps_one_wikilink_destination(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     actual = f"{RELEASED_DIR}/Brief.md"
     requested = f"{RELEASED_DIR}/BRIEF.md"
@@ -291,12 +304,7 @@ def test_a_case_insensitive_open_keeps_one_wikilink_destination(vault: Path, mon
     _withhold_from_external(vault, "Notes/Patterns/**")
     _publish(vault)
     if not (vault / requested).exists():
-        probe = artifact_census._probe
-
-        def case_insensitive_open(root: Path, relative: str):
-            return probe(root, actual if relative == requested else relative)
-
-        monkeypatch.setattr(artifact_census, "_probe", case_insensitive_open)
+        _case_insensitive_leaves(vault, monkeypatch, {requested: actual})
 
     with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
         gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
@@ -311,12 +319,7 @@ def test_a_case_insensitive_open_uses_the_new_spelling_after_a_rename(vault: Pat
     _publish(vault)
     before.rename(before.with_name("temporary-name.md")).rename(vault / requested)
     if not (vault / actual).exists():
-        probe = artifact_census._probe
-
-        def case_insensitive_open(root: Path, relative: str):
-            return probe(root, requested if relative == actual else relative)
-
-        monkeypatch.setattr(artifact_census, "_probe", case_insensitive_open)
+        _case_insensitive_leaves(vault, monkeypatch, {actual: requested})
 
     with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
         gate = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
@@ -327,7 +330,7 @@ def test_a_case_insensitive_open_uses_the_new_spelling_after_a_rename(vault: Pat
     assert _gate(vault, f"[[{requested}]]") == egress.WITHHELD_REFERENCE
 
 
-def test_different_case_aliases_share_one_held_directory_read(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_case_aliases_resolve_without_enumerating_their_directory(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requested = [f"{RELEASED_DIR}/BRIEF-{i}.md" for i in range(12)]
     originals = {path: f"{RELEASED_DIR}/Brief-{i}.md" for i, path in enumerate(requested)}
     for path in originals.values():
@@ -335,12 +338,7 @@ def test_different_case_aliases_share_one_held_directory_read(vault: Path, monke
     _withhold_from_external(vault, "Notes/Patterns/**")
     _publish(vault)
     if not (vault / requested[0]).exists():
-        probe = artifact_census._probe
-
-        def case_insensitive_open(root: Path, relative: str):
-            return probe(root, originals.get(relative, relative))
-
-        monkeypatch.setattr(artifact_census, "_probe", case_insensitive_open)
+        _case_insensitive_leaves(vault, monkeypatch, originals)
     with held_fs.acquire(vault).require() as fs:
         backend = type(fs)
     iterations = 0
@@ -354,7 +352,7 @@ def test_different_case_aliases_share_one_held_directory_read(vault: Path, monke
     monkeypatch.setattr(backend, "iter_names", count_entries)
     text = " ".join(f"[[{path}]]" for path in requested)
     assert _gate(vault, text) == text
-    assert iterations == 1
+    assert iterations == 0
 
 
 def test_hard_linked_spellings_keep_separate_release_decisions(vault: Path) -> None:
