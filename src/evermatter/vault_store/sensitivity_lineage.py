@@ -1954,16 +1954,17 @@ def _citers(conn: sqlite3.Connection, seeds: set[int], limit: int) -> list[str]:
 
 
 def _row_seeds(conn: sqlite3.Connection, owed_rows: list[int], rules: ClaimRules) -> set[int] | None:
+    from ..collection_store import typed_storage
     from ..governance import trusted_views
 
     seeds: set[int] = set()
     names: set[str] = set()
-    reverse: set[str] = set()
     collections = _Collections(conn, rules)
     symmetric: dict[str, tuple[LinkDeclaration, ...]] = {}
+    reverse_rows: dict[tuple[int, int], tuple[LinkDeclaration, ...]] = {}
     pages = trusted_views.source(conn, "pages")
-    for row_id, version, encoding, raw_values, cid, item_key, path, title, known in conn.execute(
-        "SELECT r.row_id, r.row_version, r.encoding, r.values_json, r.collection_id, "
+    for row_id, version, cid, item_key, path, title, known in conn.execute(
+        "SELECT r.row_id, r.row_version, r.collection_id, "
         "r.item_key, r.view_path, p.title, i.item_id "
         "FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value "
         f"JOIN {OWED} o ON o.key = '{ROW_KEY}' || r.row_id "
@@ -1977,15 +1978,7 @@ def _row_seeds(conn: sqlite3.Connection, owed_rows: list[int], rules: ClaimRules
         if cid not in symmetric:
             symmetric[cid] = tuple(link for link in fields if rules.symmetric(link.relation))
         if symmetric[cid]:
-            # A new symmetric claim can give its target a class before the reverse edge reaches the graph.
-            values, _ = _version_payload(conn, row_id, version, encoding, raw_values, None)
-            if values is None:
-                return None
-            for link in symmetric[cid]:
-                for target in link.values(values):
-                    reverse.update(claim_keys(target))
-            if len(reverse) > OVERLAY_ITEMS:
-                return None
+            reverse_rows[row_id, version] = symmetric[cid]
         # A first write or a changed view name can resolve a claim before the store records its edge.
         names.update(_row_names(cid, item_key, path, title, shared))
     if names:
@@ -1993,7 +1986,19 @@ def _row_seeds(conn: sqlite3.Connection, owed_rows: list[int], rules: ClaimRules
             "SELECT DISTINCT stater FROM sensitivity_claims WHERE reverse = 0 AND lookup_key IN "
             "(SELECT value FROM json_each(?)) LIMIT ?", (json.dumps(sorted(names)), OVERLAY_ITEMS + 1),
         ))
-    if reverse:
+    if reverse_rows:
+        # A new symmetric claim can give its target a class before the reverse edge reaches the graph.
+        try:
+            values_by_version = typed_storage.version_values_batch(conn, reverse_rows)
+        except (typed_storage.TypedStorageError, ValueError):
+            return None
+        reverse: set[str] = set()
+        for key, fields in reverse_rows.items():
+            for link in fields:
+                for target in link.values(values_by_version[key]):
+                    reverse.update(claim_keys(target))
+            if len(reverse) > OVERLAY_ITEMS:
+                return None
         seeds.update(_resolve(conn, reverse, limit=OVERLAY_ITEMS + 1))
     return seeds
 

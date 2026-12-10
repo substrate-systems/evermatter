@@ -454,7 +454,8 @@ def test_a_row_whose_link_field_names_a_labelled_page_by_title_holds_its_class(
     assert "Harbour check" in released
 
 
-def test_a_pending_symmetric_record_link_withholds_its_new_target(vault):  # noqa: F811
+@pytest.mark.parametrize("encoding", ["json-v1", "typed-v2"])
+def test_a_pending_symmetric_record_link_withholds_its_new_target(vault, encoding):  # noqa: F811
     import yaml
 
     from evermatter import relation_registry
@@ -481,6 +482,8 @@ def test_a_pending_symmetric_record_link_withholds_its_new_target(vault):  # noq
         with request_scope(OWNER):
             bound.create_collection("Knowledge Base/Records/Visits/_collection.md", text, why="track visits",
                                     scaffold=False)
+            if encoding != "json-v1":
+                assert bound.migrate_typed_encoding(VISITS, encoding=encoding) == "ready"
         settle_rows(vault, bound)
         assert withheld_from_external(vault, [CLINIC, SUMMARY, OPEN]) == set()
 
