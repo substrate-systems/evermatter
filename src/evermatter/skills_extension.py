@@ -17,7 +17,6 @@ import binascii
 import hashlib
 import json
 import mimetypes
-import re
 import threading
 import time
 from collections import Counter, OrderedDict
@@ -258,29 +257,38 @@ def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
     return "\n\n" + "\n".join(lines) + "\n"
 
 
-#: A frontmatter key that YAML reads as itself when unquoted; any other key is written as a JSON string. It checks the
-#: key's shape, not its meaning.
-_PLAIN_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
-
-
 def _served_frontmatter(frontmatter: dict[str, Any]) -> str:
     """The served page's frontmatter, written from the listed values, each as JSON.
 
     The client reads the served `SKILL.md` and compares its frontmatter with the list field by field, and YAML readers
     differ: a YAML 1.1 reader takes an unquoted `2026-03-14T08:30:00Z` as a date and `yes` as true, the 1.2 core
     schema takes both as text. A JSON value reads the same in all of them, so the check holds whatever the client's
-    reader. A NaN or infinite float has no JSON spelling, so it raises `ValueError` and the skill is not listed.
+    reader. A NaN or infinite float has no JSON spelling, so it raises `ValueError`.
     """
-    lines = [
-        f"{key if _PLAIN_KEY.fullmatch(key) else json.dumps(key)}: {json.dumps(value, ensure_ascii=False, allow_nan=False)}"
-        for key, value in frontmatter.items()
-    ]
+    # Keys too, and ASCII escapes: a bare `on` is a boolean to YAML 1.1, and a raw U+0085 is a line break to it.
+    lines = [f"{json.dumps(key)}: {json.dumps(value, allow_nan=False)}" for key, value in frontmatter.items()]
     return "---\n" + "\n".join(lines) + "\n---\n"
 
 
 def _json_safe(value: Any) -> Any:
-    """A frontmatter value as JSON carries it; a date is its ISO text."""
-    return json.loads(json.dumps(value, default=lambda item: item.isoformat() if hasattr(item, "isoformat") else str(item)))
+    """A frontmatter value as JSON carries it: a date is its ISO text, and every map key is text.
+
+    The vault's YAML 1.1 reader makes a date of a key such as `2026-03-14:`, and `json.dumps` converts values only,
+    never keys, so the keys are converted here.
+    """
+    if isinstance(value, dict):
+        return {_json_key(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def _json_key(key: Any) -> str:
+    if isinstance(key, str):
+        return key
+    return key.isoformat() if hasattr(key, "isoformat") else json.dumps(key)
 
 
 def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderFiles) -> _Served | None:
@@ -296,6 +304,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     try:
         head = _served_frontmatter(frontmatter)
     except ValueError:
+        # A NaN or infinite float has no JSON spelling; this skill drops out alone, not the whole page.
         return None
     data = (head + "\n" + body + _trailer(root, offer, skill, body)).encode("utf-8")
     resources = [{"uri": uri(skill.name), "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data)}]

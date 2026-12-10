@@ -107,6 +107,18 @@ def test_the_served_frontmatter_reads_as_the_listed_values_whatever_the_clients_
     assert page.split("---\n", 2)[2].startswith("\n# Plan a trip\n\n1. Pack.\n")
 
 
+def test_a_skill_whose_frontmatter_keys_read_as_dates_is_listed_and_leaves_the_others_listed(trip_vault):
+    # YAML 1.1 makes a date of the key `2026-03-14:`, which JSON cannot carry; it emptied the whole list.
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\n"
+           "history:\n  2026-03-14: created\n---\n\n# Plan a trip\n")
+    _refresh(trip_vault)
+
+    names = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+
+    assert "book-a-hotel" in names
+    assert _entry(trip_vault, "plan-a-trip")["frontmatter"]["history"] == {"2026-03-14": "created"}
+
+
 def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skill_from_this_server(trip_vault):
     page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
 
@@ -114,7 +126,7 @@ def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skil
 
     assert skill_block.FOLLOW in trailer
     assert "the skill `book-a-hotel` from this server" in trailer
-    assert page.startswith('---\nname: "plan-a-trip"\n')
+    assert page.startswith('---\n"name": "plan-a-trip"\n')
 
 
 def test_a_linked_skill_the_client_is_not_offered_is_not_named(trip_vault):
