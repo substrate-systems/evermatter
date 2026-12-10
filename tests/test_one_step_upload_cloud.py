@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -145,23 +146,29 @@ def test_a_cloud_upload_distinguishes_an_existing_save(cell, tmp_path, monkeypat
     from evermatter import lexstore
 
     key, app, vault = cell
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     payload = b"one original already kept\n"
     file = tmp_path / "recording.bin"
     file.write_bytes(payload)
+    # Start with a current catalogue so the first save can publish its own digest entry.
+    store = lexstore.get_store(vault)
+    assert store.rebuild_atomic()
 
     with _listening(_gateway_app(key, app, streaming=False, seen=[])) as listener:
         _behind_gateway(monkeypatch, listener)
         first = _save_source(app, key, str(file))
-        assert _run_line(first["send"]["shell"], tmp_path)[0] == 0
-        # The digest catalogue normally catches up after the save returns.
-        lexstore.get_store(vault).rebuild_atomic()
+        first_rc, first_output = _run_line(first["send"]["shell"], tmp_path)
+        assert first_rc == 0, first_output
+        kept = json.loads(first_output.splitlines()[1].removeprefix("diagnostics: "))["diagnostics"]
+        assert lexstore.payload_candidates(vault, hashlib.sha256(payload).hexdigest()) == (kept["page"],)
         second = _run(app, lambda client: _tool(client, "save_source", {
             "title": "A different title", "source_kind": "session", "upload": {"path": str(file)},
         }, _mcp_origin(key, LOGIN_A)))
         rc, output = _run_line(second["send"]["shell"], tmp_path)
 
     assert rc == 0 and output.splitlines()[0] == "Already saved. This attempt added no details.", output
-    assert '"state":"already_stored"' in output
+    reused = json.loads(output.splitlines()[1].removeprefix("diagnostics: "))["diagnostics"]
+    assert reused["state"] == "already_stored" and reused["page"] == kept["page"]
     assert sum(path.read_bytes() == payload for path in vault.rglob("*.bin")) == 1
 
 

@@ -144,7 +144,9 @@ When an arrival save finds the file's exact bytes kept by an earlier save, the s
 #### Scenario: A second save of the same file
 
 - **WHEN** a second `save_source` sends bytes that an earlier Source keeps
-- **THEN** the line prints "Already saved as <the earlier title>; this save's title and details were not added." and exits 0
+- **THEN** the personal line prints "Already saved as <the earlier title>; this save's title and details were not added."
+- **AND** the Cloud line prints "Already saved. This attempt added no details." and names the earlier page in diagnostics
+- **AND** the line exits 0
 - **AND** no page carries the second save's title
 
 #### Scenario: Its reply is withheld

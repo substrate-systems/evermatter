@@ -170,7 +170,8 @@ A save-bound send SHALL return JSON with `outcome` first. It SHALL use 201 for a
 
 - **WHEN** a one-request arrival save commits
 - **THEN** the answer is 201 with a JSON body whose `outcome` says it was saved, and the line exits 0
-- **AND** the line prints that sentence, then one diagnostics line that names the status and the saved file's page or `cite`, with no hash, size or warnings
+- **AND** the personal line prints that sentence, and the Cloud line prints "Saved the file."
+- **AND** the line prints diagnostics naming the status and the saved file's page or `cite`, with no hash, size or warnings
 
 #### Scenario: A file an earlier save keeps
 
