@@ -1066,7 +1066,9 @@ async def await_lanes_warm(client: Any, cases: Sequence[Any], bound: float) -> d
         warming = []
         for case in searches:
             # A caller that asks for timings keeps the reply's own `warming` block, which names each lane.
-            data = await call(client, case.tool, {**case.arguments, "include_timings": True})
+            # The tool takes the flag only inside `options`, beside the case's own options (its mode).
+            options = {**(case.arguments.get("options") or {}), "include_timings": True}
+            data = await call(client, case.tool, {**case.arguments, "options": options})
             lanes = ((data or {}).get("warming") or {}).get("components") if isinstance(data, dict) else None
             if lanes:
                 warming.append({"case": case.id, "lanes": sorted(lanes)})
@@ -1074,18 +1076,19 @@ async def await_lanes_warm(client: Any, cases: Sequence[Any], bound: float) -> d
             break
         if time.monotonic() - started > bound:
             return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": warming}
+        await asyncio.sleep(1.0)
     return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": []}
 
 
-def field_diff(first: Any, second: Any, path: str = "", limit: int = 6) -> list[dict[str, str]]:
+def field_diff(first: Any, second: Any, path: str = "") -> list[dict[str, str]]:
     """The fields at which two answers differ, with short values."""
     found: list[dict[str, str]] = []
     if isinstance(first, dict) and isinstance(second, dict):
         for key in sorted(set(first) | set(second)):
-            found += field_diff(first.get(key), second.get(key), f"{path}.{key}".lstrip("."), limit)
+            found += field_diff(first.get(key), second.get(key), f"{path}.{key}".lstrip("."))
     elif isinstance(first, list) and isinstance(second, list) and len(first) == len(second):
         for index, (one, two) in enumerate(zip(first, second, strict=True)):
-            found += field_diff(one, two, f"{path}[{index}]", limit)
+            found += field_diff(one, two, f"{path}[{index}]")
     elif isinstance(first, str) and isinstance(second, str):
         if first != second:
             at = next(
@@ -1103,7 +1106,7 @@ def field_diff(first: Any, second: Any, path: str = "", limit: int = 6) -> list[
             )
     elif first != second:
         found.append({"field": path, "first": str(first)[:120], "second": str(second)[:120]})
-    return found[:limit]
+    return found
 
 
 def slim(answers: dict[str, Any]) -> dict[str, Any]:
@@ -1118,23 +1121,23 @@ def slim(answers: dict[str, Any]) -> dict[str, Any]:
 
 
 def compare_canary(first: Sequence[dict[str, Any]], second: Sequence[dict[str, Any]]) -> list[dict]:
-    """Every case whose verdict or answer differs between two runs, with the fields that differ.
+    """Every case whose verdict or answer differs between two runs, with every field that differs.
 
-    The report keeps six fields per case but counts them all, and puts the reply's `notice` (results
-    that may be incomplete) first: sorted keys put it after the hits, where the cap hid it.
+    The reply's `notice` (results that may be incomplete) comes first: sorted keys put it after the
+    hits, and the report keeps no answer bodies to read it from later.
     """
     found = []
     for a, b in zip(first, second, strict=True):
         if {k: v for k, v in a.items() if k != "ms"} == {k: v for k, v in b.items() if k != "ms"}:
             continue
-        fields = field_diff(a["answer"], b["answer"], limit=10**6)
+        fields = field_diff(a["answer"], b["answer"])
         fields.sort(key=lambda field: field["field"] != "notice")
         found.append({
             "case": a["case"],
             "first_outcome": a["outcome"],
             "second_outcome": b["outcome"],
             "differing_fields": len(fields),
-            "fields": fields[:6],
+            "fields": fields,
         })
     return found
 
@@ -2038,6 +2041,12 @@ class Rehearsal:
             for kind in ("canary", "canary_settled", "queries")
         ]
         failed = [s["step"] for s in self.steps if s["ok"] is False]
+        # A phase measured while a search lane was still warming can differ by warmth, not by mode.
+        warming = [
+            name
+            for name in ("file_baseline", "store_after_migrate", "store_after_stream", "file_after_rollback")
+            if ((self.report.get(name) or {}).get("lanes_warm") or {}).get("still_warming")
+        ]
         totals = {
             "steps": len(self.steps),
             "steps_failed": len(failed),
@@ -2047,6 +2056,7 @@ class Rehearsal:
             "kills_that_left_work": sum(bool(t["left_work_for_a_person"]) for t in trials),
             "kills_with_a_wrong_state": sum(bool(t["wrong_after_recovery"]) for t in trials),
             "answer_differences": sum(differences),
+            "phases_still_warming": warming,
             **self.coverage(),
             "registry_settled": self.report.get("registry", {}).get("settled"),
         }
@@ -2056,6 +2066,7 @@ class Rehearsal:
             and not totals["kills_that_left_work"]
             and not totals["kills_with_a_wrong_state"]
             and not totals["answer_differences"]
+            and not warming
             and totals["queries_with_hits"]  # equal empty answers prove nothing
             and totals["registry_settled"]
             and totals["kills_run"] == self.args.kills
@@ -2093,6 +2104,7 @@ def summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> str:
         f"- Kills that left work for a person: {totals['kills_that_left_work']}",
         f"- Kills that left a state that is still wrong: {totals['kills_with_a_wrong_state']}",
         f"- Answer differences between modes on the same bytes: {totals['answer_differences']}",
+        f"- Phases measured while a search lane was still warming: {len(totals['phases_still_warming'])}",
         f"- Answers compared: {totals['canary_cases']} canary cases (read twice; "
         f"{totals['canary_cases_meeting_their_expectation_in_file_mode']} meet their own "
         f"expectation in file mode) and {totals['query_runs']} query runs "

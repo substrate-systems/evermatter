@@ -260,6 +260,29 @@ def test_a_canary_difference_counts_every_field_and_leads_with_the_notice():
     second = {"hits": [hit, other, hit]}
     row = {"case": "c", "outcome": "ok", "ms": 1}
     [found] = rehearsal.compare_canary([{**row, "answer": first}], [{**row, "answer": second}])
-    assert found["differing_fields"] == 7
-    assert [field["field"] for field in found["fields"]][0] == "notice"
-    assert len(found["fields"]) == 6
+    assert found["differing_fields"] == len(found["fields"]) == 7
+    assert found["fields"][0]["field"] == "notice"
+
+
+def test_a_phase_whose_search_lane_stays_warming_is_reported_as_still_warming(vault, monkeypatch):
+    """Defect: the warm-up sent a flag the served search refuses, so every phase read as warm at once."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastmcp import Client
+
+    from evermatter import commands, server
+
+    def warming(*args, **kwargs):
+        return {"hits": [], "warming": {"components": ["dataset_values"]}}
+
+    monkeypatch.setattr(commands, "op_find", warming)
+    case = SimpleNamespace(id="c", tool="search_memory",
+                           arguments={"query": "anything", "options": {"mode": "keyword"}})
+
+    async def warm_up():
+        async with Client(server.build_server(require_auth=False)) as client:
+            return await rehearsal.await_lanes_warm(client, [case], bound=0.0)
+
+    found = asyncio.run(warm_up())
+    assert found["still_warming"] == [{"case": "c", "lanes": ["dataset_values"]}]
