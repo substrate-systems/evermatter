@@ -107,10 +107,11 @@ the sentence; `evermatter store-mode status` names them on the host. The categor
 surface. An unreadable store reports the category's coverage as unknown, never as empty.
 
 1. Show the owner the held files and ask whether any of them belongs in the collection.
-2. If a file belongs there, fix it so the import can take it, then rerun the import with `manage_memory` operation
-   `maintenance.collections`.
-3. If the owner accepts that the files stay out, preview `maintenance.collections` for that collection, then apply
-   it with `acknowledge_skipped=true`, the collection and the `plan_id` that the preview names.
+2. With the owner's agreement, save wanted content with `record_memory` or `plan_memory` and `action=add`.
+3. When the owner accepts the disposition of the files, preview `maintenance.collections` without a collection.
+4. Apply the preview's acknowledgement hint for that collection and give a one-line reason.
+
+The acknowledgement leaves the held files on disk.
 
 ## Duplicate content and source URLs
 

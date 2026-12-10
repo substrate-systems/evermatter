@@ -1980,8 +1980,7 @@ def test_a_page_that_a_tool_wrote_in_file_mode_migrates_without_a_rebuild(vault,
 def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without_its_body_offset(
     vault, capsys, monkeypatch
 ):
-    """The migration's printed remedy runs clean and the same refusal comes back: under a managed service a reconcile
-    hands the lexical work to the service's repair, which keeps every row whose page hashes still match."""
+    """Migration's repair must fix legacy rows even with a current checkpoint or a reusable catalogue."""
     from dataclasses import replace
 
     from evermatter import commands, semantic_index
@@ -2017,4 +2016,21 @@ def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without
     assert store.rebuild_atomic()
     assert reuses == ["current"], "the repair must start from a copy of the live search index"
     assert type(lexical_structure(vault, created)["source_body_start"]) is int
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+
+def test_maintain_reconcile_repairs_an_earlier_body_offset_even_with_a_current_checkpoint(vault, capsys):
+    """Retrying migration after a current reconcile fails if the old parse survives the checkpoint shortcut."""
+    assert cli._simple_maintain_main(["--reconcile", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["lexical_status"] == "current"
+    structure = lexical_structure(vault, ALPHA)
+    assert type(structure["source_body_start"]) is int
+    structure["source_body_start"] = None
+    with closing(sqlite3.connect(lexstore.lexical_path(vault))) as reader, reader:
+        reader.execute("UPDATE pages SET structure_json = ? WHERE path = ?", (json.dumps(structure), ALPHA))
+
+    assert cli._simple_maintain_main(["--reconcile", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["lexical_status"] == "current"
+    assert type(lexical_structure(vault, ALPHA)["source_body_start"]) is int
+    stop_writer()
     assert migrate_apply(vault) == 0, capsys.readouterr().err

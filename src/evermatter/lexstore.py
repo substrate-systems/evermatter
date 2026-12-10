@@ -6462,11 +6462,11 @@ REFRESH_NOT_APPLICABLE = "not_applicable"
 REFRESH_UNKNOWN = "unknown"
 
 
-def refresh(vault_root: Path) -> str:
+def refresh(vault_root: Path, *, repair_legacy_structure: bool = False) -> str:
     """`ensure_fresh`, returning which of the `REFRESH_*` outcomes the pass reached."""
     if not _catalog_usable():
         return REFRESH_NOT_APPLICABLE
-    return get_store(vault_root).refresh()
+    return get_store(vault_root).refresh(repair_legacy_structure=repair_legacy_structure)
 
 
 def cache_token(vault_root: Path) -> str:
@@ -7271,6 +7271,16 @@ class PageRows:
     unit_rows: tuple[unit_rows_module.UnitRow, ...] = ()
     mention_terms: str = ""
     mention_regions: ProseRegions | None = None
+
+
+def _structure_with_body_offset(raw: str | None) -> dict[str, Any] | None:
+    try:
+        structure = json.loads(raw or "")
+    except ValueError:
+        return None
+    if isinstance(structure, dict) and type(structure.get("source_body_start")) is int:
+        return structure
+    return None
 
 
 def page_rows(
@@ -9698,7 +9708,7 @@ class LexicalStore:
             signatures[Path(sp)] = signature
         return members, signatures
 
-    def _heal_delta(self, conn: sqlite3.Connection) -> None:
+    def _heal_delta(self, conn: sqlite3.Connection, *, reparse: frozenset[str] = frozenset()) -> None:
         """Reconcile the sidecar to the markdown walks by touching ONLY the rows
         that drifted — the incremental alternative to `_rebuild`'s wipe-and-repopulate.
 
@@ -9733,12 +9743,12 @@ class LexicalStore:
             self._delete_orphan_rows(conn)
             for rel, (rowid, mtime_ns, in_kb, in_vault) in stored.items():
                 w = walk.get(rel)
-                if w is None or (w[1][0], w[2], w[3]) != (mtime_ns, in_kb, in_vault):
+                if rel in reparse or w is None or (w[1][0], w[2], w[3]) != (mtime_ns, in_kb, in_vault):
                     self._delete_rowid(conn, rowid)  # removed, or replaced below
             type_basis = catalogue_type_basis(self.vault_root)
             for rel, (path, signature, in_kb, in_vault) in walk.items():
                 s = stored.get(rel)
-                if s is None or (s[1], s[2], s[3]) != (signature[0], in_kb, in_vault):
+                if rel in reparse or s is None or (s[1], s[2], s[3]) != (signature[0], in_kb, in_vault):
                     self._insert_page(conn, path, signature[0], in_kb, in_vault, type_basis)
         self._witnessed.clear()
         if any(
@@ -10900,7 +10910,7 @@ class LexicalStore:
         """
         return self.refresh() == REFRESH_CURRENT
 
-    def refresh(self) -> str:
+    def refresh(self, *, repair_legacy_structure: bool = False) -> str:
         """`ensure_fresh`, returning which of the `REFRESH_*` outcomes the pass reached."""
         if not _catalog_usable():
             return REFRESH_NOT_APPLICABLE
@@ -10924,7 +10934,7 @@ class LexicalStore:
 
         try:
             with contextlib.closing(permit), self._publication_lock():
-                self._ensure_fresh_locked()
+                self._ensure_fresh_locked(repair_legacy_structure=repair_legacy_structure)
         except VaultLockError as e:
             log.info("lexical ensure_fresh deferred (%s); live sidecar preserved", e)
             return REFRESH_DEFERRED
@@ -10936,7 +10946,7 @@ class LexicalStore:
             return REFRESH_FAILED
         return REFRESH_FAILED if self._failed else REFRESH_CURRENT
 
-    def _ensure_fresh_locked(self) -> None:
+    def _ensure_fresh_locked(self, *, repair_legacy_structure: bool) -> None:
         """`ensure_fresh` body with the publication barrier already held."""
         conn = self._connect_setup()
         try:
@@ -10959,6 +10969,16 @@ class LexicalStore:
             # Barrier already held by `ensure_fresh`; reconcile without re-taking it.
             self._ensure_synced(conn, "vault", None, barrier_held=True)
             self._ensure_synced(conn, "kb", None, barrier_held=True)
+            if repair_legacy_structure:
+                # The recall checkpoint attests source changes, not the output of an older parser.
+                # Only explicit maintenance pays for the scan.
+                reparse = frozenset(
+                    rel for rel, structure_json in conn.execute(
+                        "SELECT path, structure_json FROM pages WHERE structure_json IS NOT NULL"
+                    ) if _structure_with_body_offset(structure_json) is None
+                )
+                if reparse:
+                    self._heal_delta(conn, reparse=reparse)
         finally:
             conn.close()
 
@@ -11744,15 +11764,11 @@ class LexicalStore:
         def generation_current(rel: str, content_hash: str, structure_json: str | None) -> bool:
             # The core registries enter the generation but not the catalogue
             # identity, so a registry change must re-parse the pages it moved.
-            try:
-                structure = json.loads(structure_json or "")
-            except ValueError:
-                return False
+            structure = _structure_with_body_offset(structure_json)
             # Earlier incremental writes left `source_body_start` null on a reused parse; parsing such a
             # row again is what lets a reconcile clear the store migration's verification refusal.
             return (
-                isinstance(structure, dict)
-                and type(structure.get("source_body_start")) is int
+                structure is not None
                 and structure.get("parser_version") == parser_version
                 and structure.get("parent_source_hash") == content_hash
                 and structure.get("parent_generation")

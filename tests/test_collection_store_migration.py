@@ -19,7 +19,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from contextlib import ExitStack, closing, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -431,6 +431,31 @@ def test_the_owner_still_reads_stored_receipt_details_after_the_collections_move
     assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
     assert not ownership.routes_no_path(root)
     assert write_intake.stored_receipt_details_admitted(root, effective_principal()) is True
+
+
+def test_release_preflight_leaves_collection_manifests_for_the_path_checks(env, capsys, monkeypatch):
+    """The gate runs before search has paths to check, so a routed vault must not load the full namespace there."""
+    from evermatter.governance import egress
+
+    root = legacy_vault(env)
+    assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
+    queries = []
+    reader = connection.ownership_reader
+
+    @contextmanager
+    def trace(*args, **kwargs):
+        with reader(*args, **kwargs) as conn:
+            conn.set_trace_callback(queries.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(connection, "ownership_reader", trace)
+    _policy, gate_active = egress.gate_state(root)
+
+    assert gate_active
+    assert all("collection_manifests" not in query.lower() for query in queries)
 
 
 def test_a_failed_proof_leaves_no_store_marker_or_fence_and_names_the_collection_and_check(

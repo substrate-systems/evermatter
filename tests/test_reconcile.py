@@ -1565,10 +1565,10 @@ def test_a_reconcile_that_cannot_read_the_vault_mode_says_the_search_index_state
     in_lexical_step: list[bool] = []
     real_refresh, real_store_serves = lexstore.refresh, find_corpus.store_serves
 
-    def lexical_step(root: Path) -> str:
+    def lexical_step(root: Path, **options) -> str:
         in_lexical_step.append(True)
         try:
-            return real_refresh(root)
+            return real_refresh(root, **options)
         finally:
             in_lexical_step.clear()
 

@@ -1212,7 +1212,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     # "reconcile" leaves the sidecar verified-fresh, not lazily healed later.
     if not dry_run and (not suppressed_paths or lexstore.lexical_path(vault_root).exists()):
         try:
-            outcome = lexstore.refresh(vault_root)
+            outcome = lexstore.refresh(vault_root, repair_legacy_structure=True)
         except Exception:  # noqa: BLE001 — best-effort, lanes soft-fail anyway
             log.exception("lexical sidecar reconcile failed; next use self-heals")
             outcome = lexstore.REFRESH_FAILED
