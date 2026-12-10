@@ -22,7 +22,7 @@ from . import access_record as access
 from . import db
 
 # Required columns come from the row shapes and SQL contracts at their call sites.
-# Media keys, deletion grants and operation grants remain backward-compatible.
+# Media keys, deletion grants, operation grants and the stored namespace remain backward-compatible.
 REQUIRED_TABLES: dict[str, dict[str, frozenset[str]]] = {
     "exomem_cloud_cells": {
         "SELECT": frozenset(db.CELL_COLUMNS),

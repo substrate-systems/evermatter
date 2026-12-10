@@ -110,7 +110,7 @@ async def test_a_cell_namespace_is_written_once_through_the_cellctl_role(cell_db
         await db.write_observed(connection, "aaaaaaaaaaaaaaaa", {"namespace": "evm-cell-aaaaaaaaaaaaaaaa"})
         with pytest.raises(asyncpg.exceptions.RaiseError, match="write-once"):
             await db.write_observed(connection, "aaaaaaaaaaaaaaaa", {"namespace": "exo-cell-aaaaaaaaaaaaaaaa"})
-        rows = await db.select_all_rows(connection)
+        rows = await db.select_all_rows(connection, namespace=True)
     finally:
         await connection.close()
     assert rows[0].namespace == "evm-cell-aaaaaaaaaaaaaaaa"

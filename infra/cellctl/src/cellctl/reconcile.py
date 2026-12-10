@@ -742,6 +742,9 @@ class ClusterConfig:
     # of `exo-cell-<id>`. Off until every namespace reader, the Substrate gateway included, is live. It picks only a
     # never-applied cell's first name; a stored or observed name always wins, so no setting change moves a live cell.
     new_cell_namespaces: bool = False
+    # Whether the schema has the namespace column (Substrate migration 0123). run_loop observes it on each connect; it
+    # is never configured. Without it cellctl names every cell by the legacy name and records nothing.
+    namespace_column: bool = False
     # add-cloud-media-store D4-D6: the media edge's settings; None leaves every cell as before.
     media_edge: MediaEdgeConfig | None = None
     # Whether the schema has the media key columns. run_loop observes it on each connect; it is
@@ -2529,7 +2532,8 @@ async def reconcile_once(
         # Close the old domain before inventory/workloads. An earlier redemption
         # must commit before this barrier, so it is included in the inventory.
         await db.write_capacity_snapshot(connection, capacities={}, observed_at=now)
-    rows = await db.select_all_rows(connection, media_keys=cluster_config.reads_media_keys)
+    rows = await db.select_all_rows(
+        connection, media_keys=cluster_config.reads_media_keys, namespace=cluster_config.namespace_column)
     if not memory.cleanup_seeded:
         memory.cleanup_pending |= {row.cell_id for row in rows if row.desired_state == "deleted"
                                    and row.observed_state == "deleted" and row.b2_key_id is not None}
@@ -2566,7 +2570,8 @@ async def reconcile_once(
     except Exception as error:  # noqa: BLE001 - every row goes unobserved this pass
         logger.error("cellctl could not observe the fleet: %s", _describe_error(error))
         observed = {}
-    rows = await _record_observed_namespaces(connection, cluster, rows, observed, now)
+    if cluster_config.namespace_column:
+        rows = await _record_observed_namespaces(connection, cluster, rows, observed, now)
     for row in rows:
         result = observed.get(row.cell_id)
         if isinstance(result, ClusterObservation):
@@ -4260,7 +4265,9 @@ async def _reconcile_row(
                 connection, row.cell_id, item.import_id, media_keys=cluster_config.reads_media_keys)
             if current is None:
                 return False  # Rearmed discard, lifecycle or a newer observation wins; reread next pass.
-            row = dataclass_replace(current, hold_kind=None, hold_started_at=None, last_error_code=None)
+            # `current` is read without the namespace column; the stored name is write-once, so the pass's own stands.
+            row = dataclass_replace(current, namespace=row.namespace, hold_kind=None, hold_started_at=None,
+                                    last_error_code=None)
             decision.hold_kind = None
             decision.hold_started_at = None
             decision.replicas = 0 if row.desired_state == "stopped" else 1
@@ -4412,10 +4419,11 @@ async def _reconcile_row(
     refused: list[tuple[str, str]] = []
     applied_cleanly = False
     if decision.apply_manifests and decision.image:
-        try:
-            row = await _record_first_namespace(connection, cluster_config, row, observation)
-        except _NAMESPACE_REFUSALS as error:
-            return await _stop_on_namespace_refusal(connection, row, error, now)
+        if cluster_config.namespace_column:
+            try:
+                row = await _record_first_namespace(connection, cluster_config, row, observation)
+            except _NAMESPACE_REFUSALS as error:
+                return await _stop_on_namespace_refusal(connection, row, error, now)
         edge = cluster_config.media_edge
         media_mode = _media_mode(cluster_config, row)
         media_version = _media_credential_version(cluster_config, media_active, row)
@@ -5151,6 +5159,21 @@ async def _observe_media_key_columns(connection: asyncpg.Connection, cluster_con
     return dataclass_replace(cluster_config, media_key_columns=present)
 
 
+class NamespaceColumnMissing(RuntimeError):
+    """New cells are to be named `evm-cell-<id>`, but the schema has no column to record the name."""
+
+
+async def _observe_namespace_column(connection: asyncpg.Connection, cluster_config: ClusterConfig) -> ClusterConfig:
+    present = await db.has_namespace_column(connection)
+    # The one fail-closed case: with the setting on, a never-applied cell would get a name that nothing records.
+    if cluster_config.new_cell_namespaces and not present:
+        raise NamespaceColumnMissing(
+            "new cells are set to take evm-cell- namespaces, but exomem_cloud_cells has no readable and writable "
+            f"namespace column: apply Substrate migration {db.NAMESPACE_MIGRATION} and its grants, or turn "
+            "EVERMATTER_CELLCTL_NEW_CELL_NAMESPACES off")
+    return dataclass_replace(cluster_config, namespace_column=present)
+
+
 async def _observe_media_usage_columns(connection: asyncpg.Connection, cluster_config: ClusterConfig) -> ClusterConfig:
     present = await db.has_media_usage_columns(connection)
     if not present:
@@ -5211,10 +5234,11 @@ async def run_loop(
                         raise SchemaGap("cellctl refuses to start; the schema is missing: " + "; ".join(gaps))
                     cluster_config = await _observe_media_key_columns(connection, cluster_config)
                     cluster_config = await _observe_media_usage_columns(connection, cluster_config)
+                    cluster_config = await _observe_namespace_column(connection, cluster_config)
                     cluster_config = dataclass_replace(
                         cluster_config, deletion_grant_column=await db.has_deletion_grant_column(connection))
                     backoff = RECONNECT_BACKOFF_INITIAL_SECONDS
-                except (MediaKeyColumnsMissing, SchemaGap):
+                except (MediaKeyColumnsMissing, NamespaceColumnMissing, SchemaGap):
                     # A deploy-order fault, not an outage: stop, so the rollout fails where it started.
                     raise
                 except Exception as error:  # noqa: BLE001

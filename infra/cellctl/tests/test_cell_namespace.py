@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from datetime import UTC, datetime
 
@@ -47,7 +48,8 @@ class NamespaceCluster(FakeClusterGateway):
 
 
 async def _pass(connection, cluster: FakeClusterGateway, *, new_cell_namespaces: bool = False) -> None:
-    config = dataclasses.replace(_cluster_config(), new_cell_namespaces=new_cell_namespaces)
+    config = dataclasses.replace(
+        _cluster_config(), new_cell_namespaces=new_cell_namespaces, namespace_column=True)
     await reconcile.reconcile_once(
         connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config, now=NOW)
 
@@ -58,7 +60,7 @@ def _applied_namespaces(cluster: FakeClusterGateway) -> set[str]:
 
 
 async def _row(connection):
-    return (await db.select_all_rows(connection))[0]
+    return (await db.select_all_rows(connection, namespace=True))[0]
 
 
 async def test_a_new_cell_takes_the_legacy_name_while_the_setting_is_off(cell_db: CellDatabase) -> None:
@@ -173,3 +175,68 @@ async def test_every_lookup_reads_the_stored_name(cell_db: CellDatabase) -> None
     finally:
         await connection.close()
     assert cluster.deleted_namespaces == {NEW}
+
+
+async def _drop_namespace_column(cell_db: CellDatabase) -> None:
+    """The control database as it is before Substrate applies migration 0123."""
+    owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+    try:
+        await owner.execute("DROP TRIGGER exomem_cloud_cells_namespace_final_trigger ON exomem_cloud_cells; "
+                            "ALTER TABLE exomem_cloud_cells DROP COLUMN namespace")
+    finally:
+        await owner.close()
+
+
+async def test_a_schema_without_the_column_runs_on_legacy_names_and_writes_no_namespace(
+    cell_db: CellDatabase, monkeypatch,
+) -> None:
+    """Catches a cellctl that stops, or writes a column that is not there, before Substrate's manual deploy."""
+    await _drop_namespace_column(cell_db)
+    await _seed_cell(cell_db, CELL, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    written: list[dict] = []
+    write_observed = db.write_observed
+
+    async def recording(connection, cell_id, updates):
+        written.append(updates)
+        return await write_observed(connection, cell_id, updates)
+
+    monkeypatch.setattr(db, "write_observed", recording)
+    cluster = NamespaceCluster()
+    try:
+        config = await reconcile._observe_namespace_column(connection, _cluster_config())
+        assert config.namespace_column is False
+        await reconcile.reconcile_once(
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config, now=NOW)
+    finally:
+        await connection.close()
+    assert _applied_namespaces(cluster) == {LEGACY}
+    assert written and not any("namespace" in updates for updates in written)
+
+
+async def test_cellctl_stops_at_startup_when_new_cells_are_to_take_new_names_and_the_column_is_absent(
+    cell_db: CellDatabase, tmp_path,
+) -> None:
+    """Catches evm-cell- names minted with nowhere to record them: the one case that refuses the missing column."""
+    await _drop_namespace_column(cell_db)
+    config = dataclasses.replace(_cluster_config(), new_cell_namespaces=True)
+
+    with pytest.raises(reconcile.NamespaceColumnMissing, match="migration 0123_exomem_cloud_cell_namespace"):
+        await asyncio.wait_for(reconcile.run_loop(
+            cell_db.dsn(role="exomem_cellctl"), NamespaceCluster(), FakeHetznerVolumeProvider(),
+            _secrets_config(), config, heartbeat_path=str(tmp_path / "heartbeat")), timeout=20)
+
+
+async def test_the_column_counts_as_present_only_where_cellctl_may_read_and_update_it(cell_db: CellDatabase) -> None:
+    """Catches a column that Substrate added before its grants: a pass would fail on every namespace write."""
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    try:
+        assert await db.has_namespace_column(connection) is True
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("REVOKE UPDATE (namespace) ON exomem_cloud_cells FROM exomem_cellctl")
+        finally:
+            await owner.close()
+        assert await db.has_namespace_column(connection) is False
+    finally:
+        await connection.close()
