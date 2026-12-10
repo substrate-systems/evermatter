@@ -551,7 +551,7 @@ class StoreSnapshot:
         addresses = self._each(rels, "path, store_rowid", source=self._trusted("store_pages_meta"))
         for path, rowid in addresses:
             request_budget.checkpoint()
-            # Get the address through the trusted view and open it on this same snapshot.
+            # The native handle uses the trusted view's row address and stays on its pinned snapshot.
             with self.connection.blobopen("store_pages", "body", rowid, readonly=True) as body:
                 prefix = body.read(limit)
             yield path, prefix
