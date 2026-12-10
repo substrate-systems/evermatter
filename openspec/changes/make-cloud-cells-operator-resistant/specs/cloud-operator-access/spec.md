@@ -294,20 +294,25 @@ The log SHALL state that its received entries list what the record received.
 - **THEN** that cell's access log shows the gap as a gap, not as an access
 ### Requirement: The log lists control-database entries apart from the record
 
-A database trigger SHALL write an append-only control-database entry for each owner export, each operation grant signed for an import and each deletion of a cell, whatever role wrote the row. The log SHALL list them apart from the received entries and state that they catch mistakes, not a compromised control plane. Each entry SHALL give its kind, time and signed state, and whether it came through the application, was written directly or is unknown. It SHALL NOT hold a grant.
+A database trigger SHALL write an append-only entry for each owner export, signed import grant and cell deletion, whatever role wrote the row. The log SHALL list them apart from the received entries, with the limit that they catch mistakes, not a compromised control plane. Each entry SHALL give its kind, time, signed state and path: "Marked by the application", "Not marked by the application" or "Path unknown". The mark shows a write's path, not who made it. It SHALL NOT hold a grant.
 
 #### Scenario: Control-plane issuance
 
 - **WHEN** an owner export, an operation grant for an import or a deletion is recorded for a cell
-- **THEN** that cell's access log lists it from the control database, as issued through the application or as written directly in the database, with the limit that it catches mistakes, not a compromised control plane
+- **THEN** that cell's access log lists it from the control database, labelled "Marked by the application" when the application's own path wrote it and "Not marked by the application" otherwise, with the limit that it catches mistakes, not a compromised control plane
 - **AND** another tenant's log does not show it
 - **AND** the entry holds no grant token
 
 #### Scenario: Entries that predate the trigger
 
 - **WHEN** the trigger is deployed
-- **THEN** earlier exports, signed import grants and deletions are filled in from their rows' own times, and their path shows as unknown
+- **THEN** earlier exports, signed import grants and deletions are filled in from their rows' own times, and their path shows as "Path unknown"
 - **AND** a time that the database never recorded shows as unavailable
+
+#### Scenario: A hand-run statement that sets the mark
+
+- **WHEN** a database role other than the application's sets the application's transaction setting and records an export
+- **THEN** the log labels the entry "Marked by the application", because the mark shows the path of a write, not who made it
 
 #### Scenario: An import without a signed grant
 

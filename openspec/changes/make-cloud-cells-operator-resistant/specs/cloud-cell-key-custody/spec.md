@@ -495,7 +495,24 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: An unwrap ceremony proves the cell root key
 
-In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey's PRF output, the unlock password or a code, then sign a challenge of its own choosing with the ceremony key pair that HKDF derives from that root. The platform SHALL hold the challenge by digest, accept it once within minutes, and bind it to the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key and SHALL refuse the operation unless the signature verifies.
+In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey's PRF output, the unlock password or a code, then sign the operation's one-use challenge with the ceremony key pair that HKDF derives from that root. The signature SHALL bind the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key, hold each challenge by digest, accept it once, and refuse the operation unless the signature verifies.
+
+#### Scenario: A set-up operation's challenge
+
+- **WHEN** the client registers the ceremony key, asks for the first tenant-locked statement, or enrols or removes a wrap
+- **THEN** it signs a challenge that the platform issued: 32 random bytes, bound before issue to the tenant, the session, the cell, the operation and the argument hash
+- **AND** the platform accepts the challenge once, within 5 minutes of its issue
+
+#### Scenario: A client-chosen challenge
+
+- **WHEN** the client signs any other ceremony operation, such as an owner export or deletion of a locked cell, or the cancel of a wait
+- **THEN** the client chooses 32 random bytes and signs them with an issue time and an expiry at most 300 seconds later
+- **AND** the platform refuses an issue time more than 60 seconds ahead of its own clock, and accepts the bytes once before the expiry
+
+#### Scenario: A device clock that runs fast
+
+- **WHEN** the owner's device clock runs several minutes ahead and the owner signs a client-chosen challenge
+- **THEN** the browser takes the issue time from the server's time in the lock status plus the time elapsed on the device, and the platform accepts the proof
 
 #### Scenario: A replayed ceremony
 
@@ -553,7 +570,7 @@ In a re-key and in a leave, the old cell SHALL encrypt the export to the new cel
 
 ### Requirement: The first tenant-locked statement needs registered keys
 
-Substrate SHALL sign a cell's first tenant-locked mode statement only after the client registers the ceremony public key, with a signature by that key over a one-use challenge, and registers each code's sign-in public key.
+Substrate SHALL sign a cell's first tenant-locked mode statement only after the client registers the ceremony public key, with a signature by that key over its challenge, and registers each code's sign-in public key. The requirement "An unwrap ceremony proves the cell root key" sets how that challenge is issued.
 
 #### Scenario: A lock without a registered ceremony key
 
