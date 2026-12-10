@@ -1825,7 +1825,11 @@ class Rehearsal:
             # The migration refuses a vault with folders spelled two ways (CASE_COLLISION), and
             # names this merge as the remedy; a copy of such a vault cannot rehearse without it.
             with self.step("merge case-variant folders: path-variants", fatal=True) as entry:
-                merged = await asyncio.to_thread(rig.child, _PATH_VARIANTS_CHILD)
+                # Each move commits on its own, so a vault with thousands of files in its variant
+                # spellings needs the long-step bound, not the helper's default.
+                merged = await asyncio.to_thread(
+                    rig.child, _PATH_VARIANTS_CHILD, None, args.long_step_seconds
+                )
                 entry["detail"] = merged
                 # An emptied spelling the merge could not remove is no split; a split left is.
                 if merged["splits_left"]:
