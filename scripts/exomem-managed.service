@@ -1,3 +1,4 @@
+# Release boundary: every module name here stays `exomem`; a unit written now is read, run and restarted by earlier releases, which have no `evermatter` package; the D5 removal review flips it.
 # systemd --user template for the opt-in managed Linux service.
 # scripts/install-service.sh renders and installs this unit.
 
@@ -10,7 +11,7 @@ Wants=network-online.target
 Type=simple
 EnvironmentFile=__SERVICE_ENV_FILE__
 WorkingDirectory=__WORKING_DIRECTORY__
-ExecStart="__VENV_PYTHON__" -I -m exomem.service_manager serve --runtime-dir "__MANAGED_RUNTIME_DIR__" --worker-python "__VENV_PYTHON__" --host __BIND_HOST__ --port __PORT__ --unit-name exomem.service
+ExecStart="__VENV_PYTHON__" -I -m exomem.service_manager serve --runtime-dir "__MANAGED_RUNTIME_DIR__" --worker-python "__VENV_PYTHON__" --host __BIND_HOST__ --port __PORT__ --unit-name __UNIT_NAME__
 Restart=always
 RestartSec=5
 KillMode=control-group

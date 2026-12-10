@@ -41,9 +41,13 @@ spec:
             - name: http
               containerPort: 8767
               protocol: TCP
+            # The saturation counters, on a port the Service omits and the policy opens to cellctl alone.
+            - name: metrics
+              containerPort: 8771
+              protocol: TCP
           env:
             {{- $proofKeys := .Values.cellOperations.proofPublicKeys }}
-            - name: EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}ARTIFACT_BROKER_PUBLIC_KEY
               {{- if $proofKeys }}
               value: {{ first $proofKeys | quote }}
               {{- else }}
@@ -53,11 +57,20 @@ spec:
                   key: {{ .Values.artifactBroker.publicKeySecretKey }}
               {{- end }}
             {{- if eq (len $proofKeys) 2 }}
-            - name: EXOMEM_ARTIFACT_BROKER_NEXT_PUBLIC_KEY
+            - name: {{ include "exomem.settingPrefix" $ }}ARTIFACT_BROKER_NEXT_PUBLIC_KEY
               value: {{ last $proofKeys | quote }}
             {{- end }}
             - name: TMPDIR
               value: /tmp
+            # The link-fetch pools and the used-grant table (acquire-sources-from-links D11).
+            - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS
+              value: {{ .Values.artifactBroker.acquire.smallSlots | quote }}
+            - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS
+              value: {{ .Values.artifactBroker.acquire.largeSlots | quote }}
+            - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS
+              value: {{ .Values.artifactBroker.acquire.usedGrants | quote }}
+            - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SLOTS_PER_CELL
+              value: {{ .Values.artifactBroker.acquire.slotsPerCell | quote }}
           resources:
             {{- .Values.artifactBroker.resources | toYaml | nindent 12 }}
           securityContext:
@@ -86,7 +99,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir:
-            sizeLimit: 1Gi
+            sizeLimit: {{ .Values.artifactBroker.acquire.scratchMiB }}Mi
 ---
 apiVersion: v1
 kind: Service
@@ -116,8 +129,8 @@ spec:
     matchLabels:
       app.kubernetes.io/name: exomem-artifact-broker
   policyTypes: [Ingress, Egress]
-  {{- if .Values.artifactBroker.allCells }}
   ingress:
+    {{- if .Values.artifactBroker.allCells }}
     - from:
         # Every cell runtime, including cells created later: the same labels
         # that the gateway's egress rule to cell pods selects. The listed
@@ -135,8 +148,7 @@ spec:
       ports:
         - protocol: TCP
           port: 8767
-  {{- else if .Values.artifactBroker.cellIds }}
-  ingress:
+    {{- else if .Values.artifactBroker.cellIds }}
     - from:
         {{- range .Values.artifactBroker.cellIds }}
         - namespaceSelector:
@@ -150,13 +162,31 @@ spec:
             matchExpressions:
               - key: exomem.io/cell-job
                 operator: DoesNotExist
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ printf "evm-cell-%s" . }}
+              exomem.io/cloud-cell: {{ . }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exomem-cell
+              exomem.io/cell: {{ . }}
+            matchExpressions:
+              - key: exomem.io/cell-job
+                operator: DoesNotExist
         {{- end }}
       ports:
         - protocol: TCP
           port: 8767
-  {{- else }}
-  ingress: []
-  {{- end }}
+    {{- end }}
+    # cellctl reads /metrics for the link-fetch saturation alert (acquire-sources-from-links D11), from its pod alone.
+    # The metrics have their own port: the cells' port 8767 above would hand every cell the fleet's saturation counters.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cellctl
+      ports:
+        - protocol: TCP
+          port: 8771
   egress:
     - to:
         - ipBlock:

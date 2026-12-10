@@ -29,9 +29,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import mode
+from evermatter import mode
 
-SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "exomem"
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "evermatter"
 
 #: Files allowed to spell the fallback chain themselves. `mode` is the single
 #: source; the rest are standalone hook scripts that cannot import it.
@@ -63,7 +63,7 @@ def test_only_the_named_files_derive_the_machine_wide_base() -> None:
             derivers.add(path.relative_to(SOURCE_ROOT).as_posix())
 
     assert derivers == DERIVERS, (
-        "import exomem.mode.windows_machine_wide_root instead of re-deriving the "
+        "import evermatter.mode.windows_machine_wide_root instead of re-deriving the "
         "%PROGRAMDATA% chain; copying it drops the constraint that keeps the "
         "drive-absolute literal from ever appearing contiguously"
     )
@@ -121,16 +121,16 @@ def test_config_and_log_paths_share_the_one_base(
     Linux runner and brought the session down with an INTERNALERROR, which
     is a far worse failure than the one it was checking for.
     """
-    from exomem import logging_config
+    from evermatter import logging_config
 
     monkeypatch.setenv("PROGRAMDATA", "P:" + chr(92) + "Data")
     monkeypatch.delenv("ALLUSERSPROFILE", raising=False)
-    monkeypatch.delenv("EXOMEM_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_CONFIG_PATH", raising=False)
 
     base = mode.windows_machine_wide_root()
 
-    assert mode.config_path() == base / "exomem" / "config.json"
-    assert logging_config._user_log_dir() == base / "exomem" / "logs"
+    assert mode.config_path() == base / "evermatter" / "config.json"
+    assert logging_config._user_log_dir() == base / "evermatter" / "logs"
 
 
 @pytest.mark.parametrize(

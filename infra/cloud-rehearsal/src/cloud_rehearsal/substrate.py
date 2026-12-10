@@ -33,7 +33,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import asyncpg
-from cellctl.control_test_contract import key_expiry_test_sql
 
 from . import images, tls
 from .infra import PG_DATABASE, PG_ROLES, Stack, docker_labels
@@ -144,7 +143,7 @@ async def bootstrap_database(stack: Stack) -> None:
         await database.execute("CREATE EXTENSION IF NOT EXISTS citext")
         await database.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
         await database.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
-        for role in ("substrate_app", "exomem_gateway", "exomem_cellctl"):
+        for role in ("substrate_app", "exomem_gateway", "exomem_cellctl", "exomem_executor"):
             await database.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
         await database.execute(f"REVOKE CONNECT ON DATABASE {PG_DATABASE} FROM PUBLIC")
         for role in PG_ROLES:
@@ -166,21 +165,15 @@ def migrate(stack: Stack, source: Path) -> str:
 
 
 async def control_database(stack: Stack, source: Path) -> str:
-    """The role set, Substrate's own migrations at the pin, then the Substrate migrations that cellctl requires
-    and the pin lacks. Returns the tail of the runner's output.
+    """The role set, then Substrate's own migrations and grants at the pin. Returns the
+    tail of the runner's output.
 
-    The last step runs the same SQL as cellctl's live suite: migration 0100 read from its own commit, and its
-    grants stanza. It fails on a duplicate column once the pin reaches that commit, so the pin update removes it.
+    The pin carries every migration and grant cellctl requires, so the control
+    database needs nothing beyond Substrate's own runner.
     """
 
     await bootstrap_database(stack)
-    tail = migrate(stack, source)
-    owner = await asyncpg.connect(stack.postgres.dsn("substrate_owner", from_host=True))
-    try:
-        await owner.execute(key_expiry_test_sql(_FIXTURES))
-    finally:
-        await owner.close()
-    return tail
+    return migrate(stack, source)
 
 
 def _app_environment(stack: Stack, substrate_secrets: SubstrateSecrets, cell_image_repository: str,
@@ -343,7 +336,7 @@ async def seed_oauth_client(substrate: Substrate) -> None:
 
 
 async def seed_invite(substrate: Substrate, email: str, *, paid: bool) -> str:
-    """What `POST /api/exomem/admin/invites` stores before it emails the link."""
+    """What `POST /api/evermatter/admin/invites` stores before it emails the link."""
 
     token = b64url(secrets.token_bytes(32))
     connection = await asyncpg.connect(substrate.owner_dsn)
@@ -365,7 +358,7 @@ async def seed_invite(substrate: Substrate, email: str, *, paid: bool) -> str:
 
 
 async def seed_deletion_token(substrate: Substrate, *, user_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
-    """What `POST /api/exomem/deletion/request` stores before it emails the token."""
+    """What `POST /api/evermatter/deletion/request` stores before it emails the token."""
 
     token = b64url(secrets.token_bytes(32))
     connection = await asyncpg.connect(substrate.owner_dsn)

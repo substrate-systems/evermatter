@@ -13,21 +13,21 @@ from pathlib import Path
 import pytest
 from benchmark_capabilities import require_posix_file_modes
 
-from exomem import commands, working_set
-from exomem import install_hook as installer
-from exomem._hooks import exomem_continuation_checkpoint as continuation
-from exomem._hooks import exomem_retrieve_nudge as retrieve
+from evermatter import commands, working_set
+from evermatter import install_hook as installer
+from evermatter._hooks import exomem_continuation_checkpoint as continuation
+from evermatter._hooks import exomem_retrieve_nudge as retrieve
 
 
 @pytest.fixture(autouse=True)
 def isolated_profile(monkeypatch, tmp_path):
     for name in tuple(os.environ):
-        if name.startswith(("EXOMEM_", "KB_", "CODEX_", "CLAUDE_")):
+        if name.startswith(("EVERMATTER_", "KB_", "CODEX_", "CLAUDE_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "absent.json"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "absent.json"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
 
 
 def install(profile: Path, client: str, **options) -> dict:
@@ -53,7 +53,7 @@ def invoke(report: dict, event: dict, *arguments: str) -> dict:
         text=True,
         capture_output=True,
         timeout=10,
-        env={**os.environ, "EXOMEM_RETRIEVE_INJECT_CLI": "0"},
+        env={**os.environ, "EVERMATTER_RETRIEVE_INJECT_CLI": "0"},
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout) if result.stdout else {}

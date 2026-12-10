@@ -4,14 +4,14 @@ The defect class: machine-local derived state living inside the vault gets
 hashed, held, and replaced by the user's file-sync agent (Syncthing, Dropbox,
 OneDrive), which has already cost a day-long outage. The fix is placement:
 every machine-local family resolves under a per-user, per-vault state root
-outside the vault, through ONE resolver seam (`exomem.state_paths`).
+outside the vault, through ONE resolver seam (`evermatter.state_paths`).
 
 Two self-enforcing pins live here (design.md "Risks"):
 
 - the constructor walk: every machine-local family in `reserved_paths`'
   registry maps to a pinned constructor (or a documented follows-its-target
   exemption), so a new family added without routing through the seam goes red;
-- the seam pins: `EXOMEM_STATE_ROOT` relocates every consumer at once, and a
+- the seam pins: `EVERMATTER_STATE_ROOT` relocates every consumer at once, and a
   consumer composing its own root — even one reading the env var itself —
   dies on the monkeypatched-seam walk.
 """
@@ -33,7 +33,7 @@ def _constructor_map():
     composed with ``with_name`` beside their parent store, so pinning the
     store's constructor pins the scratch location too.
     """
-    from exomem import (
+    from evermatter import (
         brief_watermarks,
         claims,
         deferred_index,
@@ -56,7 +56,7 @@ def _constructor_map():
         voice_profiles,
         write_intake,
     )
-    from exomem.governance import (
+    from evermatter.governance import (
         projection_measurement_store,
         projection_store,
         projections,
@@ -207,6 +207,7 @@ _SOURCE_DESCRIBED_VAULT_CANONICAL_FAMILIES = {
     "consolidation-tree",
     "governance-tree",
     "generated-fragments",
+    "layout-record",
     "original-pool",
     "procedure-approvals",
     "source-corrections",
@@ -221,14 +222,16 @@ _SOURCE_DESCRIBED_EXTERNAL_CANONICAL_FAMILIES = {
     "collection-archive",
     "collection-store",
     "procedure-approval-key",
+    "writer-lease-coordinator",
 }
 
 
 def _external_canonical_constructor_map():
-    from exomem import procedure_approval
-    from exomem.collection_store import connection, conversion
+    from evermatter import cell_lease, procedure_approval
+    from evermatter.collection_store import connection, conversion
 
     return {
+        "writer-lease-coordinator": (cell_lease.database_path,),
         "collection-archive": (lambda vault: conversion.archive_folder(vault, "c" * 32, 1),),
         "collection-store": (connection.store_path,),
         "procedure-approval-key": (procedure_approval.key_path,),
@@ -236,8 +239,8 @@ def _external_canonical_constructor_map():
 
 
 def _external_root() -> Path:
-    # The autouse fixture injects EXOMEM_STATE_ROOT at a tmpdir for every test.
-    return Path(os.environ["EXOMEM_STATE_ROOT"])
+    # The autouse fixture injects EVERMATTER_STATE_ROOT at a tmpdir for every test.
+    return Path(os.environ["EVERMATTER_STATE_ROOT"])
 
 
 def test_every_machine_local_constructor_resolves_under_the_external_root(
@@ -277,7 +280,7 @@ def test_source_inventory_and_registry_inventory_agree_independently() -> None:
     constructors plus approved legacy names, independent of the registry.  A
     new path in either inventory without the other therefore fails closed.
     """
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     external = {
         descriptor.id
@@ -310,7 +313,7 @@ def test_source_inventory_and_registry_inventory_agree_independently() -> None:
 
 
 def test_owner_anchor_refuses_external_descriptor_under_the_vault(tmp_path: Path) -> None:
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     vault = tmp_path / "vault"
     with pytest.raises(RuntimeError, match="placement"):
@@ -322,7 +325,7 @@ def test_owner_anchor_refuses_external_descriptor_under_the_vault(tmp_path: Path
 
 
 def test_owner_anchor_refuses_vault_descriptor_under_external_state(tmp_path: Path) -> None:
-    from exomem import reserved_paths, state_paths
+    from evermatter import reserved_paths, state_paths
 
     vault = tmp_path / "vault"
     external = state_paths.vault_state_dir(vault)
@@ -335,7 +338,7 @@ def test_owner_anchor_refuses_vault_descriptor_under_external_state(tmp_path: Pa
 
 
 def test_every_descriptor_has_exactly_one_explicit_placement() -> None:
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     registry = reserved_paths.internal_state_registry()
     assert registry
@@ -366,7 +369,7 @@ def test_every_descriptor_has_exactly_one_explicit_placement() -> None:
 
 
 def test_the_vault_backup_stages_exactly_the_families_declared_not_rebuildable() -> None:
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     declared = {d.id for d in reserved_paths.non_rebuildable_state_descriptors()}
 
@@ -384,6 +387,7 @@ def test_the_vault_backup_stages_exactly_the_families_declared_not_rebuildable()
         "write-intake-store",
         "face-people",
         "face-deletion",
+        "writer-lease-coordinator",
     }
     assert {d.id for d in reserved_paths.external_canonical_descriptors()} <= declared
 
@@ -392,7 +396,7 @@ def test_an_external_family_that_does_not_say_whether_it_is_rebuildable_is_refus
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A new family must choose: leaving it unset would decide silently whether a backup carries its files."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     undecided = reserved_paths.InternalStateDescriptor(
         "a-new-family", "a_new_family", reserved_paths.StatePlacement.EXTERNAL_STATE, exact=(".a-new-family.sqlite",),
@@ -412,30 +416,31 @@ def test_an_external_family_that_does_not_say_whether_it_is_rebuildable_is_refus
 def test_the_seam_resolves_env_override_then_platform_default(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Task 1.2: the resolver order is EXOMEM_STATE_ROOT -> platform state dir."""
-    from exomem import state_paths
+    """Task 1.2: the resolver order is EVERMATTER_STATE_ROOT -> platform state dir."""
+    from evermatter import state_paths
 
     override = tmp_path / "override-root"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(override))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(override))
     assert state_paths.state_store_root() == override
 
-    monkeypatch.delenv("EXOMEM_STATE_ROOT")
+    monkeypatch.delenv("EVERMATTER_STATE_ROOT")
     if os.name == "nt":
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
         assert (
             state_paths.state_store_root()
-            == tmp_path / "localappdata" / "exomem" / "state"
+            == tmp_path / "localappdata" / "evermatter" / "state"
         )
     else:
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))  # no old product folder: the new name
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
         assert (
             state_paths.state_store_root()
-            == tmp_path / "xdg-state" / "exomem" / "state"
+            == tmp_path / "xdg-state" / "evermatter" / "state"
         )
         monkeypatch.delenv("XDG_STATE_HOME")
         assert (
             state_paths.state_store_root()
-            == Path.home() / ".local" / "state" / "exomem" / "state"
+            == tmp_path / "home" / ".local" / "state" / "evermatter" / "state"
         )
     # With the env override absent, the two spellings agree — the guard
     # fixture watches platform_default_state_root, so drift between them
@@ -448,9 +453,9 @@ def test_relative_state_root_override_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
     override: str,
 ) -> None:
-    from exomem import state_paths
+    from evermatter import state_paths
 
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", override)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", override)
     with pytest.raises(ValueError, match="absolute"):
         state_paths.state_store_root()
 
@@ -458,7 +463,7 @@ def test_relative_state_root_override_is_rejected(
 def test_private_root_setup_failure_is_fatal(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import state_paths
+    from evermatter import state_paths
 
     monkeypatch.setattr(state_paths, "_is_windows", lambda: True)
 
@@ -481,11 +486,11 @@ def test_private_root_setup_failure_is_fatal(
 def test_state_root_nested_inside_vault_is_rejected(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import state_paths
+    from evermatter import state_paths
 
     vault = tmp_path / "vault"
     nested_root = vault / ".local-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(nested_root))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(nested_root))
 
     with pytest.raises(ValueError, match="outside the vault"):
         state_paths.ensure_vault_state_dir(vault)
@@ -498,12 +503,12 @@ def test_nested_state_root_refuses_forged_manifest_before_cache_or_owner_io(
 ) -> None:
     """A valid-looking manifest/cache entry cannot waive physical placement."""
 
-    from exomem import due_state, state_migration, state_paths
+    from evermatter import due_state, state_migration, state_paths
 
     vault = tmp_path / "vault"
     vault.mkdir()
     nested_root = vault / ".machine-local"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(nested_root))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(nested_root))
     state_dir = nested_root / state_paths.vault_state_key(vault)
     state_dir.mkdir(parents=True)
     manifest = state_migration._new_manifest(vault, state_migration._descriptor_ids())
@@ -535,7 +540,7 @@ def test_nested_state_root_refuses_forged_manifest_before_cache_or_owner_io(
 
 def test_distinct_vaults_get_distinct_stable_state_dirs(tmp_path: Path) -> None:
     """Spec scenario: state roots are keyed by stable vault identity."""
-    from exomem import state_paths
+    from evermatter import state_paths
 
     first = state_paths.vault_state_dir(tmp_path / "vault-a")
     second = state_paths.vault_state_dir(tmp_path / "vault-b")
@@ -559,12 +564,12 @@ def test_setting_the_env_root_relocates_every_consumer_at_once(
     second_root = tmp_path / "root-two"
 
     for root in (first_root, second_root):
-        monkeypatch.setenv("EXOMEM_STATE_ROOT", str(root))
+        monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(root))
         for descriptor_id, constructors in _constructor_map().items():
             for constructor in constructors:
                 path = Path(constructor(vault))
                 assert root in path.parents, (
-                    f"{descriptor_id}: EXOMEM_STATE_ROOT={root} did not relocate "
+                    f"{descriptor_id}: EVERMATTER_STATE_ROOT={root} did not relocate "
                     f"{path} — this consumer does not follow the resolver seam"
                 )
 
@@ -576,12 +581,12 @@ def test_every_constructor_selects_its_root_through_the_seam(
 
     The seam function itself is replaced with a spy that redirects to a
     sentinel directory. A consumer that composes its own root — including one
-    that reads EXOMEM_STATE_ROOT directly instead of calling the seam — does
+    that reads EVERMATTER_STATE_ROOT directly instead of calling the seam — does
     not land under the sentinel, and a spy that was never called proves
     nothing, so non-vacuity is asserted too (the `_follower_wait_seconds`
     pinning discipline).
     """
-    from exomem import state_paths
+    from evermatter import state_paths
 
     vault = tmp_path / "vault"
     sentinel = tmp_path / "sentinel-root"
@@ -612,8 +617,8 @@ def test_every_constructor_selects_its_root_through_the_seam(
 def test_a_fresh_vault_builds_state_in_the_external_root(tmp_path: Path) -> None:
     """Task 1.4: adoption on a new machine — no external root, no in-vault
     state — builds fresh state outside the vault from vault content."""
-    from exomem import due_state
-    from exomem.kbdir import kb_dirname
+    from evermatter import due_state
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)
@@ -634,8 +639,8 @@ def test_a_fresh_vault_builds_state_in_the_external_root(tmp_path: Path) -> None
 def test_batch_workspace_remains_target_adjacent(
     tmp_path: Path,
 ) -> None:
-    from exomem import reserved_paths
-    from exomem import vault as vault_module
+    from evermatter import reserved_paths
+    from evermatter import vault as vault_module
 
     target = tmp_path / "vault" / "Knowledge Base" / "Notes" / "note.md"
     target.parent.mkdir(parents=True)
@@ -660,8 +665,8 @@ def test_batch_workspace_remains_target_adjacent(
 def test_tui_runtime_requires_ready_state_before_background_warm(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import state_migration, warmup
-    from exomem.tui.backend import ExomemBackend
+    from evermatter import state_migration, warmup
+    from evermatter.tui.backend import ExomemBackend
 
     vault = tmp_path / "vault"
     events: list[tuple[str, Path]] = []
@@ -689,7 +694,7 @@ def test_tui_runtime_requires_ready_state_before_background_warm(
 def test_stateful_status_cli_requires_ready_state_before_collecting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
 ) -> None:
-    from exomem import __main__, resource_status, state_migration
+    from evermatter import __main__, resource_status, state_migration
 
     vault = tmp_path / "vault"
     events: list[tuple[str, Path]] = []
@@ -722,7 +727,7 @@ def test_stateful_status_cli_requires_ready_state_before_collecting(
 def test_maintain_state_migration_requires_explicit_offline_authority(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import __main__, state_migration
+    from evermatter import __main__, state_migration
 
     vault = tmp_path / "vault"
     events: list[object] = []
@@ -762,12 +767,12 @@ def test_maintain_state_migration_requires_explicit_offline_authority(
 def test_shipped_guidance_does_not_name_relocated_state_as_in_vault() -> None:
     root = Path(__file__).resolve().parents[1]
     shipped = (
-        root / "src/exomem/_scaffold/_Schema/SKILL.md",
+        root / "src/evermatter/_scaffold/_Schema/SKILL.md",
         root / "plugins/claude-code/skills/evermatter/SKILL.md",
-        root / "src/exomem/product_invoke.py",
-        root / "src/exomem/__main__.py",
-        root / "src/exomem/vault.py",
-        root / "src/exomem/reserved_paths.py",
+        root / "src/evermatter/product_invoke.py",
+        root / "src/evermatter/__main__.py",
+        root / "src/evermatter/vault.py",
+        root / "src/evermatter/reserved_paths.py",
         root / "docs/epistemic-inbox.md",
     )
     forbidden = (
@@ -798,7 +803,7 @@ def _state_root_seen_by_a_module_scoped_fixture() -> Path:
     write `.graph.sqlite` and `.lexical.sqlite` into the developer's own state
     directory, and then to be blamed on whichever later test next touched it.
     """
-    from exomem import state_paths
+    from evermatter import state_paths
 
     return state_paths.state_store_root()
 
@@ -807,7 +812,7 @@ def test_higher_scoped_fixtures_resolve_inside_the_injected_state_root(
     _state_root_seen_by_a_module_scoped_fixture: Path,
 ) -> None:
     """The injection covers every fixture scope, not just function scope."""
-    from exomem import state_paths
+    from evermatter import state_paths
 
     assert (
         _state_root_seen_by_a_module_scoped_fixture

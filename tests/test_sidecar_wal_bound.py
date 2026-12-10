@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import sidecar_store
+from evermatter import sidecar_store
 
 
+@pytest.mark.skipif(not hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"), reason="requires SQLite close control")
 def test_per_transaction_connections_keep_the_wal_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each connection that opens a file no other connection holds forgets what SQLite already copied back, so
     SQLite's automatic checkpoint never restarts the WAL; without its own owner the WAL grows with every commit."""
@@ -29,7 +30,7 @@ def test_per_transaction_connections_keep_the_wal_bounded(tmp_path: Path, monkey
         conn.close()
         largest = max(largest, wal.stat().st_size if wal.exists() else 0)
 
-    assert largest < 2 * 64 * 1024, f"the WAL reached {largest} bytes"
+    assert 64 * 1024 < largest < 2 * 64 * 1024, f"the WAL reached {largest} bytes"
     reader = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
     assert reader.execute("SELECT count(*) FROM receipts").fetchone() == (300,)
     reader.close()

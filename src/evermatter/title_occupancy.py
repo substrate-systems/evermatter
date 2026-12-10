@@ -1,0 +1,227 @@
+"""Whether a new page's name is taken, answered with no extra vault scan.
+
+A stem match beats a title match when a bare wikilink resolves, so a page named by another page's
+title would take over every bare link to it. `unique_path` numbers such a name when it is given
+`TitleCheck.held`. In a `root` vault a derived name is also unique across the vault, so
+`TitleCheck.unique_page_path` asks `name_held` for the file names of every owned page.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
+
+from . import find, kbdir, layout, readiness
+from .held_fs import vault_name_key
+from .vault import (
+    WikilinkResolver,
+    derives_title_name,
+    in_excluded_scan_dir,
+    title_filename,
+    title_key,
+    unique_path,
+    unique_vault_path,
+    wikilink_candidates,
+    writer_link_visibility,
+)
+from .vault_store.mode import store_mode_for_reads
+from .vault_store.read import page_names, snapshot
+
+#: The warning a write carries when no title index could answer. Same shape as
+#: `duplicates.unavailable_warning`: a code, then what could not run and what the write did instead.
+UNAVAILABLE_WARNING = (
+    "title_check_unavailable: the title index could not answer, so this file name came from its "
+    "folder alone; if another page has this title, a bare link to it now reaches this page"
+)
+
+
+def owned_pages(vault_root: Path) -> Callable[[str], bool]:
+    """Whether a vault path is an owned page of the vault at `vault_root`: under its managed root and outside the machinery folders.
+
+    A name or a title that a page outside the managed root holds never makes a new page's name unique. That page is
+    a folder that the layout record lists as unmanaged, a dot folder or the import staging folder, and it is read-only
+    input. The record is read when the predicate first answers, so a write that asks nothing never reads it.
+    """
+    managed: kbdir.Managed | None = None
+
+    def owned(path: str) -> bool:
+        nonlocal managed
+        if managed is None:
+            managed = layout.managed_of(vault_root)
+        # The name key makes the unmanaged entries compare as the rest of the vault's names do.
+        inside = kbdir.managed_split(
+            path, key=vault_name_key, layout=managed.layout, unmanaged=managed.unmanaged
+        )
+        return inside is not None and not in_excluded_scan_dir(path)
+
+    return owned
+
+
+def name_holder(
+    vault_root: Path, resolver: Callable[[], WikilinkResolver | None]
+) -> Callable[[str], bool]:
+    """For one write, the question whether an owned page anywhere in the vault has a file name, under `vault_name_key`.
+
+    A file-mode vault answers from the link index that the resolver which `resolver` returns keeps in step
+    with its pages (`WikilinkResolver.link_index`), so a write builds none. A store-mode
+    vault answers from the name index that this process keeps for the store (`read.page_names`), which its
+    own commits move, so a create reads no page list. Neither reads the vault's folders. Both count the same
+    pages: the ones under the managed root, so a page in an unmanaged folder or a folder that no tool reads
+    never takes a name. Every owned page counts, whatever the writer may see: a name that a withheld page
+    holds would make a bare link ambiguous for its owner, and the number tells the writer only that the
+    name is taken.
+    """
+    taken: Mapping[str, Iterable[str]] | None = None
+    owned = owned_pages(vault_root)
+
+    def held(file_name: str) -> bool:
+        nonlocal taken
+        key = vault_name_key(file_name.removesuffix(".md"))
+        if store_mode_for_reads(vault_root):
+            if taken is None:
+                with snapshot(vault_root) as view:
+                    taken = page_names(vault_root, view)
+            return any(owned(path) for path in taken.get(key, ()))
+        answerer = resolver()
+        return answerer is not None and any(owned(path) for path in answerer.link_index.get(key, ()))
+
+    return held
+
+
+def page_index_source(vault_root: Path) -> Callable[[], WikilinkResolver] | None:
+    """The page index that a file-mode `root` vault checks names against, built once per source, else None.
+
+    A store-mode vault answers a name from the store, and a `nested` vault checks no name across folders.
+    A file-mode `root` vault has no stored name index, so it reads the writer snapshot: the same snapshot that a
+    link-bearing write takes, forked from the resident index when it is current and built from disk when
+    it is not.
+    """
+    root = Path(vault_root)
+    if layout.of(root) is not layout.Layout.ROOT or store_mode_for_reads(root):
+        return None
+    return functools.cache(lambda: find.writer_resolver_snapshot(root))
+
+
+class TitleCheck:
+    """The title lookup for one write, and whether it could be answered.
+
+    `held(stem)` says whether the stem is a live page's title. It is False, and asks nothing, when no
+    title-derived name is being chosen: an explicit `slug`, a slug-style vault, or a `frozen` name (a
+    draft token or an import plan fixed its target, so no live title may move it).
+
+    The answer comes from the first source that has one, and never from a new vault scan:
+    1. `resolver`, a callable for the writer snapshot that this write builds anyway for its own links.
+       It is called on the first question only, so a refusal that comes first never pays for it.
+    2. The title index the running process keeps resident, borrowed and never built. A managed
+       service that finds none schedules the one background rebuild, so the next write is checked; a
+       one-shot command never does, because its process ends before the build would.
+
+    A write that neither source could answer names the page from its folder alone, and `warning` says so.
+
+    A title counts only when its page is visible to the writer, by the filter that the writer's own
+    links resolve over (`writer_link_visibility`), so a restricted writer names its page as if the
+    withheld pages were absent. A title anywhere in the vault is a wider answer than a same-folder
+    file name, and a numbered name must not tell a restricted writer that a withheld title exists. In a `root`
+    vault a title also counts only when its page is owned (`owned_pages`), as a file name does.
+    """
+
+    def __init__(
+        self,
+        vault_root: Path,
+        slug: str | None,
+        *,
+        frozen: bool = False,
+        resolver: Callable[[], WikilinkResolver] | None = None,
+        dated: bool = False,
+        title: str | None = None,
+    ) -> None:
+        self._root = Path(vault_root)
+        # A name derived under `title` style. `title` says whether it gave a file name: a title with none
+        # takes a slug name. A `frozen` target skips the title rule but still needs a unique name.
+        derived = derives_title_name(slug, vault_root, dated=dated)
+        self._applies = not frozen and derived
+        self._derived = derived and (title is None or title_filename(title) is not None)
+        self._source = resolver or (page_index_source(self._root) if self.vault_wide else None)
+        self._asked = False
+        self._answerer: WikilinkResolver | None = None
+        self._visible: Callable[[str], bool] | None = None
+        self._name_holder: Callable[[str], bool] | None = None
+        self._owned: Callable[[str], bool] | None = None
+
+    def _resolver(self) -> WikilinkResolver | None:
+        if not self._asked:
+            self._asked = True
+            self._visible = writer_link_visibility(self._root)
+            if self._source is not None:
+                self._answerer = self._source()
+            else:
+                # Given the writer's view, a resident index that lags only by withheld pages still answers,
+                # so a withheld write never decides whether this write carries the warning.
+                self._answerer = find.borrow_query_resolver(
+                    self._root, self._visible, schedule_rebuild=readiness.runtime_managed()
+                )
+        return self._answerer
+
+    def held(self, stem: str, *, excluding: str | None = None) -> bool:
+        """Whether a live page's title is `stem`. `excluding` names a page being renamed, whose
+        own title its bare links already reach."""
+        if not self._applies:
+            return False
+        resolver = self._resolver()
+        if resolver is None:
+            return False
+        key = title_key(stem)
+        return any(
+            candidate.path != excluding
+            for candidate in wikilink_candidates(
+                resolver.candidates_by_key, resolver.titles.get(key, ()), title_key=key, visible=self._counted()
+            )
+        )
+
+    def _counted(self) -> Callable[[str], bool] | None:
+        """The filter for the pages whose titles count: the writer's view, and in a `root` vault the owned pages too.
+
+        A `nested` vault keeps counting a title that any page of the resolver holds.
+        """
+        if layout.of(self._root) is not layout.Layout.ROOT:
+            return self._visible
+        if self._owned is None:
+            self._owned = owned_pages(self._root)
+        owned, visible = self._owned, self._visible
+        return owned if visible is None else (lambda path: owned(path) and visible(path))
+
+    @property
+    def vault_wide(self) -> bool:
+        """Whether this page's derived name is unique across the vault: a title-derived name in a `root` vault."""
+        return self._derived and layout.of(self._root) is layout.Layout.ROOT
+
+    def name_held(self, file_name: str) -> bool:
+        """Whether an owned page anywhere in the vault has this file name; see `name_holder`."""
+        if self._name_holder is None:
+            self._name_holder = name_holder(self._root, self._resolver)
+        return self._name_holder(file_name)
+
+    def unique_page_path(
+        self, directory: Path, stem: str, suffix: str = ".md", *, date_prefix: str = ""
+    ) -> Path:
+        """The path for a new page's name: `unique_path`'s, or in a `root` vault the vault-wide rule's.
+
+        `date_prefix` is the part of `stem` that comes before the name, which the byte cap counts.
+        """
+        if self.vault_wide:
+            return unique_vault_path(
+                directory,
+                stem,
+                suffix,
+                vault_root=self._root,
+                date_prefix=date_prefix,
+                name_held=self.name_held,
+                title_held=self.held,
+            )
+        return unique_path(directory, stem, suffix, vault_root=self._root, title_held=self.held)
+
+    @property
+    def warning(self) -> str | None:
+        """`UNAVAILABLE_WARNING` when a title name was chosen and no source answered, else None."""
+        return UNAVAILABLE_WARNING if self._applies and self._asked and self._answerer is None else None

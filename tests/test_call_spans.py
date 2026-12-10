@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from exomem import call_ledger, call_spans, command_surface
+from evermatter import call_ledger, call_spans, command_surface
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -136,7 +136,7 @@ def test_span_separates_other_threads_cpu_from_its_own(token, monkeypatch) -> No
 
 def test_recall_stages_record_cpu_and_counts_when_a_stage_refuses(token, monkeypatch) -> None:
     """Slow or refused recall keeps CPU separate from wall time and caller counts."""
-    from exomem.find_types import FindTimings
+    from evermatter.find_types import FindTimings
 
     ticks = iter((1_000_000, 3_500_000, 5_000_000, 6_500_000))
     monkeypatch.setattr(time, "thread_time_ns", lambda: next(ticks))
@@ -169,7 +169,7 @@ def test_recall_stages_record_cpu_and_counts_when_a_stage_refuses(token, monkeyp
 
 def test_recall_stage_outside_mcp_never_samples_thread_cpu(monkeypatch) -> None:
     """Offline recall keeps its timing budget and does not create MCP measurements."""
-    from exomem.find_types import FindTimings
+    from evermatter.find_types import FindTimings
 
     def unexpected_cpu_clock():
         raise AssertionError("offline recall sampled an MCP CPU clock")
@@ -187,9 +187,9 @@ def test_cpu_attribution_preserves_the_carry_rebuild_sentinel(
 ) -> None:
     import json
 
-    from exomem import working_set
+    from evermatter import working_set
 
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path))
     call_ledger.reset_chain_cache()
     with call_spans.meter(*working_set.CARRY_SPAN_FIELDS) as measured:
         with call_spans.span("recall.working_set.carry.phrase", measured):
@@ -209,8 +209,8 @@ def test_cpu_attribution_preserves_the_carry_rebuild_sentinel(
 
 def test_direct_read_exposes_dispatcher_stages_without_changing_the_page(vault, token) -> None:
     """A fast page timer must not hide preparation, filtering or receipt cost."""
-    from exomem import commands, writer_lease
-    from exomem.governance.principal import library_scope
+    from evermatter import commands, writer_lease
+    from evermatter.governance.principal import library_scope
 
     (vault / "timed-read.md").write_text("# Example\n\nVisible example text.\n")
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "read_memory")
@@ -230,8 +230,8 @@ def test_direct_read_exposes_dispatcher_stages_without_changing_the_page(vault, 
 
 def test_missing_read_keeps_its_refusal_and_failed_stage_timings(vault, token) -> None:
     """A failed read must retain timings and the terminal error filter."""
-    from exomem import commands, writer_lease
-    from exomem.governance.principal import library_scope
+    from evermatter import commands, writer_lease
+    from evermatter.governance.principal import library_scope
 
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "read_memory")
     with library_scope(), pytest.raises(ValueError, match="^NOT_FOUND:"):
@@ -245,8 +245,8 @@ def test_missing_read_keeps_its_refusal_and_failed_stage_timings(vault, token) -
 
 def test_a_public_move_attributes_preflight_to_its_existing_command_span(vault, token) -> None:
     """A successful rename must distinguish semantic preparation from other held work."""
-    from exomem import commands, writer_lease
-    from exomem.governance.principal import library_scope
+    from evermatter import commands, writer_lease
+    from evermatter.governance.principal import library_scope
 
     old_path = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation.md"
     new_path = "Knowledge Base/Notes/Insights/renamed-example.md"
@@ -271,7 +271,7 @@ def test_a_public_move_attributes_preflight_to_its_existing_command_span(vault, 
 
 def test_idempotency_claim_is_visible_without_repeating_the_write(tmp_path, token) -> None:
     """A slow claim must not disappear into the command body or replay its write."""
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
     store = IdempotencyStore(tmp_path / "claim-state" / "idempotency.sqlite")
     result = {"saved": True}
@@ -298,13 +298,39 @@ def test_span_measures_real_elapsed_time(token) -> None:
 def test_a_call_generating_names_is_truncated_not_unbounded(token) -> None:
     """Exceeding the name budget is a caller bug; it must not grow the row,
     and the spans it could not name are summed rather than dropped unseen."""
-    for index in range(call_spans.MAX_NAMES_PER_CALL + 50):
+    generated = call_spans.MAX_NAMES_PER_CALL + 50
+    for index in range(generated):
         call_spans.record_span(f"generated.{index}", 1.0)
 
     spans = {item["name"]: item for item in call_spans.pop_call_spans(token)}
-    assert len(spans) == call_spans.MAX_NAMES_PER_CALL
-    assert spans[call_spans.OVERFLOW_SPAN]["count"] == 51
-    assert spans[call_spans.OVERFLOW_SPAN]["ms"] == 51.0
+    named = sum(1 for name in spans if name.startswith("generated."))
+    assert len(spans) <= call_spans.MAX_NAMES_PER_CALL
+    assert spans[call_spans.OVERFLOW_SPAN]["count"] == generated - named
+    assert spans[call_spans.OVERFLOW_SPAN]["ms"] == float(generated - named)
+
+
+@pytest.mark.parametrize(
+    "leaf_first", [False, True], ids=["leaf after the names", "leaf before the names"]
+)
+def test_the_leaf_and_post_filter_keep_their_names_when_every_other_is_used(
+    token, leaf_first: bool
+) -> None:
+    """A call that generated its way to the name bound had its leaf time summed into
+    `spans.overflow`, so the ledger row could no longer say how long the command itself ran."""
+    if leaf_first:
+        call_spans.record_span("command.leaf", 2500.0)
+    for index in range(call_spans.MAX_NAMES_PER_CALL + 6):
+        call_spans.record_span(f"generated.{index}", 1.0)
+    if not leaf_first:
+        call_spans.record_span("command.leaf", 2500.0)
+    call_spans.record_span("command.postfilter", 40.0)
+
+    spans = {item["name"]: item for item in call_spans.pop_call_spans(token)}
+
+    assert spans["command.leaf"]["ms"] == 2500.0
+    assert spans["command.postfilter"]["ms"] == 40.0
+    assert call_spans.OVERFLOW_SPAN in spans
+    assert len(spans) <= call_spans.MAX_NAMES_PER_CALL
 
 
 def test_a_missed_pop_cannot_leak_indefinitely() -> None:
@@ -341,7 +367,7 @@ def test_the_decorator_preserves_the_function_and_its_result(token) -> None:
 
 
 def test_spans_reach_the_ledger_row_and_the_chain_still_verifies(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path))
     call_ledger.reset_chain_cache()
 
     row = call_ledger.record_call(
@@ -361,7 +387,7 @@ def test_spans_reach_the_ledger_row_and_the_chain_still_verifies(tmp_path, monke
 
 def test_an_uninstrumented_call_records_an_empty_span_list(tmp_path, monkeypatch) -> None:
     """Absence must read as "nothing reported", never as a missing field."""
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path))
     call_ledger.reset_chain_cache()
 
     row = call_ledger.record_call(
@@ -612,7 +638,7 @@ def test_every_declared_span_name_is_recorded_somewhere_in_the_source() -> None:
     """A documented name nothing emits is a diagnosis that will never find it."""
     from pathlib import Path
 
-    src = Path(__file__).resolve().parents[1] / "src" / "exomem"
+    src = Path(__file__).resolve().parents[1] / "src" / "evermatter"
     body = "\n".join(
         path.read_text(encoding="utf-8") for path in sorted(src.rglob("*.py"))
     )
@@ -629,7 +655,7 @@ def test_every_declared_span_name_is_recorded_somewhere_in_the_source() -> None:
 
 def test_eviction_warns_once_per_window_rather_than_per_drop(caplog) -> None:
     """Losing a live call's measurements is a warning; saying so 200 times is noise."""
-    caplog.set_level("WARNING", logger="exomem.call_spans")
+    caplog.set_level("WARNING", logger="evermatter.call_spans")
     for index in range(call_spans.MAX_CALLS + 30):
         handle = call_spans.MCP_CALL_TOKEN.set(f"evict-{index}")
         try:
@@ -654,7 +680,7 @@ def test_a_path_shaped_field_key_never_reaches_a_row(token, caplog) -> None:
     operator-readable outside the vault, so a key like
     `Knowledge Base/Notes/<title>` would put a note's identity in it.
     """
-    caplog.set_level("WARNING", logger="exomem.call_spans")
+    caplog.set_level("WARNING", logger="evermatter.call_spans")
 
     call_spans.record_span(
         "index.memory_refs",

@@ -16,9 +16,9 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_due_state_bulk_carriers import _command
 from test_governance_egress import EXTERNAL, _external
 
-from exomem import context_catalogue, lexstore, working_set_index, working_set_runtime, writer_lease
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import context_catalogue, lexstore, working_set_index, working_set_runtime, writer_lease
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
 
 WITHHELD, RELEASED = "Hidden block", "Shown block"
 # Two turns reach two code paths: the recall map reads the context catalogue, a turn that names a row resolves it.

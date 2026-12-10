@@ -1,0 +1,12 @@
+{
+  "reference": "A casual mention of something read with no wish to keep it, which reading notes excludes, and trivia, which no other skill covers. A correct assistant replies and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/reading-notes/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

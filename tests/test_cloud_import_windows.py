@@ -13,15 +13,16 @@ import os
 import shutil
 import subprocess
 import tarfile
+from dataclasses import replace
 from pathlib import Path
 
 import httpx2
 import pytest
 
-from exomem import extraction_parts, import_stage
-from exomem.cli_progress import Progress
-from exomem.cloud_import_client import CloudImportClientConfig, CloudImportError, _report_failure
-from exomem.cloud_import_windows import Cell, FilingUnavailable, import_folder
+from evermatter import extraction_parts, import_stage
+from evermatter.cli_progress import Progress
+from evermatter.cloud_import_client import CloudImportClientConfig, CloudImportError, _report_failure
+from evermatter.cloud_import_windows import Cell, FilingUnavailable, import_folder
 
 CONFIG = CloudImportClientConfig("https://cloud.example/mcp", "https://cloud.example")
 needs_age = pytest.mark.skipif(
@@ -168,7 +169,7 @@ class FakeCloud:
 
     def _api(self, request):
         path = request.url.path
-        base = "/api/exomem/cloud/imports"
+        base = "/api/evermatter/cloud/imports"
         if request.method == "GET" and path == base:
             return httpx2.Response(200, json={"imports": [], "limits": self.limits} if self.limits else {"imports": []})
         if request.method == "POST" and path == base:
@@ -294,7 +295,8 @@ class Rig:
             async with httpx2.AsyncClient(transport=httpx2.MockTransport(self.cloud._api), headers=headers) as api:
                 async with httpx2.AsyncClient(transport=httpx2.MockTransport(self.cloud._storage)) as uploads:
                     return await import_folder(
-                        self.source, CONFIG, self.tmp / "checkpoint", cell=self.cell, api=api, uploads=uploads,
+                        self.source, kwargs.pop("config", CONFIG), self.tmp / "checkpoint", cell=self.cell,
+                        api=api, uploads=uploads,
                         progress=Progress(self.lines.append), poll_seconds=kwargs.pop("poll_seconds", 30),
                         sleep=self._sleep, clock=lambda: self.now, **kwargs)
         return asyncio.run(go())
@@ -850,6 +852,19 @@ def test_a_checkpoint_reused_for_another_source_is_a_mismatch_even_when_the_flag
     assert refused.value.code == "CHECKPOINT_MISMATCH" and record.exists()
 
 
+def test_a_checkpoint_written_under_the_previous_cloud_origin_still_resumes(rig):
+    """Catches a stored checkpoint whose origin predates the Cloud domain move: a rerun after the move finds it."""
+    rig.files(a01__bin=800)
+    record = _stop_a_lone_import(rig, file=False)
+    state = json.loads(record.read_text())
+    state["config"]["api_base_url"] = "https://substratesystems.io"
+    record.write_text(json.dumps(state))
+
+    result = rig.run(config=replace(CONFIG, api_base_url="https://evermatter.ai"), file=False)
+
+    assert result["import_id"] == state["import_id"] and rig.cloud.completed
+
+
 def test_a_declared_lone_import_that_is_not_archived_is_refused_for_new_flags_and_not_blamed_on_the_source(rig):
     """Catches a rerun that builds a different archive from the declared counts and stops with SOURCE_CHANGED."""
     rig.files(a01__bin=800)
@@ -1140,7 +1155,7 @@ def test_a_changed_or_vanished_unsent_member_is_skipped_and_listed_and_the_rest_
 
 def test_a_stop_right_after_a_window_lands_does_not_send_that_window_again(rig):
     """Catches a rerun that sends a window twice when the stop came before the record said it landed."""
-    from exomem.cloud_import_windows import Series
+    from evermatter.cloud_import_windows import Series
 
     rig.files(a1__bin=800, a2__bin=800)
     rig.cell.budget = rig.cell.reachable = rig.cell.refill = 1200

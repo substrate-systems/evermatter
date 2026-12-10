@@ -1,7 +1,7 @@
 """One MCP session identity per stdio connection, through a real stdio server.
 
 `mcp` builds a new connection object for every request on stdio, so FastMCP's own
-`session_id` is a fresh value on every call there. These tests run `python -m exomem
+`session_id` is a fresh value on every call there. These tests run `python -m evermatter
 --transport stdio` as a subprocess and drive it with a FastMCP client, because the
 defect lives in that pairing and an in-process stub cannot reproduce it. A server
 process takes several seconds to start, so the tests open as few connections as they can.
@@ -28,8 +28,8 @@ pytestmark = pytest.mark.timeout(240)
 @pytest.fixture
 def stdio_env(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """The test-isolated environment the server subprocess inherits, with its own call ledger."""
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     return dict(os.environ)
 
 
@@ -41,7 +41,7 @@ def _ledger_rows(tmp_path: Path) -> list[dict[str, Any]]:
 async def _connection(env: dict[str, str], work: Callable[[Client], Awaitable[Any]]) -> Any:
     """Open one stdio connection (one server process), run `work` on it, and close it."""
     transport = StdioTransport(
-        command=sys.executable, args=["-m", "exomem", "--transport", "stdio"], env=env
+        command=sys.executable, args=["-m", "evermatter", "--transport", "stdio"], env=env
     )
     async with Client(transport) as client:
         return await work(client)

@@ -40,7 +40,7 @@ from typing import Any
 
 import yaml
 
-from exomem import memory_refs
+from evermatter import memory_refs
 
 from ..snapshot import (
     CollectionItem,
@@ -80,19 +80,19 @@ TYPE_TO_KIND: Mapping[str, str] = {
 #: fairness evidence, not an extension point for a scenario or provider run.
 KIND_MAPPING_EVIDENCE: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "source": ("src/exomem/_scaffold/_Schema/references/page-types.md:115",),
-        "research-note": ("src/exomem/_scaffold/_Schema/references/page-types.md:157",),
-        "insight": ("src/exomem/_scaffold/_Schema/references/page-types.md:201",),
-        "pattern": ("src/exomem/_scaffold/_Schema/references/page-types.md:277",),
-        "failure": ("src/exomem/_scaffold/_Schema/references/page-types.md:239",),
-        "experiment": ("src/exomem/_scaffold/_Schema/references/page-types.md:373",),
-        "production-log": ("src/exomem/_scaffold/_Schema/references/page-types.md:508",),
-        "entity": ("src/exomem/_scaffold/_Schema/references/page-types.md:567",),
+        "source": ("src/evermatter/_scaffold/_Schema/references/page-types.md:117",),
+        "research-note": ("src/evermatter/_scaffold/_Schema/references/page-types.md:159",),
+        "insight": ("src/evermatter/_scaffold/_Schema/references/page-types.md:203",),
+        "pattern": ("src/evermatter/_scaffold/_Schema/references/page-types.md:279",),
+        "failure": ("src/evermatter/_scaffold/_Schema/references/page-types.md:241",),
+        "experiment": ("src/evermatter/_scaffold/_Schema/references/page-types.md:375",),
+        "production-log": ("src/evermatter/_scaffold/_Schema/references/page-types.md:510",),
+        "entity": ("src/evermatter/_scaffold/_Schema/references/page-types.md:569",),
         "entity:decision": (
-            "src/exomem/_scaffold/_Schema/references/page-types.md:567",
-            "src/exomem/_scaffold/_Schema/references/page-types.md:637",
+            "src/evermatter/_scaffold/_Schema/references/page-types.md:569",
+            "src/evermatter/_scaffold/_Schema/references/page-types.md:639",
         ),
-        "sources_fallback": ("src/exomem/_scaffold/_Schema/references/page-types.md:117",),
+        "sources_fallback": ("src/evermatter/_scaffold/_Schema/references/page-types.md:119",),
     }
 )
 
@@ -150,52 +150,52 @@ FIELD_DECLARATIONS: tuple[FieldDeclaration, ...] = (
     FieldDeclaration(
         field="current",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:31",
+        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:33",
     ),
     FieldDeclaration(
         field="revision_of",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:36",
+        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:38",
     ),
     FieldDeclaration(
         field="prior_revision",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:36",
+        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:38",
     ),
     FieldDeclaration(
         field="cites",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:34",
+        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:36",
     ),
     FieldDeclaration(
         field="contradicts",
         status="declared",
-        evidence="src/exomem/vocabulary/packs/core/relations.yaml:7",
+        evidence="src/evermatter/vocabulary/packs/core/relations.yaml:7",
     ),
     FieldDeclaration(
         field="supports",
         status="declared",
-        evidence="src/exomem/vocabulary/packs/core/relations.yaml:6",
+        evidence="src/evermatter/vocabulary/packs/core/relations.yaml:6",
     ),
     FieldDeclaration(
         field="authored_by",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:128",
+        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:130",
     ),
     FieldDeclaration(
         field="locator",
         status="declared",
-        evidence="src/exomem/episode_materials.py:29",
+        evidence="src/evermatter/episode_materials.py:29",
     ),
     FieldDeclaration(
         field="open_question",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:190",
+        evidence="src/evermatter/_scaffold/_Schema/references/page-types.md:192",
     ),
     FieldDeclaration(
         field="uncertainty",
         status="available_via:open_threads_section",
-        evidence="src/exomem/_scaffold/_Schema/references/writing.md:61",
+        evidence="src/evermatter/_scaffold/_Schema/references/writing.md:61",
     ),
     FieldDeclaration(
         field="review_state",
@@ -205,12 +205,12 @@ FIELD_DECLARATIONS: tuple[FieldDeclaration, ...] = (
     FieldDeclaration(
         field="external_edit",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/SKILL.md:138",
+        evidence="src/evermatter/_scaffold/_Schema/SKILL.md:138",
     ),
     FieldDeclaration(
         field="export",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/SKILL.md:138",
+        evidence="src/evermatter/_scaffold/_Schema/SKILL.md:138",
     ),
     # Added for the 2026-08 no-nudge amendment (§7, sequence 2). Three of these
     # four are declared *unavailable* on purpose: the no-nudge surfaces do not
@@ -275,10 +275,10 @@ CATEGORY_SIGNAL_CLASSES: Mapping[str, str] = MappingProxyType(
 #: reached through a documented read endpoint must never be mistaken for one the
 #: file surface produced.
 RUNTIME_ENDPOINTS: tuple[str, ...] = (
-    "exomem.audit.audit(vault)",
-    "exomem.attention.attention(vault, state=all, record_surfacing=False)",
-    "exomem.curation.work_item(vault, review_ref)",
-    "exomem.due_state.recompute(vault)",
+    "evermatter.audit.audit(vault)",
+    "evermatter.attention.attention(vault, state=all, record_surfacing=False)",
+    "evermatter.curation.work_item(vault, review_ref)",
+    "evermatter.due_state.recompute(vault)",
 )
 
 #: Opt-in provenance for the declared-subject pre-gate measurement. It records
@@ -290,9 +290,9 @@ DECLARED_ENTITY_SUBJECT_COUNTS_ENDPOINT = "benchmark:declared_entity_subject_cou
 #: type and relation registries, read through the product's registry loaders so
 #: a vault extension resolves exactly as the product resolves it.
 ENTITY_GRAPH_ENDPOINTS: tuple[str, ...] = (
-    "exomem.entity_types.load_entity_types(vault)",
-    "exomem.relation_registry.load_registry(vault)",
-    "exomem.markdown_relations.parse_markdown_relations(page)",
+    "evermatter.entity_types.load_entity_types(vault)",
+    "evermatter.relation_registry.load_registry(vault)",
+    "evermatter.markdown_relations.parse_markdown_relations(page)",
 )
 
 #: Why the due-state counters surface reports nothing on a vault that has none.
@@ -376,7 +376,7 @@ def _typed_relations(item_id: str, body: str, registry: Any) -> tuple[TypedRelat
     relation registry declares, or empty when the key is unregistered.
     """
 
-    from exomem.markdown_relations import parse_markdown_relations
+    from evermatter.markdown_relations import parse_markdown_relations
 
     document = parse_markdown_relations(
         body, relation_types=registry.keys, retain_unknown=True
@@ -625,7 +625,7 @@ def _review_queue_items(report: Any) -> tuple[StateItem, ...]:
     of the two carried it.
     """
 
-    from exomem.attention import DEFAULT_ATTENTION_CATEGORIES
+    from evermatter.attention import DEFAULT_ATTENTION_CATEGORIES
 
     default = frozenset(DEFAULT_ATTENTION_CATEGORIES)
     rows = sorted(report.items, key=lambda row: (str(row.item_id), row.path))
@@ -929,7 +929,7 @@ class VaultProjector(Projector):
         )
 
     def _entity_graph_registries(self) -> tuple[Any, Any]:
-        from exomem import entity_types, relation_registry
+        from evermatter import entity_types, relation_registry
 
         return (
             entity_types.load_entity_types(self.vault_root),
@@ -1075,13 +1075,13 @@ class VaultProjector(Projector):
         It is not inert on disk, and saying otherwise would be a claim the
         filesystem contradicts: reading through the product materialises its
         derived caches — ``.refs.sqlite`` and its siblings — under
-        ``EXOMEM_STATE_ROOT``. That is machine-local derived state outside the
+        ``EVERMATTER_STATE_ROOT``. That is machine-local derived state outside the
         vault, it changes no projected value, and a caller must still point
-        ``EXOMEM_STATE_ROOT`` somewhere disposable before projecting.
+        ``EVERMATTER_STATE_ROOT`` somewhere disposable before projecting.
         """
 
-        from exomem import attention as attention_module
-        from exomem import audit as audit_module
+        from evermatter import attention as attention_module
+        from evermatter import audit as audit_module
 
         today = _date_of(taken_at)
         audit_report = audit_module.audit(self.vault_root, today=today)
@@ -1114,9 +1114,9 @@ class VaultProjector(Projector):
         if not self.runtime_surfaces or not self.declared_entity_subjects:
             return ()
 
-        from exomem import access, entity_recurrence, lifecycle_statuses
-        from exomem import audit as audit_module
-        from exomem.vault import kb_root
+        from evermatter import access, entity_recurrence, lifecycle_statuses
+        from evermatter import audit as audit_module
+        from evermatter.vault import kb_root
 
         subjects: dict[str, str] = {}
         for subject in self.declared_entity_subjects:
@@ -1202,7 +1202,7 @@ class VaultProjector(Projector):
         this predicate exists to catch, one level up.
         """
 
-        from exomem import curation as curation_module
+        from evermatter import curation as curation_module
 
         stored = sorted(self.vault_root.rglob("_Governance/curation/runs/*/plan.json"))
         projected: list[StateItem] = [
@@ -1276,7 +1276,7 @@ class VaultProjector(Projector):
         carried and every entry is projected with the page it is about.
         """
 
-        from exomem import due_state as due_state_module
+        from evermatter import due_state as due_state_module
 
         projection = due_state_module.recompute(self.vault_root, today=today)
         categories = projection.get("categories") or {}
@@ -1435,7 +1435,7 @@ class VaultProjector(Projector):
     def _state_file(self, filename: str) -> Path | None:
         """Resolve one registered portable-derived file through product placement."""
 
-        from exomem import reserved_paths, state_paths
+        from evermatter import reserved_paths, state_paths
 
         classification = reserved_paths.classify_logical(filename)
         if classification.descriptor_id not in {"review-state", "due-state"}:

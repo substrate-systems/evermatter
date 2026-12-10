@@ -19,7 +19,9 @@ Each credential has one holder.
 | Credential | Account | Restricted to | Capabilities | Held by |
 | --- | --- | --- | --- | --- |
 | `exomem-cell-data-key-custodian` | cell-data | None. B2 allows key creation only on an account-level key. | `listKeys`, `writeKeys`, `deleteKeys` | The key custodian, in Secret `exomem-key-custodian-b2` |
-| `exomem-cell-data-cellctl-staging` | cell-data | The staging bucket | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, for exports, imports and the staging sweep of a deletion |
+| `exomem-cell-data-cellctl-staging` | cell-data | The whole staging bucket | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, until "Scope the staging keys" moves it to the scoped key and deletes this one |
+| `exomem-cell-data-cellctl-staging-cells` | cell-data | The staging bucket and the prefix `cells/` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, for exports, imports and the staging sweep of a deletion, in Secret `exomem-cloud-cell-data-staging` |
+| `exomem-cell-data-executor-staging` | cell-data | The staging bucket and the prefix `exports/` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | Nobody yet. The protected executor will hold it for encrypted exports. Once the unscoped key is deleted, no other key can write there. |
 | `exomem-cell-data-cellctl-backup-list` | cell-data | The locked backup bucket | `listBuckets`, `listFiles` | `cellctl`, to count backup versions for the log and to relay deletion grants |
 | `exomem-cell-data-key-watcher-backup-list` | cell-data | The locked backup bucket | `listFiles`, `readFileRetentions` | The key watcher, to list each deleted cell's backup prefix and to read the lock end of each current backup version, in secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY` of environment `key-watcher` |
 | Lock extender | cell-data | Backup bucket | Object Lock maintenance | The extender's own Secret and namespace. See [cell-data Terraform](../../infra/terraform/cell-data/keys.tf). |
@@ -36,6 +38,37 @@ Each credential has one holder.
 The key custodian creates each per-cell key and each purge key. `cellctl` cannot create that Secret.
 Until D3 is in force, `cellctl` can render a Job that reads the Secret, so it can reach a cell's key by that route.
 No other credential can create or delete a key.
+
+## Scope the staging keys
+
+B2 keys are immutable, and the provider restores no deleted key. So the scoped `cellctl` key and the executor key
+are new keys. The first apply only adds them, and `cellctl` keeps the unscoped key until its Secret changes. A
+later change deletes the unscoped key in a second apply. Until step 4, the key watcher reports the two new keys
+as unpinned. Those alerts are expected for that window.
+
+1. Use the HCP Terraform credentials, as [Cloud Terraform backend](cloud-terraform-backend.md) says.
+   Map the BWS entries `EXOMEM_CELL_DATA_B2_MASTER_KEY_ID` and `EXOMEM_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
+2. Plan the cell-data root: `infra/scripts/plan.sh cell-data <plan file>`
+   Expect `2 to add, 0 to change, 0 to destroy`: `cellctl_staging_cells` and `executor_staging`. If the plan holds any other change, stop.
+3. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file>`
+4. Pin both new key IDs. Do steps 7 to 11 of "Replace the watcher's backup list key", but add the IDs to the `cell-data` account's `pinned_key_ids` and keep the old ID. Read the IDs from the outputs `cellctl_staging_cells_application_key_id` and `executor_staging_application_key_id`.
+5. Prepare the SOPS handoff as "Preconditions" in [Secret handoff and rotation](cloud-secrets.md#preconditions) says.
+6. Write version `v2` of `cellctl`'s staging Secret from the scoped key. Expect the new file `infra/secrets/cloud/exomem-cloud-cell-data-staging.v2.sops.json`:
+   `terraform -chdir=infra/terraform/cell-data output -json | jq -c '{keyId: .cellctl_staging_cells_application_key_id.value, applicationKey: .cellctl_staging_cells_application_key.value}' | infra/scripts/secret_handoff.py --matrix infra/contracts/secret-destinations-v1.json --repository-root "$PWD" --secret cloud_cloud_cell_data_staging --version v2 --destination k3s.cloud.exomem-cloud-cell-data-staging.active --source stdin`
+7. In `infra/contracts/active-secret-selection-v1.json`, set `k3s.cloud.exomem-cloud-cell-data-staging.active` to `v2`.
+8. Have the secret-release custodian sign a new registry pair, as "Signed active-secret registry" in [Secret handoff and rotation](cloud-secrets.md#signed-active-secret-registry) says.
+9. Merge the new ciphertext, the selection and the new pair under `infra/contracts/active-secret-registries/` through a pull request.
+10. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
+11. Restart `cellctl` so that it reads the new Secret, and wait for the rollout:
+    `kubectl --namespace exomem-cloud rollout restart deployment/cellctl && kubectl --namespace exomem-cloud rollout status deployment/cellctl --timeout=10m`
+12. Start an export of a running cell through the product. Expect it to reach `ready`. An import and a deletion's staging sweep use the same key under `cells/`.
+13. Merge the change that deletes `b2_application_key.cellctl_staging` from `infra/terraform/cell-data/keys.tf`.
+14. Plan the cell-data root again. Expect `0 to add, 0 to change, 1 to destroy`, the deletion of `cellctl_staging`. If the plan holds any other change, stop.
+15. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file> --allow-destructive 'b2_application_key.cellctl_staging'`
+16. Remove the old staging key ID from `pinned_key_ids`, with steps 7 to 11 of "Replace the watcher's backup list key".
+17. Run the watcher once: `gh workflow run b2-key-watcher.yml`.
+
+Expected result: the watcher run ends with `0 active` for both accounts, and a second export of a running cell reaches `ready`.
 
 ## Pin the media keys
 
@@ -109,7 +142,7 @@ Do this before the purge is turned on, after "Pin the media watch". Agree the ch
    `bwsx-run EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
    Do the same for `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
 8. Set the address of Substrate's deletion set. It has the same capability as `KEY_WATCHER_ALERT_URL`:
-   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed 's#/api/exomem/alerts/#/api/exomem/cell-deletions/#' | gh secret set KEY_WATCHER_DELETIONS_URL --env key-watcher`
+   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed -E 's#/api/(exomem|evermatter)/alerts/#/api/evermatter/cell-deletions/#' | gh secret set KEY_WATCHER_DELETIONS_URL --env key-watcher`
 9. Open your copy of the current pinned set.
 10. In the `cell-data` account, add the ID from `key_watcher_backup_list_application_key_id` to `pinned_key_ids`.
 11. If you planned step 3, add the ID from `cloud_media_edge_list_application_key_id` to `pinned_key_ids` in the `founder` account.
@@ -613,15 +646,18 @@ An export or import object left in the old bucket is orphaned.
 
 The key custodian is in release 0.157.0 and later. The cell-deletion purge is in release 0.171.0 and later.
 Take the `cellctl.image` digest from the cellctl attestation asset of the release that you choose.
-The asset is named `exomem-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with
-`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
-A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`; verify it with `--owner artexis10`.
+The asset is named `evermatter-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`; a release cut before the name switch names it `exomem-image-cellctl-...`. Check the digest with
+`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+The command passes only when the repository's release workflow signed the image on that release tag.
+A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`, built by `Artexis10/exomem`; verify it with
+`gh attestation verify oci://ghcr.io/artexis10/exomem-cellctl@sha256:<digest> --owner artexis10 --signer-workflow Artexis10/exomem/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+That command names the owner, not the repository: GitHub reports the moved repository as not found when `--repo` names it.
 Use that one `cellctl.image` digest in both releases.
 
 A release has a key custodian image of its own when its assets include a file named
-`exomem-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Take the `keyCustodian.image` digest from that asset.
+`evermatter-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json` (`exomem-image-key-custodian-...` on a release cut before the name switch). Take the `keyCustodian.image` digest from that asset.
 Check the digest with
-`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
+`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
 A release without that asset runs the key custodian from the `cellctl` image, and its chart refuses the value `keyCustodian.image`.
 The key custodian Deployment has no image pull secret. Before a cluster first runs the key custodian image, set the `evermatter-key-custodian` package's visibility to public in the organisation's GitHub package settings.
 

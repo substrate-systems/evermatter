@@ -30,9 +30,9 @@ import pytest
 import snowballstemmer
 from epistemic.corpora import recall_multilingual
 
-from exomem import bm25, lexstore
-from exomem import eval_metrics as metrics
-from exomem import find as find_module
+from evermatter import bm25, lexstore
+from evermatter import eval_metrics as metrics
+from evermatter import find as find_module
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _FIXTURE_VAULT = _REPO_ROOT / "tests" / "fixtures"
@@ -144,8 +144,8 @@ def arms(request, tmp_path_factory):
     monkeypatch = pytest.MonkeyPatch()
     root = tmp_path_factory.mktemp(f"multilingual-{backend}")
     try:
-        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
-        monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+        monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", backend)
+        monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
         runs: dict[tuple[str, bool], dict[str, list[str]]] = {}
         vaults: dict[tuple[str, bool], Path] = {}
         for tokenizer in ("v1", "v2"):
@@ -154,7 +154,7 @@ def arms(request, tmp_path_factory):
                     _use_legacy_tokenizer(patch)
                 for padded in (False, True):
                     vault = _tree(root / tokenizer, padded=padded)
-                    patch.setenv("EXOMEM_VAULT_PATH", str(vault))
+                    patch.setenv("EVERMATTER_VAULT_PATH", str(vault))
                     runs[tokenizer, padded] = _golden_run(vault)
                     vaults[tokenizer, padded] = vault
         yield backend, runs, vaults
@@ -300,8 +300,8 @@ def test_japanese_vault_lexical_recall_clears_its_bars(japanese_vault, monkeypat
     vault, key_to_path = japanese_vault
     if backend == "fts5" and not lexstore.fts5_available():
         pytest.skip("this SQLite build lacks FTS5")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", backend)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     _reset_lexical_state()
     lexstore.ensure_fresh(vault)
     recalls, reciprocal_ranks = [], []
@@ -321,7 +321,7 @@ def test_japanese_vault_lexical_recall_clears_its_bars(japanese_vault, monkeypat
 
 def test_a_japanese_substring_finds_its_page_in_keyword_mode(japanese_vault, monkeypatch):
     vault, key_to_path = japanese_vault
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     _reset_lexical_state()
     lexstore.ensure_fresh(vault)
     hits = find_module.find(vault, query="弦楽四重奏", limit=10, mode="keyword")
@@ -339,8 +339,8 @@ def test_japanese_x_no_y_questions_find_their_page_and_particles_find_nothing(
     vault, key_to_path = japanese_vault
     if backend == "fts5" and not lexstore.fts5_available():
         pytest.skip("this SQLite build lacks FTS5")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", backend)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     _reset_lexical_state()
     lexstore.ensure_fresh(vault)
     rows = {

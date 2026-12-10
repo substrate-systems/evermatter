@@ -2,15 +2,18 @@ name: frozen stance verifier
 
 on:
   push:
+    # A merge queue candidate is a pull request on which this check already ran.
+    branches-ignore:
+      - "merge-queue/**"
     paths:
-      - src/exomem/claims.py
-      - src/exomem/sensing.py
-      - src/exomem/sensing_nli.py
-      - src/exomem/sensing_ledger.py
-      - src/exomem/sensed_model.py
-      - src/exomem/sensor_worker.py
-      - src/exomem/sensor_worker_child.py
-      - src/exomem/audit.py
+      - src/evermatter/claims.py
+      - src/evermatter/sensing.py
+      - src/evermatter/sensing_nli.py
+      - src/evermatter/sensing_ledger.py
+      - src/evermatter/sensed_model.py
+      - src/evermatter/sensor_worker.py
+      - src/evermatter/sensor_worker_child.py
+      - src/evermatter/audit.py
       - scripts/prove-sensing-transport.py
       - tests/test_audit_contradiction_order.py
       - tests/test_sensing_real_pin.py
@@ -21,14 +24,14 @@ on:
       - .github/workflows/frozen-verifier.yml
   pull_request:
     paths:
-      - src/exomem/claims.py
-      - src/exomem/sensing.py
-      - src/exomem/sensing_nli.py
-      - src/exomem/sensing_ledger.py
-      - src/exomem/sensed_model.py
-      - src/exomem/sensor_worker.py
-      - src/exomem/sensor_worker_child.py
-      - src/exomem/audit.py
+      - src/evermatter/claims.py
+      - src/evermatter/sensing.py
+      - src/evermatter/sensing_nli.py
+      - src/evermatter/sensing_ledger.py
+      - src/evermatter/sensed_model.py
+      - src/evermatter/sensor_worker.py
+      - src/evermatter/sensor_worker_child.py
+      - src/evermatter/audit.py
       - scripts/prove-sensing-transport.py
       - tests/test_audit_contradiction_order.py
       - tests/test_sensing_real_pin.py
@@ -87,7 +90,7 @@ jobs:
 
           from huggingface_hub import snapshot_download
 
-          from exomem import claims
+          from evermatter import claims
 
           pin = claims.VERIFIER_PINS[0]
           downloaded = Path(

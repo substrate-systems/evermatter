@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import install_hook as hook_module
+from evermatter import install_hook as hook_module
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and modes")
 
@@ -428,7 +428,7 @@ def test_install_default_acl_never_grants_write(
 def test_rewrite_refuses_unsafe_created_temp(
     tmp_path: Path, private_group, monkeypatch: pytest.MonkeyPatch, reason: str,
 ) -> None:
-    from exomem._hooks import exomem_continuation_checkpoint as safe
+    from evermatter._hooks import exomem_continuation_checkpoint as safe
 
     config = tmp_path / "settings.json"
     original = b'{"theme":"dark"}\n'

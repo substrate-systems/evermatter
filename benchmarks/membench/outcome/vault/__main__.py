@@ -1,7 +1,7 @@
 """``membench outcome vault {select,run,report,trace,seed}``: the vault suite's commands.
 
 Also runs as ``python -m membench.outcome.vault`` from the repository root with ``PYTHONPATH=benchmarks:src``.
-``EXOMEM_OUTCOME_VAULT_CONFIG`` names the private configuration (``suite.py``) and ``EXOMEM_OUTCOME_ROOT`` the
+``EVERMATTER_OUTCOME_VAULT_CONFIG`` names the private configuration (``suite.py``) and ``EVERMATTER_OUTCOME_ROOT`` the
 run root, which must lie outside every repository and every directory that holds ``CLAUDE.md`` or ``.claude``.
 """
 
@@ -114,9 +114,9 @@ def cmd_seed(args: argparse.Namespace) -> int:
     the_suite = suite.load()
     if args.inputs not in the_suite.inputs:
         raise SystemExit(f"the configuration has no inputs {args.inputs!r}")
-    arm_env = {"EXOMEM_DISABLE_EMBEDDINGS": ""}
+    arm_env = {"EVERMATTER_DISABLE_EMBEDDINGS": ""}
     if args.threads:
-        arm_env["EXOMEM_CPU_THREADS"] = str(args.threads)
+        arm_env["EVERMATTER_CPU_THREADS"] = str(args.threads)
     built = seed.build(
         args.root,
         the_suite.inputs[args.inputs],
@@ -152,7 +152,9 @@ def add(top: argparse.ArgumentParser) -> None:
         help="print the cases the impact selection keeps, and why it sets the others apart",
     )
     held_out(p_select)
-    p_run = sub.add_parser("run", help="play the selected cases on API credits")
+    p_run = sub.add_parser(
+        "run", help="play the selected cases on API credits, or on the subscription when declared"
+    )
     p_run.add_argument("--run-id", required=True)
     p_run.add_argument(
         "--arms",

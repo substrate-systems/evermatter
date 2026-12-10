@@ -13,13 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
-from exomem import cloud_export, memory_refs, project_keys, vault_portability
-from exomem import preserve as preserve_module
-from exomem import vault as vault_module
-from exomem.create_file import create_file
-from exomem.move_file import MoveFileError, move_file
-from exomem.vault import MISSING_CONTENT_HASH, PathGuardError, PlannedWrite
+from evermatter import audit as audit_module
+from evermatter import cloud_export, memory_refs, project_keys, vault_portability
+from evermatter import preserve as preserve_module
+from evermatter import vault as vault_module
+from evermatter.create_file import create_file
+from evermatter.move_file import MoveFileError, move_file
+from evermatter.vault import MISSING_CONTENT_HASH, PathGuardError, PlannedWrite
 
 # Windows and default macOS volumes fold case, so they cannot hold the split these cases build.
 pytestmark = pytest.mark.skipif(
@@ -173,7 +173,7 @@ def test_an_existing_path_in_a_split_keeps_its_spelling(vault: Path) -> None:
 
 def test_a_split_is_merged_into_its_canonical_spelling_and_exports(vault: Path) -> None:
     """Defect: a split can only be merged file by file, its links break, and its folders stay behind."""
-    from exomem.commands import op_maintain_memory
+    from evermatter.commands import op_maintain_memory
 
     kb = vault / "Knowledge Base"
     captured = preserve_module.preserve(
@@ -208,7 +208,7 @@ def test_a_split_is_merged_into_its_canonical_spelling_and_exports(vault: Path) 
 
 def test_one_apply_moves_files_that_share_a_linking_page(vault: Path) -> None:
     """Defect: the first move rewrites a page that the next move also rewrites, so each apply stops after one file."""
-    from exomem import path_variants
+    from evermatter import path_variants
 
     evidence = vault / "Knowledge Base" / "Evidence"
     for name in ("a", "b", "c"):
@@ -230,7 +230,7 @@ def test_one_apply_moves_files_that_share_a_linking_page(vault: Path) -> None:
 
 def test_a_merge_receipt_names_where_each_file_landed(vault: Path) -> None:
     """Defect: the receipt names the planned path, though a nested split sent the file elsewhere."""
-    from exomem import path_variants
+    from evermatter import path_variants
 
     notes = vault / "Knowledge Base" / "Notes"
     for name in ("a", "b", "c"):
@@ -261,18 +261,21 @@ def test_a_stray_folder_does_not_take_the_writes_of_a_declared_one(vault: Path) 
 
 
 def test_a_stray_top_level_folder_never_takes_an_undeclared_tree(vault: Path) -> None:
-    """Defect: a stray `evidence/` with more entries takes the Evidence tree, and the merge moves it there one-way."""
-    from exomem import path_variants
+    """Defect: a stray `evidence/` with more entries took the Evidence tree, and the merge moved it there one-way.
+
+    The evidence type now declares its area, so the Records tree stands in: code reads it and no registry declares it.
+    """
+    from evermatter import path_variants
 
     kb = vault / "Knowledge Base"
-    preserve_module.preserve(vault, scope="garden", category="shared", filename="seed.txt", content="tomato")
+    _page(kb / "Records" / "Depot" / "seed.md")
     for name in ("a", "b", "c"):
-        _page(kb / "evidence" / f"{name}.md")
+        _page(kb / "records" / f"{name}.md")
 
-    later = preserve_module.preserve(vault, scope="garden", category="shared", filename="later.txt", content="x")
+    later = vault_module.respell_new_path(vault, "Knowledge Base/Records/Depot/later.md")
     preview = path_variants.preview(vault)
 
-    assert later.path.startswith("Knowledge Base/Evidence/garden/shared/")
+    assert later == "Knowledge Base/Records/Depot/later.md"
     [split] = [row for row in preview["splits"] if row["parent"] == "Knowledge Base"]
     assert split["mergeable"] is False and preview["move_count"] == 0 and preview["folders"] == []
 
@@ -307,7 +310,7 @@ def test_a_capture_into_a_split_category_folder_lands_in_the_fuller_spelling(vau
 
 def test_a_split_among_files_the_export_drops_is_left_alone(vault: Path) -> None:
     """Defect: the merge renames a repository branch folder that no export carries, one-way."""
-    from exomem import path_variants
+    from evermatter import path_variants
 
     refs = vault / ".git" / "refs" / "heads"
     for folder, name in (("Foo", "a"), ("foo", "b")):
@@ -327,8 +330,8 @@ def test_a_split_among_files_the_export_drops_is_left_alone(vault: Path) -> None
 
 def test_a_file_that_arrives_after_the_preview_stops_the_merge(vault: Path) -> None:
     """Defect: a folder that gained a file after the preview is merged or removed without the owner seeing it."""
-    from exomem import path_variants
-    from exomem.cli_ops import OpError
+    from evermatter import path_variants
+    from evermatter.cli_ops import OpError
 
     evidence = vault / "Knowledge Base" / "Evidence"
     for name in ("a", "b"):
@@ -374,8 +377,8 @@ def test_the_export_reports_a_collision_code_without_paths(
     def enumerate_only(root: Path, *_args, **_kwargs):
         vault_portability._enumerate_source(root, vault_portability.PortabilityLimits())
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setattr(cloud_export, "run_export", enumerate_only)
     log = tmp_path / "termination-log"
     status = cloud_export.main(

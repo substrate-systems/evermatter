@@ -1,9 +1,12 @@
 """Task discovery reaches evidence and revisions outside an anchor's neighborhood."""
 
+import copy
+import logging
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_activate_context_maps import _activate, _without_response_id
@@ -19,13 +22,25 @@ from test_governance_egress import _external, write_rule
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
-    call_spans, commands, context_catalogue, find, freshness, lexstore, memory_refs, page_names,
-    request_budget, working_set, working_set_runtime,
+from evermatter import (
+    call_spans,
+    commands,
+    context_catalogue,
+    context_fit,
+    context_task,
+    find,
+    freshness,
+    lexstore,
+    memory_refs,
+    page_names,
+    request_budget,
+    working_set,
+    working_set_index,
+    working_set_runtime,
 )
-from exomem.governance import principal
-from exomem.vault import WikilinkResolver
-from exomem.writer_lease import invoke_command
+from evermatter.governance import principal
+from evermatter.vault import WikilinkResolver
+from evermatter.writer_lease import invoke_command
 
 
 def test_public_reads_already_carry_methods_in_distinct_domains(vault: Path) -> None:
@@ -51,7 +66,7 @@ def _approve_procedure(vault: Path, rel: str) -> None:
 
 def test_task_discovery_does_not_require_an_anchor(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A fresh client finds an ordinary note and a reusable method without an anchor."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
     note = _page(vault, "alignment-visit", body="Optical alignment workshop: the calibration appointment remains undecided.\n")
     method = _page(vault, "reference-comparison", f"exomem_id: {PROCEDURE_ID}\n", body="- [technique] Inspect optical alignment against the reference target ^alignment\n\nExclude handheld field checks.\n")
@@ -91,7 +106,7 @@ def test_task_discovery_does_not_require_an_anchor(vault: Path, monkeypatch: pyt
 def test_method_fill_wait_keeps_the_earlier_lead_at_the_deadline(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
     note = _page(vault, "alignment-visit", body="The optical alignment workshop is still open.\n")
     _page(
@@ -161,7 +176,7 @@ def test_a_public_method_edit_invalidates_an_unchanged_unit_across_clients(
     vault: Path, monkeypatch: pytest.MonkeyPatch, token: str
 ) -> None:
     """An independently authored exclusion changes while the selected procedure stays identical."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     procedure = "Compare total coating time and cleanup effort at the same exposure requirement. Record the evidence and prefer the lower combined time."
     old = "Do not use this method for food-contact surfaces."
     new = "Do not use this method for food-contact surfaces or any outdoor panel exposed to rain."
@@ -189,7 +204,7 @@ def test_a_public_method_edit_invalidates_an_unchanged_unit_across_clients(
     assert warm_methods["fields"]["unit_parents_interpreted"] == 0
     assert warm_methods["fields"]["stats_rebuilt"] == 0
     with principal.request_scope(principal.owner_principal(surface="library")):
-        from exomem.vault import content_hash
+        from evermatter.vault import content_hash
 
         operation = {"kind": "replace_string", "old_string": old, "new_string": new,
                      "expected_hash": content_hash((vault / method).read_text())}
@@ -233,7 +248,7 @@ def test_legacy_and_malformed_method_hints_preserve_map_continuity() -> None:
 
 def test_method_continuation_overflow_resets_before_evicting_held_dependencies() -> None:
     """A token that cannot retain every dependency never silently certifies held methods."""
-    from exomem import context_task
+    from evermatter import context_task
 
     held = [{"ref": f"method-{index}", "source_ref": "a" * 300, "source_version": "v"} for index in range(32)]
     packet = {
@@ -248,8 +263,8 @@ def test_method_continuation_overflow_resets_before_evicting_held_dependencies()
 
 def test_a_withheld_method_and_a_missing_method_reset_identically(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Revalidation must not reveal a method after its caller loses access."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     twin = _second_vault(tmp_path)
     hidden = _page(vault, "hidden-method", body="- [technique] Inspect optical alignment ^alignment\n")
     for root in (vault, twin):
@@ -270,7 +285,7 @@ def test_a_withheld_method_and_a_missing_method_reset_identically(vault: Path, t
 
 def test_a_forged_task_block_cannot_borrow_a_larger_packet_allowance(vault: Path) -> None:
     """Final egress restores actual compiler fields and binds them to the packet cap."""
-    from exomem import context_task, context_views
+    from evermatter import context_task, context_views
 
     with principal.request_scope(principal.owner_principal(surface="library")), principal.invocation_scope():
         caller = context_views.CallerView.current(vault)
@@ -283,7 +298,7 @@ def test_a_forged_task_block_cannot_borrow_a_larger_packet_allowance(vault: Path
 
 def test_method_reset_advice_fits_the_smallest_crowded_packet(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Invalidating a held method must not push a full map past the minimum public cap."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _seed_structure(vault)
     _built(vault).close()
     token = working_set_runtime.encode_continuity(
@@ -297,7 +312,7 @@ def test_method_reset_advice_fits_the_smallest_crowded_packet(vault: Path, monke
 
 def test_method_projection_survives_older_role_overrides(vault: Path) -> None:
     """An overlay that predates projection retains the shipped method shape."""
-    from exomem import context_roles
+    from evermatter import context_roles
 
     inherited = context_roles.load_roles(vault, proposal={"schema_version": 1, "roles": {"methods": {"add_categories": ["finding"]}}})
     assert inherited.roles["methods"].projection == "method"
@@ -307,10 +322,10 @@ def test_method_projection_survives_older_role_overrides(vault: Path) -> None:
 
 def test_a_competing_anchor_does_not_hide_a_note_or_episode(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An independent note and episode remain readable beside an unrelated resolved subject."""
-    from exomem import episode_memory
+    from evermatter import episode_memory
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "on")
     note = _page(vault, "gauge-service", body="Bring the handheld gauge and its old case to the depot service desk for a calibration quote. No repair is approved.\n")
     _page(vault, "Storage bins", folder="Knowledge Base/Products", body="Compare storage bins by internal dimensions.\n")
     with principal.request_scope(principal.owner_principal(surface="library")):
@@ -330,9 +345,9 @@ def test_a_competing_anchor_does_not_hide_a_note_or_episode(vault: Path, monkeyp
 
 def test_collection_discovery_returns_the_manifest_without_querying_rows(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Activation routes through claims and metadata, leaving exact facts to bounded queries."""
-    from exomem import record_governance
+    from evermatter import record_governance
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _seed_structure(vault)
     manifest = "Knowledge Base/Records/Depot Stock/_collection.md"
     _write(vault, "Knowledge Base/Records/Depot Stock/Items/raw-row.md", "Raw row content must not enter activation.\n")
@@ -351,9 +366,9 @@ def test_collection_discovery_returns_the_manifest_without_querying_rows(vault: 
 
 def test_current_methods_follow_admitted_unit_currency_before_reuse(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A live page must not offer replaced or expired methods, even with matching carried source bytes."""
-    from exomem import semantic_index
+    from evermatter import semantic_index
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     path = _page(vault, "alignment-methods", f"exomem_id: {PROCEDURE_ID}\n", body=(
         "## Procedure\n- id: before\n\nInspect optical alignment with the earlier target.\n"
         "## Procedure\n- id: current\n- relations: supersedes: [[#before]]\n\nInspect optical alignment with the current target.\n"
@@ -382,8 +397,8 @@ def test_current_methods_follow_admitted_unit_currency_before_reuse(vault: Path,
 
 def test_withheld_unit_cannot_retire_an_admitted_method(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A caller must receive method currency computed after its unit release decisions."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "private-reference", body="Restricted inspection reference.\n")
     path = _page(vault, "alignment-methods", f"exomem_id: {PROCEDURE_ID}\n", body=(
         "## Procedure\n- id: before\n\nInspect optical alignment with the earlier target.\n"
@@ -405,9 +420,9 @@ def test_withheld_unit_cannot_retire_an_admitted_method(vault: Path, monkeypatch
 
 def test_unavailable_method_currency_preserves_admitted_read_routes(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed method stage must leave discovered source routes usable with an honest partial state."""
-    from exomem import working_set_currency
+    from evermatter import working_set_currency
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     path = _page(vault, "alignment-methods", body="- [technique] Inspect optical alignment with the reference target ^target\n")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
@@ -425,8 +440,8 @@ def test_unavailable_method_currency_preserves_admitted_read_routes(vault: Path,
 @pytest.mark.parametrize("caller", [_external(), principal.owner_principal(surface="library")], ids=["external", "owner"])
 def test_released_corpus_discovery_is_unavailable_by_default(vault: Path, monkeypatch: pytest.MonkeyPatch, caller) -> None:
     """Without the raw fast path, a request gets an unavailable task context and an unchanged map by default."""
-    monkeypatch.delenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", raising=False)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.delenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", raising=False)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     path = _page(vault, "alignment-reference", body="- [technique] Inspect optical alignment against a reference target ^target\n")
     # A file release policy removes the raw fast path for every caller, the owner included.
     _withhold(vault, _page(vault, "restricted-target", body="Confidential reference material.\n"), ceiling=0)
@@ -441,7 +456,7 @@ def test_released_corpus_discovery_is_unavailable_by_default(vault: Path, monkey
     assert path not in str(task)
 
     # The service restarts to apply the setting; drop the packet cache that a restart would drop.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     working_set_runtime.reset_caches_for_tests(packets_only=True)
     served = _activate(vault, caller, turn="Inspect optical alignment", max_chars=8000)
     assert path in {item["source_ref"] for item in served["task_context"]["candidates"]}
@@ -450,8 +465,8 @@ def test_released_corpus_discovery_is_unavailable_by_default(vault: Path, monkey
 @pytest.mark.parametrize("caller", [_external(), principal.owner_principal(surface="library")], ids=["external", "owner"])
 def test_withheld_units_cannot_create_restricted_task_routes(vault: Path, monkeypatch: pytest.MonkeyPatch, caller) -> None:
     """A mixed page stays discoverable for its visible unit without matching its withheld unit."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "restricted-target", body="Confidential reference material.\n")
     visible = "- [technique] Inspect optical alignment against a reference target ^visible\n"
     withheld = f"- [technique] Evaluate germination using [[{hidden}]] ^hidden\n"
@@ -473,8 +488,8 @@ def test_withheld_units_cannot_create_restricted_task_routes(vault: Path, monkey
 
 def test_restricted_task_admission_precedes_candidate_limits(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Withheld matches must not consume a raw top-k window ahead of a permitted source."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "restricted-target", body="Confidential reference material.\n")
     for index in range(13):
         _page(vault, f"measurement-reference-{index}", body=(
@@ -494,11 +509,11 @@ def test_restricted_task_admission_precedes_candidate_limits(vault: Path, monkey
 @pytest.mark.parametrize("caller", [_external(), principal.owner_principal(surface="library")], ids=["external", "owner"])
 def test_excerpt_only_sources_do_not_expose_task_hashes_or_metadata(vault: Path, monkeypatch: pytest.MonkeyPatch, caller) -> None:
     """An excerpt permission keeps canonical pull routes without exposing whole-source versions or metadata."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     import hashlib
     import json
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     path = _page(vault, "measurement-reference", "title: Restricted metadata label\n",
                  body="- [technique] Inspect optical alignment ^visible\n\n" + "Neutral observation. " * 60)
     _withhold(vault, path, ceiling=5)
@@ -522,8 +537,8 @@ def test_excerpt_only_sources_do_not_expose_task_hashes_or_metadata(vault: Path,
 
 def test_restricted_method_version_covers_visible_exclusions_outside_the_unit(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A released-source version must retain operative prose outside the selected method unit."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "restricted-target", body="Confidential reference material.\n")
     path = _page(vault, "alignment-method", f"exomem_id: {PROCEDURE_ID}\n", body="- [technique] Inspect optical alignment ^visible\n\nExclude handheld field checks.\n")
     _withhold(vault, hidden, ceiling=0)
@@ -547,8 +562,8 @@ def test_restricted_method_version_covers_visible_exclusions_outside_the_unit(va
 
 def test_restricted_graph_omission_keeps_visible_recall_without_origin_leaks(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A withheld unit's graph edge cannot admit a source that the released text did not match."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "restricted-target", body="Confidential reference material.\n")
     neighbour = _page(vault, "secondary-reference", body="A separate measurement note.\n")
     path = _page(vault, "alignment-method", body=(
@@ -570,13 +585,13 @@ def test_restricted_graph_omission_keeps_visible_recall_without_origin_leaks(vau
 
 def test_incomplete_restricted_corpus_never_serves_a_prepared_prefix(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A preparation deadline must preserve the map without ranking a biased source prefix."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     import contextlib
     import time
 
-    from exomem import request_budget, runtime_resources
+    from evermatter import request_budget, runtime_resources
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "restricted-target", body="Confidential reference material.\n")
     _page(vault, "a-matching-reference", body="Inspect optical alignment with the target.\n")
     _page(vault, "z-matching-reference", body="Inspect optical alignment with the alternate target.\n")
@@ -611,10 +626,10 @@ def test_incomplete_restricted_corpus_never_serves_a_prepared_prefix(vault: Path
 
 def test_restricted_corpus_capacity_cannot_rank_a_prepared_prefix(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Aggregate capacity exhaustion must not turn the first prepared matching source into an answer."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    from exomem import context_task, working_set
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    from evermatter import context_task, working_set
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     hidden = _page(vault, "restricted-target", body="Confidential reference material.\n")
     first = _page(vault, "a-budget-reference", body="Inspect optical alignment with the target.\n")
     last = _page(vault, "z-budget-reference", body="Calibration observation. " * 5000 + "\nInspect optical alignment.\n")
@@ -641,15 +656,15 @@ def test_owner_keeps_task_discovery_on_an_enrolled_store_while_a_store_page_wait
     service, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     """The owner keeps task discovery on an enrolled store, and a store outage withholds the store's own page."""
-    from exomem import context_task, context_views
-    from exomem.collection_store import runtime
-    from exomem.governance import egress
+    from evermatter import context_task, context_views
+    from evermatter.collection_store import runtime
+    from evermatter.governance import egress
 
     root = service.root
-    monkeypatch.delenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", raising=False)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.delenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", raising=False)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # The turn slice drops a candidate it already carries; with it off, the task context shows discovery itself.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     ordinary = _page(root, "gauge-calibration", body="Bring the handheld gauge to the depot service desk for a calibration quote.\n")
     _built(root).close()
     lexstore.ensure_fresh(root)
@@ -684,11 +699,11 @@ def test_a_slow_method_search_leaves_time_to_serve_the_leads_already_found(
     """A cold method search once ran to the request deadline, so no found lead was projected and task context was dropped."""
     import time
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # The turn slice drops a lead it already carries; with it off, the task context shows discovery itself.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     lead = _page(vault, "alignment-visit", body="Inspect the optical alignment before the workshop.\n")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
@@ -719,7 +734,7 @@ def _clock_at(monkeypatch: pytest.MonkeyPatch, start: float = 1000.0) -> list[fl
     """Replace the request budget's clock with one the test advances, so a starved host takes no real time."""
     from types import SimpleNamespace
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     clock = [start]
     monkeypatch.setattr(request_budget, "time", SimpleNamespace(monotonic=lambda: clock[0]))
@@ -728,7 +743,7 @@ def _clock_at(monkeypatch: pytest.MonkeyPatch, start: float = 1000.0) -> list[fl
 
 def _activate_within(vault: Path, seconds: float, **kwargs):
     """One activation under a request budget of `seconds`, with the budget it left for the caller to read."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     budget = request_budget.RequestBudget(seconds=seconds)
     token = request_budget.set_current(budget)
@@ -742,10 +757,10 @@ def test_a_deadline_during_projection_serves_the_leads_already_projected(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A starved host once ran past the deadline here or dropped every lead; the leads read before it must still be served."""
-    from exomem import context_task
+    from evermatter import context_task
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     pages = {
         _page(
             vault,
@@ -787,10 +802,10 @@ def test_a_slow_link_lookup_never_costs_the_leads_their_projection(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On a loaded host the link lookup once spent the time projection needed, so every lead found was dropped."""
-    from exomem import request_budget, working_set
+    from evermatter import request_budget, working_set
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     target = _page(vault, "calibration-report", body="Notes on a different subject entirely.\n")
     leads = {
         _page(
@@ -824,10 +839,10 @@ def test_a_deadline_during_the_catalogue_scan_stops_the_scan_and_keeps_the_map(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A starved host once ran this scan to its end however late; it stops, and a half-read catalogue gives no lead."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     # One check per entry, so the scan has a middle to stop in.
     monkeypatch.setattr(request_budget, "CHECKPOINT_EVERY", 1)
     for number in range(3):
@@ -874,8 +889,8 @@ def test_a_deadline_during_the_text_query_stops_it_short_of_the_deadline_and_ser
     """A starved host once let this query run on past the deadline; it stops early enough to project the lead already routed."""
     import sqlite3
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _seed_structure(vault)
     manifest = "Knowledge Base/Records/Depot Stock/_collection.md"
     _built(vault).close()
@@ -920,7 +935,7 @@ def test_a_deadline_spent_by_the_turn_slice_marks_task_context_partial_and_keeps
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With the turn slice on, a starved slice compile once left task context "unavailable" with no reason given."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     for number in range(3):
         _page(
             vault,
@@ -955,10 +970,10 @@ def test_the_final_guard_stops_at_the_call_deadline_and_says_so(
 ) -> None:
     """On a starved host the guard once rechecked leads long after the call's deadline, so the packet reached
     no client; it now withholds the task context it cannot recheck in time and names the stage."""
-    from exomem import context_task
+    from evermatter import context_task
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     for number in range(3):
         _page(
             vault,
@@ -994,10 +1009,10 @@ def test_a_slow_retrieval_carry_leaves_task_discovery_its_reserve(
     gone and the call returned the map alone."""
     from test_working_set_carry import CARRY_TURN, _seed_carry_pages, seed_ordinary_notes
 
-    from exomem import request_budget, working_set
+    from evermatter import request_budget, working_set
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_BUDGET_SECONDS", "15")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_BUDGET_SECONDS", "15")
     _seed_carry_pages(vault)
     seed_ordinary_notes(vault)
     _seed_structure(vault)
@@ -1040,9 +1055,9 @@ def test_a_caller_without_task_discovery_keeps_the_slice_time_that_discovery_wou
         seed_ordinary_notes,
     )
 
-    from exomem import context_task
+    from evermatter import context_task
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # Without the raw fast path and with released-corpus discovery off, task context is unavailable at once.
     monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: False)
     _seed_carry_pages(vault)
@@ -1073,9 +1088,9 @@ def test_an_activation_stops_at_its_own_deadline_inside_a_longer_request_budget(
     """A request that allows 50 s gave its activation all of them; it now gets the configured seconds and the row says so."""
     import sqlite3
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_BUDGET_SECONDS", "2")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_BUDGET_SECONDS", "2")
     _seed_structure(vault)
     manifest = "Knowledge Base/Records/Depot Stock/_collection.md"
     _built(vault).close()
@@ -1125,10 +1140,10 @@ def test_an_activation_stops_at_its_own_deadline_inside_a_longer_request_budget(
 
 def test_the_short_activation_door_still_runs_the_method_search(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The hook's doors bind a 6 s budget; a reserve sized for the 50 s MCP budget would skip methods on every turn."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _page(vault, "alignment-visit", body="Inspect the optical alignment before the workshop.\n")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
@@ -1202,7 +1217,7 @@ def test_a_routed_collection_serves_its_declared_plain_page_as_a_read_required_m
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owner's method page reaches the turn that routes to the collection, though the turn never names it."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _declare_capture_method(vault, f'[[{STOCKTAKE_METHOD.removesuffix(".md")}]]')
     _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
     _built(vault).close()
@@ -1221,7 +1236,7 @@ def test_a_routed_collection_serves_its_declared_plain_page_as_a_read_required_m
 def test_a_routed_collection_serves_a_declared_skill_page_as_a_skill(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     skill = "Knowledge Base/Skills/stocktake/SKILL.md"
     _declare_capture_method(vault, f"[[{skill}]]")
     _write(
@@ -1242,7 +1257,7 @@ def test_a_revised_capture_method_page_resets_the_methods_a_client_holds(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Revising the method delivers the new one at the next activation, and an untouched method keeps the held set."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _declare_capture_method(vault, "[[Stocktake recording method]]")
     _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
     _built(vault).close()
@@ -1273,8 +1288,8 @@ def test_a_withheld_capture_method_page_is_served_to_no_one_who_may_not_read_it(
     A title resolves only to a page the caller may see; a path names the page whether or not it may be read,
     so the path form reaches the page's own release decision.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     twin = _second_vault(tmp_path)
     for root in (vault, twin):
         _declare_capture_method(root, reference)
@@ -1297,7 +1312,7 @@ def test_a_cold_resolver_reports_the_method_it_could_not_resolve_as_a_partial_re
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A turn that borrows a cold resolver says so, as it says any other lane it could not run."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _declare_capture_method(vault, "[[Stocktake recording method]]")
     _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
     _built(vault).close()
@@ -1323,7 +1338,7 @@ def test_a_declared_method_builds_no_resolver_on_a_cold_turn_and_is_served_once_
     A short page id reaches the resolver on its own step (a page that holds no id is found by its path hash),
     so it is a second route to the same build.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
     reference = "Stocktake recording method" if form == "title" else page_names.read_identity(vault, STOCKTAKE_METHOD).id
     _declare_capture_method(vault, f"[[{reference}]]")
@@ -1348,7 +1363,7 @@ def test_a_path_declared_method_is_served_on_a_cold_resolver_without_building_it
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A path names its page without any resolver, so a cold cache costs it nothing."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _declare_capture_method(vault, f"[[{STOCKTAKE_METHOD}]]")
     _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
     _built(vault).close()
@@ -1366,9 +1381,9 @@ def test_a_transient_failure_on_the_declared_method_costs_the_method_and_never_t
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The method is advisory: a source that changes while it is projected must not make the whole task context unavailable."""
-    from exomem import context_task
+    from evermatter import context_task
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _declare_capture_method(vault, "[[Stocktake recording method]]")
     _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
     _built(vault).close()
@@ -1393,7 +1408,7 @@ def test_a_transient_failure_on_the_declared_method_costs_the_method_and_never_t
 def test_a_declared_method_page_that_the_turn_also_leads_to_is_served_once(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _declare_capture_method(vault, "[[Stocktake recording method]]")
     _write(
         vault, STOCKTAKE_METHOD,
@@ -1407,3 +1422,337 @@ def test_a_declared_method_page_that_the_turn_also_leads_to_is_served_once(
     assert STOCKTAKE_METHOD in {item["source_ref"] for item in packet["task_context"]["candidates"]}
     (method,) = _methods_of(packet, STOCKTAKE_METHOD)
     assert method["ref"].endswith("#count")
+
+
+def test_a_manifest_read_the_deadline_cut_stops_discovery_as_a_budget_stop(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A routing read the request budget cut is a deadline, not a discovery failure: the block keeps the
+    methods it revalidated and names the budget, as it does for a deadline anywhere else in discovery."""
+    import inspect
+
+    from evermatter import working_set_index
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _declare_capture_method(vault, "[[Stocktake recording method]]")
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _resident_resolver(vault)
+    first = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+    assert _methods_of(first, STOCKTAKE_METHOD)
+
+    records_manifests = working_set_index.records_manifests
+
+    def cut_at_the_task_routing_read(*args, **kwargs):
+        # `task_candidates` reaches the manifests through `working_set._routing_targets_or_none` alone.
+        caller = inspect.currentframe().f_back
+        routed_by = caller.f_back if caller is not None else None
+        if (
+            caller is not None and caller.f_code.co_name == "_routing_targets_or_none"
+            and routed_by is not None and routed_by.f_code.co_name == "task_candidates"
+        ):
+            raise working_set_index.ManifestReadBudgetExhausted
+        return records_manifests(*args, **kwargs)
+
+    monkeypatch.setattr(working_set_index, "records_manifests", cut_at_the_task_routing_read)
+    packet, _budget = _activate_within(
+        vault, 50, turn=DEPOT_TURN, continuity=first["continuity"], max_chars=8000
+    )
+
+    task = packet["task_context"]
+    assert not packet.get("abstained") and packet["map"]
+    assert task["state"] == "partial"
+    assert task["candidates"] == []
+    assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    assert task["methods"]["reset"] is False
+    assert "advice" not in task["methods"]
+
+
+def test_a_manifest_cut_in_method_fit_carriers_keeps_the_skills_and_names_budget(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A deadline in the collection half of carrier discovery is not a failed judgment: the skill
+    carriers already held still reach the judgment, the block names `budget`, and nothing warns."""
+    caplog.set_level(logging.INFO)
+    skill_path = "Knowledge Base/Skills/kiln-firing/SKILL.md"
+    entry = SimpleNamespace(path=skill_path, skill="kiln-firing", lifecycle_class="live")
+    catalogue = SimpleNamespace(
+        pending=lambda: (),
+        skill_ids=lambda: ["skill"],
+        entries_by_id=lambda _ids: (entry,),
+    )
+    monkeypatch.setattr(context_fit, "configured", lambda *args, **kwargs: object())
+    monkeypatch.setattr(context_task, "_skill_description", lambda _source: "Fire the kiln safely.")
+    offered = []
+
+    def select_methods(_root, *, carriers, **_kwargs):
+        offered.extend(carriers)
+        return [], {"state": "ready"}
+
+    def cut(*args, **kwargs):
+        raise working_set_index.ManifestReadBudgetExhausted("working_set.collection_manifests")
+
+    monkeypatch.setattr(context_fit, "select_methods", select_methods)
+    monkeypatch.setattr(working_set_index, "records_manifests", cut)
+    block = {"missing": []}
+
+    methods, state = context_task._selected_methods(
+        vault,
+        caller=SimpleNamespace(restricted=False),
+        catalogue=catalogue,
+        turn="How do I fire the kiln?",
+        conversation=SimpleNamespace(),
+        sources={},
+        contract_chars=1000,
+        index_token=(0, 1, 0),
+        block=block,
+    )
+
+    assert methods == [] and state == {"state": "ready"}
+    assert [carrier["path"] for carrier in offered] == [skill_path]
+    assert block["missing"] == [{"role": "task_context", "reason": "budget"}]
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def test_a_full_access_projection_versions_the_exact_page_snapshot(vault: Path) -> None:
+    """The cheap recheck compares the same snapshot hash that compile recorded for a full-access source."""
+    import hashlib
+
+    from evermatter import context_task, context_views
+    from evermatter.governance import principal
+
+    rel = _page(vault, "alignment-visit", body="Inspect the optical alignment before the workshop.\n")
+    owner = principal.owner_principal(surface="library")
+    with principal.request_scope(owner):
+        caller = context_views.CallerView.current(vault, principal=owner)
+        source = context_task.project_source(vault, rel, caller)
+
+    digest = hashlib.sha256((vault / rel).read_bytes()).hexdigest()
+    assert source is not None
+    assert source.raw_hash == source.version == digest
+
+
+def test_guard_reserve_counts_full_and_light_rechecks_and_clamps(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Method-backed and restricted sources cost a projection again; candidate-only ones cost the light recheck."""
+    from types import SimpleNamespace
+
+    from evermatter import context_task, request_budget
+    from evermatter.governance import principal
+
+    caller = SimpleNamespace(binding="caller", purpose=None)
+    block = {
+        "candidates": [{"source_ref": "a"}, {"source_ref": "b"}, {"source_ref": "c"}],
+        "methods": {"items": [{"source_ref": "a"}]},
+    }
+    assert context_task.guard_reserve(vault, caller, {"candidates": [], "methods": {"items": []}}) == 0.0
+
+    budget = request_budget.RequestBudget(seconds=10.0)
+    token = request_budget.set_current(budget)
+    try:
+        with principal.invocation_scope():
+            served = principal.invocation_served()
+            assert served is not None
+            served[("task_context_projection_cost", str(vault), caller.binding)] = 0.6
+            monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: True)
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(1.8)
+            monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: False)
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(2.5)
+            served[("task_context_projection_cost", str(vault), caller.binding)] = 10.0
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(2.5)
+    finally:
+        request_budget.reset_current(token)
+
+
+def test_projection_stops_when_the_next_lead_plus_the_guard_reserve_no_longer_fits(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The projection loop keeps the leads it already read instead of starting one the guard could not recheck."""
+    from evermatter import context_task
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    pages = {
+        _page(
+            vault,
+            f"alignment-visit-{number}",
+            body="Inspect the optical alignment before the workshop.\n",
+        )
+        for number in range(3)
+    }
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    turn = "Inspect the optical alignment before the workshop"
+    unhurried, _ = _activate_within(vault, 50, turn=turn, max_chars=8000)
+    assert pages <= {item["source_ref"] for item in unhurried["task_context"]["candidates"]}
+
+    clock = _clock_at(monkeypatch)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+    project = context_task.project_source
+
+    def one_second_projection(root, source_ref, caller, **kwargs):
+        source = project(root, source_ref, caller, **kwargs)
+        if kwargs.get("expected_hash") is None:
+            clock[0] += 1.0
+        return source
+
+    monkeypatch.setattr(context_task, "project_source", one_second_projection)
+    packet, budget = _activate_within(vault, 3.5, turn=turn, max_chars=8000)
+    task = packet["task_context"]
+
+    assert len(task["candidates"]) == 2
+    assert task["state"] == "partial"
+    assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    # A time cut, not a size cut: the reply must not tell the agent to ask again with a larger max_chars.
+    assert context_task.PROJECTION_STAGE in budget.truncated
+    assert any("ran out of time" in limit for limit in packet["limits"])
+    assert not any("max_chars" in limit for limit in packet["limits"])
+
+
+@pytest.mark.parametrize("method_backed, expected", [(False, 2), (True, 1)], ids=["light", "method_backed"])
+def test_the_projection_loop_charges_the_measured_cost_of_method_backed_leads(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, method_backed: bool, expected: int
+) -> None:
+    """A method-backed lead is rechecked by the full projection, so its measured cost is part of the reserve."""
+    from types import SimpleNamespace
+
+    from evermatter import context_task, context_views
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    body = (
+        "- [technique] Inspect the optical alignment before the workshop ^alignment\n"
+        if method_backed else "Inspect the optical alignment before the workshop.\n"
+    )
+    pages = [_page(vault, f"alignment-method-{number}", body=body) for number in range(2)]
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    owner = principal.owner_principal(surface="library")
+    with principal.request_scope(owner):
+        caller = context_views.CallerView.current(vault, principal=owner)
+        assert bool(context_task.project_source(vault, pages[0], caller).methods) is method_backed
+
+    leads = [{"ref": path, "source_ref": path, "origins": ["turn"]} for path in pages]
+    clock = _clock_at(monkeypatch)
+
+    def discovered_after_discovery_spent_time(*args, **kwargs):
+        clock[0] += 6.7
+        return copy.deepcopy(leads), [], {}
+
+    monkeypatch.setattr(working_set, "task_candidates", discovered_after_discovery_spent_time)
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+    project = context_task.project_source
+
+    def one_second_projection(root, source_ref, caller, **kwargs):
+        source = project(root, source_ref, caller, **kwargs)
+        if kwargs.get("expected_hash") is None:
+            clock[0] += 1.0
+        return source
+
+    monkeypatch.setattr(context_task, "project_source", one_second_projection)
+    packet, _ = _activate_within(vault, 10, turn="Inspect the optical alignment", max_chars=8000)
+    task = packet["task_context"]
+
+    assert len(task["candidates"]) == expected
+    if method_backed:
+        assert task["state"] == "partial"
+        assert {"role": "task_context", "reason": "budget"} in task["missing"]
+
+
+def _compile_one_cached_lead(monkeypatch: pytest.MonkeyPatch, vault: Path, clock: list[float], declared_method: bool):
+    """Compile one already-projected lead with every later lane stubbed, returning the block and captured details."""
+    from types import SimpleNamespace
+
+    from evermatter import context_fit, context_task
+
+    path = "alignment-visit-0.md"
+    source = context_task.SourceProjection(
+        {"path": path, "frontmatter": {}, "body": "Inspect the optical alignment.\n"},
+        "raw", "version", None, "Alignment", None,
+    )
+
+    def projected_by_revalidate(root, held, caller, sources):
+        clock[0] += 0.4
+        sources[path] = source
+        return False, False
+
+    def one_lead(*args, **kwargs):
+        return [{"ref": path, "source_ref": path, "origins": ["turn"]}], [], {}
+
+    def declare_methods(root, caller, leads, sources, methods_by_source):
+        if declared_method:
+            methods_by_source["declared-method.md"] = [{"source_ref": "declared-method.md", "ref": "method"}]
+        return {}, False, False
+
+    remembered = {}
+    remember = context_task._remember_sources
+
+    def capture_memory(*args, **kwargs):
+        remembered.update(kwargs)
+        return remember(*args, **kwargs)
+
+    monkeypatch.setattr(context_task, "_revalidate", projected_by_revalidate)
+    monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: True)
+    monkeypatch.setattr(working_set, "task_candidates", one_lead)
+    monkeypatch.setattr(context_task, "_selected_methods", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(context_task, "_declared_methods", declare_methods)
+    monkeypatch.setattr(
+        context_fit, "interpret",
+        lambda root, caller, candidates, turn, conversation, sources: (candidates, {}),
+    )
+    monkeypatch.setattr(context_task, "approvals", lambda *args, **kwargs: ({}, True))
+    monkeypatch.setattr(working_set, "attach_task_links", lambda *args, **kwargs: [])
+    monkeypatch.setattr(context_task, "_remember_sources", capture_memory)
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+
+    caller = SimpleNamespace(binding="caller", purpose=None, restricted=False)
+    conversation = SimpleNamespace(focus="")
+    block = context_task.compile_context(
+        vault, caller=caller, catalogue=None, turn="Inspect the optical alignment", conversation=conversation,
+        snapshot=None, held=[], max_chars=8000,
+    )
+    return block, remembered
+
+
+def test_the_revalidated_projection_cost_is_recorded_when_the_loop_hits_the_cache(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lead already projected while held methods were rechecked still contributes the measured cost."""
+    block, remembered = _compile_one_cached_lead(monkeypatch, vault, _clock_at(monkeypatch), declared_method=False)
+
+    assert [item["source_ref"] for item in block["candidates"]] == ["alignment-visit-0.md"]
+    assert remembered["projection_cost"] == pytest.approx(0.4)
+
+
+def test_a_declared_method_raises_the_completion_reserve_by_its_own_cost(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A method page discovered after the first hold still has its full guard recheck held back."""
+    from contextlib import contextmanager
+
+    from evermatter import context_task
+
+    reserves: list[float] = []
+    leaving = request_budget.leaving
+
+    @contextmanager
+    def capture_leaving(reserve):
+        reserves.append(reserve)
+        with leaving(reserve):
+            yield
+
+    monkeypatch.setattr(context_task.request_budget, "leaving", capture_leaving)
+    clock = _clock_at(monkeypatch)
+    budget = request_budget.RequestBudget(seconds=10, entry=clock[0])
+    token = request_budget.set_current(budget)
+    try:
+        block, _remembered = _compile_one_cached_lead(monkeypatch, vault, clock, declared_method=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert [item["source_ref"] for item in block["candidates"]] == ["alignment-visit-0.md"]
+    assert reserves[:2] == [pytest.approx(1.1), pytest.approx(0.4)]

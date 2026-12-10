@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from exomem.auth_sessions import (
+from evermatter.auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
     REFRESH_RETRY_GRACE_SECONDS,
     InvalidRefreshToken,
@@ -215,7 +215,7 @@ def test_token_codec_rejects_malformed_and_uses_constant_time_comparison(
         compared.append((left, right))
         return left == right
 
-    monkeypatch.setattr("exomem.auth_sessions.hmac.compare_digest", recording_compare)
+    monkeypatch.setattr("evermatter.auth_sessions.hmac.compare_digest", recording_compare)
 
     assert codec.parse("not-a-session") is None
     assert codec.parse("exo_s1.bad/identifier.secret") is None
@@ -863,7 +863,7 @@ async def test_rejected_sessions_name_their_reason_without_leaking_material(
         identity=_identity(),
     )
 
-    with caplog.at_level("INFO", logger="exomem.auth_sessions"):
+    with caplog.at_level("INFO", logger="evermatter.auth_sessions"):
         assert await authority.validate(bearer) is not None
         assert not [r for r in caplog.records if "session_rejected" in r.getMessage()]
 
@@ -925,7 +925,7 @@ async def test_changing_the_allowed_account_suspends_but_does_not_end_sessions(
 
     # Suspended while another account is allowed.
     rotated = _allowing(store, 654321)
-    with caplog.at_level("INFO", logger="exomem.auth_sessions"):
+    with caplog.at_level("INFO", logger="evermatter.auth_sessions"):
         assert await rotated.validate(legacy) is None
         assert await rotated.validate(access) is None
     assert await rotated.validate_refresh(refresh, client_id="chatgpt") is None

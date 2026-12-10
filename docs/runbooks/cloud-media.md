@@ -104,7 +104,7 @@ The image vector sidecar records the vector space it holds and refuses vectors f
 Image tags need the PyTorch text tower, so they stay unavailable in the Cloud image.
 Cloud keeps image search disabled with `EXOMEM_DISABLE_CLIP` until its separate acceptance passes; a cell enables it by unsetting that variable.
 
-The [media model manifest](../../src/exomem/media_models.json) records source revisions, recipe versions and artifact digests.
+The [media model manifest](../../src/evermatter/media_models.json) records source revisions, recipe versions and artifact digests.
 The Cloud build fetches those pinned release artifacts before its offline load gates.
 Runtime loads file-backed weights with prepacking disabled and network access off.
 The speech decoder ships with its constants already folded, so a load folds nothing large into private memory and concurrent jobs share the folded tables.
@@ -196,27 +196,28 @@ The brakes stop media from taking the serving process down. They run only in Clo
 
 The brakes fail closed. When the cgroup does not read as a Cloud cell's (cgroup v1, a missing file, no `anon` entry, an unreadable `memory.max`, or no memory limit), no media child starts. Runtime status shows `media_brakes` as `unavailable` with the reason, and `evermatter doctor` warns "media brakes unavailable: <reason>". Media waits until the cgroup reads correctly again. Personal installs have no brakes, and runtime status shows them as `off`.
 
-Each value is deployment configuration. Set it in the cell's environment.
+Each value is deployment configuration. Set it in the cell's environment. On a cell that selects `images`, the pod raise keeps ingestion headroom unchanged only at the default admission fraction.
 
 | Variable | Default | Reason for the default |
 |---|---|---|
-| `EXOMEM_MEDIA_BUDGETS` | Fallback: 640 MiB anon, 1024 MiB VmData. Cloud overrides: speech 1024 MiB anon, 4096 MiB VmData; `clip` 256 MiB anon, 1792 MiB VmData. | Documents and OCR retain the earlier small-sample margin. Speech uses a provisional budget for its file-backed model; cell qualification remains open. The `clip` entry covers the image tower measured alone at 98 MiB anon and a 1403.5 MiB VmData peak. |
+| `EXOMEM_MEDIA_BUDGETS` | Fallback: 640 MiB anon, 1024 MiB VmData. Cloud overrides: speech 1024 MiB anon, 5120 MiB VmData; `clip` 256 MiB anon, 1792 MiB VmData. | Documents and OCR retain the earlier small-sample margin. Speech uses a provisional budget for its file-backed model; cell qualification remains open. The `clip` entry covers the image tower measured alone. |
 | `EXOMEM_MEDIA_VMDATA_MARGIN_MIB` | 128 | Covers the allocator's own arenas above the engine's budget. |
 | `EXOMEM_MEDIA_ADMISSION_FRACTION` | 0.80 | The service-v1 profile's 80% cgroup peak gate. |
 | `EXOMEM_MEDIA_PRESSURE_AVG10` | 10.0 | Sustained reclaim, well above an idle cell and below the stalls that come before an OOM kill. |
 | `EXOMEM_MEDIA_STOP_LIMIT` | 3 | One limit for three counts, each kept apart: consecutive memory stops before a job leaves the stop cycle, watchdog stops, and job crashes. Job crashes count on every install. |
 | `EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS` | 900 | Far above the samples' sub-second times, with room for a long scanned PDF. A file costs at most the stop limit times this before it is over budget. |
 
-`EXOMEM_MEDIA_BUDGETS` maps each engine to its budget, for example `{"speech": {"anon_mib": 1024, "vmdata_mib": 4096}, "default": {"anon_mib": 640, "vmdata_mib": 1024}}`.
+`EXOMEM_MEDIA_BUDGETS` maps each engine to its budget, for example `{"speech": {"anon_mib": 1024, "vmdata_mib": 5120}, "default": {"anon_mib": 640, "vmdata_mib": 1024}}`.
 The `default` entry covers kinds without an engine.
 The `clip` entry covers the CLIP image tower, which a child loads when it embeds an image or video and image search is on.
 A child keeps each engine it loads until it exits, so its anonymous-memory budget is the sum of their entries.
 Its VmData budget is the largest of their entries, not the sum: weight mappings dominate VmData.
-A measured process that holds both speech and the image tower peaks at 3.89 GiB (3983 MiB) of VmData, inside the speech entry's 4096 MiB.
-The sum would grant 5888 MiB to a child that loads both.
+A child that holds both speech and the image tower takes the speech entry as its VmData limit.
+The fp32 speech decoder is a larger file than the int8 one it replaced, and VmData counts its mapping, so the speech entry is 5120 MiB.
+The sum would grant 6912 MiB to a child that loads both.
 An anonymous-memory budget above the cell's `memory.max`, or a nonpositive budget, keeps the default budget.
 VmData includes clean file mappings and can exceed the cell's physical limit.
-The 4096 MiB speech VmData budget therefore does not allocate 4 GiB of physical memory in a 3 GiB cell.
+The 5120 MiB speech VmData budget therefore does not allocate that much physical memory in a cell.
 Unknown engine names and malformed values retain the existing warning and fallback behavior.
 
 The speech override is a starting value, not completed capacity evidence.

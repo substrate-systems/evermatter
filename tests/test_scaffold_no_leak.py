@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-import exomem
-from exomem import semantic_authoring, workflow_skills
-from exomem.public_artifact_privacy import (
+import evermatter
+from evermatter import semantic_authoring, workflow_skills
+from evermatter.public_artifact_privacy import (
     assert_public_artifacts_clean,
     repository_input_paths,
     scan_repository_inputs,
@@ -23,7 +23,7 @@ from exomem.public_artifact_privacy import (
 pytestmark = pytest.mark.reads_repository_docs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SOURCE = Path(exomem.__file__).resolve().parent
+SOURCE = Path(evermatter.__file__).resolve().parent
 SCAFFOLD = SOURCE / "_scaffold"
 SAMPLE_VAULT = SOURCE / "_sample_vault"
 PUBLIC_INPUTS = tuple(REPO_ROOT / path for path in repository_input_paths(REPO_ROOT))
@@ -137,8 +137,8 @@ def test_shipped_contract_embeddings_are_canonical_and_public_safe() -> None:
         assert concise not in text, f"{path} copies the canonical contract"
         assert workflow_skills.AUTHORING_REFERENCE in text, f"{path} does not link the canonical contract"
 
-    # The embedded examples keep governed-relative wikilinks portable.
-    assert "[[Knowledge Base/Notes/Health/Morning training]]" in concise
+    # The embedded examples use a short wikilink, which resolves in either vault layout.
+    assert "[[Morning training]]" in concise
 
     # The authoritative, provenance-based gate proves public safety without
     # encoding any maintainer name, vault, or private-token denylist here.

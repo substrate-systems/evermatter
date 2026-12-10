@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import working_set_heat as heat
+from evermatter import working_set_heat as heat
 
 KB = "Knowledge Base"
 SLED = f"{KB}/Products/Cargo Sled.md"
@@ -459,8 +459,8 @@ def test_a_fresh_session_takes_its_workspaces_thread() -> None:
 def test_visible_workspace_marks_count_only_bounded_released_threads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import working_set_runtime as runtime
-    from exomem.governance import egress
+    from evermatter import working_set_runtime as runtime
+    from evermatter.governance import egress
 
     hidden = f"{KB}/Notes/hidden-thread.md"
     beyond = f"{KB}/Notes/beyond-thread-bound.md"
@@ -507,7 +507,7 @@ def test_visible_workspace_marks_count_only_bounded_released_threads(
 def test_unrestricted_workspace_mark_caps_and_order_are_unchanged(
     tmp_path: Path, released
 ) -> None:
-    from exomem import working_set_runtime as runtime
+    from evermatter import working_set_runtime as runtime
 
     paths = tuple(f"{KB}/Notes/mark-{n}.md" for n in range(runtime.CONTINUITY_MAX_REFS + 1))
     own = _mark("s-own", "w", paths, T0)
@@ -531,8 +531,8 @@ def test_a_guests_served_thread_loses_a_marked_original_without_policy(tmp_path:
     path still withholds a preserved original from a guest's served thread."""
     from test_governance_egress import _external
 
-    from exomem import working_set_runtime as runtime
-    from exomem.governance.principal import request_scope
+    from evermatter import working_set_runtime as runtime
+    from evermatter.governance.principal import request_scope
 
     original = f"{KB}/Evidence/__exomem_raw_v1__receipt.pdf"
     own = _mark("s-own", "w", (SLED, original), T0)
@@ -621,7 +621,7 @@ def test_a_busy_sidecar_drops_the_event_and_fails_nothing(sidecar_vault) -> None
     import sqlite3
     import time
 
-    from exomem import metrics
+    from evermatter import metrics
 
     heat.append(sidecar_vault, [ev(T0, SLED, "work")])
     before = metrics.snapshot()
@@ -720,7 +720,7 @@ def test_a_schema_change_wipes_and_asks_for_a_reseed(sidecar_vault, monkeypatch)
 
 
 def test_the_kill_switch_opens_nothing(sidecar_vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
 
     assert heat.append(sidecar_vault, [ev(T0, SLED, "work")]) is False
     assert heat.note_session(sidecar_vault, heat.SessionMark("s", paths=(SLED,))) is False
@@ -805,13 +805,13 @@ PATTERN = "Knowledge Base/Notes/Patterns/retry-with-fixed-interval.md"
 
 
 def _command(name: str):
-    from exomem import commands
+    from evermatter import commands
 
     return next(command for command in commands.PRODUCT_COMMANDS if command.name == name)
 
 
 def _edit(vault, rel: str, old: str, new: str) -> dict:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     return writer_lease.invoke_command(
         _command("edit_memory"),
@@ -827,7 +827,7 @@ def _work(vault) -> list[tuple[str, str]]:
 
 
 def test_a_governed_work_write_records_one_work_event_per_page(vault) -> None:
-    from exomem import freshness
+    from evermatter import freshness
 
     heat.reset_for_tests()
     _edit(vault, INSIGHT, "is more robust than", "is steadier than")
@@ -846,7 +846,7 @@ def test_a_governed_work_write_records_one_work_event_per_page(vault) -> None:
 
 
 def test_maintain_memory_backfill_records_no_heat(vault) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     heat.reset_for_tests()
     pages = sorted(
@@ -865,7 +865,7 @@ def test_maintain_memory_backfill_records_no_heat(vault) -> None:
 def test_a_user_write_concurrent_with_a_batch_is_work(vault) -> None:
     import threading
 
-    from exomem import due_state
+    from evermatter import due_state
 
     heat.reset_for_tests()
     entered, release = threading.Event(), threading.Event()
@@ -894,8 +894,8 @@ def test_a_user_write_concurrent_with_a_batch_is_work(vault) -> None:
 
 
 def test_a_write_without_a_mutation_trace_records_no_heat(vault) -> None:
-    from exomem import freshness, writer_lease
-    from exomem import vault as vault_module
+    from evermatter import freshness, writer_lease
+    from evermatter import vault as vault_module
 
     heat.reset_for_tests()
     target = vault / PATTERN
@@ -913,7 +913,7 @@ def test_a_write_without_a_mutation_trace_records_no_heat(vault) -> None:
 
 
 def test_a_failed_commit_records_nothing(vault, monkeypatch) -> None:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     heat.reset_for_tests()
 
@@ -939,6 +939,12 @@ def _write_kwargs(name: str) -> dict:
         },
         # A capture with no kind is refused before it reaches the writer path.
         "capture_source": {"source_kind": "article"},
+        # A save its own arguments refuse is refused before it reaches the writer path.
+        "observe_memory": {"path": INSIGHT, "operation": "add", "category": "operating_constraint",
+                           "content": "A claim."},
+        "plan_memory": {"action": "add", "collection": "Planning", "item": {"title": "Ship it"}, "why": "queue it"},
+        "record_memory": {"action": "append", "collection": "Fixture ledger", "item": {"title": "Entry"},
+                          "why": "record an entry"},
         "govern_memory": {"operation": "commit"},
         # A bare show is a read now; only a change or reset takes the writer path.
         "memory_settings": {"change": {"involvement": "light"}},
@@ -950,7 +956,7 @@ def _write_scope(name: str):
     Source erasure refuse any caller without whole-namespace authority before their leaf, so the owner calls them."""
     from contextlib import nullcontext
 
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     if name in ("reserve_source_capture", "settle_source_capture", "erase_captured_source"):
         return request_scope(owner_principal(surface="mcp"))
@@ -958,7 +964,7 @@ def _write_scope(name: str):
 
 
 def _write_commands() -> list[str]:
-    from exomem import commands
+    from evermatter import commands
 
     return sorted(command.name for command in commands.PRODUCT_COMMANDS if command.cli_writes)
 
@@ -970,7 +976,7 @@ def test_every_product_write_command_commits_under_a_trace(vault, name: str) -> 
     new one is covered the day it is registered."""
     import dataclasses
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     seen: list[tuple[str, str, str] | None] = []
 
@@ -1006,7 +1012,7 @@ def _selections(vault) -> list[tuple[str, str]]:
 
 
 def _read(vault, rel: str):
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     return writer_lease.invoke_command(_command("read_memory"), vault, path=rel)
 
@@ -1016,7 +1022,7 @@ def carry_vault(vault):
     from test_working_set_carry import _seed_carry_pages
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import lexstore, working_set_index, working_set_runtime
+    from evermatter import lexstore, working_set_index, working_set_runtime
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -1031,8 +1037,8 @@ def carry_vault(vault):
 def test_a_read_records_a_read_event(vault) -> None:
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import commands
-    from exomem.governance.principal import request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope
 
     heat.reset_for_tests()
     _read(vault, INSIGHT)
@@ -1057,7 +1063,7 @@ def test_a_read_records_a_read_event(vault) -> None:
 
 
 def test_a_citation_records_a_cite_event(vault) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     heat.reset_for_tests()
     content = (
@@ -1087,8 +1093,8 @@ def test_an_admitted_pick_records_a_pick_and_a_refused_pick_records_nothing(
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
     from test_working_set_carry import CARRY_PAGE
 
-    from exomem import commands, working_set_runtime
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, working_set_runtime
+    from evermatter.governance.principal import request_scope
 
     session = "ep-" + "5e" * 16
     commands.op_activate_context(
@@ -1122,7 +1128,7 @@ def test_an_admitted_pick_records_a_pick_and_a_refused_pick_records_nothing(
 
 
 def test_serving_a_packet_records_no_heat(carry_vault) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     first = commands.op_activate_context(carry_vault, turn=NAMED_TURN)
     assert first["abstained"] is False, first.get("abstention")
@@ -1144,7 +1150,7 @@ def test_serving_a_packet_records_no_heat(carry_vault) -> None:
 
 def _live(vault) -> None:
     """Seed the freshness registry the way the running service's watcher does."""
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
 
@@ -1163,7 +1169,7 @@ def _age(vault, *, newest: str | None = None) -> None:
 
 
 def _external_edit(vault, rel: str, *, text: str = "\nAn external line.\n") -> None:
-    from exomem import freshness
+    from evermatter import freshness
 
     page = vault / rel
     page.write_text(page.read_text(encoding="utf-8") + text, encoding="utf-8")
@@ -1235,7 +1241,7 @@ def test_an_external_single_edit_is_work(vault) -> None:
     assert [(item.path, item.channel) for item in events] == [(PATTERN, "work")]
     assert events[0].ts_ns <= time.time_ns() and events[0].ts_ns >= before - 10**9
     # A governed commit's own echo through the same registry is ours, not external.
-    from exomem import freshness
+    from evermatter import freshness
 
     _edit(vault, INSIGHT, "is more robust than", "is steadier than")
     freshness.on_files_changed(vault, changed=[vault / INSIGHT])
@@ -1248,7 +1254,7 @@ def test_an_external_single_edit_is_work(vault) -> None:
 
 
 def test_a_deleted_page_leaves_the_profile_at_once(vault) -> None:
-    from exomem import freshness
+    from evermatter import freshness
 
     heat.reset_for_tests()
     _age(vault, newest=INSIGHT)
@@ -1261,6 +1267,35 @@ def test_a_deleted_page_leaves_the_profile_at_once(vault) -> None:
     assert INSIGHT not in heat.profile(vault).all_rows
     heat.reset_for_tests()
     assert INSIGHT not in {item.path for item in heat.load(vault).events}, "purged on flush"
+
+
+def test_store_mode_outside_editor_audit_rows_fold_into_heat(vault, tmp_path, monkeypatch) -> None:
+    """Store mode's canonical outside-edit rows heat the edited page without a file-mtime event."""
+    import sqlite3
+    from datetime import UTC, datetime
+
+    from evermatter import freshness
+    from evermatter.collection_store import connection
+    from evermatter.vault_store import mode, write
+
+    database = tmp_path / "store.sqlite"
+    with sqlite3.connect(database) as store:
+        store.execute(
+            "CREATE TABLE store_audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, revision INTEGER, "
+            "path TEXT, operation TEXT, origin TEXT, sha256 TEXT, reason TEXT, at TEXT, from_path TEXT)"
+        )
+        store.execute(
+            "INSERT INTO store_audit(revision, path, operation, origin, at) VALUES (1, ?, 'import', ?, ?)",
+            (PATTERN, write.Origin.OUTSIDE_EDITOR.value, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        )
+    monkeypatch.setattr(mode, "store_mode_for_reads", lambda root: True)
+    monkeypatch.setattr(connection, "store_path", lambda root: database)
+    monkeypatch.setattr(freshness, "is_live", lambda root, scope: False)
+    heat.reset_for_tests()
+
+    events = [item for item in heat.profile(vault).events if item.origin == "external"]
+
+    assert [(item.path, item.channel) for item in events] == [(PATTERN, "work")]
 
 
 def test_the_profile_reports_partial_without_a_watcher(vault) -> None:
@@ -1311,7 +1346,7 @@ def test_an_incomplete_delta_reports_behind_and_schedules_one_reconcile(
     import os
     import time
 
-    from exomem import readiness
+    from evermatter import readiness
 
     heat.reset_for_tests()
     _age(vault, newest=INSIGHT)
@@ -1342,7 +1377,7 @@ def test_every_heat_connection_commits_without_a_full_fsync(tmp_path: Path) -> N
     connection at FULL: each session mark written by an activation fsynced
     its WAL, measured at ~50 ms per turn on WSL.
     """
-    from exomem import working_set_heat as heat
+    from evermatter import working_set_heat as heat
 
     first = heat._connect(tmp_path)
     assert first is not None

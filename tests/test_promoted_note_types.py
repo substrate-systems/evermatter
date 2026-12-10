@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, homes, indexes
+from evermatter import commands, homes, indexes
 
 MEETING_PAGE = "Knowledge Base/Notes/Meetings/quillwort-sync.md"
 NOTES_INDEX = "Knowledge Base/Notes/index.md"
@@ -25,7 +25,7 @@ MEETING_TYPE = {
 
 
 def _save(vault: Path, delta: dict, why: str) -> dict:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         inspected = commands.op_schema_memory(vault, subject="note-types", operation="inspect")
@@ -40,7 +40,7 @@ def _save(vault: Path, delta: dict, why: str) -> dict:
 
 
 def _debt(vault: Path) -> set[str]:
-    from exomem import audit
+    from evermatter import audit
 
     return {
         finding.path
@@ -52,11 +52,11 @@ def _debt(vault: Path) -> set[str]:
 def test_a_promoted_type_writes_counts_and_restores(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     with library_scope():
-        from exomem import claims
+        from evermatter import claims
 
         claim_identity = claims.claim_identity(vault)
         # A vault that keeps a notes index sees the new folder's section appear with the write.
@@ -125,9 +125,9 @@ def test_a_promoted_type_writes_counts_and_restores(
 
 
 def test_a_promoted_type_keeps_its_own_index_row_and_is_never_a_profile(vault: Path) -> None:
-    from exomem import note_types
-    from exomem.governance.principal import library_scope
-    from exomem.vocabulary import registry
+    from evermatter import note_types
+    from evermatter.governance.principal import library_scope
+    from evermatter.vocabulary import registry
 
     notes = vault / "Knowledge Base" / "Notes"
     lab_note = {
@@ -196,11 +196,11 @@ def test_a_graph_build_and_a_filtered_search_load_the_overlay_a_fixed_number_of_
 
     Four times as many pages of a vault type never take more overlay loads.
     """
-    from exomem import epistemic_graph, note_types
-    from exomem import find as find_module
-    from exomem.governance.principal import library_scope
+    from evermatter import epistemic_graph, note_types
+    from evermatter import find as find_module
+    from evermatter.governance.principal import library_scope
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     loads: list[Path | None] = []
     load = note_types.Basis._load
 
@@ -252,7 +252,7 @@ def test_a_used_promoted_type_takes_guidance_deprecation_and_removal(
     from test_registry_remove import _save as _served_save
     from test_vocabulary_registries import _served
 
-    from exomem import graph_sync, note_types
+    from evermatter import graph_sync, note_types
 
     vault, call = _served(tmp_path, monkeypatch)
     standup = {
@@ -317,7 +317,7 @@ def test_a_used_promoted_type_takes_guidance_deprecation_and_removal(
 def test_a_deprecated_type_refuses_a_new_page_and_names_what_to_write(
     vault: Path, deprecation: dict, instead: str
 ) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     notes = vault / "Knowledge Base" / "Notes"
     standup = {

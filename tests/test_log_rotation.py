@@ -16,12 +16,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem import add as add_module
-from exomem import adopt as adopt_module
-from exomem import preserve as preserve_module
-from exomem import schema as schema_module
-from exomem import vault as vault_module
-from exomem.vault import (
+from evermatter import add as add_module
+from evermatter import adopt as adopt_module
+from evermatter import preserve as preserve_module
+from evermatter import schema as schema_module
+from evermatter import vault as vault_module
+from evermatter.vault import (
     LOG_ROTATE_KEEP_ENTRIES,
     latest_operation_id,
     prepend_log_entry,
@@ -66,7 +66,7 @@ def test_noop_under_threshold(vault: Path, log_newline: str) -> None:
 def test_rotation_keeps_newest_and_archives_tail_byte_exact(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     n = LOG_ROTATE_KEEP_ENTRIES + 37
     log_file, original = _seed_log(vault, n, log_newline)
 
@@ -91,7 +91,7 @@ def test_rotation_keeps_newest_and_archives_tail_byte_exact(
 def test_second_rotation_is_noop(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, log_newline)
     assert rotate_log_if_needed(vault) is not None
     # The kept part fits in half the threshold, so nothing is left to rotate.
@@ -101,7 +101,7 @@ def test_second_rotation_is_noop(
 def test_write_log_entry_triggers_rotation(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, log_newline)
     warning = vault_module.write_log_entry(
         vault,
@@ -121,7 +121,7 @@ def test_a_source_save_rotates_a_log_past_the_threshold(
     vault: Path, source_schema: schema_module.SourceSchema, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Saves are the log's most frequent writer; one that skipped rotation let the log grow without bound."""
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     log_file, seeded = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
 
     add_module.add(vault, source_schema, content="Tide table notes.", source_type="session", title="Tide tables")
@@ -140,7 +140,7 @@ def test_a_busy_log_rotates_once_and_then_waits_for_new_activity(
 ) -> None:
     """Defect: rotation kept a fixed count of entries, so a log of ordinary entries stayed past the threshold
     after rotating, and every later save rotated again and wrote one more archive."""
-    monkeypatch.delenv("EXOMEM_LOG_ROTATE_BYTES", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_ROTATE_BYTES", raising=False)
     log_file = vault / "Knowledge Base" / "log.md"
     entries = "".join(f"## [2026-01-01] note | Notes/probe-{i:04d}\n\n{'Entry body. ' * 54}\n\n" for i in range(201))
     log_file.write_bytes((HEADER + entries).encode("utf-8"))
@@ -159,7 +159,7 @@ def test_a_log_of_large_entries_rotates_once_and_then_waits_for_new_activity(
 ) -> None:
     """Defect: rotation kept 50 entries whatever their size, so a log whose newest 50 entries passed the
     threshold stayed past it after rotating, and every later save rotated again and wrote one more archive."""
-    monkeypatch.delenv("EXOMEM_LOG_ROTATE_BYTES", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_ROTATE_BYTES", raising=False)
     log_file = vault / "Knowledge Base" / "log.md"
     entries = [f"## [2026-01-01] note | Notes/probe-{i:04d}\n\n{'Entry body. ' * 256}\n\n" for i in range(60)]
     log_file.write_bytes((HEADER + "".join(entries)).encode("utf-8"))
@@ -175,7 +175,7 @@ def test_a_log_of_large_entries_rotates_once_and_then_waits_for_new_activity(
 
 def test_an_evidence_capture_rotates_a_log_past_the_threshold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Evidence captures write the log on their own path; one that skipped rotation let the log grow without bound."""
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     log_file, _ = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
 
     preserve_module.preserve(
@@ -191,7 +191,7 @@ def test_an_evidence_capture_rotates_a_log_past_the_threshold(vault: Path, monke
 
 def test_an_adoption_manifest_rotates_a_log_past_the_threshold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Adoption writes the log on its own path; one that skipped rotation left an outgrown log in place."""
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     log_file, _ = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
 
     report = adopt_module.adopt(vault, mode="save-manifest", today=dt.date(2026, 1, 2))
@@ -205,7 +205,7 @@ def test_an_adoption_manifest_rotates_a_log_past_the_threshold(vault: Path, monk
 def test_log_rotation_plan_is_pure_deterministic_and_replay_stable(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, log_newline)
     before = {
         path.relative_to(vault).as_posix(): path.read_bytes()
@@ -272,7 +272,7 @@ def test_log_entry_insertion_matches_the_logs_own_line_endings(log_newline: str)
 def test_the_latest_operation_id_of_a_page_is_found_in_the_live_log_before_any_archive(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     page = "Knowledge Base/Notes/Insights/crane.md"
 
     def write(text: str, operation_id: str, server_at: str) -> str:

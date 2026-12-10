@@ -11,9 +11,9 @@ cellctl's manifests.py have it.
 [a-z2-7]{16}
 {{- end -}}
 
-{{- /* A cell namespace or an export scratch namespace (exo-scratch-<cell id>-<8 hex>). */ -}}
+{{- /* A cell namespace of either name, or an export scratch namespace (exo-scratch-<cell id>-<8 hex>). */ -}}
 {{- define "exomem.breakGlass.cellOrScratchNamespacePattern" -}}
-^exo-(cell-{{ include "exomem.breakGlass.cellIdPattern" . }}|scratch-{{ include "exomem.breakGlass.cellIdPattern" . }}-[0-9a-f]{8})$
+^((exo|evm)-cell-{{ include "exomem.breakGlass.cellIdPattern" . }}|exo-scratch-{{ include "exomem.breakGlass.cellIdPattern" . }}-[0-9a-f]{8})$
 {{- end -}}
 
 {{- /*

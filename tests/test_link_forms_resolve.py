@@ -55,7 +55,7 @@ def test_a_title_that_names_one_page_still_resolves_after_other_writes(world):
 
 def _no_corpus_and_a_capped_walk(world, monkeypatch):
     """A vault larger than the walk's cap, while the published corpus cannot be borrowed (index warming, lock busy)."""
-    from exomem import record_governance, semantic_contract
+    from evermatter import record_governance, semantic_contract
 
     for index in range(6):
         page(world.root, f"Notes/Filler/Page {index}.md", f"Filler {index}", f"6666666{index}-6666-4666-8666-666666666666")

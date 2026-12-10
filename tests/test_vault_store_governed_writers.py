@@ -26,7 +26,7 @@ from test_vault_store_lifecycle_writers import store_folder
 from test_vault_store_migration import BETA, vault  # noqa: F401
 from test_vault_store_write_path import commits_since, planned, revision, store_rows
 
-from exomem import (
+from evermatter import (
     adopt,
     delete_directory,
     delete_file,
@@ -35,10 +35,10 @@ from exomem import (
     recover_from_trash,
     reserved_paths,
 )
-from exomem import vault as vault_module
-from exomem.collection_store import connection
-from exomem.collection_store import preview as store_preview
-from exomem.governance import (
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection
+from evermatter.collection_store import preview as store_preview
+from evermatter.governance import (
     authorization_custody,
     catalog_publication,
     companion_backfill,
@@ -49,11 +49,11 @@ from exomem.governance import (
     schema_v4,
     store,
 )
-from exomem.governance.principal import owner_principal
-from exomem.governance.recovery import reconcile_governance_operations
-from exomem.governance.tool import GovernanceCrash, GovernanceError, op_govern_memory
-from exomem.vault_store import availability, read
-from exomem.vault_store import write as store_write
+from evermatter.governance.principal import owner_principal
+from evermatter.governance.recovery import reconcile_governance_operations
+from evermatter.governance.tool import GovernanceCrash, GovernanceError, op_govern_memory
+from evermatter.vault_store import availability, read
+from evermatter.vault_store import write as store_write
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
 
@@ -276,7 +276,11 @@ LOG = "Knowledge Base/log.md"
 
 def enrol(root: Path, monkeypatch, custody: Path, pages: tuple[tuple[str, str], ...]) -> None:
     """An enrolled v4 governance activation whose catalog holds ``pages`` and the live log, with
-    the policy, catalog and custody the active-tuple suite builds for its file-mode vaults."""
+    the policy, catalog and custody the active-tuple suite builds for its file-mode vaults. Store
+    mode admits no enrolled catalog at its migration or its start
+    (``availability.require_no_governance_catalog``), and `governance-schema commit-migration`
+    refuses a store-mode vault, so this enrols by library calls after the vault is served: a state
+    that no supported command reaches and that the next start refuses."""
     now = int(time.time())
     active._write_workspace(root, active._documents(ceiling=2))
     log_text = read.owned_bytes(root, LOG).decode("utf-8")
@@ -356,6 +360,19 @@ def test_a_store_mode_trash_whose_catalog_publication_fails_reports_it_uncertain
 
     assert uncertain.value.code == "GOVERNANCE_CATALOG_PUBLICATION_UNCERTAIN"
     assert not stored_page(served, GAMMA)
+
+
+def test_a_store_mode_vault_with_a_v3_policy_is_served_and_its_governed_trash_keeps_it_at_v3(served):
+    """A catalog gate that refuses the governance that a store-mode vault runs (a v3 policy), or a
+    governed trash there that fails or moves the store to the catalog schema, which store mode refuses."""
+    govern(served, BETA)
+
+    assert stored_page(served, BETA)
+    delete_file.delete_file(served, path=BETA, confirm=True, force_orphan=True)
+
+    assert not stored_page(served, BETA)
+    assert store.authorization_session_schema_version(served) == 3
+    availability.require_servable(served)
 
 
 SECRET = "Knowledge Base/Evidence/Private/Files/secret.bin"

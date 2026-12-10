@@ -154,6 +154,46 @@ picture takes longer to read in the background, because every listed model reads
 Cloud cells ignore the setting. Pictures read before you set it keep their text
 until you reprocess them.
 
+A personal install that reads every picture with `EVERMATTER_OCR_ALWAYS_LANGS` can add a second
+reader for Japanese and Cyrillic text in photos. Tesseract still reads first. When it kept only a small
+share of a picture's words, RapidOCR reads the picture again. Its text replaces Tesseract's kept text
+only when it is mostly Japanese or Cyrillic, passes the reader's guard, and Tesseract's own reading was
+mostly in that script, in a script the reader may replace, or held no letter. Otherwise Tesseract's text
+stays. When the second reader replaces the text, Tesseract's whole text moves to `## Low-confidence OCR`,
+outside search, and `ocr_confidence` stays Tesseract's. The engine label then reads
+`tesseract+rapidocr-<version>`, with `-kept` when Tesseract's text stayed and `-stopped` when the read
+hit a limit.
+
+1. Install the extra. A service that `install-service` or `upgrade` manages with the `media` profile
+   has it, and every upgrade keeps it. An upgrade from a release before 0.228.0 leaves it out,
+   because the older launcher chooses the extras. When `import rapidocr` fails in the serving
+   release, run `bash scripts/upgrade.sh --refresh-launcher --profile media --package-version VERSION`
+   from a checkout of the serving release. In a checkout, keep the extras the install already has:
+   `uv sync --extra embeddings --extra media --extra ocr-second-reader`. Other managed profiles do not
+   carry it: switch the service to the `media` profile, because a package added by hand to a managed
+   release is gone after the next upgrade.
+2. Set `EVERMATTER_OCR_SECOND_READER=on` for every script the install ships, or a comma list such as
+   `cyrillic` for some of them. Unset or `off` keeps the reader off.
+3. Restart the service.
+4. Run `evermatter doctor`. Expected result: `ocr.second_reader` passes and names the scripts that read.
+   Until the served Cyrillic model is fetched, the check warns that the artifact is not installed. The
+   reader fetches it for the first picture that needs it; `evermatter warm`, run with the reader's
+   setting, fetches it at once.
+
+The `ocr.second_reader` check warns, and names the cause, for a missing extra, another RapidOCR version,
+a missing Cyrillic artifact, a model file that differs from the pinned one, an always-read list that does
+not apply, a Cloud cell and each script name the install does not ship. A picture keeps Tesseract's text
+and the label `tesseract` while the reader cannot run. RapidOCR itself never downloads a model. The Cyrillic
+model is a served artifact: the reader fetches it through the served-models path, or reads it from
+`EVERMATTER_MODEL_ARTIFACT_DIR`.
+
+The reader runs in one background process that keeps its models in memory while the media child runs,
+and each gated picture takes more worker time. A read that runs past its timeout, or a reader process
+that fails, stops that picture with Tesseract's text and starts a new process for the next one. Scanned
+PDF pages, video scene frames and pictures that OCR routes by script never go to it. Cloud cells ignore
+the setting, and the Cloud image does not install the extra. Pictures read before you turn it on keep
+their text until you reprocess them.
+
 OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLOOR`
 (default `70`, scale 0 to 100) out of search. The sidecar keeps those words in a
 `## Low-confidence OCR` section. Set the variable to `0` to keep every word searchable in each image that OCR reads from then on.
@@ -346,7 +386,8 @@ this is a record of the intended shape rather than a route to follow.
 bash scripts/install-service.sh --release
 # Re-run after a package or .env change to update and restart the service.
 # Developer checkout mode: bash scripts/install-service.sh --repo-dev --profile standard
-# Uninstall:                 launchctl bootout gui/$(id -u)/com.exomem && rm ~/Library/LaunchAgents/com.exomem.plist
+# Uninstall (new installs): launchctl bootout gui/$(id -u)/com.evermatter && rm ~/Library/LaunchAgents/com.evermatter.plist
+# On an install that has not moved, use com.exomem and com.exomem.plist instead.
 ```
 
 **Linux (systemd --user):**
@@ -360,7 +401,8 @@ bash scripts/install-service.sh --release
 # The installer attempts to enable user linger so the service survives logout.
 # Re-run after a package or .env change to update and restart the service.
 # Developer checkout mode: bash scripts/install-service.sh --repo-dev --profile standard
-# Uninstall: systemctl --user disable --now exomem && rm ~/.config/systemd/user/exomem.service
+# Uninstall (new installs): systemctl --user disable --now evermatter.service && rm ~/.config/systemd/user/evermatter.service
+# On an install that has not moved, use exomem.service instead.
 ```
 
 **Windows (NSSM):**
@@ -377,11 +419,12 @@ pwsh -File scripts/install-service.ps1 -Release
 # place and reuses the venv the service is already installed against.
 # Developer checkout mode is still available when .venv already exists:
 #   pwsh -File scripts/install-service.ps1
-# Uninstall:
-#   nssm stop exomem && nssm remove exomem confirm
+# Uninstall (new installs):
+#   nssm stop evermatter && nssm remove evermatter confirm
+# On an install that has not moved, substitute exomem for evermatter.
 # Restart (after .env edits): elevated shell required
-#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','exomem'
-#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'start','exomem'
+#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','evermatter'
+#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'start','evermatter'
 ```
 
 **Upgrading after a release — run this, not a bare `uv pip install`:**
@@ -479,8 +522,8 @@ no other symptom. `doctor` now fails on that state when an NVIDIA driver is pres
 ### Renaming an existing `kb-mcp` service
 
 Boxes provisioned **before the `kb-mcp` → `exomem` rename** still run the Windows
-service under the old name `kb-mcp`. The code (and `install-service.ps1` /
-`restart.ps1`, which now default to `exomem`) are renamed, but the installed NSSM
+service under the old name `kb-mcp`. The code is renamed, and `install-service.ps1` /
+`restart.ps1` follow the machine's anchored install name, but the installed NSSM
 service isn't — it must be re-registered once per box. `restart.ps1` falls back to
 the legacy `kb-mcp` name automatically so it keeps working until you migrate; to
 finish the rename, run these in an **elevated** PowerShell (the old service must be
@@ -489,12 +532,13 @@ removed first or it collides with the new one on port 8765):
 ```powershell
 sc.exe stop kb-mcp
 nssm remove kb-mcp confirm
-pwsh -File scripts/install-service.ps1   # installs + starts 'exomem', re-grants no-UAC rights
+pwsh -File scripts/install-service.ps1   # installs + starts the anchored service, re-grants no-UAC rights
 ```
 
 The cloudflared tunnel/funnel targets the **port** (127.0.0.1:8765), not the
-service name, so it keeps working across the rename. Verify with
-`sc.exe query exomem` (RUNNING) and `sc.exe query kb-mcp` (should not exist).
+service name, so it keeps working across the rename. Verify the service the installer
+reports with `sc.exe query <service>` (RUNNING), and `sc.exe query kb-mcp` (should not exist).
+New installs use `evermatter`; an install that has not moved uses `exomem`.
 
 ## 7. Add to claude.ai
 
@@ -517,15 +561,106 @@ sidecars, due/review projections, and their rebuild scratch files — lives
 **outside the vault**, in a per-user, per-vault state root:
 
 1. `EVERMATTER_STATE_ROOT` environment override (absolute path, used verbatim), else
-2. `%LOCALAPPDATA%\exomem\state` on Windows, else
-3. `$XDG_STATE_HOME/exomem/state` (default `~/.local/state/exomem/state`) on POSIX,
+2. `%LOCALAPPDATA%\evermatter\state` on Windows, else
+3. `$XDG_STATE_HOME/evermatter/state` (default `~/.local/state/evermatter/state`) on POSIX,
 
-with one subdirectory per vault, keyed by the vault's resolved path. The vault
+with one subdirectory per vault, keyed by the vault's resolved path. A machine that
+predates the rename keeps the `exomem` directory name until `evermatter move-state`
+renames it. The machine decides its product name once, from the state directory: the
+new name when `evermatter` is a real directory or `exomem` links to it, else the old
+name when any `exomem` location exists, else the new name. The state root, the Linux
+logs, the import journals and the POSIX mode config directory (`~/.exomem`) all follow
+that one answer, so creating one folder never splits the others. `move-state` works on Linux, macOS and Windows. It renames
+each location and leaves a link at its old path — a symbolic link on POSIX, a
+junction on Windows — so an older release or a hook that still names the old path
+reaches the same data through it, or fails closed on it rather than on an empty
+store. It stops every installed service that uses the state before the move and
+starts each one again afterwards, points each service's state root setting at the
+new path, and refuses while another process or an unfinished service upgrade uses
+the data. If the command itself is killed between a location's rename and the link it
+leaves behind, that location ends up renamed with no link at its old path, and the services
+it stopped stay stopped with their state root settings unchanged. `move-state` run again
+reports nothing to move because the data already sits under the new name; `move-state --undo`
+followed by `move-state` recreates the link and points the services at the new path — start the
+stopped services only after both of those runs are done, because the first leaves the state back
+at the old name while the second renames it again. `--undo` renames everything back and leaves a link at each new path;
+`--dry-run` shows the moves and what happens to each service. The Windows
+machine-wide folder (`%PROGRAMDATA%\evermatter` on a new or moved install,
+`%PROGRAMDATA%\exomem` before the move, with the mode config, logs and
+custody root) moves through the installer path below, not this command; on Windows only the
+per-user state home and journals move here. The vault
 itself carries only user content, so a file-sync agent watching it (Syncthing,
 Dropbox, OneDrive, iCloud) has no index store, epoch file, lock, or rebuild
 scratch to hash, hold, or replace — the failure class that has caused
 whole-vault rebuild chains and warm-up stalls when live state synced between
 machines.
+
+### Moving an existing install to the new names
+
+New installs use the Evermatter names: on Linux, `$XDG_CONFIG_HOME/evermatter`
+(default `~/.config/evermatter`), `$XDG_DATA_HOME/evermatter/service` and the
+systemd user unit `evermatter.service`; on macOS, `~/Library/Application Support/Evermatter`
+and the launchd label `com.evermatter` (`~/Library/LaunchAgents/com.evermatter.plist`);
+on Windows, the NSSM service `evermatter` and `%ProgramData%\evermatter`. An install
+that has not moved keeps its `exomem` names. An ordinary install re-run or upgrade
+(`scripts/upgrade.sh`, `scripts/upgrade.ps1`, or re-running `install-service`) keeps
+an existing machine on its current names.
+
+The CLI, doctor, upgrade and service scripts find an install under either name.
+On Linux and macOS the decision is anchored on the installed unit file: the new
+unit present means the new names; otherwise the old unit present means the old
+names; otherwise an old `service.env` or the old default service root means the
+old names; otherwise the new names. On Windows the machine-wide folder decision
+is anchored on `%ProgramData%`: `%ProgramData%\evermatter` when it is a real folder
+(or `%ProgramData%\exomem` is a link to it), else `%ProgramData%\exomem` when it
+exists, else `evermatter`.
+
+Move an install only on request. On Linux and macOS run:
+
+```bash
+bash scripts/install-service.sh --move-to-new-names
+```
+
+On Windows run this in an elevated PowerShell:
+
+```powershell
+pwsh -File scripts/install-service.ps1 -MoveToNewNames
+```
+
+Undo with `--undo-move-to-new-names` or `-UndoMoveToNewNames`. These flags cannot
+be combined with other install options. The move stops the service, renames the
+paths, installs the unit under the new name, removes the old unit and starts the
+service again if it was running. If any step fails, it puts everything back and
+the install keeps running under the old names. Each renamed old path remains as a
+link to its new path (a junction on Windows), so an older release or hook that
+still names it keeps working; the undo removes those links and moves the folders
+back.
+
+On Linux the service root moves only when it is the default
+`$XDG_DATA_HOME/exomem/service`; a custom `--service-root` stays in place. On
+macOS the import journal folders (`local-imports` and `cloud-imports`) stay under
+the old Application Support folder; they belong to `evermatter move-state`. On
+Windows the service must run as LocalSystem, and the move switches the
+machine-wide folder, the service and the CLI together. A managed (`--seamless`)
+Linux install moves the same way: the move also renames the unit name that the
+supervisor checks and the stop drop-in, and rewrites the paths in its release
+record. The move refuses while a failed install transition is waiting to resume,
+and while the managed runtime holds an unfinished upgrade, stop or launcher
+refresh; the refusal names the command that finishes it. An upgrade never moves
+an install on its own, and after a move `upgrade.sh` and the unattended upgrade
+use the new names. The state directory that `evermatter move-state` handles and the in-vault `.exomem`
+directory are untouched by this move.
+
+These names are boundary decisions and do not move:
+
+- `%LOCALAPPDATA%\Exomem\managed-install.json`
+- `~/Library/Logs/Exomem`
+- `~/.cache/exomem`
+- the temp-dir `exomem/logs` fallback
+- the recall canary units `exomem-recall-canary.service` and `exomem-recall-canary.timer`
+
+After a Windows move, update the configured service name in `cold-standby.ps1` to
+`evermatter`.
 
 The structured collection store checks this before it writes its live
 database. Store custody stays unverified while the vault or the state directory
@@ -1068,6 +1203,15 @@ release refuses a schema-22 store. Back up the store with the release that you
 run now before you upgrade. To go back, restore that backup, which loses later
 writes, or roll forward.
 
+Schema 23 records, on each page that waits for its search and identity rows,
+the id that the page claims. A read by a page's id then finds a page saved a
+moment ago, however many pages wait. It adds a nullable `claim` column and an
+index to the derivation queue, and the upgrade fills the claims of the pages
+that wait at that moment. It changes no page. Every earlier release refuses a
+schema-23 store. Back up the store with the release that you run now before
+you upgrade. To go back, restore that backup, which loses later writes, or roll
+forward.
+
 If an earlier release refuses at startup with `STATE_MIGRATION_MANIFEST_INVALID`
 or `STATE_COMPATIBILITY_UNSUPPORTED` after a rollback, the vault holds state
 that the release cannot use. Roll forward to a release that supports it.
@@ -1405,7 +1549,10 @@ model; the old sidecar is deleted by the next start. Until then both models are
 resident.
 
 - Progress: `evermatter doctor` (`embeddings.reembed`, read from disk) and
-  `evermatter status` (`recall_reembed`: pages done, seconds per 1,000 chunks, ETA).
+  `evermatter status --json` (`recall_reembed`: pages done, seconds per 1,000 chunks, ETA). A pass
+  encodes as it walks and holds one batch of pages, so the page total and pending chunks are `null`
+  until it has walked the whole vault, and the ETA until then comes from the share of files walked.
+  Doctor counts pages from disk.
 - `EVERMATTER_RECALL_REEMBED=off` builds nothing and keeps the old sidecar serving
   on a personal server.
 - On a personal server both models are resident while the build runs, in every
@@ -1936,7 +2083,8 @@ A client then points at `http://127.0.0.1:8764/mcp` with
   `--raw-protection` keeps a directly preserved original owner-only until you
   release the whole artifact; a held file takes that choice when its command
   redeems it. A direct preserve on the local listener never crosses the proxy
-  edge, so its cap is `EVERMATTER_LOCAL_UPLOAD_MAX_BYTES` (default 1 GiB), not the
+  edge, so its cap is `EVERMATTER_LOCAL_UPLOAD_MAX_BYTES` (default 1 GiB, and at most
+  `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`), not the
   public `EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB, Cloudflare's edge cap). A held
   file stays within what `save_evidence` can fetch, which on this server is
   the session maximum below. The held files of one local session together stay
@@ -1993,15 +2141,32 @@ Both lanes accept `diarize` as `true` or `false` for audio and video.
 Source uses the canonical Source writer and stores its original beside the
 Source page. It does not accept `archive=members`. Evidence also accepts
 `raw_protection` and `archive`. One request carries at most 64 MiB, and one session holds at most
-`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (default 2 GiB). A session expires 24 hours
+`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (default 10 GiB). A session expires 24 hours
 after its last part.
 
-For a large original on the personal HTTP listener, call `upload_files` with
-`lane="source"`, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
-Above the one-shot limit, the reply describes a resumable Source upload.
-Save that reply privately as a handoff file and run `evermatter attach --handoff-file handoff.json original.bin`.
-The same command resumes from the server's offset after a dropped request.
-It returns a Source receipt after the full hash matches and the Source commits.
+For a large file on the personal HTTP listener, call `upload_files` with the
+lane, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
+This works on every lane: `source`, `evidence` with or without a destination,
+and `import`. Above the single-request limit, the reply describes a resumable
+upload. Its `next` steps `open`, `send` and `check` give the curl lines that
+send the file in parts from a POSIX shell, such as a chat client's sandbox. Run
+the `send` line again after an interruption: it reads the server's offset and
+goes on from there. When the server refuses a part, the `send` line prints the
+HTTP status and the server's answer and exits with an error. For a `source` or
+`evidence` upload, you can instead save
+that reply privately as a handoff file and run
+`evermatter attach --handoff-file handoff.json original.bin`, which does the same.
+A client that has only a native Windows shell uses `evermatter attach`.
+`evermatter attach` refuses an `import` upload; on the server's own machine,
+`evermatter import <folder>` copies a folder into the vault instead.
+An Evidence or import session, a held Source session and a Source session with
+an import identity end as a held file. Its lane's save, or `imports.file`,
+redeems it as for a small file. That save copies and hashes the whole file, so
+for a large file it can take a while. An Evidence session with a destination saves
+the file on arrival, and its `status` step then reads `saved` with the stored
+file's hash. While the save waits, for example for disk room, the step reads
+`waiting` with the code, the reason and what retries the save. A Source session without a hold returns a Source receipt
+after the full hash matches and the Source commits.
 It can retrieve the same receipt for 24 hours after settlement. The account
 must retain its owner binding and the issuing MCP login must remain active.
 Refreshing the access token keeps that login active.
@@ -2010,12 +2175,29 @@ original. If the policy withholds either path, the upload keeps its receipt
 and reports that it cannot release it.
 
 If creation reports a spent handoff without returning a session, request a
-new handoff. If a known session becomes unavailable, check Source custody
+new handoff. A refused creation that does not report `handoff_spent` leaves the
+handoff usable. If a known session becomes unavailable, check Source custody
 before starting another upload.
 
-Requests within the one-shot limit still produce a held file for `save_source`.
-An explicit hold or import identity keeps that limit. Cloud's gateway also uses
-the one-shot limit. The tool reports the applicable limit for an oversized request.
+Requests within the single-request limit still produce a held file for `save_source`.
+Cloud's gateway takes every file in one request, so it keeps its own limit. A
+file above `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` is refused before any byte,
+and the refusal names that setting.
+
+Three settings bound uploads on a personal server. `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`
+(default 10 GiB) is the largest file that one upload may hold, on every route
+except an import archive (below). `EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB) is
+the most that one `/upload` request carries; a larger file goes in parts. It never
+exceeds the first setting. `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` (default 100 MB,
+Cloudflare's edge cap on one request body) is the most that an `upload_files`
+ticket sends in one request; a ticket sends a larger file in parts even when the
+second setting is higher. Raise the second and third settings only when no proxy
+with a smaller body cap sits in front of the listener.
+
+An import archive has a lower bound. `upload_files` with lane `import` refuses an
+archive larger than `EVERMATTER_IMPORT_MAX_EXPANDED_BYTES` (default 512 MiB), the
+most that one import unpacks, before any byte is sent. A zip member above 2 GiB
+is refused when the archive is unpacked.
 
 A Source capability does not grant read access to its destination. If governance
 withholds the custody receipt, the session retains the bytes and reports
@@ -2053,8 +2235,9 @@ refusal.
 
 The handoff supplies `create_url`, `max_part_bytes`, `max_bytes` and the required
 metadata keys. The minted token authorizes creation. Later requests carry the
-session secret, so an existing upload can outlast that token. These personal
-server routes do not lift the separate Cloud gateway exclusion.
+session secret, so an existing upload can outlast that token. On Evermatter
+Cloud the gateway relays the same routes for a cell that serves sessions, and
+the session secret it returns is longer than a personal server's.
 
 For local Evidence uploads, use the maintained client:
 
@@ -2064,8 +2247,9 @@ evermatter attach export.zip --scope Device --category Exports --resumable
 
 The client reads its local token and port from the configuration above. It
 keeps its session secret in a private file. Run the same command after an
-interruption to resume accepted bytes or retry a pending commit. Held file
-handles and `--handoff-file` keep their separate one-request contract.
+interruption to resume accepted bytes or retry a pending commit. A held file
+handle keeps its one-request contract. `--handoff-file` follows its handoff: one
+request, or the session steps when the handoff is resumable.
 
 For a remote or Source upload, use a tus client that retains the additional
 session-secret header. Follow this sequence:

@@ -11,9 +11,9 @@ from test_capture_attempts import attempts, authored, reserve  # noqa: F401
 from test_origin_bindings import _write
 from test_records_bulk_upsert import _hash
 
-from exomem import memory_refs, provenance, record_formats, record_history, records, source_custody
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import memory_refs, provenance, record_formats, record_history, records, source_custody
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def test_partial_rollback_cannot_publish_a_source_from_the_failed_replacement(vault, attempts, monkeypatch):
@@ -65,8 +65,8 @@ def test_partial_rollback_cannot_publish_a_source_from_the_failed_replacement(va
 
 def test_episode_origin_binds_the_retained_source_not_its_group_digest(vault, attempts):
     """An episode's grouping digest is not a Source incarnation or a reusable erasure target."""
-    from exomem import note
-    from exomem.episode_recovery import EpisodeInputOwner
+    from evermatter import note
+    from evermatter.episode_recovery import EpisodeInputOwner
 
     manager, _ = attempts
     setup_ledger_collection(vault)

@@ -26,12 +26,11 @@ from test_upload_sessions import TUS
 from test_upload_sessions import _client as upload_client
 from test_vault_portability import _context
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     cloud_export_steps,
     duplicates,
     held_fs,
-    local_import,
     media_jobs,
     media_processing,
     media_store,
@@ -43,7 +42,7 @@ from exomem import (
     state_paths,
     vault_portability,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 from tests.test_cloud_export import CELL
 from tests.test_cloud_export_steps import PLENTY, _evicted, _owner
 from tests.test_media_store import _stored, selected_store  # noqa: F401
@@ -55,9 +54,9 @@ DAMAGED = b"Field recording, side A: the river gauge read 9.9 m at dawn.\n"  # s
 
 @pytest.fixture(autouse=True)
 def _fixity_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_ORIGINAL_FIXITY", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
     # Local import journals live in the user's state folder; a test reads only its own.
-    monkeypatch.setattr(local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
 def _pool(vault: Path, monkeypatch: pytest.MonkeyPatch, path: Path) -> str:
@@ -236,6 +235,177 @@ def test_fixity_restores_a_damaged_pool_object_inside_the_pool_from_its_store_co
     assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
 
 
+def _offer(vault: Path, data: bytes = TRANSCRIPT) -> Path:
+    """What an operator's offer leaves in private state: the original's plaintext, named by its digest."""
+    kept = original_fixity.kept_path(vault, hashlib.sha256(data).hexdigest())
+    kept.write_bytes(data)
+    return kept
+
+
+def _trashed(vault: Path) -> list[bytes]:
+    root = vault / "Knowledge Base" / "_trash"
+    return [found.read_bytes() for found in root.rglob("*")
+            if found.is_file() and not found.name.endswith(".meta.json")] if root.is_dir() else []
+
+
+def test_a_deleted_pool_object_is_published_again_from_a_kept_copy_and_both_filings_read_it(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Writing the bytes at each logical path would leave two ordinary files beside an empty pool."""
+    first = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    second = _pooled_capture(vault, tmp_path, monkeypatch, "side-b.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 2}
+    original_pool.object_path(vault, digest).unlink()
+    kept = _offer(vault)
+
+    result = original_fixity.run_pass(vault)
+
+    assert set(result.outcomes) <= {"restored", "verified"} and sum(result.outcomes.values()) == 2
+    assert original_pool.object_path(vault, digest).read_bytes() == TRANSCRIPT
+    for added in (first, second):
+        assert not (vault / added.artifact_path).exists()
+        assert hashlib.sha256(originals.pooled(vault, added.artifact_path).local_path.read_bytes()).hexdigest() == digest
+    assert not kept.exists()
+    assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 0}
+
+
+def test_a_damaged_pool_object_is_replaced_from_a_kept_copy_and_the_damaged_bytes_are_in_trash(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    _damage(vault, digest)
+    kept = _offer(vault)
+
+    assert original_fixity.run_pass(vault).outcomes == {"restored": 1}
+
+    assert original_pool.object_path(vault, digest).read_bytes() == TRANSCRIPT
+    assert _trashed(vault) == [DAMAGED]
+    assert not kept.exists()
+
+
+def test_a_damaged_file_that_hides_a_good_pool_object_goes_to_trash_and_the_filing_reads_the_object(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """A copy written over the file would keep an ordinary original that the pool already holds, whole."""
+    added = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    path = vault / added.artifact_path
+    path.write_bytes(DAMAGED)  # an ordinary file at a pooled filing's path hides the object
+
+    assert original_fixity.run_pass(vault).outcomes == {"restored": 1}
+
+    assert not path.exists()
+    assert _trashed(vault) == [DAMAGED]
+    assert originals.pooled(vault, added.artifact_path).local_path.read_bytes() == TRANSCRIPT
+    assert original_pool.object_path(vault, digest).read_bytes() == TRANSCRIPT
+    [finding] = original_fixity.attention_findings(vault)[0]
+    assert [step["source"] for step in finding.meta["route"]] == ["shared_original"]
+
+
+def test_a_hiding_file_whose_bytes_an_earlier_failed_replace_put_in_trash_adds_no_second_trash_copy(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    added = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    path = vault / added.artifact_path
+    path.write_bytes(DAMAGED)
+    object_path = original_pool.object_path(vault, digest)
+    shared = object_path.read_bytes()
+    object_path.unlink()  # no good object yet: the first attempt installs the offered copy over the file
+    _offer(vault)
+    rename = original_fixity._rename
+
+    def locked(*args, replace: bool = False, **kwargs):
+        if replace:
+            raise PermissionError("held open by another program")
+        return rename(*args, replace=replace, **kwargs)
+
+    monkeypatch.setattr(original_fixity, "_rename", locked)
+    assert original_fixity.run_pass(vault).outcomes == {"corrupt_no_copy": 1}
+    assert _trashed(vault) == [DAMAGED]
+    monkeypatch.setattr(original_fixity, "_rename", rename)
+    with original_pool.prepare(vault, digest, len(shared), held_fs.Chunks(lambda: [shared])) as staged:
+        staged.publish()  # the object is whole again, so the damaged file only hides it
+
+    assert original_fixity.run_pass(vault).outcomes == {"restored": 1}
+
+    assert not path.exists()
+    assert _trashed(vault) == [DAMAGED]
+    assert originals.pooled(vault, added.artifact_path).local_path.read_bytes() == TRANSCRIPT
+
+
+def test_a_deleted_suffixless_original_is_restored_at_its_path_and_never_into_the_pool(
+        vault: Path, monkeypatch) -> None:
+    """A suffix-less filing keeps an ordinary file: pool-only, its companion would read as a note."""
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    original_pool.enable(vault)
+    plain = vault / preserve.preserve(vault, scope="Test", category="legal", filename="LICENSE",
+                                      content=TRANSCRIPT.decode()).path
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    plain.unlink()
+    _offer(vault)
+
+    assert original_fixity.run_pass(vault).outcomes == {"restored": 1}
+
+    assert plain.read_bytes() == TRANSCRIPT
+    assert not original_pool.object_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest()).exists()
+
+
+def test_a_file_that_appears_at_a_missing_pooled_filing_path_before_the_publish_moves_nothing(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """A pool object published beside a file at the path would be hidden by it: the owner's file wins."""
+    added = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    original_pool.object_path(vault, digest).unlink()
+    kept = _offer(vault)
+    path = vault / added.artifact_path
+    stage = original_fixity._stage
+
+    def stage_then_reuse_path(*args, **kwargs):
+        staged = stage(*args, **kwargs)
+        path.write_bytes(b"the owner's own file\n")  # the owner writes here after the check, before the publish
+        return staged
+
+    monkeypatch.setattr(original_fixity, "_stage", stage_then_reuse_path)
+
+    original_fixity.run_pass(vault)
+
+    assert path.read_bytes() == b"the owner's own file\n"
+    assert not original_pool.object_path(vault, digest).exists()
+    assert kept.exists()
+    [finding] = original_fixity.attention_findings(vault)[0]
+    assert finding.meta["state"] == "missing"
+
+
+def test_a_missing_pooled_filing_whose_companion_was_retired_refuses_the_kept_copy_and_publishes_nothing(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Another filing may pool the same bytes later: a retired companion still reads none of them."""
+    from evermatter import trash_metadata
+
+    added = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original_pool.object_path(vault, digest).unlink()
+    monkeypatch.setattr(trash_metadata, "retired_companion", lambda *args, **kwargs: True)  # its verdict is tested there
+    kept = _offer(vault)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    [finding] = original_fixity.attention_findings(vault)[0]
+    assert [step["refused"] for step in finding.meta["route"] if step["source"] == "kept_copy"] == ["companion_retired"]
+    assert not original_pool.object_path(vault, digest).exists() and not (vault / added.artifact_path).exists()
+    assert not kept.exists()
+
+
 def test_fixity_reports_a_pool_object_of_the_wrong_size_as_damaged_instead_of_retiring_its_row(
         vault: Path, tmp_path: Path, monkeypatch) -> None:
     """A truncated shared object read as no pooled original: unreadable each pass and never reported as damaged, and
@@ -288,7 +458,7 @@ def test_cache_recovery_reads_a_pooled_cached_original_from_its_pool_object(
 def test_a_duplicate_upload_of_a_pooled_original_is_found(vault: Path, tmp_path: Path, monkeypatch, duplicate_index) -> None:
     """A re-hash of the logical path reads a pooled original as absent, so the same bytes are filed a second time."""
     first = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
-    from exomem import lexstore
+    from evermatter import lexstore
 
     assert lexstore.get_store(vault).rebuild_atomic()
 
@@ -303,7 +473,7 @@ def test_a_duplicate_upload_of_a_damaged_pooled_original_is_not_taken_for_a_copy
         vault: Path, tmp_path: Path, monkeypatch, duplicate_index) -> None:
     """A pooled original counts only after its bytes hash again; damaged bytes must not stand in for the upload."""
     first = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
-    from exomem import lexstore
+    from evermatter import lexstore
 
     assert lexstore.get_store(vault).rebuild_atomic()
     _damage(vault, first.artifact_hash)
@@ -317,7 +487,7 @@ def test_a_duplicate_upload_of_a_damaged_pooled_original_is_not_taken_for_a_copy
 def test_a_duplicate_upload_of_an_evicted_original_is_found_by_its_binding(
         vault: Path, selected_store, monkeypatch, duplicate_index) -> None:  # noqa: F811
     """An evicted original has no bytes to hash; reading it as absent files the same upload again."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
     path, _reference, data = _evicted(vault, "evicted", 300)
     assert lexstore.get_store(vault).rebuild_atomic()
@@ -531,7 +701,7 @@ def test_a_whole_vault_export_carries_a_page_that_a_trash_retirement_left_withou
     from test_pooled_move_trash import LOOSE
     from test_vault_store_media import offloaded
 
-    from exomem import delete_file
+    from evermatter import delete_file
 
     offloaded(vault, LOOSE)
     delete_file.delete_file(vault, path=LOOSE, confirm=True)
@@ -549,7 +719,7 @@ def test_a_compatibility_export_invalidates_a_trash_retirement_and_keeps_its_pag
     capable runtime that later reads the archive honours a witness the reader's edits made stale."""
     from test_pooled_move_trash import LOOSE, _evicted_in_trash
 
-    from exomem import trash_metadata
+    from evermatter import trash_metadata
 
     trashed = _evicted_in_trash(vault, monkeypatch)
     metadata = trashed.trash_path + trash_metadata.METADATA_SUFFIX
@@ -586,7 +756,7 @@ def test_a_release_without_shared_storage_restores_a_compatibility_export_exactl
         vault: Path, tmp_path: Path, monkeypatch) -> None:
     """Catches a compatibility export that the release before shared storage cannot restore, or restores with a page or
     original changed, which is the only route back for an archive that ran on shared storage."""
-    older = os.environ.get("EXOMEM_TEST_OLDER_READER_PYTHON")
+    older = os.environ.get("EVERMATTER_TEST_OLDER_READER_PYTHON")
     if not older:
         pytest.skip("requires the earlier release that CI installs")
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
@@ -602,6 +772,7 @@ def test_a_release_without_shared_storage_restores_a_compatibility_export_exactl
 
     exported = vault_portability.export_compatible_vault(vault, tmp_path / "exports", context=context)
     environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    # Release boundary: release 0.106.0 reads only EXOMEM_ settings; the D5 removal review flips it.
     environment["EXOMEM_STATE_ROOT"] = str(tmp_path / "older-state")
     result = subprocess.run([older, "-c", _OLDER_RESTORE, str(exported.archive_path), str(tmp_path / "older"),
                              context.created_at], env=environment, capture_output=True, text=True, timeout=300)
@@ -726,10 +897,10 @@ def test_a_grant_on_one_restored_filing_does_not_reveal_another_that_shares_its_
         vault: Path, tmp_path: Path, monkeypatch) -> None:
     """Catches a restore that resolves access through the shared object, so a reader granted one protected filing
     reads every filing that shares its bytes. The destination owns governance, so the owner grants after restore."""
-    from exomem import commands
-    from exomem.governance import raw_protection
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.governance import raw_protection
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.writer_lease import invoke_command
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     granted, _page = _file(vault, "contracts", "first.pdf", INVOICE, protected=True)
@@ -756,7 +927,7 @@ def test_a_suffixless_original_evicted_before_pooling_hydrates_to_its_file(
         vault: Path, selected_store, monkeypatch):  # noqa: F811
     """Reading it back must not leave it pool-only, or its companion reads as a note and a restricted caller
     sees its bare name."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
     from tests.test_media_store import _offload
 
     captured = preserve.preserve(vault, scope="Test", category="legal", filename="LICENSE", content="x" * 300)
@@ -778,7 +949,7 @@ def test_a_suffixless_original_evicted_before_pooling_hydrates_to_its_file(
 def test_a_suffixless_original_of_a_pooled_archive_is_never_offloaded(
         vault: Path, selected_store, monkeypatch):  # noqa: F811
     """An evicted original whose bytes a pooled twin holds reads as pool-only, so its bare name would show."""
-    from exomem import media_store
+    from evermatter import media_store
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)

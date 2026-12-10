@@ -1,5 +1,6 @@
 """The store can accept an ordinary save while it prepares a new heading interpretation."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -10,16 +11,16 @@ from test_vault_store_migration import vault as vault
 from test_vault_store_read_write import stored as stored
 from test_vault_store_served import call, commit, store_thread
 
-from exomem import semantic_contract, semantic_units
-from exomem.cli_ops import OpError
-from exomem.vault_store import write
+from evermatter import semantic_contract, semantic_units
+from evermatter.cli_ops import OpError
+from evermatter.vault_store import write
 
 
 def test_a_store_save_can_finish_while_a_reviewed_kind_is_prepared(
     stored: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The next registry must neither occupy the mutation queue nor reach readers before it commits."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     subject = "Knowledge Base/Notes/Launch journal.md"
     body = (
@@ -43,6 +44,16 @@ def test_a_store_save_can_finish_while_a_reviewed_kind_is_prepared(
 
     with store_thread(stored), ThreadPoolExecutor(max_workers=2) as requests:
         commit(stored, puts=(write.PagePut(subject, body),))
+        # A store-write worker refuses saves while the corpus is cold, so warm it before the first save.
+        # The warm itself can lose a race with a background build and refuse retryably, as a save would.
+        for attempt in range(20):
+            try:
+                semantic_contract.warm_corpus_context(stored)
+                break
+            except OpError as warming:
+                if warming.code != "MUTATION_WARMING" or attempt == 19:
+                    raise
+                time.sleep(warming.details["retry_after_ms"] / 1000)
         call(
             stored, "remember", title="A warm write", summary="The harbour log is present.",
             content="## Observations\n\n- [finding] The harbour log is present.", status="draft",

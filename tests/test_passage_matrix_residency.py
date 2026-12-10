@@ -6,7 +6,7 @@ import threading
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     cloud_cell,
     embedding_index,
     index_paths,
@@ -19,10 +19,10 @@ from exomem import (
 @pytest.fixture
 def resident(tmp_path, monkeypatch):
     (tmp_path / "Knowledge Base").mkdir()
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", str(1024 * 1024))
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", str(1024 * 1024))
     monkeypatch.setattr(runtime_resources, "available_memory", lambda: 1024 * 1024 * 1024)
     monkeypatch.setattr(runtime_resources, "cgroup_memory_headroom", lambda: None)
     monkeypatch.setattr(passage_matrix, "_BUDGET", passage_matrix.MatrixBudget())
@@ -93,7 +93,7 @@ def test_lagging_matrix_uses_new_best_row_on_disk_while_refresh_waits(resident, 
 def test_unadmitted_cache_keeps_disk_available_including_empty_results(resident, monkeypatch, capacity):
     """Zero or insufficient capacity must never turn optional residency into an outage."""
     put(resident, "one.md", [[1, 0]])
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", capacity)
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", capacity)
     monkeypatch.setattr(resident, "_all_vector_snapshot", lambda: pytest.fail("request full load"))
     result = resident.select_passage_chunks(np.array([1, 0]), 1)
     assert result.scoring_mode == "disk"
@@ -111,7 +111,7 @@ def test_reader_held_generation_blocks_rollover_until_array_dies(resident, monke
     put(resident, "one.md", [[1, 0]] * 8)
     prepare(resident)
     held = resident._cache.matrix
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", str(held.nbytes + held.shape[1] * 4))
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", str(held.nbytes + held.shape[1] * 4))
     rollover = embedding_index.EmbeddingIndex(
         resident.vault_root,
         path=resident.path.with_name(index_paths.space_sidecar_name("replacement-space")),
@@ -136,7 +136,7 @@ def test_stale_large_owner_retires_and_reloads_after_reader_release(resident, mo
     put(resident, "one.md", [[1, 0]] * 8)
     prepare(resident)
     held = resident._cache.matrix
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", str(held.nbytes + held.shape[1] * 4))
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", str(held.nbytes + held.shape[1] * 4))
     monkeypatch.setattr(resident, "_start_matrix_catch_up", lambda: None)
     put(resident, "one.md", [[0, 1]] * 8)
     prepare(resident)
@@ -156,7 +156,7 @@ def test_stale_owner_reloads_after_one_bounded_retirement_retry(resident, monkey
     put(resident, "one.md", [[1, 0]] * 8)
     prepare(resident)
     matrix_bytes = resident._cache.matrix.nbytes
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", str(matrix_bytes + 8))
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", str(matrix_bytes + 8))
     monkeypatch.setattr(resident, "_start_matrix_catch_up", lambda: None)
     put(resident, "one.md", [[0, 1]] * 8)
     prepare(resident)
@@ -170,7 +170,7 @@ def test_streaming_replacement_fits_when_incremental_scratch_does_not(resident, 
     put(resident, "one.md", [[1, 0]] * 8)
     prepare(resident)
     held = resident._cache.matrix
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", str(2 * held.nbytes + 8))
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", str(2 * held.nbytes + 8))
     monkeypatch.setattr(resident, "_start_matrix_catch_up", lambda: None)
     monkeypatch.setattr(np, "stack", lambda *_args, **_kwargs: pytest.fail("unadmitted replacement stack"))
     put(resident, "one.md", [[0, 1]] * 8)
@@ -319,9 +319,9 @@ def test_local_writer_rechecks_admission_after_a_cold_load_publishes(resident, m
     """A writer that saw a cold slot must not copy a matrix admitted before it takes the lock."""
     put(resident, "one.md", [[1, 0]] * 4)
     put(resident, "two.md", [[1, 0]] * 4)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "legacy")
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", "72")
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "legacy")
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", "72")
     prepared, publish = threading.Event(), threading.Event()
     before_lock, resume_writer = threading.Event(), threading.Event()
     original_load, original_lock = resident._load_all_rows, resident._lock
@@ -386,7 +386,7 @@ def test_local_writer_rechecks_admission_after_a_cold_load_publishes(resident, m
 def test_streaming_load_releases_each_blob_before_fetching_the_next(resident, monkeypatch):
     """A tight admission must cover the real blob lifetime beside the final matrix."""
     put(resident, "one.md", [[1, 0]] * 8)
-    monkeypatch.setenv("EXOMEM_PASSAGE_MATRIX_BYTES", "72")
+    monkeypatch.setenv("EVERMATTER_PASSAGE_MATRIX_BYTES", "72")
     original_connect = resident._connect
     live_bytes, peak_bytes = 0, 0
 

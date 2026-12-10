@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         "(the arm's own reconcile, then wait until its recall_context reports the graph available)",
     )
     run.add_argument("--hook-inject", choices=session_close.HOOK_INJECTS, help="session-close only: the retrieve hook's inject mode for every arm of the run (default mcp; working_set also turns on the hook's CLI rung)")
+    run.add_argument("--hook-service", action="store_true", help="session-close plugin mode only: run the arm's server over HTTP on a loopback port, with the actor and the retrieve hook both connected to it, so native activation reaches a service as it does on an install")
     run.add_argument("--credits-account", help="session-close only: select the maintained credits launcher account")
     run.add_argument("--credits-budget-usd", type=float, help="maximum requested for each capture or fresh process; requires account and reason")
     run.add_argument("--credits-reason", help="the maintained credits launcher's reason; requires account and budget")
@@ -255,6 +256,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--hook-turn requires --client-mode plugin")
     if args.hook_turn and args.suite != session_close.SUITE:
         raise SystemExit("--hook-turn applies to the session-close suite only")
+    if args.hook_service and args.suite != session_close.SUITE:
+        raise SystemExit("--hook-service applies to the session-close suite only")
+    if (error := session_close.hook_service_error(args.client_mode, args.hook_service)) is not None:
+        raise SystemExit(error)
     if args.suite == session_close.SUITE:
         return run_session_close(args, arms)
     scenarios = runner.load_scenarios(args.scenario, args.suite)
@@ -326,6 +331,8 @@ def run_session_close(args: argparse.Namespace, arms: list) -> int:
                         client_mode=args.client_mode,
                         ready_graph=args.ready_graph,
                         activation_packet=args.activation_packet,
+                        hook_inject=args.hook_inject,
+                        hook_service=args.hook_service,
                     )
                     print(f"{arm.label}: {case.id}: {'ok' if not problems else 'PROBLEMS ' + '; '.join(problems)}")
                     failed += bool(problems)
@@ -343,6 +350,7 @@ def run_session_close(args: argparse.Namespace, arms: list) -> int:
         ready_graph=args.ready_graph,
         hook_inject=args.hook_inject,
         activation_packet=args.activation_packet,
+        hook_service=args.hook_service,
     )
     return 1 if any(row["error"] or (args.client_mode in session_close.HOOKLESS_MODES and (row.get("fresh") or {}).get("error")) for row in rows) else 0
 

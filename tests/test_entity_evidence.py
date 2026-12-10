@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     access,
     audit,
     call_spans,
@@ -29,9 +29,9 @@ from exomem import (
     markdown_relations,
     request_budget,
 )
-from exomem import vault as vault_module
-from exomem.governance import egress, membership, policy, raw_protection
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter import vault as vault_module
+from evermatter.governance import egress, membership, policy, raw_protection
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 KB = "Knowledge Base"
 NOTES = f"{KB}/Notes"

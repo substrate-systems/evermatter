@@ -24,19 +24,19 @@ The run reaches the service through the owner's local stdio door, so it has no s
 remote door has no owner identity without an OAuth login.
 
 Answer cases are two files. Recall canary cases use the format that ``python -m
-exomem.recall_canary --cases`` reads. Query cases hold one query per line; each runs with the
+evermatter.recall_canary --cases`` reads. Query cases hold one query per line; each runs with the
 graph lane on and off, and the run compares the top ten results in order and each hit's graph
 flag. Every difference is reported, none is averaged away.
 
 Isolation. A live service and a live lease coordinator run on a machine that rehearses, and an
-unset ``EXOMEM_STATE_ROOT`` falls back to the live state root. So the run refuses unless:
+unset ``EVERMATTER_STATE_ROOT`` falls back to the live state root. So the run refuses unless:
 
 * the vault, the scratch root, the report directory and every path the run writes neither equal,
   sit inside nor contain a ``--never`` path (after symlinks resolve), and the scratch root is
   new or empty;
 * it gives every child process its own state root, log directory, config path, lease state
   directory, temporary directory, home and working directory, all inside the scratch root, and
-  strips every inherited ``EXOMEM_*`` variable;
+  strips every inherited ``EVERMATTER_*`` variable;
 * an interpreter started as the children are started reports, from inside, the same settings
   (a ``.pth`` file or ``sitecustomize`` that sets one is caught there);
 * its coordinator listens on a free port that is not 8765 or 8770, and no served process
@@ -72,7 +72,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from exomem.env_compat import SETTING_PREFIXES
+from evermatter.env_compat import SETTING_PREFIXES
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -264,29 +264,29 @@ def child_env(layout: Layout, settings: Settings, *, file_watcher: bool = True) 
             # FastMCP's banner asks PyPI for a newer release; the run makes no outbound request.
             "FASTMCP_CHECK_FOR_UPDATES": "off",
             # The writer lease, on this run's coordinator. `single-host` takes a loopback origin.
-            "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-            "EXOMEM_WRITER_LEASE_URL": settings.coordinator_url,
-            "EXOMEM_WRITER_LEASE_VAULT_ID": LEASE_VAULT_ID,
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": LEASE_REPLICA_ID,
-            "EXOMEM_WRITER_LEASE_TOKEN": settings.writer_token,
-            "EXOMEM_WRITER_LEASE_TTL": str(LEASE_TTL),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(layout.lease),
-            "EXOMEM_VAULT_PATH": str(layout.vault),
-            "EXOMEM_STATE_ROOT": str(layout.state),
-            "EXOMEM_LOG_DIR": str(layout.logs),
-            "EXOMEM_CONFIG_PATH": str(layout.config),
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": settings.coordinator_url,
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": LEASE_VAULT_ID,
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": LEASE_REPLICA_ID,
+            "EVERMATTER_WRITER_LEASE_TOKEN": settings.writer_token,
+            "EVERMATTER_WRITER_LEASE_TTL": str(LEASE_TTL),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(layout.lease),
+            "EVERMATTER_VAULT_PATH": str(layout.vault),
+            "EVERMATTER_STATE_ROOT": str(layout.state),
+            "EVERMATTER_LOG_DIR": str(layout.logs),
+            "EVERMATTER_CONFIG_PATH": str(layout.config),
             # Lexical answers only, as the design's offline runs; no model or media extraction.
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-            "EXOMEM_DISABLE_CLIP": "1",
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_DISABLE_RANKING_CONFIG": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+            "EVERMATTER_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
         }
     )
     if not file_watcher:
-        env["EXOMEM_DISABLE_FILE_WATCHER"] = "1"
+        env["EVERMATTER_DISABLE_FILE_WATCHER"] = "1"
     return env
 
 
@@ -303,7 +303,7 @@ def _guarded(environment: Mapping[str, str]) -> dict[str, str]:
 _INTERPRETER_PROBE = """
 import json, os, sys, tempfile
 from pathlib import Path
-from exomem import logging_config, mode, state_paths, writer_lease
+from evermatter import logging_config, mode, state_paths, writer_lease
 lease = writer_lease.LeaseConfig.from_env()
 print(json.dumps({
     "environment": {k: v for k, v in os.environ.items()},
@@ -487,16 +487,16 @@ class Rig:
     # The coordinator runs for the whole rehearsal and is never restarted.
     def start_coordinator(self, timeout: float = 60.0) -> None:
         env = dict(self.env)
-        env["EXOMEM_LEASE_COORDINATOR_DB"] = str(self.layout.coordinator_db)
-        env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = self.settings.writer_token
-        env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = self.settings.operator_token
+        env["EVERMATTER_LEASE_COORDINATOR_DB"] = str(self.layout.coordinator_db)
+        env["EVERMATTER_LEASE_COORDINATOR_TOKEN"] = self.settings.writer_token
+        env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = self.settings.operator_token
         log_path = self.layout.logs / "coordinator.log"
         with log_path.open("w", encoding="utf-8") as log:
             self.coordinator = subprocess.Popen(
                 [
                     self.python,
                     "-m",
-                    "exomem.lease_coordinator",
+                    "evermatter.lease_coordinator",
                     "--host",
                     "127.0.0.1",
                     "--port",
@@ -530,13 +530,13 @@ class Rig:
         """An offline owner command; ``operator`` adds the run's operator credential to it alone."""
         env = dict(self.env)
         if operator:
-            env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = self.settings.operator_token
+            env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = self.settings.operator_token
         return loop._owner_cli(
             Path(self.python),
             env,
             self.layout.work,
             "-m",
-            "exomem",
+            "evermatter",
             *arguments,
             timeout=timeout,
             wait_for_lease=wait_for_lease,
@@ -619,7 +619,7 @@ class Served:
 
         transport = StdioTransport(
             command=self.rig.python,
-            args=["-m", "exomem", "--transport", "stdio"],
+            args=["-m", "evermatter", "--transport", "stdio"],
             env=self.rig.env,
             cwd=str(self.rig.layout.work),
             keep_alive=False,
@@ -699,7 +699,7 @@ async def call(client: Any, name: str, arguments: dict[str, Any], *, key: str | 
     """One tool call. ``key`` is the call's replay identity, as a client that retries sends it."""
     meta = None
     if key is not None:
-        from exomem.command_surface import MCP_IDEMPOTENCY_META_KEY
+        from evermatter.command_surface import MCP_IDEMPOTENCY_META_KEY
 
         meta = {MCP_IDEMPOTENCY_META_KEY: key}
     result = await asyncio.wait_for(
@@ -760,6 +760,39 @@ def describe(differences: Sequence[dict[str, Any]]) -> list[str]:
     ]
 
 
+#: A failed kill step prints at most this many items of each list, each cut to ``REASON_WIDTH``
+#: characters; the report keeps them whole.
+REASONS_SHOWN = 3
+REASON_WIDTH = 120
+
+
+def kill_failure_lines(trial: dict[str, Any], trigger_error: str | None) -> list[str]:
+    """Why a kill step failed, one short line per reason, printed under its step line."""
+    lines = []
+    if trigger_error:
+        committed = sum(op["outcome"] == "committed" for op in trial["ops"])
+        seen = f", commit seen: {trial['commit_seen']}" if "commit_seen" in trial else ""
+        lines.append(
+            f"  {trigger_error}: {len(trial['ops'])} write(s), {committed} committed{seen}"
+        )
+    for label, key in (
+        ("left for a person", "left_work_for_a_person"),
+        ("wrong after recovery", "wrong_after_recovery"),
+    ):
+        items = trial[key]
+        lines += [f"  {label}: {item}"[:REASON_WIDTH] for item in items[:REASONS_SHOWN]]
+        if len(items) > REASONS_SHOWN:
+            lines.append(f"  {label}: {len(items) - REASONS_SHOWN} more in the report")
+    return lines
+
+
+def write_report(out: Path, report: dict[str, Any]) -> None:
+    """Write ``report.json`` to a temporary file renamed over it, so a stopped run leaves a whole file."""
+    temporary = out / "report.json.tmp"
+    temporary.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    os.replace(temporary, out / "report.json")
+
+
 def refusal_message(data: Any) -> str | None:
     """What a refused call said, so that the report shows the product's own words."""
     error = data.get("error") if isinstance(data, dict) else None
@@ -774,7 +807,7 @@ def is_committed(data: Any) -> bool:
 async def await_warm(client: Any, bound: float = 240.0) -> float:
     """Wait until recall answers; a service that has just started refuses it for a while."""
     # Imported here so the product's settings load only after the rehearsal has set its environment.
-    from exomem.find import RetrievalIndexWarming, SearchDeadlineReached
+    from evermatter.find import RetrievalIndexWarming, SearchDeadlineReached
 
     # The product's own retry codes for a search with no answer yet: the index is still warming, or the
     # search ran out of time reading it.
@@ -797,7 +830,7 @@ async def await_warm(client: Any, bound: float = 240.0) -> float:
 #: all in a probe, so it would have compared two empty answers.
 _QUERY_CHILD = """
 import contextlib, io, json, sys
-from exomem.__main__ import main
+from evermatter.__main__ import main
 payload = json.loads(sys.stdin.read())
 rows = []
 for query in payload["queries"]:
@@ -823,17 +856,64 @@ print(json.dumps(rows))
 #: derive, SQLite's own integrity check, and the store's size. A projection writes a file after the
 #: commit that stored its page, so the file's modification time is never the stored one. The derived
 #: copy takes the stored time first and the run counts the pages where the two differ.
+#: A store-mode projection appends a managed relationships block to a page's file, and every import
+#: strips it, so the store never holds it, and the store's graph holds the stored relationships as
+#: edges of their own. The derivation reads the files as they are, so a page with a block differs in
+#: every row derived from its bytes. Such a difference counts as explained only when the page's stored
+#: body equals its file with the block stripped; a stored-relationship edge only when the store holds
+#: it alone. Every other difference fails the check.
+#: Limit: the excuse covers every derived row of a page with a block, so a derivation defect on such a
+#: page passes this check, and the run reports only how many rows it excused (`explained`). The sound
+#: check derives from the stripped bytes, which needs a second vault: a copy doubles the vault on disk,
+#: and a hard link changes the original file's ctime, which the service's file signature reads. A copy
+#: of the block pages alone does not do: a page's graph edges resolve against every page's catalogue
+#: rows, and its inbound rows come from the pages that link to it.
 _VERIFY_CHILD = """
 import json, os, sqlite3, sys, tempfile
 from pathlib import Path
-from exomem.collection_store import connection
-from exomem.vault_store import verify
+from evermatter.collection_store import connection
+from evermatter.vault_store import relationship_files, verify
 verify.KEYS_REPORTED = 1_000_000  # every differing key, not the first five
 vault = Path(sys.argv[1])
 store = connection.store_path(vault)
+
+def block_pages(vault):
+    found = {}
+    for folder, _dirs, files in os.walk(vault):
+        for name in files:
+            if name.lower().endswith(".md"):
+                source = Path(folder) / name
+                raw = source.read_bytes()
+                body = relationship_files.strip_block(raw)
+                if body != raw:
+                    found[source.relative_to(vault).as_posix()] = body
+    return found
+
+def page_of(conn, table, key):
+    for schema in ("main", "expected"):
+        columns = [row[1] for row in conn.execute(f'PRAGMA {schema}.table_info("{table}")')]
+        if not columns:
+            continue
+        for column in ("path", "source_path"):
+            if column in columns and column != columns[0]:
+                row = conn.execute(
+                    f'SELECT "{column}" FROM {schema}."{table}" WHERE "{columns[0]}" = ?', (key,)
+                ).fetchone()
+                if row is not None:
+                    return row[0]
+    return key
+
+def only_stored(conn, table, key):
+    present = [
+        conn.execute(f'SELECT 1 FROM {schema}."{table}" WHERE edge_key = ?', (key,)).fetchone() is not None
+        for schema in ("main", "expected")
+    ]
+    return present == [True, False]
+
 with tempfile.TemporaryDirectory() as scratch:
     expected = Path(scratch) / "expected.sqlite"
     verify.derive_expected(vault, expected)
+    blocked = block_pages(vault)
     # The product's reader registers the SQL functions that a collection's expression indexes call,
     # so the integrity check can evaluate them. It is the unguarded one: the comparison attaches the derivation.
     conn = connection.open_reader(store, governed=False)
@@ -850,6 +930,32 @@ with tempfile.TemporaryDirectory() as scratch:
         derived.commit()
         derived.close()
         comparison = verify.compare_tables(conn, expected)
+        body_differs = []
+        for path, body in blocked.items():
+            row = conn.execute("SELECT body FROM store_pages WHERE path = ?", (path,)).fetchone()
+            held = None if row is None else (row[0] if isinstance(row[0], bytes) else row[0].encode())
+            if held != body:
+                body_differs.append(path)
+        explained = {"block_pages": 0, "stored_relationship_edges": 0}
+        differences = []
+        conn.execute("ATTACH DATABASE ? AS expected", (str(expected),))
+        try:
+            for found in comparison.differences:
+                left = []
+                for composite in found.keys:
+                    key = composite.split("|", 1)[0]
+                    if found.table == "graph_edges" and key.startswith("stored:") and only_stored(conn, found.table, key):
+                        explained["stored_relationship_edges"] += 1
+                        continue
+                    page = page_of(conn, found.table, key)
+                    if page in blocked and page not in body_differs:
+                        explained["block_pages"] += 1
+                        continue
+                    left.append(composite)
+                if left:
+                    differences.append({"table": found.table, "keys": left})
+        finally:
+            conn.execute("DETACH DATABASE expected")
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         pages = conn.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0]
     finally:
@@ -858,18 +964,36 @@ size = sum(
     os.path.getsize(f"{store}{suffix}")
     for suffix in ("", "-wal") if os.path.exists(f"{store}{suffix}")
 )
-differences = [{"table": found.table, "keys": list(found.keys)} for found in comparison.differences]
 print(json.dumps({
-    "tables": len(comparison.tables), "differences": differences,
+    "tables": len(comparison.tables), "differences": differences, "explained": explained,
+    "pages_with_a_relationships_block": len(blocked), "block_page_bodies_differ": body_differs,
     "integrity": integrity, "pages": pages, "store_bytes": size, "mtime_differs_on": drift,
 }))
 """
+
+#: Merges each folder spelled two ways that differ only by case into its canonical spelling, with
+#: the product's own merge; prints the counts.
+_PATH_VARIANTS_CHILD = """
+import json, sys
+from pathlib import Path
+from evermatter import path_variants
+root = Path(sys.argv[1])
+preview = path_variants.preview(root)
+merged = {"outcome": "unchanged"}
+if preview.get("apply"):
+    merged = path_variants.apply(
+        root, plan_id=preview["plan_id"], why="merge case-variant folders on a rehearsal copy")
+left = path_variants.preview(root)
+print(json.dumps({key: merged.get(key) for key in ("outcome", "moved_count", "skipped_count")}
+                 | {"splits_before": preview["split_count"], "splits_left": left["split_count"]}))
+"""
+
 
 #: Every stored page and the hash of its stored bytes, to compare with the files after rollback.
 _PAGES_CHILD = """
 import json, sqlite3, sys
 from pathlib import Path
-from exomem.collection_store import connection
+from evermatter.collection_store import connection
 store = connection.store_path(Path(sys.argv[1]))
 conn = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
 try:
@@ -903,7 +1027,7 @@ def digest(value: Any) -> str:
 
 async def run_canary(client: Any, cases: Sequence[Any]) -> list[dict[str, Any]]:
     """Each canary case through the served door: the canary's verdict and a digest of the answer."""
-    from exomem import recall_canary
+    from evermatter import recall_canary
 
     rows = []
     for case in cases:
@@ -923,15 +1047,48 @@ async def run_canary(client: Any, cases: Sequence[Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def field_diff(first: Any, second: Any, path: str = "", limit: int = 6) -> list[dict[str, str]]:
+#: How long a phase may wait for its lanes to finish warming. A lane that is still warming then is
+#: recorded in the report rather than waited on: a lane that never settles must not hold the run.
+LANES_WARM_SECONDS = 900.0
+
+
+async def await_lanes_warm(client: Any, cases: Sequence[Any], bound: float) -> dict[str, Any]:
+    """Repeat the search cases until no reply reports a lane still warming, within ``bound`` seconds.
+
+    Some lanes fill their index only while searches run (the dataset-value lane builds a few datasets
+    per request), so a phase measured on a fresh start answers from a partial index. Each phase is
+    measured warm, so that two phases differ only by mode.
+    """
+    searches = [case for case in cases if case.tool == "search_memory"]
+    started, passes = time.monotonic(), 0
+    while searches:
+        passes += 1
+        warming = []
+        for case in searches:
+            # A caller that asks for timings keeps the reply's own `warming` block, which names each lane.
+            # The tool takes the flag only inside `options`, beside the case's own options (its mode).
+            options = {**(case.arguments.get("options") or {}), "include_timings": True}
+            data = await call(client, case.tool, {**case.arguments, "options": options})
+            lanes = ((data or {}).get("warming") or {}).get("components") if isinstance(data, dict) else None
+            if lanes:
+                warming.append({"case": case.id, "lanes": sorted(lanes)})
+        if not warming:
+            break
+        if time.monotonic() - started > bound:
+            return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": warming}
+        await asyncio.sleep(1.0)
+    return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": []}
+
+
+def field_diff(first: Any, second: Any, path: str = "") -> list[dict[str, str]]:
     """The fields at which two answers differ, with short values."""
     found: list[dict[str, str]] = []
     if isinstance(first, dict) and isinstance(second, dict):
         for key in sorted(set(first) | set(second)):
-            found += field_diff(first.get(key), second.get(key), f"{path}.{key}".lstrip("."), limit)
+            found += field_diff(first.get(key), second.get(key), f"{path}.{key}".lstrip("."))
     elif isinstance(first, list) and isinstance(second, list) and len(first) == len(second):
         for index, (one, two) in enumerate(zip(first, second, strict=True)):
-            found += field_diff(one, two, f"{path}[{index}]", limit)
+            found += field_diff(one, two, f"{path}[{index}]")
     elif isinstance(first, str) and isinstance(second, str):
         if first != second:
             at = next(
@@ -949,7 +1106,7 @@ def field_diff(first: Any, second: Any, path: str = "", limit: int = 6) -> list[
             )
     elif first != second:
         found.append({"field": path, "first": str(first)[:120], "second": str(second)[:120]})
-    return found[:limit]
+    return found
 
 
 def slim(answers: dict[str, Any]) -> dict[str, Any]:
@@ -964,17 +1121,25 @@ def slim(answers: dict[str, Any]) -> dict[str, Any]:
 
 
 def compare_canary(first: Sequence[dict[str, Any]], second: Sequence[dict[str, Any]]) -> list[dict]:
-    """Every case whose verdict or answer differs between two runs, with the fields that differ."""
-    return [
-        {
+    """Every case whose verdict or answer differs between two runs, with every field that differs.
+
+    The reply's `notice` (results that may be incomplete) comes first: sorted keys put it after the
+    hits, and the report keeps no answer bodies to read it from later.
+    """
+    found = []
+    for a, b in zip(first, second, strict=True):
+        if {k: v for k, v in a.items() if k != "ms"} == {k: v for k, v in b.items() if k != "ms"}:
+            continue
+        fields = field_diff(a["answer"], b["answer"])
+        fields.sort(key=lambda field: field["field"] != "notice")
+        found.append({
             "case": a["case"],
             "first_outcome": a["outcome"],
             "second_outcome": b["outcome"],
-            "fields": field_diff(a["answer"], b["answer"]),
-        }
-        for a, b in zip(first, second, strict=True)
-        if {k: v for k, v in a.items() if k != "ms"} != {k: v for k, v in b.items() if k != "ms"}
-    ]
+            "differing_fields": len(fields),
+            "fields": fields,
+        })
+    return found
 
 
 def compare_queries(
@@ -1024,7 +1189,7 @@ def first_paragraph(text: str) -> str:
     """The text of the first top-level paragraph of a page, read by the product's own parsers."""
     from markdown_it import MarkdownIt
 
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     _, body, _ = parse_frontmatter(text)
     tokens = MarkdownIt("commonmark").parse(body)
@@ -1255,7 +1420,7 @@ def reap_served() -> int:
 
 class Rehearsal:
     def __init__(self, args: argparse.Namespace, rig: Rig, isolation: dict[str, Any]) -> None:
-        from exomem import recall_canary
+        from evermatter import recall_canary
 
         self.args = args
         self.rig = rig
@@ -1280,6 +1445,7 @@ class Rehearsal:
                 "file_watcher": not args.no_file_watcher,
                 "enrol": not args.skip_enrol and not args.adopt_replica,
                 "adopt_replica": args.adopt_replica,
+                "merge_path_variants": args.merge_path_variants,
                 "canary_cases": len(self.cases),
                 "queries": len(self.queries),
             },
@@ -1304,11 +1470,19 @@ class Rehearsal:
         finally:
             entry["seconds"] = round(time.monotonic() - started, 1)
             print(f"step {name}: {entry['ok']} in {entry['seconds']} s", flush=True)
+            # A run stopped mid-way keeps the steps it finished; only the finished run adds its totals.
+            try:
+                write_report(
+                    self.layout.out, {**self.report, "partial": "the run had not finished"}
+                )
+            except OSError as error:  # the end of the run writes the report again
+                print(f"report not saved after step {name}: {error}", flush=True)
 
     async def answers(self, label: str) -> dict[str, Any]:
         """The canary cases through a served process, then the query cases (graph on and off)."""
         async with Served(self.rig, label) as served:
             warm = await await_warm(served.client)
+            lanes = await await_lanes_warm(served.client, self.cases, LANES_WARM_SECONDS)
             canary = await run_canary(served.client, self.cases)
             # The same cases again after a pause: an answer that differs only on the first pass
             # after a start belongs to a service that is not yet settled, not to the mode.
@@ -1326,6 +1500,7 @@ class Rehearsal:
         return {
             "start_seconds": served.start_seconds,
             "warm_seconds": warm,
+            "lanes_warm": lanes,
             "served_listening_ports": served.listening,
             "stop": stop,
             "canary": canary,
@@ -1603,6 +1778,8 @@ class Rehearsal:
         wrong = describe(verified["differences"])
         if verified["integrity"] != "ok":
             wrong.append(f"integrity check: {verified['integrity']}")
+        if verified["block_page_bodies_differ"]:
+            wrong.append("a stored body differs from its file without the relationships block")
         if count_of(dry_run.get("edited_on_disk")) or count_of(dry_run.get("deleted_on_disk")):
             wrong.append("a projection differs from the store's bytes")
         wrong += self.stream.check(in_flight)
@@ -1617,30 +1794,8 @@ class Rehearsal:
         with self.step("the run's lease coordinator starts", fatal=True):
             rig.start_coordinator()
         if args.adopt_replica:
-            # A copy of an enrolled vault carries its store's replica; a new host adopts it.
-            with self.step("adopt the collection store replica", fatal=True) as entry:
-                why = ("--why", "adopt the vault copy's collection store replica for a rehearsal")
-                preview = rig.cli_json(
-                    "collections adopt-local --dry-run",
-                    "collections",
-                    "adopt-local",
-                    "--dry-run",
-                    *why,
-                    *vault,
-                    operator=True,
-                )
-                done = rig.cli_json(
-                    "collections adopt-local",
-                    "collections",
-                    "adopt-local",
-                    "--preview-id",
-                    preview["preview_id"],
-                    *why,
-                    *vault,
-                    operator=True,
-                    wait_for_lease=True,
-                )
-                entry["detail"] = {"preview": preview.get("step"), "status": done.get("status")}
+            # The release runs first: adopting a replica whose claim names another root refuses
+            # with VAULT_STORE_ELSEWHERE, and the release is the remedy that refusal names.
             if args.release_claim:
                 # A copy of a vault in store mode names the holder's claim, and that holder is not
                 # this run; the product's own remedy releases it as the offline owner.
@@ -1666,6 +1821,30 @@ class Rehearsal:
                         if released["_exit"] != 0:
                             raise RuntimeError(f"the release refused: {released}")
                         entry["detail"] = {"claim": claim, "status": released.get("status")}
+            # A copy of an enrolled vault carries its store's replica; a new host adopts it.
+            with self.step("adopt the collection store replica", fatal=True) as entry:
+                why = ("--why", "adopt the vault copy's collection store replica for a rehearsal")
+                preview = rig.cli_json(
+                    "collections adopt-local --dry-run",
+                    "collections",
+                    "adopt-local",
+                    "--dry-run",
+                    *why,
+                    *vault,
+                    operator=True,
+                )
+                done = rig.cli_json(
+                    "collections adopt-local",
+                    "collections",
+                    "adopt-local",
+                    "--preview-id",
+                    preview["preview_id"],
+                    *why,
+                    *vault,
+                    operator=True,
+                    wait_for_lease=True,
+                )
+                entry["detail"] = {"preview": preview.get("step"), "status": done.get("status")}
         elif not args.skip_enrol:
             with self.step("enrol the collection store", fatal=True) as entry:
                 manifest = layout.work / "store-enrolment.md"
@@ -1685,6 +1864,20 @@ class Rehearsal:
                     wait_for_lease=True,
                 )
                 entry["detail"] = done.get("status")
+        if args.merge_path_variants:
+            # The migration refuses a vault with folders spelled two ways (CASE_COLLISION), and
+            # names this merge as the remedy; a copy of such a vault cannot rehearse without it.
+            with self.step("merge case-variant folders: path-variants", fatal=True) as entry:
+                # Each move commits on its own, so a vault with thousands of files in its variant
+                # spellings needs the long-step bound, not the helper's default.
+                merged = await asyncio.to_thread(
+                    rig.child, _PATH_VARIANTS_CHILD, None, args.long_step_seconds
+                )
+                entry["detail"] = merged
+                # An emptied spelling the merge could not remove is no split. Any split left fails
+                # this step, though the migration refuses only the pairs that differ by case alone.
+                if merged["splits_left"]:
+                    raise RuntimeError(f"the merge left case splits it could not merge: {merged}")
         with self.step("build the sidecars: exomem maintain --reconcile", fatal=True):
             rig.cli_json(
                 "maintain --reconcile",
@@ -1730,7 +1923,11 @@ class Rehearsal:
                 rig.child, _VERIFY_CHILD, None, self.args.long_step_seconds
             )
             entry["detail"] = checked
-            entry["ok"] = not checked["differences"] and checked["integrity"] == "ok"
+            entry["ok"] = (
+                not checked["differences"]
+                and not checked["block_page_bodies_differ"]
+                and checked["integrity"] == "ok"
+            )
         with self.step("store mode: serve, run the answer cases, stop", fatal=True) as entry:
             migrated = await self.answers("store-after-migrate")
             self.report["store_after_migrate"] = slim(migrated)
@@ -1749,6 +1946,7 @@ class Rehearsal:
         self.report["kills"] = {"requested": args.kills, "trials": trials}
         held = count_of(rig.store_json("status").get("held"))
         for number in range(1, args.kills + 1):
+            trial = None
             with self.step(f"kill {number} of {args.kills}") as entry:
                 trial = await self.kill_trial(number, held)
                 trials.append(trial)
@@ -1762,6 +1960,9 @@ class Rehearsal:
                 entry["ok"] = trial["trigger_fired"] and not (
                     trial["left_work_for_a_person"] or trial["wrong_after_recovery"]
                 )
+            if trial is not None and entry["ok"] is False:
+                for line in kill_failure_lines(trial, entry.get("error")):
+                    print(line, flush=True)
             reap_served()
         with self.step("the registry catches up while a service runs") as entry:
             async with Served(rig, "registry") as served:
@@ -1840,6 +2041,13 @@ class Rehearsal:
             for kind in ("canary", "canary_settled", "queries")
         ]
         failed = [s["step"] for s in self.steps if s["ok"] is False]
+        # A phase measured while a search lane was still warming can differ by warmth, not by mode.
+        # Read from the report itself, so a phase added later cannot be left out of the verdict.
+        warming = [
+            name
+            for name, value in self.report.items()
+            if isinstance(value, dict) and (value.get("lanes_warm") or {}).get("still_warming")
+        ]
         totals = {
             "steps": len(self.steps),
             "steps_failed": len(failed),
@@ -1849,6 +2057,7 @@ class Rehearsal:
             "kills_that_left_work": sum(bool(t["left_work_for_a_person"]) for t in trials),
             "kills_with_a_wrong_state": sum(bool(t["wrong_after_recovery"]) for t in trials),
             "answer_differences": sum(differences),
+            "phases_still_warming": warming,
             **self.coverage(),
             "registry_settled": self.report.get("registry", {}).get("settled"),
         }
@@ -1858,6 +2067,7 @@ class Rehearsal:
             and not totals["kills_that_left_work"]
             and not totals["kills_with_a_wrong_state"]
             and not totals["answer_differences"]
+            and not warming
             and totals["queries_with_hits"]  # equal empty answers prove nothing
             and totals["registry_settled"]
             and totals["kills_run"] == self.args.kills
@@ -1895,6 +2105,7 @@ def summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> str:
         f"- Kills that left work for a person: {totals['kills_that_left_work']}",
         f"- Kills that left a state that is still wrong: {totals['kills_with_a_wrong_state']}",
         f"- Answer differences between modes on the same bytes: {totals['answer_differences']}",
+        f"- Phases measured while a search lane was still warming: {len(totals['phases_still_warming'])}",
         f"- Answers compared: {totals['canary_cases']} canary cases (read twice; "
         f"{totals['canary_cases_meeting_their_expectation_in_file_mode']} meet their own "
         f"expectation in file mode) and {totals['query_runs']} query runs "
@@ -2003,8 +2214,8 @@ def synthesise(args: argparse.Namespace) -> int:
     adopt_isolation(rig)
     from markdown_it import MarkdownIt
 
-    from exomem import memory_refs
-    from exomem.vault import parse_frontmatter
+    from evermatter import memory_refs
+    from evermatter.vault import parse_frontmatter
 
     made = rig.cli("init", "--vault", str(layout.vault))
     if made.returncode != 0:
@@ -2132,9 +2343,7 @@ def run_command(args: argparse.Namespace) -> int:
         rig.close()
         totals = rehearsal.conclude()
         rehearsal.report["totals"] = totals
-        (layout.out / "report.json").write_text(
-            json.dumps(rehearsal.report, indent=1, default=str), encoding="utf-8"
-        )
+        write_report(layout.out, rehearsal.report)
         (layout.out / "summary.md").write_text(
             summary_markdown(rehearsal.report, totals), encoding="utf-8"
         )
@@ -2244,6 +2453,12 @@ def build_parser() -> argparse.ArgumentParser:
         "not this run (a copy of a vault in store mode, or an earlier run that stopped after "
         "its migrate); release it with `store-mode release` before the file-mode baseline",
     )
+    run.add_argument(
+        "--merge-path-variants",
+        action="store_true",
+        help="before the sidecars, merge each folder spelled two ways that differ only by case, as "
+        "the migration's CASE_COLLISION refusal asks; a copy of such a vault refuses to migrate",
+    )
     run.set_defaults(handler=run_command)
 
     synth = sub.add_parser("synth", help="write a vault of invented pages and case files")
@@ -2269,6 +2484,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         require_linux()
+        # Every directory the run and its children create holds a state root or tokens, and the
+        # product refuses a group- or world-writable runtime state root, so a caller's umask of
+        # 0002 made the sidecar build fail with GRAPH_SYNC_REBUILD_LOCK_UNAVAILABLE.
+        os.umask(0o077)
         return int(args.handler(args))
     except Refusal as refusal:
         print(f"refused: {refusal}", file=sys.stderr)

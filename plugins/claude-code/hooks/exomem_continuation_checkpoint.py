@@ -50,6 +50,8 @@ ACTIVATION_MAP_OVERHEAD_SUFFIX = ".map-overhead"
 # A lifecycle event drops only the marker, so the next prompt shows that delta once more.
 ACTIVATION_VOCABULARY_DELTA_SUFFIX = ".vocabulary-delta"
 ACTIVATION_VOCABULARY_SHOWN_SUFFIX = ".vocabulary-shown"
+# The retrieve hook's run of timed-out session-context fetches, which holds the fetch back after two in a row.
+ACTIVATION_SESSION_TIMEOUTS_SUFFIX = ".session-timeouts"
 
 SCHEMA_VERSION = 1
 EVENT_CONTRACT_VERSION = 1
@@ -62,9 +64,9 @@ MEMORY_CITATION_GUIDANCE = (
     "expose the raw canonical ref by default; add the current vault-relative "
     "path for clarity or disambiguation, or use the path or file name as the "
     "visible fallback when the title is unusable; keep the canonical "
-    "exomem://memory/<uuid> ref for tool arguments, durable machine state, "
+    "evermatter://memory/<uuid> ref for tool arguments, durable machine state, "
     "and machine-readable automation; show it only when the user explicitly "
-    "asks for it or the identifier itself is being inspected or debugged; "
+    "asks or the identifier itself is being inspected or debugged; "
     "do not embed the canonical ref as a Markdown link target; use a plain "
     "title-first citation"
 )
@@ -393,7 +395,7 @@ def normalize_event(client: str, payload: Mapping[str, object]) -> dict[str, Any
 
 def resolve_home(client: str, environ: Mapping[str, str] | None = None) -> Path:
     env = os.environ if environ is None else environ
-    shared = env.get("EXOMEM_HOOK_HOME")
+    shared = env.get("EVERMATTER_HOOK_HOME")
     if shared:
         return Path(shared).expanduser()
     if client == "codex":
@@ -483,6 +485,7 @@ def _clear_activation_token(home: Path, client: str, session_id: str) -> None:
         token.with_suffix(ACTIVATION_STANCE_GENERATION_SUFFIX),
         token.with_suffix(ACTIVATION_MAP_OVERHEAD_SUFFIX),
         token.with_suffix(ACTIVATION_VOCABULARY_SHOWN_SUFFIX),
+        token.with_suffix(ACTIVATION_SESSION_TIMEOUTS_SUFFIX),
     ):
         try:
             unlink_nudge_file(path)
@@ -4444,51 +4447,51 @@ def _read_metadata_lines(root_handle: _SecureDirectory) -> list[bytes]:
 
 
 # The settings that choose where data lives, which a hook never guesses between: the package's
-# placement settings (`exomem.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
+# placement settings (`evermatter.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
 # nosemgrep: ep-word-set -- closed set that this code defines, not a customer's vocabulary
 _PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT", "HOOK_HOME"})
 
 
 def _is_placement(alias: str) -> bool:
-    """Whether the conflicting EVERMATTER_ name sets a placement setting, which skips the turn."""
-    return alias[len("EVERMATTER_") :] in _PLACEMENT_SETTINGS
+    """Whether the conflicting EXOMEM_ name sets a placement setting, which skips the turn."""
+    return alias[len("EXOMEM_") :] in _PLACEMENT_SETTINGS
 
 
 def _skips_turn(conflicts: list[str], *, home_decided: bool) -> bool:
     """Whether a conflict skips the turn: a placement one does, unless a flag already decided the hook home."""
     return any(
-        _is_placement(name) and not (home_decided and name == "EVERMATTER_HOOK_HOME")
+        _is_placement(name) and not (home_decided and name == "EXOMEM_HOOK_HOME")
         for name in conflicts
     )
 
 
 def _conflict_pairs(names: list[str]) -> str:
-    """The variables in conflict, each EVERMATTER_ name with its EXOMEM_ name; never their values."""
-    return "; ".join(f"{name} and EXOMEM_{name[len('EVERMATTER_'):]}" for name in names)
+    """The variables in conflict, each EXOMEM_ name with its EVERMATTER_ name; never their values."""
+    return "; ".join(f"{name} and EVERMATTER_{name[len('EXOMEM_'):]}" for name in names)
 
 
 def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
-    """Rename each alias name in `environ` into its EXOMEM_ name and remove the alias names.
+    """Rename each alias name in `environ` into its EVERMATTER_ name and remove the alias names.
 
-    Copy of `exomem.env_compat.rename_settings` for a hook, which cannot import the
-    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EVERMATTER_X then
-    KB_MCP_X fills EXOMEM_X only when it is unset. Returns the EVERMATTER_ names whose
-    value differs from a set EXOMEM_ name: a placement setting skips the turn, any other lets EXOMEM_X win.
+    Copy of `evermatter.env_compat.rename_settings` for a hook, which cannot import the
+    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EXOMEM_X then
+    KB_MCP_X fills EVERMATTER_X only when it is unset. Returns the EXOMEM_ names whose
+    value differs from a set EVERMATTER_ name: a placement setting skips the turn, any other lets EVERMATTER_X win.
     """
     conflicts: list[str] = []
-    for prefix in ("EVERMATTER_", "KB_MCP_"):  # the product's closed naming history
+    for prefix in ("EXOMEM_", "KB_MCP_"):  # the product's closed naming history
         for name in [name for name in environ if name.startswith(prefix)]:
             value = environ.pop(name)
-            canonical = "EXOMEM_" + name[len(prefix) :]
+            canonical = "EVERMATTER_" + name[len(prefix) :]
             if canonical not in environ:
                 environ[canonical] = value
-            elif prefix == "EVERMATTER_" and environ[canonical] != value:
+            elif prefix == "EXOMEM_" and environ[canonical] != value:
                 conflicts.append(name)
     return conflicts
 
 
 def _disabled(environ: Mapping[str, str]) -> bool:
-    return environ.get("EXOMEM_CONTINUATION_DISABLE", "").strip().lower() in {
+    return environ.get("EVERMATTER_CONTINUATION_DISABLE", "").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -4699,7 +4702,7 @@ def _dispatch_core(
 def _log_conflict(home: Path, names: list[str], *, skipped: bool) -> None:
     """One row naming both variables of each conflict (never their values), in the capture hook's own log."""
     try:
-        outcome = "checkpoint skipped" if skipped else "checkpoint ran with the EXOMEM_ names"
+        outcome = "checkpoint skipped" if skipped else "checkpoint ran with the EVERMATTER_ names"
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
         write_nudge_file(home / "exomem-capture-nudge.log", row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - a hook never blocks the client
@@ -4720,7 +4723,7 @@ def dispatch_event(
     if event is None or _disabled(env):
         return None
     if conflicts:
-        placement = _skips_turn(conflicts, home_decided="EXOMEM_HOOK_HOME" in (flags or {}))
+        placement = _skips_turn(conflicts, home_decided="EVERMATTER_HOOK_HOME" in (flags or {}))
         _log_conflict(resolve_home(client, env), conflicts, skipped=placement)
         if placement:  # never guess where data lives: skip this turn's checkpoint
             return None
@@ -4750,7 +4753,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             return 0
-        flags = {"EXOMEM_HOOK_HOME": args.hook_home} if args.hook_home is not None else {}
+        flags = {"EVERMATTER_HOOK_HOME": args.hook_home} if args.hook_home is not None else {}
         output = dispatch_event(args.client, payload, flags=flags)
         if output is not None:
             sys.stdout.write(json.dumps(output, ensure_ascii=False, separators=(",", ":")))

@@ -35,6 +35,7 @@
     "scheduler_consecutive_failures": 2,
     "backup_warn_age_seconds": 93600,
     "backup_block_age_seconds": 108000,
+    "etcd_snapshot_warn_age_seconds": 7200,
     "pending_operation_warn_seconds": 900,
     "pvc_reserved_free_bytes": 1073741824,
     "recall_lag_warn_seconds": 900,
@@ -42,7 +43,10 @@
     "safe_volume_attachments_remaining": 10,
     "rollout_held_warn_seconds": 3600,
     "rollout_stalled_warn_seconds": 259200,
-    "canary_wait_warn_seconds": 3600
+    "canary_wait_warn_seconds": 3600,
+    "executor_route_error_ratio": 0.05,
+    "executor_route_latency_p95_seconds": 2,
+    "executor_alert_window_seconds": 300
   },
   "prohibited_log_fields": [
     "email",

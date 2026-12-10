@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import adoption_run, commands, envelope, prominence
+from evermatter import adoption_run, commands, envelope, prominence
 
 TODAY = dt.date(2026, 7, 14)
 
@@ -30,10 +30,10 @@ TODAY = dt.date(2026, 7, 14)
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     path = tmp_path / "config.json"
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(path))
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(path))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
     return path
 
 

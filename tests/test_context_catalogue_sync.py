@@ -18,7 +18,7 @@ from conftest import _drain_background_threads
 from test_context_catalogue import KB, _built, _seed, _write
 from test_planning_mutation import _manifest
 
-from exomem import (
+from evermatter import (
     commands,
     deferred_index,
     derived_drain,
@@ -29,9 +29,9 @@ from exomem import (
     planning,
     writer_lease,
 )
-from exomem import context_catalogue as cc
-from exomem import find as find_module
-from exomem.derived_receipts import DerivedComponent
+from evermatter import context_catalogue as cc
+from evermatter import find as find_module
+from evermatter.derived_receipts import DerivedComponent
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5")
 
@@ -41,8 +41,8 @@ MANIFEST = f"{KB}/Planning/Corridor/_collection.md"
 
 @pytest.fixture(autouse=True)
 def _fast_ack_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     pending_recall.reset()
     find_module.clear_cache()
 
@@ -177,7 +177,7 @@ def test_a_write_completes_with_the_kill_switch_set_and_leaves_the_catalogue_alo
     _seed(vault)
     catalogue = _built(vault)
     before = catalogue.entries()
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
 
     batch_ids = _command(
         tmp_path, vault, "create", lambda root: commands.op_create_file(
@@ -186,7 +186,7 @@ def test_a_write_completes_with_the_kill_switch_set_and_leaves_the_catalogue_alo
     )
     _settle(vault, batch_ids)
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WORKING_SET")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WORKING_SET")
     assert catalogue.entries() == before  # the component finished without opening the sidecar
 
 

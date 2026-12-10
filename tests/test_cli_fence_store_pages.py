@@ -8,20 +8,36 @@ file itself: the store holds those pages and its projector writes their files.
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
+from contextlib import closing
 
+import pytest
+import test_vault_store_migration as migration_suite
 import test_vault_store_read_write as read_write
+from test_collection_store_cutover import (
+    LEDGER_COLLECTION_PATH,
+    WORK,
+    contents,
+    item_files,
+    settled,
+)
+from test_collection_store_migration import LEDGER_ID, X3, start_service
+from test_collection_store_s1_gate import _until
+from test_collection_store_writer import CID, OTHER, manifest_path, manifest_text
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_availability import _entry_arguments
 from test_vault_store_marker import as_root, refused, service_migrated_and_other_root_released
-from test_vault_store_migration import OPERATOR, OPERATOR_SECRET, vault  # noqa: F401
+from test_vault_store_migration import OPERATOR, OPERATOR_SECRET, migrate_apply, vault  # noqa: F401
 from test_vault_store_write_path import store_rows, tree
 
-from exomem import __main__ as cli
-from exomem import init as init_module
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.vault_store import cli_fence, ownership, write
+from evermatter import __main__ as cli
+from evermatter import init as init_module
+from evermatter import record_formats
+from evermatter import structured_collections as collections
+from evermatter.collection_store import capability, connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.vault_store import cli_fence, ownership, write
 
 # The migration suite's store-mode vault, re-exported by assignment: a test that takes it is then no redefinition.
 stored = read_write.stored
@@ -189,32 +205,266 @@ def test_a_store_command_refuses_a_root_whose_store_claim_was_displaced_in_one_l
     before = tree(vault)
     served = [name for name, declared in cli_fence.ACCESS.items() if declared.access is cli_fence.VaultAccess.STORE]
     assert served
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "cell-check")  # a cell job's pod always sets it
 
     for name in served:
         scratch = tmp_path / name.replace(" ", "-")
         scratch.mkdir()
         status, out, err = run(capsys, *_entry_arguments(name, vault, scratch))
+        # cell-init reports its one code-only line on stdout and the other cell jobs in their termination log;
+        # the media manifest's stdout is its document, which reads unknown.
+        heard = err + (out if name == "cell-init" else "") + "".join(
+            path.read_text() for path in scratch.glob("*.log"))
 
         assert status == 1, name
-        assert "VAULT_STORE_CLAIM_DISPLACED" in err, (name, err)
-        assert len(err.strip().splitlines()) == 1, (name, err)
+        assert "VAULT_STORE_CLAIM_DISPLACED" in heard, (name, heard)
+        assert len(heard.strip().splitlines()) == 1, (name, heard)
     assert tree(vault) == before
 
 
 def test_a_command_that_reads_collection_ownership_names_the_lease_environment_that_a_terminal_lacks(
     stored, tmp_path, monkeypatch, capsys
 ):
-    """Defect: personalize or relations on a store-mode vault, run from a shell without the service's lease
-    environment, crash with an unavailable error that tells the owner to retry, while import still runs."""
-    for name in ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_TOPOLOGY"):
+    """Defect: personalize, relations or a cutover on a store-mode vault, run from a shell without the service's
+    lease environment, crash with an unavailable error that tells the owner to retry, while import still runs."""
+    for name in ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY"):
         monkeypatch.delenv(name, raising=False)
 
-    for argv in (["personalize", "--vault", str(stored), "--dry-run"], ["relations", "census", "--vault", str(stored)]):
+    for argv in (
+        ["personalize", "--vault", str(stored), "--dry-run"],
+        ["relations", "census", "--vault", str(stored)],
+        ["collections", "cutover", "--dry-run", "--vault", str(stored)],
+    ):
         status, out, err = run(capsys, *argv)
 
         assert status == 1, argv
-        assert "EXOMEM_WRITER_LEASE_URL" in err, (argv, err)
+        assert "EVERMATTER_WRITER_LEASE_URL" in err, (argv, err)
         assert len(err.strip().splitlines()) == 1, (argv, err)
     (tmp_path / "folder").mkdir()
     (tmp_path / "folder" / "a.txt").write_text("hello\n")
     assert run(capsys, "import", str(tmp_path / "folder"), "--vault", str(stored))[0] == 0
+
+
+def change_legacy_vault(monkeypatch, change):
+    """Make the migration suite's ``vault`` fixture apply ``change`` to its legacy vault before it migrates and indexes it."""
+    build = migration_suite.legacy_vault
+
+    def changed(root, **keywords):
+        built = build(root, **keywords)
+        change(built)
+        return built
+
+    monkeypatch.setattr(migration_suite, "legacy_vault", changed)
+
+
+@pytest.fixture
+def vault_without_log(monkeypatch):
+    """The vault without its markdown-log collection, which a cutover cannot convert. Request it before ``vault``."""
+    change_legacy_vault(monkeypatch, lambda built: shutil.rmtree((built / X3).parent))
+
+
+@pytest.fixture
+def convertible(vault_without_log, vault, monkeypatch):  # noqa: F811, ARG001
+    """The vault after `store-mode migrate`, under a release that serves summary collections."""
+    assert migrate_apply(vault) == 0
+    released = {capability.RECORDS_SUMMARY_V1, capability.COLLECTION_VIEWS_V1}
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | released)
+    return vault
+
+
+def test_a_cutover_that_only_converts_runs_on_a_store_mode_vault_and_leaves_every_stored_page_alone(
+    convertible, monkeypatch, capsys, tmp_path
+):
+    """Defect: the fence keeps the owner of a store-mode vault from converting its collections, or the
+    conversion changes a page that the store owns, or a converted collection stops answering."""
+    root = convertible
+    collections_converted = (WORK, LEDGER_COLLECTION_PATH)
+    # The service publishes each collection's views, which a conversion needs settled; the cutover runs with it stopped.
+    service = start_service(root)
+    try:
+        _until(lambda: all(settled(root, cid) for cid in (CID, OTHER, LEDGER_ID)), 30)
+        answers = {path: contents(root, path) for path in collections_converted}
+    finally:
+        service.stop()
+    assert all(item_files(root, path) for path in collections_converted)
+    before = tree(root)
+    pages = stored_pages(root)
+
+    status, out, err = run(capsys, "collections", "cutover", "--dry-run", "--vault", str(root))
+    assert status == 0, err
+    plan = json.loads(out)
+    assert plan["blockers"] == []
+    steps = {row["path"]: row["steps"] for row in plan["collections"]}
+    assert all(steps[path] == ["convert"] for path in collections_converted)
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    status, out, err = run(
+        capsys, "collections", "cutover", "--plan-id", plan["plan_id"], "--why", "drill",
+        "--backup-to", str(tmp_path / "before-cutover.sqlite"), "--vault", str(root),
+    )
+
+    assert status == 0, err
+    receipt = json.loads(out)
+    assert receipt["phase"] == "complete"
+    assert {row["path"] for row in receipt["collections"] if row["parity"]["status"] == "held"} >= set(
+        collections_converted
+    )
+    assert all(item_files(root, path) == {} for path in collections_converted)
+    changed = changed_files(before, root)
+    assert changed and all(ownership.classify(rel) is not ownership.Ownership.PAGE for rel in changed)
+    assert stored_pages(root) == pages
+    monkeypatch.delenv(OPERATOR)
+    service = start_service(root)
+    try:
+        assert {path: contents(root, path) for path in collections_converted} == answers
+    finally:
+        service.stop()
+
+
+def test_a_cutover_plan_that_needs_the_migration_step_refuses_a_store_mode_vault_before_it_changes_anything(
+    convertible, monkeypatch, capsys, tmp_path
+):
+    """Defect: the plan names a file collection convertible, and its apply takes the backup and records a run
+    before the migration step refuses on the store that holds the pages."""
+    root = convertible
+    kept_id = "4e4e4e4e-4e4e-4e4e-8e4e-4e4e4e4e4e4e"
+    kept_path = manifest_path().replace("Work", "Kept")
+    kept = root / kept_path
+    kept.parent.mkdir(parents=True)
+    kept.write_text(manifest_text().replace(CID, kept_id).replace("title: Work", "title: Kept"))
+    (kept.parent / "Items").mkdir()
+    (kept.parent / "Items/One.md").write_text(
+        record_formats.render_markdown_item(
+            collections.load_manifest(root, kept), {"title": "Left in files", "count": 1}, kept_id, "Body\n"
+        )
+    )
+    before = tree(root)
+
+    status, out, err = run(capsys, "collections", "cutover", "--dry-run", "--vault", str(root))
+    assert status == 1, err
+    plan = json.loads(out)
+    [blocker] = [found for found in plan["blockers"] if found["path"] == kept_path]
+    assert blocker["code"] == "COLLECTIONS_CUTOVER_STORE_MODE_MIGRATE"
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    backup = tmp_path / "before-cutover.sqlite"
+    status, out, err = run(
+        capsys, "collections", "cutover", "--plan-id", plan["plan_id"], "--why", "drill",
+        "--backup-to", str(backup), "--vault", str(root),
+    )
+
+    assert status == 1
+    assert len(err.strip().splitlines()) == 1
+    assert kept_path in err
+    assert "`inspect_memory` operation `maintenance.collections`" in err
+    assert not backup.exists()
+    assert tree(root) == before
+
+
+
+# -- the backup Job's read-only clone: the read-only opener behind cell-media-manifest -------------------------
+
+COMPANION = "Knowledge Base/Media/clip.mp4.md"
+OBJECT, CIPHERTEXT = "a" * 64, "b" * 64
+
+
+def companion_body(version):
+    reference = {"schema": 1, "store": "media", "key_version": "k1", "object": OBJECT, "version": version,
+                 "ciphertext_size": 10, "ciphertext_sha256": CIPHERTEXT}
+    return f"---\ntitle: clip\nstored_object: {json.dumps(reference)}\n---\nA clip.\n".encode()
+
+
+def read_only_clone(stored, tmp_path, monkeypatch, store_files):
+    """The state directory as the backup Job mounts it: a copy under another state root, read-only.
+
+    ``store_files`` writes the store's files into the copy's state directory, as the clone holds them.
+    """
+    from evermatter import media_jobs, state_paths
+
+    media_jobs.MediaJobStore(stored)  # the ledger that every manifest reads beside the companions
+    live = state_paths.vault_state_dir(stored)
+    root = tmp_path / "clone-state"
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(root))
+    clone = state_paths.vault_state_dir(stored)
+    shutil.copytree(live, clone, ignore=shutil.ignore_patterns(f"{connection.STORE_FILENAME}*"))
+    store_files(live / connection.STORE_FILENAME, clone / connection.STORE_FILENAME)
+    for path in [clone, *clone.rglob("*")]:
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    return clone
+
+
+def manifest_of(capsys, stored):
+    from evermatter import media_manifest
+
+    capsys.readouterr()
+    status = cli._dispatch_main(["cell-media-manifest", "--vault", str(stored)])
+    heard = capsys.readouterr()
+    return status, media_manifest.parse(heard.out.encode()), heard.err
+
+
+def backup_copy(source, target):
+    """A consistent copy of the store with no WAL beside it, as a stopped cell leaves it."""
+    import sqlite3
+
+    with closing(sqlite3.connect(source)) as live, closing(sqlite3.connect(target)) as copy:
+        live.backup(copy)
+
+
+def wal_only(page_body, *, keep_shm):
+    """A copy whose last commit sits only in its WAL, as a hot clone takes it while the cell writes."""
+    import sqlite3
+
+    def store_files(source, target):
+        staging = target.parent.parent / "wal-staging"
+        staging.mkdir()
+        backup_copy(source, staging / target.name)
+        writer = sqlite3.connect(staging / target.name, isolation_level=None)
+        try:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("UPDATE store_pages SET body = ? WHERE path = ?", (page_body, COMPANION))
+            suffixes = ("", "-wal", "-shm") if keep_shm else ("", "-wal")
+            for suffix in suffixes:
+                shutil.copyfile(staging / (target.name + suffix), target.with_name(target.name + suffix))
+        finally:
+            writer.close()
+    return store_files
+
+
+@pytest.fixture
+def companion(stored):
+    commit_pages(stored, {COMPANION: companion_body("v1")})
+    return stored
+
+
+def test_the_manifest_reads_a_stopped_clones_companions_exactly(companion, tmp_path, monkeypatch, capsys):
+    """Defect: the backup Job's manifest cannot open a store-mode clone that a read-only volume holds, or it
+    reads the projected files instead of the store's companions."""
+    read_only_clone(companion, tmp_path, monkeypatch, backup_copy)
+    status, manifest, err = manifest_of(capsys, companion)
+    assert status == 0 and manifest is not None, err
+    assert (OBJECT, "v1") in manifest.references
+
+
+def test_a_companion_only_in_the_wal_is_listed_or_the_manifest_is_unknown(
+    companion, tmp_path, monkeypatch, capsys
+):
+    """Defect: a read-only open skips the WAL, so the manifest misses a reference that the snapshot needs."""
+    read_only_clone(companion, tmp_path, monkeypatch, wal_only(companion_body("v2"), keep_shm=True))
+    status, manifest, _ = manifest_of(capsys, companion)
+    if manifest is not None:
+        assert (OBJECT, "v2") in manifest.references
+    else:
+        assert status == 1
+
+
+def test_a_wal_without_its_shm_is_unknown(companion, tmp_path, monkeypatch, capsys):
+    """Defect: a clone whose WAL has no -shm reads as file mode or as a manifest without the WAL's commits."""
+    read_only_clone(companion, tmp_path, monkeypatch, wal_only(companion_body("v2"), keep_shm=False))
+    status, manifest, err = manifest_of(capsys, companion)
+    assert (status, manifest) == (1, None)
+    assert "unknown" in err
+    from evermatter.vault_store import readonly
+
+    # The Job runs the fence inside clone_reads, where an unreadable store's mode is unknown.
+    with readonly.clone_reads(), pytest.raises(cli_fence.StoreFenceRefusal) as refused:
+        cli_fence.require("cell-media-manifest", companion)
+    assert refused.value.code == readonly.UNKNOWN

@@ -263,9 +263,9 @@ def corpus_for(subject: str | None) -> ReplayCorpus:
 
 def seed_inputs(corpus: ReplayCorpus, root: Path) -> None:
     """Lay authored history and sources; the client owns subsequent changes."""
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     for relative, body in corpus.seed_pages:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)

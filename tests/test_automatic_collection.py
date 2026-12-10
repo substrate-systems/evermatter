@@ -1,7 +1,7 @@
 """An agent-initiated Records collection creation is bounded by the server.
 
 `change_records` `create` takes `automatic: true`. The flag is honoured only inside the bounds of
-`exomem.automatic_collection`; a refusal creates nothing and a create without the flag is unchanged.
+`evermatter.automatic_collection`; a refusal creates nothing and a create without the flag is unchanged.
 Cases drive the dispatcher that MCP, REST and the CLI share, on a real temporary store.
 """
 
@@ -24,13 +24,13 @@ from test_collection_store_writer import store as store  # noqa: F401 - the fixt
 from test_single_purpose_tools_mcp import _call, _session
 from test_single_purpose_tools_mcp import build as build  # noqa: F401 - the fixture, by name
 
-from exomem import automatic_collection, commands, envelope, prominence
-from exomem.cli_ops import OpError
-from exomem.collection_store import runtime
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.structured_collections import CollectionError
-from exomem.writer_lease import invoke_command
+from evermatter import automatic_collection, commands, envelope, prominence
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import runtime
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.structured_collections import CollectionError
+from evermatter.writer_lease import invoke_command
 
 OWNER = owner_principal(surface="mcp")
 WHY = "capture recurring work"
@@ -39,9 +39,9 @@ WHY = "capture recurring work"
 @pytest.fixture(autouse=True)
 def silent_capture(tmp_path, monkeypatch):
     """The owner's setting at balanced prominence: proactive_capture is silent, on a config of its own."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
     prominence.write_prominence("balanced")
     assert envelope.active()["proactive_capture"] == "silent"
     with request_scope(OWNER):
@@ -159,6 +159,28 @@ def test_a_schema_over_the_field_bound_is_refused_and_creates_without_the_flag(s
     assert create(store, "Ledger", over)["operation"] == "create"
 
 
+def imported(text: str, names: list[str]) -> str:
+    """`text` with a saved import that fills `names` from the columns of a csv export of the same names."""
+    mapping = {"format": "csv", "mapping": {"fields": {name: name for name in names}}}
+    return text.replace("\n---\n", f"\nimports: {json.dumps({'export': mapping})}\n---\n", 1)
+
+
+def test_twenty_fields_that_a_saved_import_fills_create_automatically(store):
+    names = ["title", *(f"f{n}" for n in range(1, 20))]
+    text = imported(records_manifest("Ledger", fields=20), names)
+
+    assert create(store, "Ledger", text, automatic=True)["automatic"] is True
+
+
+def test_thirteen_fields_that_no_import_fills_are_refused_beside_an_import(store):
+    """The import fills two of the fifteen fields, so thirteen still count."""
+    text = imported(records_manifest("Ledger", fields=15), ["title", "f1"])
+
+    error = refused(store, "Ledger", text)
+
+    assert error["bound"] == "fields" and error["fields"] == automatic_collection.MAX_FIELDS + 1
+
+
 def test_a_schema_at_the_field_bound_is_accepted(store):
     at_bound = records_manifest("Ledger", fields=automatic_collection.MAX_FIELDS)
 
@@ -222,28 +244,32 @@ def test_a_collection_that_is_not_records_is_refused(store):
     assert error.value.as_public_dict()["bound"] == "profile"
 
 
-def test_the_fourth_automatic_creation_in_a_day_is_refused_and_a_plain_create_is_not(store):
+#: Ten automatic creations fill one day: one saved export often holds several tables.
+DAY = [f"Table {n}" for n in range(10)]
+
+
+def test_the_eleventh_automatic_creation_in_a_day_is_refused_and_a_plain_create_is_not(store):
     def make(title, index, **flags):
         return store.create_collection(
             manifest_path().replace("Work", title), records_manifest(title, index), why=WHY, scaffold=False, **flags
         )
 
-    for index, title in enumerate(["Ledger", "Notebook", "Roster"][: automatic_collection.MAX_PER_WINDOW]):
-        make(title, index, automatic=True)
+    for index, title in enumerate(DAY):
+        assert make(title, index, automatic=True)["automatic"] is True  # the tenth is still allowed
 
     with pytest.raises(CollectionError) as error:
-        make("Journal", 3, automatic=True)
+        make("Journal", len(DAY), automatic=True)
 
     assert error.value.code == "AUTOMATIC_CREATION_REFUSED"
-    assert error.value.details["bound"] == "daily" and error.value.details["created"] == 3
-    assert make("Journal", 3)["operation"] == "create"
+    assert error.value.details["bound"] == "daily" and error.value.details["created"] == len(DAY)
+    assert make("Journal", len(DAY))["operation"] == "create"
 
 
 def test_replaying_the_last_allowed_creation_returns_its_receipt_instead_of_the_daily_refusal(store):
-    for index, title in enumerate(["Ledger", "Notebook"]):
+    for index, title in enumerate(DAY[:-1]):
         store.create_collection(manifest_path().replace("Work", title), records_manifest(title, index), why=WHY,
                                 scaffold=False, automatic=True)
-    last = records_manifest("Roster", 2)
+    last = records_manifest("Roster", len(DAY) - 1)
     first = store.create_collection(manifest_path().replace("Work", "Roster"), last, why=WHY, scaffold=False,
                                     request_id="req-roster", automatic=True)
 
@@ -286,17 +312,17 @@ def test_a_file_only_vault_creates_automatically_and_the_inventory_reports_it(fi
     assert listed["Notebook"]["created_automatically"] is False
 
 
-def test_the_fourth_automatic_creation_in_a_day_is_refused_on_a_file_only_vault(file_vault):
-    for index, title in enumerate(["Ledger", "Notebook", "Roster"][: automatic_collection.MAX_PER_WINDOW]):
+def test_the_eleventh_automatic_creation_in_a_day_is_refused_on_a_file_only_vault(file_vault):
+    for index, title in enumerate(DAY):
         file_create(file_vault, title, index, automatic=True)
 
     with pytest.raises(OpError) as error:
-        file_create(file_vault, "Journal", 3, automatic=True)
+        file_create(file_vault, "Journal", len(DAY), automatic=True)
 
     public = error.value.as_public_dict()
-    assert public["code"] == "AUTOMATIC_CREATION_REFUSED" and public["bound"] == "daily" and public["created"] == 3
+    assert public["code"] == "AUTOMATIC_CREATION_REFUSED" and public["bound"] == "daily" and public["created"] == len(DAY)
     assert not (file_vault / manifest_path().replace("Work", "Journal")).exists()
-    assert file_create(file_vault, "Journal", 3)["operation"] == "create"
+    assert file_create(file_vault, "Journal", len(DAY))["operation"] == "create"
 
 
 def test_a_file_create_older_than_a_day_leaves_room(file_vault):
@@ -380,7 +406,7 @@ def test_a_create_line_that_cannot_be_read_refuses_instead_of_lifting_the_bound(
 
 def test_a_store_vault_counts_the_file_creates_it_had_before_its_store(store):
     log = store.root / "Knowledge Base/log.md"
-    earlier = [automatic_collection.create_line(f"cccccccc-cccc-4ccc-8ccc-{n:012d}") for n in range(2)]
+    earlier = [automatic_collection.create_line(f"cccccccc-cccc-4ccc-8ccc-{n:012d}") for n in range(len(DAY) - 1)]
     log.write_text(log.read_text() + "\n".join(earlier) + "\n")
     store.create_collection(manifest_path().replace("Work", "Ledger"), records_manifest("Ledger"), why=WHY,
                             scaffold=False, automatic=True)
@@ -389,7 +415,7 @@ def test_a_store_vault_counts_the_file_creates_it_had_before_its_store(store):
         store.create_collection(manifest_path().replace("Work", "Notebook"), records_manifest("Notebook", 1), why=WHY,
                                 scaffold=False, automatic=True)
 
-    assert error.value.details["bound"] == "daily" and error.value.details["created"] == 3
+    assert error.value.details["bound"] == "daily" and error.value.details["created"] == len(DAY)
 
 
 # --- add_record `new_collection`: one call creates the collection and adds the row ---------------------

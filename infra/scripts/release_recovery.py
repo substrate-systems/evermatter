@@ -99,6 +99,8 @@ def run(*args: str) -> str:
 
 
 RELEASE_WORKFLOW = ".github/workflows/release-please.yml"
+# Published releases never change and recovery runs from main against older tags, so both prefixes stay readable (new first).
+IMAGE_RECEIPT_PREFIXES = ("evermatter-image-", "exomem-image-")
 # Release tags use the fixed SemVer spelling that the release workflow declares.
 RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
 
@@ -231,12 +233,20 @@ def _compat_build(name: str, kind: str, tag: str, directory: Path) -> None:
 def cloud_files(tag: str) -> dict[str, tuple[str, str]]:
     source = "plugins/cloud/generated"
     metadata = run("git", "show", f"{tag}:{source}/release.json")
-    # These filenames are the existing public Cloud release asset contract.
-    mapping = {
+    definition = json.loads(run("git", "show", f"{tag}:plugins/cloud/definition.json"))
+    # Tags cut before the definition named its release assets used these names.
+    mapping = definition.get("release_assets") or {
         "claude.zip": "exomem-cloud-claude.zip",
         "openai.zip": "exomem-cloud-openai.zip",
         "release.json": "exomem-cloud-release.json",
     }
+    # An alias uploads an archive under its former name too, while a published link still
+    # uses that name; the change that moves the link removes the alias.
+    targets = [(name, target) for name, target in mapping.items()] + [
+        (name, alias)
+        for name, aliases in definition.get("release_asset_aliases", {}).items()
+        for alias in aliases
+    ]
     hashes = json.loads(metadata)["files"]
     return {
         target: (
@@ -247,7 +257,7 @@ def cloud_files(tag: str) -> dict[str, tuple[str, str]]:
                 subprocess.check_output(["git", "show", f"{tag}:{source}/{name}"])
             ).hexdigest(),
         )
-        for name, target in mapping.items()
+        for name, target in targets
     }
 
 
@@ -886,8 +896,11 @@ def verify_image_bundle(bundle: Path, tag: str, commit: str, repository: str, na
             raise ValueError("signed producer invocation has no exact attempt")
         run_id = _run_number(parts[0], label="signed producer run")
         attempt = _run_number(parts[2], label="signed producer attempt")
-        expected = f"exomem-image-{name}-{commit}-{digest.removeprefix('sha256:')}-{run_id}-{attempt}.sigstore.json"
-        if bundle.name != expected:
+        expected = {
+            f"{prefix}{name}-{commit}-{digest.removeprefix('sha256:')}-{run_id}-{attempt}.sigstore.json"
+            for prefix in IMAGE_RECEIPT_PREFIXES
+        }
+        if bundle.name not in expected:
             raise ValueError("receipt locator differs from the signed producer invocation")
     verify_build_target(target, name)
     return digest
@@ -925,27 +938,12 @@ def family_assertion(
     }
 
 
-def qualified_cell_image(
-    bundle: Path | None, tag: str, commit: str, images: dict, directory: Path, *,
-    repository: str, builder: str,
-) -> dict:
-    """Render a qualification entry only from verified Cloud release evidence."""
-    # The admission record accepts the stable part of the SemVer release protocol.
-    if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
-        raise ValueError("the cell image qualification requires a stable release tag")
-    assertion = family_assertion(bundle, tag, commit, images, "cloud", directory=directory)
-    if assertion["repository"] != repository or assertion["predicate"]["source"]["repository"] != builder:
-        raise ValueError("the release does not match the configured cell image repository and builder")
-    reference = f"{repository}@{assertion['digest']}"
-    return {"spec": {"images": {reference: tag.removeprefix("v")}}}
-
-
 def image_evidence(tag: str, commit: str, directory: Path) -> None:
     # These prefixes identify the release contract's image Sigstore receipts.
     names = [
         a["name"]
         for a in release_assets(tag)
-        if a["name"].startswith("exomem-image-")
+        if a["name"].startswith(IMAGE_RECEIPT_PREFIXES)
     ]
     download_release(tag, names, directory)
     producer_artifacts(tag, commit, ("release-image-evidence-",), directory)
@@ -955,7 +953,12 @@ def recovered_image(
     name: str, repository: str, tag: str, commit: str, directory: Path
 ) -> tuple[str | None, list[Path]]:
     found: dict[str, list[Path]] = {}
-    for path in directory.glob(f"exomem-image-{name}-{commit}-*.sigstore.json"):
+    paths = sorted(
+        path
+        for prefix in IMAGE_RECEIPT_PREFIXES
+        for path in directory.glob(f"{prefix}{name}-{commit}-*.sigstore.json")
+    )
+    for path in paths:
         digest = verify_image_bundle(path, tag, commit, repository, name)
         found[digest] = [path]
     if len(found) > 1:
@@ -1149,7 +1152,6 @@ def main() -> None:
             "finish-images",
             "join-image",
             "image-family",
-            "qualify-cell-image",
             "builder",
             "build-cache",
         ),
@@ -1170,8 +1172,6 @@ def main() -> None:
         "--bundle", type=Path, help="Original image provenance bundle for family verification"
     )
     parser.add_argument("--name", help="Build cache artifact that build-cache looks for")
-    parser.add_argument("--image-repository", help="Platform-configured repository for cell images")
-    parser.add_argument("--image-builder", help="Platform-configured builder for that repository")
     args = parser.parse_args()
     if args.command == "build-cache":
         if not args.name:
@@ -1180,15 +1180,6 @@ def main() -> None:
         return
     if args.command == "builder":
         print(release_builder(args.tag))
-        return
-    if args.command == "qualify-cell-image":
-        if args.dry_run or not (args.image_repository and args.image_builder):
-            parser.error("qualify-cell-image requires --image-repository and --image-builder")
-        print(json.dumps(qualified_cell_image(
-            args.bundle, args.tag, run("git", "rev-parse", "--verify", f"refs/tags/{args.tag}^{{commit}}"),
-            json.loads(os.environ["IMAGES"]), args.directory,
-            repository=args.image_repository, builder=args.image_builder,
-        )))
         return
     args.directory.mkdir(parents=True, exist_ok=True)
     if args.command == "qualify-python":

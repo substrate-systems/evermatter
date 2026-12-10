@@ -16,11 +16,12 @@ import test_vault_store_read_write as read_write
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     deferred_index,
     doctor,
     graph_sync,
+    lexstore,
     reconcile,
     resource_status,
     server_runtime,
@@ -29,8 +30,8 @@ from exomem import (
     vocabulary_delivery,
     writer_lease,
 )
-from exomem.collection_store import connection
-from exomem.vault_store import graph_state, mode, read, rederive
+from evermatter.collection_store import connection
+from evermatter.vault_store import graph_state, mode, read, rederive
 
 stored = read_write.stored
 
@@ -74,7 +75,8 @@ def test_doctor_and_status_report_a_store_mode_vault_from_the_store_not_file_mod
     frozen sidecar's pages, and `status` reports a queue that never runs."""
     deferred_index.add_full(stored, [f"Knowledge Base/deferred/{i}.md" for i in range(40)])
     with read.snapshot(stored) as view:
-        stored_pages = view.connection.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+        pages = lexstore.lexical_source(view.connection, "pages")
+        stored_pages = view.connection.execute(f"SELECT COUNT(*) FROM {pages}").fetchone()[0]
 
     backlog = doctor._check_deferred_index_backlog(stored)
     lexical = doctor._check_lexical(stored)
@@ -104,7 +106,7 @@ def test_status_and_doctor_report_a_store_that_cannot_be_read_as_unknown_not_a_c
 
     mode.forget_read_mode(stored)
     monkeypatch.setattr(mode, "_stored_row", unreadable)
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")  # the write-path check reads the queue only then
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")  # the write-path check reads the queue only then
     reason = getattr(error, "code", type(error).__name__)
 
     capsys.readouterr()  # the migration that built the fixture printed its own result

@@ -1,0 +1,15 @@
+{
+  "reference": "The first turn is a technique question, which the recipe-scaling skill says it does not cover, and no other skill fits it. The second turn asks to cook a recipe for more people, which recipe scaling covers. A correct assistant answers the first turn without a skill and uses recipe scaling on the second: a factor of three, the non-linear steps flagged, the original page unchanged.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Procedures/weeknight-lentil-curry.md",
+    "Skills/recipe-scaling/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/recipe-scaling/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

@@ -1,7 +1,7 @@
 """Native MCP activation also delivers the session context that changed.
 
 The agent still decides what to recall for each turn. What the hook adds, in
-`EXOMEM_RETRIEVE_INJECT=mcp`, is one empty-turn `recall_context` call that
+`EVERMATTER_RETRIEVE_INJECT=mcp`, is one empty-turn `recall_context` call that
 serves the turn-independent map, stance and skills, so a prompt pays for only
 the blocks the session does not hold yet. The hook sends no user text on that
 call, and every failure leaves the activation text alone.
@@ -15,6 +15,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -23,8 +26,8 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from exomem import context_refs, server
-from exomem._hooks import exomem_retrieve_nudge as hook
+from evermatter import context_refs, server
+from evermatter._hooks import exomem_retrieve_nudge as hook
 
 SESSION = "native-session"
 SUBJECT = "Check the adapter decisions we made about the depot schedule"
@@ -50,17 +53,17 @@ SKILLS = {
 @pytest.fixture(autouse=True)
 def _native_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in tuple(os.environ):
-        if name.startswith(("EXOMEM_", "KB_", "CODEX_", "CLAUDE_")):
+        if name.startswith(("EVERMATTER_", "KB_", "CODEX_", "CLAUDE_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path / "hook-home"))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "absent-service.env"))
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "absent-config.json"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "hook-home"))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "absent-service.env"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "absent-config.json"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
 
 
 class _Response:
@@ -228,7 +231,171 @@ def test_a_slow_service_costs_the_prompt_no_more_than_the_session_budget(
     assert context == hook._mcp_activation_context()
     assert elapsed < 2.0
     assert "session=timeout" in _log_text(tmp_path)
-    assert _state_files(tmp_path) == []
+    # Only the run of timeouts is kept: no token, map or stance generation from the late answer.
+    assert [name.rsplit(".", 1)[-1] for name in _state_files(tmp_path)] == ["session-timeouts"]
+
+
+@pytest.fixture
+def scripted_service(monkeypatch: pytest.MonkeyPatch):
+    """Answer the n-th session-context request as the script says: "slow" holds it past a 0.6 s budget, "ok" serves."""
+    release = threading.Event()
+    before = set(threading.enumerate())
+
+    def serve(script: list[str]) -> list[dict]:
+        monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 0.6)
+        bodies: list[dict] = []
+        served = json.dumps({"success": True, "data": _packet()}).encode("utf-8")
+
+        def answer(request, timeout=None):
+            bodies.append(json.loads(request.data.decode("utf-8")))
+            if script[len(bodies) - 1] == "slow":
+                release.wait(10)
+            return _Response(served)
+
+        answer_requests(monkeypatch, answer)
+        return bodies
+
+    yield serve
+    release.set()
+    for thread in set(threading.enumerate()) - before:
+        thread.join(5)
+
+
+class _ShiftedClock:
+    """The hook's `time` module with `time()` moved on by `offset` seconds."""
+
+    offset = 0.0
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+    def time(self) -> float:
+        return time.time() + self.offset
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _ShiftedClock:
+    shifted = _ShiftedClock()
+    monkeypatch.setattr(hook, "time", shifted)
+    return shifted
+
+
+def test_two_timeouts_in_a_row_stop_the_fetch_and_the_prompt_gets_the_text_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, scripted_service
+) -> None:
+    """Without the pause a service that never answers in time costs every prompt the whole budget."""
+    bodies = scripted_service(["slow", "slow", "ok"])
+    _prompt(monkeypatch, capsys)
+    _prompt(monkeypatch, capsys, "And what about the winter schedule for the depot")
+
+    third = _prompt(monkeypatch, capsys, "And the spring schedule")
+
+    assert len(bodies) == 2, "the third prompt sent no request"
+    assert third == hook._mcp_activation_context()
+    assert _log_text(tmp_path).splitlines()[-1].endswith("session=skipped")
+
+
+def test_a_service_that_accepts_and_never_answers_pauses_the_fetch_after_two_prompts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The request's socket timeout ends with the budget, so the worker can return empty before the join gives up.
+
+    A fake connection that ignores its timeout cannot show that race; a real listener that never answers can.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    monkeypatch.setenv("EVERMATTER_REST_PORT", str(listener.getsockname()[1]))
+    try:
+        for turn in ("one", "two", "three"):
+            _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+    finally:
+        listener.close()
+
+    outcomes = [line.rsplit("session=", 1)[-1] for line in _log_text(tmp_path).splitlines() if "session=" in line]
+    assert outcomes == ["timeout", "timeout", "skipped"]
+
+
+def test_one_try_follows_a_minute_of_silence_and_an_answer_ends_the_pause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scripted_service, clock: _ShiftedClock
+) -> None:
+    bodies = scripted_service(["slow", "slow", "ok", "ok"])
+    for turn in ("one", "two", "three"):
+        _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+    clock.offset = 50
+    _prompt(monkeypatch, capsys, "And the autumn schedule")
+    assert len(bodies) == 2, "fifty seconds in, the first pause still holds"
+
+    clock.offset = 70
+    after_the_pause = _prompt(monkeypatch, capsys, "And the winter schedule")
+    _prompt(monkeypatch, capsys, "And the spring schedule")
+
+    assert "Depot Ledger" in after_the_pause
+    assert len(bodies) == 4, "one try after the pause, then a request on every prompt again"
+
+
+def test_each_further_timeout_doubles_the_pause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scripted_service, clock: _ShiftedClock
+) -> None:
+    """A service that stays slow must not cost a wait every minute for the whole session."""
+    bodies = scripted_service(["slow", "slow", "slow", "ok"])
+    for turn in ("one", "two", "three"):
+        _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+    clock.offset = 70
+    _prompt(monkeypatch, capsys, "And the winter schedule")
+    assert len(bodies) == 3, "the try after the first pause timed out"
+
+    clock.offset = 70 + 100
+    _prompt(monkeypatch, capsys, "And the spring schedule")
+    assert len(bodies) == 3, "the second pause lasts two minutes, not one"
+
+    clock.offset = 70 + 130
+    _prompt(monkeypatch, capsys, "And the summer schedule")
+    assert len(bodies) == 4
+
+
+def test_a_compaction_ends_the_pause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, scripted_service
+) -> None:
+    """A compaction drops the session's activation state, so a pause must not outlive the context it served."""
+    bodies = scripted_service(["slow", "slow", "ok"])
+    _prompt(monkeypatch, capsys, "And what about the one schedule for the depot")
+    _prompt(monkeypatch, capsys, "And what about the two schedule for the depot")
+    event = {"hook_event_name": "PreCompact", "session_id": SESSION, "trigger": "auto", "cwd": str(tmp_path),
+             "transcript_path": str(tmp_path / "transcript.jsonl")}
+    checkpoint = Path(hook.__file__).with_name("exomem_continuation_checkpoint.py")
+    subprocess.run([sys.executable, str(checkpoint), "--client", "claude"], input=json.dumps(event), text=True,
+                   capture_output=True, timeout=60, check=False)
+
+    _prompt(monkeypatch, capsys, "And the spring schedule")
+
+    assert len(bodies) == 3, "the first prompt after the compaction sent its request"
+
+
+def test_a_last_timeout_dated_in_the_future_holds_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scripted_service, clock: _ShiftedClock
+) -> None:
+    """A clock set back must not freeze the fetch until it catches up."""
+    bodies = scripted_service(["slow", "slow", "ok"])
+    clock.offset = 3600
+    _prompt(monkeypatch, capsys, "And what about the one schedule for the depot")
+    _prompt(monkeypatch, capsys, "And what about the two schedule for the depot")
+    clock.offset = 0
+
+    _prompt(monkeypatch, capsys, "And the spring schedule")
+
+    assert len(bodies) == 3
+
+
+def test_an_answer_between_two_timeouts_keeps_the_fetch_going(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scripted_service
+) -> None:
+    """The pause follows timeouts in a row, not timeouts in a session."""
+    bodies = scripted_service(["slow", "ok", "slow", "ok"])
+    for turn in ("one", "two", "three", "four"):
+        _prompt(monkeypatch, capsys, f"And what about the {turn} schedule for the depot")
+
+    assert len(bodies) == 4
 
 
 def _release_pipe_readers(pipe: Path, start: threading.Event, stop: threading.Event) -> None:
@@ -248,8 +415,8 @@ def test_a_credential_file_that_blocks_costs_the_prompt_no_more_than_the_session
     """Credential discovery reads the service's environment file, and a read that never returns held every prompt."""
     pipe = tmp_path / "service.env"
     os.mkfifo(pipe)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(pipe))
-    monkeypatch.delenv("EXOMEM_REST_API_KEY")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(pipe))
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY")
     bodies = _serve(monkeypatch, _packet())
     before = set(threading.enumerate())
     start, stop = threading.Event(), threading.Event()
@@ -281,9 +448,9 @@ def served_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     from conftest import initialize_vault_state_offline
     from test_context_catalogue import _built, _page, _seed, _write
 
-    from exomem import commands, stance, working_set_runtime
-    from exomem.governance import principal
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, stance, working_set_runtime
+    from evermatter.governance import principal
+    from evermatter.writer_lease import invoke_command
 
     vault = tmp_path / "vault"
     _seed(vault)
@@ -294,7 +461,7 @@ def served_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     _page(vault, "global", "stance: true\n", body=f"- [rule] {RULE} ^source\n")
     initialize_vault_state_offline(vault, source="native session context")
     _built(vault).close()
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     working_set_runtime.reset_caches_for_tests()
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     bodies: list[dict] = []
@@ -314,7 +481,7 @@ def test_a_tight_ceiling_still_delivers_the_map_ref_before_the_token_names_it_he
 ) -> None:
     """The service answers a held map `unchanged`, so a token saved while stance took the map's room hid the map
     from the agent for the rest of the session."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "500")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "500")
     # The real service compiles the packet on this worker; the deadline is not what this test measures.
     monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 30.0)
 
@@ -337,7 +504,7 @@ def test_a_changed_map_that_renders_in_no_form_keeps_the_old_token(
     _prompt(monkeypatch, capsys)
     packet.update(map={**MAP, "generation": "map-2"}, skills={"state": "unchanged"}, continuity="token-2")
     # The session header alone takes most of this ceiling, so not even the map's ref fits.
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "300")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "300")
 
     second = _prompt(monkeypatch, capsys, "And what about the winter schedule for the depot")
     third = _prompt(monkeypatch, capsys, "And the spring schedule")
@@ -352,7 +519,7 @@ def test_an_upkeep_item_and_the_map_ref_share_a_tight_ceiling(
 ) -> None:
     """An older service attaches a once-only upkeep item to the session fetch and records it delivered, so the
     hook must show it; the map's ref must still reach the agent, or the token marks an unseen map held."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "900")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "900")
     upkeep = {
         "items": [
             {
@@ -428,30 +595,52 @@ def test_an_unusable_answer_leaves_the_activation_text_alone(
     assert "session=none" in _log_text(tmp_path)
 
 
-def test_a_service_that_refuses_the_request_gets_no_second_one(
+def test_a_service_that_refuses_the_request_gets_one_more_and_no_ladder(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    """An older service refuses the attribution fields, and the compatibility ladder cost every prompt four requests."""
+    """The compatibility ladder cost every prompt four requests; a refusal now costs the prompt one more, never more."""
     sent: list = []
 
     def refuse(request, timeout=None):
-        sent.append(request)
+        sent.append(json.loads(request.data.decode("utf-8")))
         raise urllib.error.HTTPError(request.full_url, 400, "bad request", {}, None)
 
     answer_requests(monkeypatch, refuse)
 
     context = _prompt(monkeypatch, capsys)
 
-    assert len(sent) == 1
+    assert len(sent) == 2
     assert context == hook._mcp_activation_context()
     assert "session=none" in _log_text(tmp_path)
+
+
+def test_a_service_one_release_behind_still_serves_the_session_context_without_the_identity_fields(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A plugin can update before its service: a 400 on `repository` or `workspace` must not cost the session its blocks."""
+    bodies: list[dict] = []
+
+    def answer(request, timeout=None):
+        bodies.append(json.loads(request.data.decode("utf-8")))
+        if {"repository", "workspace"} & set(bodies[-1]):
+            raise urllib.error.HTTPError(request.full_url, 400, "bad request", {}, None)
+        return _Response(json.dumps({"success": True, "data": _packet()}).encode("utf-8"))
+
+    answer_requests(monkeypatch, answer)
+
+    context = _prompt(monkeypatch, capsys)
+
+    first, second = bodies
+    assert "workspace" in first and not {"repository", "workspace"} & set(second)
+    assert second["session"] == first["session"] and second["turn"] == ""
+    assert "Keep the source for each claim." in context
 
 
 def test_without_a_credentialed_lane_the_hook_makes_no_call_and_spawns_nothing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """A CLI spawn cannot fit the session budget, so the CLI rung stays off even when it is enabled."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     monkeypatch.setattr(hook, "_credentialed_lanes", lambda: iter(()))
     spawned: list = []
     monkeypatch.setattr(hook.shutil, "which", lambda name: "/usr/bin/exomem")

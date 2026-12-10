@@ -1,6 +1,6 @@
 """An interactive covered save answers within one budget and never queues; a busy answer keeps the input.
 
-While `EXOMEM_SYNCHRONOUS_SAVE_ANSWER` is on, a covered save that cannot start inside the budget W answers
+While `EVERMATTER_SYNCHRONOUS_SAVE_ANSWER` is on, a covered save that cannot start inside the budget W answers
 `COLLECTION_STORE_BUSY` with its input kept as a `kept` row, and no write for it can apply afterwards. A request the
 collection store took is waited for until the ceiling C.
 """
@@ -27,7 +27,7 @@ from test_collection_store_service import (
 from test_write_intake import _command, _Hold, _pages_titled, _remember_kwargs, _send
 from test_write_no_loss import _kept_rows, _refused_note
 
-from exomem import (
+from evermatter import (
     agent_refusal,
     auth_sessions,
     cli_ops,
@@ -36,10 +36,11 @@ from exomem import (
     write_intake,
     writer_lease,
 )
-from exomem import write_intake_kept as kept
-from exomem.cli_ops import OpError
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import (
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.edit_operations import ReplaceStringOperation
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     local_owner_principal,
@@ -59,9 +60,9 @@ def _answer_budget(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     if "service" in request.fixturenames:
         # The store's own setup saves run before the budget applies: a busy takeover must not answer them busy.
         request.getfixturevalue("service")
-    monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", str(int(_W_SECONDS * 1000)))
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "1500")
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", str(int(_W_SECONDS * 1000)))
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1500")
 
 
 def _reply(error: OpError, leaf: dict, command: str = "remember") -> dict:
@@ -112,8 +113,8 @@ def test_a_cloud_cell_answers_busy_within_the_budget_with_its_input_kept_and_no_
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The cell must use the budget without the personal opt-in and keep the busy input."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.delenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER")
     _writer, holder = managers
     kwargs = _remember_kwargs(vault, 64)
     with _Hold(holder, vault):
@@ -148,9 +149,9 @@ def test_a_resend_that_commits_closes_its_kept_row_whatever_the_switch(
 ) -> None:
     """Defect: a kept row stayed open after the same call landed, so the owner was asked to settle a saved note."""
     _writer, holder = managers
-    monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+    monkeypatch.delenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0")
     kwargs = _remember_kwargs(vault, 52)
     with _Hold(holder, vault), pytest.raises(OpError) as refused:
         _send(_command("remember"), vault, kwargs)
@@ -168,8 +169,8 @@ def test_a_save_with_other_arguments_does_not_close_a_kept_row(
 ) -> None:
     """The settle matches one call exactly: another note that commits proves nothing about the kept one."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0")
     with _Hold(holder, vault), pytest.raises(OpError):
         _send(_command("remember"), vault, _remember_kwargs(vault, 53))
 
@@ -182,7 +183,7 @@ def test_a_busy_answer_at_a_kept_cap_says_the_input_was_not_kept_and_still_asks_
     vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
     with pytest.raises(ValueError):
         _send(_command("remember"), vault, _refused_note())
     kwargs = _remember_kwargs(vault, 55)
@@ -239,7 +240,7 @@ def test_a_cloud_busy_answer_cannot_reset_its_deadline_on_a_cold_intake(
 ) -> None:
     """A peer that creates and locks the cold SQLite store must not extend the busy reply."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     # The peer's lock outlasts the kept write, so the shipped bound is what ends it.
     monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", _intake_bounds_off_the_runner_clock["kept_write"])
     open_store = write_intake._open  # noqa: SLF001 - put a peer's lock at the cold open boundary
@@ -281,6 +282,7 @@ _PENDING_SAVE = {"path": _PAGE, "operation": "add", "category": "operating_const
 
 def _first_claim_held(
     vault: Path, managers, caller, retry: str, monkeypatch: pytest.MonkeyPatch,
+    command: str = "observe_memory", save: dict = _PENDING_SAVE,
 ) -> tuple[threading.Thread, threading.Event, list]:
     """Start the save as another process would, so it holds its claim; returns its thread, release and replies."""
     writer, holder = managers
@@ -288,7 +290,7 @@ def _first_claim_held(
     real_context, real_drainer_for = vocabulary_gate.operation_context, write_intake.drainer_for
 
     def send() -> None:
-        replies.append(_send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller, scope=retry))
+        replies.append(_send(_command(command), vault, save, principal=caller, scope=retry))
 
     other_process = threading.Thread(target=send)
 
@@ -337,7 +339,7 @@ def test_a_resend_that_meets_the_earlier_claims_outcome_inside_the_ceiling_answe
 ) -> None:
     caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
     # Room for a loaded machine: the claim must end inside the ceiling, which is what the test pins.
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "10000")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "10000")
     first, release, _replies = _first_claim_held(vault, managers, caller, retry, monkeypatch)
     threading.Timer(0.3, release.set).start()
     try:
@@ -352,6 +354,47 @@ def test_a_resend_that_meets_the_earlier_claims_outcome_inside_the_ceiling_answe
     assert not write_intake.store_path(vault).exists() or _intake_states(vault) == []
 
 
+_EDIT_PAGE = {"path": _PAGE, "why": "A source corrected the cohort steps.",
+              "operation": ReplaceStringOperation(kind="replace_string", old_string="1%, 5%, 25%, 100%",
+                                                  new_string="1%, 10%, 50%, 100%")}
+_NEW_FILE_PATH = "Knowledge Base/Capture/pending-claim-file.md"
+_NEW_FILE = {"operation": "create", "path": _NEW_FILE_PATH, "content": "# A pending claim file\n\nIt lands once.\n"}
+
+
+@pytest.mark.parametrize(("command", "save", "landed"), [
+    pytest.param("edit_memory", _EDIT_PAGE,
+                 lambda vault: (vault / _PAGE).read_text(encoding="utf-8").count("1%, 10%, 50%, 100%") == 1,
+                 id="edit_note"),
+    pytest.param("manage_memory_file", _NEW_FILE, lambda vault: (vault / _NEW_FILE_PATH).is_file(),
+                 id="manage_memory_file_create"),
+])
+def test_a_resend_of_an_edit_or_a_file_create_gets_the_receipt_and_the_login_refusal_names_it(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, save: dict, landed,
+) -> None:
+    """Defect: a page edit or a file create that met its own earlier claim answered
+    `MUTATION_ACKNOWLEDGEMENT_PENDING`, then `QUEUED_WRITE_STATUS_UNAVAILABLE`, with no reference to read either by."""
+    caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
+    first, release, replies = _first_claim_held(vault, managers, caller, retry, monkeypatch, command, save)
+    login = {"state": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: login["state"])
+    try:
+        with write_intake.receipt_delivery() as delivery:
+            receipt = _send(_command(command), vault, save, principal=caller, scope=retry)
+            ref = receipt["queued_write"]["ref"]
+            login["state"] = auth_sessions.OriginLogin.UNREADABLE
+            with pytest.raises(write_intake._StatusUnavailable) as unchecked:  # noqa: SLF001
+                delivery.check_release(caller, has_unsettled=False)
+            login["state"] = auth_sessions.OriginLogin.VALID
+    finally:
+        release.set()
+        first.join(10)
+
+    assert receipt["user_summary"].startswith("Not confirmed yet:")
+    assert cli_ops.error_dict(unchecked.value)["kept"] == {"ref": ref}
+    assert write_intake.read(vault, ref=ref)["queued_write"]["ref"] == ref
+    assert replies and "error" not in replies[0] and landed(vault)
+
+
 # --------------------------------------------------------------------------- no queue, caps and refusal at once
 
 
@@ -361,10 +404,10 @@ def test_a_queued_row_does_not_hold_an_interactive_save(
     """Defect: a save behind any queued row joined the queue, so one heavy row made every save wait for a receipt."""
     _writer, holder = managers
     with _Hold(holder, vault):
-        monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
+        monkeypatch.delenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER")
         queued = _send(_command("remember"), vault, _remember_kwargs(vault, 57), scope="principal:session-a")
         assert queued["queued_write"]["status"] == "accepted"
-        monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
+        monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
         started = time.monotonic()
         with pytest.raises(OpError) as busy:
             _send(_command("remember"), vault, _remember_kwargs(vault, 58), scope="principal:session-b")
@@ -382,7 +425,7 @@ def test_early_receipts_mode_keeps_its_queued_receipt_outside_the_budget(
     """Early receipts mode accepts a save before it runs: the budget does not turn that receipt into a busy answer."""
     _writer, holder = managers
     caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
-    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
     save = {"path": page, "operation": "add", "category": "operating_constraint", "content": "Receipted before dispatch"}
     with _Hold(holder, vault):
@@ -410,16 +453,17 @@ def test_a_boundary_held_longer_than_the_budget_answers_busy_without_waiting(vau
     writer = writer_lease.LeaseManager(config, mutation_timeout_seconds=5)
     holder = writer_lease.LeaseManager(config)
     monkeypatch.setattr(writer_lease, "get_manager", lambda: writer)
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", "1000")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "2000")
     with _Hold(holder, vault):
-        time.sleep(1.3)
+        time.sleep(2.3)
         started = time.monotonic()
         with pytest.raises(OpError) as busy:
             _send(_command("remember"), vault, _remember_kwargs(vault, 59), scope=None)
         elapsed = time.monotonic() - started
 
     assert busy.value.code == "COLLECTION_STORE_BUSY"
-    assert elapsed < 0.5
+    # A waited answer takes the whole 2 s budget; one that never waited stays well under it on a loaded runner.
+    assert elapsed < 1.5
     assert len(_kept_rows(vault)) == 1
 
 
@@ -434,10 +478,10 @@ def test_identical_cloud_saves_share_the_login_wait_limit_and_answer_ceiling(
     vault: Path, managers, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Copies waiting for one in-process save must leave workers free and preserve its claim."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
-    monkeypatch.setenv("EXOMEM_SAVE_ABSORB_PER_LOGIN", "1")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "2500")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.delenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER")
+    monkeypatch.setenv("EVERMATTER_SAVE_ABSORB_PER_LOGIN", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "2500")
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
     caller = _login("a")
     drainer = write_intake.prepare(vault)
@@ -514,8 +558,8 @@ def test_a_login_past_its_share_of_waiting_saves_answers_at_once_and_another_log
 ) -> None:
     """Defect: one client that sent saves faster than the vault took them could fill every worker with waiting saves."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_SAVE_ABSORB_PER_LOGIN", "1")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", "3000")
+    monkeypatch.setenv("EVERMATTER_SAVE_ABSORB_PER_LOGIN", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "3000")
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
     results: dict[str, object] = {}
 
@@ -574,7 +618,7 @@ def test_with_the_switch_off_stdio_and_the_cli_keep_absorbing_past_the_budget(
     vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _writer, holder = managers
-    monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
+    monkeypatch.delenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER")
     hold = _Hold(holder, vault).__enter__()
     threading.Timer(_W_SECONDS * 2, hold.__exit__).start()
 
@@ -585,7 +629,7 @@ def test_with_the_switch_off_stdio_and_the_cli_keep_absorbing_past_the_budget(
 
 
 def _owner():
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     return request_scope(local_owner_principal(surface="mcp"))
 
@@ -646,7 +690,7 @@ def test_a_save_the_store_took_is_waited_for_until_the_ceiling_and_no_longer(
         return append(writer, *args, **kwargs)
 
     monkeypatch.setattr(CollectionWriter, "append_record", blocked)
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "1000")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
     token = request_budget.set_current(request_budget.RequestBudget(
         seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
     try:

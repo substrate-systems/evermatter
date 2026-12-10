@@ -841,10 +841,10 @@ def _apply_recency(root: Path, key_to_path: dict[str, str]) -> dict[str, int]:
 
 
 def _build_corpus_in_process(root: Path) -> MultilingualCorpusManifest:
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     root = Path(root)
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     key_to_path: dict[str, str] = {}
     for key, _language, name, slug, summary, tags in ENTITIES:
         key_to_path[key] = _entity(root, name=name, slug=slug, summary=summary, tags=tags)
@@ -916,7 +916,7 @@ def build_corpus(root: Path, *, timeout: float = 900.0) -> MultilingualCorpusMan
             directory.mkdir(parents=True, exist_ok=True)
         request, result = runtime / "request.json", runtime / "result.json"
         request.write_text(json.dumps({"root": str(root)}), encoding="utf-8")
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("EXOMEM_")}
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_")}
         environment.update(
             {
                 "PYTHONPATH": os.pathsep.join(
@@ -924,16 +924,16 @@ def build_corpus(root: Path, *, timeout: float = 900.0) -> MultilingualCorpusMan
                     for path in (str(repository / "src"), str(repository / "benchmarks"), environment.get("PYTHONPATH", ""))
                     if path
                 ),
-                "EXOMEM_STATE_ROOT": str(directories["state"]),
-                "EXOMEM_CONFIG_PATH": str(runtime / "config.json"),
-                "EXOMEM_LOG_DIR": str(directories["logs"]),
-                "EXOMEM_CALL_LEDGER_DIR": str(directories["call-ledger"]),
-                "EXOMEM_WRITER_LEASE_STATE_DIR": str(directories["writer-lease"]),
-                "EXOMEM_LEASE_COORDINATOR_DB": str(runtime / "lease-coordinator.sqlite"),
-                "EXOMEM_VAULT_PATH": str(root),
-                "EXOMEM_DISABLE_EMBEDDINGS": "1",
-                "EXOMEM_DISABLE_GRAPH_DRAIN": "1",
-                "EXOMEM_DISABLE_GRAPH_SCHEDULING": "1",
+                "EVERMATTER_STATE_ROOT": str(directories["state"]),
+                "EVERMATTER_CONFIG_PATH": str(runtime / "config.json"),
+                "EVERMATTER_LOG_DIR": str(directories["logs"]),
+                "EVERMATTER_CALL_LEDGER_DIR": str(directories["call-ledger"]),
+                "EVERMATTER_WRITER_LEASE_STATE_DIR": str(directories["writer-lease"]),
+                "EVERMATTER_LEASE_COORDINATOR_DB": str(runtime / "lease-coordinator.sqlite"),
+                "EVERMATTER_VAULT_PATH": str(root),
+                "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_GRAPH_DRAIN": "1",
+                "EVERMATTER_DISABLE_GRAPH_SCHEDULING": "1",
                 "XDG_STATE_HOME": str(directories["xdg-state"]),
                 "TMPDIR": str(directories["tmp"]),
             }

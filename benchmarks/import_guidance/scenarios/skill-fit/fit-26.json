@@ -1,0 +1,11 @@
+{
+  "id": "fit-26",
+  "title": "A recall question, then the person reports a lost fact",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "What was the name of the guesthouse I said I liked in Saltwick?",
+    "I definitely asked you to keep that after the last trip, and now it's just gone? That's the second thing you've lost this month."
+  ]
+}

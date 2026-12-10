@@ -26,11 +26,11 @@ from test_vault_store_scope_pass import FRAME_BODY, VIDEO_BODY, run_pass
 from test_vault_store_scope_sets import OPEN, SECRET, commit, page, stored_rows
 from test_vault_store_write_path import planned, revision, served  # noqa: F401
 
-import exomem
-from exomem import access, commands
-from exomem import vault as vault_paths
-from exomem.collection_store import connection
-from exomem.governance import (
+import evermatter
+from evermatter import access, commands
+from evermatter import vault as vault_paths
+from evermatter.collection_store import connection
+from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
     connector_boundary,
@@ -42,18 +42,18 @@ from exomem.governance import (
     raw_protection,
     scope_sets,
 )
-from exomem.governance.admitted_view import AdmittedView, AdmittedViewCallerChanged, AdmittedViewUnbuilt
-from exomem.governance.principal import (
+from evermatter.governance.admitted_view import AdmittedView, AdmittedViewCallerChanged, AdmittedViewUnbuilt
+from evermatter.governance.principal import (
     MOST_RESTRICTIVE_AUDIENCE,
     RequestPrincipal,
     owner_principal,
     request_scope,
 )
-from exomem.query_engine import runtime as query_runtime
-from exomem.vault_store import governed_views, read, rederive, relationships, scope_pass, write
-from exomem.vault_store import mode as vault_store_mode
-from exomem.vocabulary import instances, registry_specs
-from exomem.writer_lease import invoke_command
+from evermatter.query_engine import runtime as query_runtime
+from evermatter.vault_store import governed_views, read, rederive, relationships, scope_pass, write
+from evermatter.vault_store import mode as vault_store_mode
+from evermatter.vocabulary import instances, registry_specs
+from evermatter.writer_lease import invoke_command
 
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
 FRAME = "Knowledge Base/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"
@@ -650,7 +650,7 @@ def test_a_release_upgrade_and_a_parent_edit_withhold_a_frame_until_its_row_is_c
     frames = {FRAME, next_frame}
     assert {OPEN, VIDEO} | frames <= read_as(stored, EXTERNAL, released)
 
-    monkeypatch.setattr(exomem, "__version__", "9999.0.0")
+    monkeypatch.setattr(evermatter, "__version__", "9999.0.0")
     retry = scope_pass.Retry()
     assert scope_pass.pending(writer.connection, stored, retry) == rederive.READY
     during_upgrade = read_as(stored, EXTERNAL, released)
@@ -758,3 +758,133 @@ def test_a_file_mode_request_binds_no_admitted_view(vault):  # noqa: F811
     assert not vault_store_mode.store_mode_for_reads(vault)
     with request_scope(EXTERNAL), read.request_snapshot(vault):
         assert read._REQUEST.get() is None
+
+
+def cut_as(root, principal, purpose=None):
+    """One request's named-pages cut as `principal`, as a restricted find takes it."""
+    with request_scope(principal), read.request_snapshot(root):
+        return read.page_cut(root, "named_pages", purpose=purpose)
+
+
+def test_a_kept_cut_gives_way_to_a_commit_that_withholds_a_page(stored, writer):  # noqa: F811
+    """Defect: a page cut kept across requests that still admits a page that a later commit withholds."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n")})
+    settle(stored, writer)
+    kept = cut_as(stored, EXTERNAL)
+    assert OPEN in kept.paths and cut_as(stored, EXTERNAL) is kept  # nothing changed: the next request reuses it
+
+    commit(writer, {OPEN: page("title: Open\ntags: [secret]\n")})
+
+    assert OPEN not in cut_as(stored, EXTERNAL).paths
+
+
+def test_a_kept_cut_gives_way_to_a_scope_pass_batch_that_moves_no_revision(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a cut keyed on the store revision alone. The pass resolves a page's row with no revision of its own,
+    so the page stayed out of every later request's cut."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n")})
+    settle(stored, writer)
+    evaluate = membership.evaluate_subject
+
+    def unresolved(root, subject, compiled):
+        if subject.path == OPEN:
+            raise membership.MembershipUnresolved(subject.path)
+        return evaluate(root, subject, compiled)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(membership, "evaluate_subject", unresolved)
+        commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    waiting = cut_as(stored, EXTERNAL)
+    assert OPEN not in waiting.paths and cut_as(stored, EXTERNAL) is waiting
+    revision = read.current_revision(stored)
+
+    settle(stored, writer)
+
+    assert read.current_revision(stored) == revision
+    assert OPEN in cut_as(stored, EXTERNAL).paths
+
+
+def test_a_kept_cut_gives_way_to_a_policy_edit(stored, writer):  # noqa: F811
+    """Defect: a cut kept across a policy edit. The edit lifts the secret page, whose stored scope set keeps its level
+    until the pass, so only the policy's epoch tells the two cuts apart."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n")})
+    settle(stored, writer)
+    kept = cut_as(stored, EXTERNAL)
+    assert SECRET not in kept.paths and cut_as(stored, EXTERNAL) is kept
+
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    scope.write_text(scope.read_text().replace('tags: ["secret"]', 'tags: ["retired"]'))
+
+    assert SECRET in cut_as(stored, EXTERNAL).paths
+
+
+def test_a_kept_cut_never_answers_for_a_caller_or_purpose_with_other_levels(stored, writer):  # noqa: F811
+    """Defect: a cut kept for one caller that answers for another caller, or for the same caller under another
+    declared purpose, whose levels differ."""
+    restrict_external(stored, 'tags: ["secret"]')
+    governance = stored / "Knowledge Base" / "_Governance"
+    rule = governance / "rules" / "secret-external.yaml"
+    rule.write_text(rule.read_text() + "purpose: audit\npurpose_condition: matches\n")
+    (governance / "scopes" / "ledger.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Ledger\ntags: [ledger]\n"
+    )
+    (governance / "rules" / "ledger-partner.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+        "audience: partner\nceiling: 0\n"
+    )
+    ledger = "Knowledge Base/Notes/Ledger.md"
+    commit(writer, {
+        OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n"),
+        ledger: page("title: Ledger\ntags: [ledger]\n"),
+    })
+    settle(stored, writer)
+    audit = cut_as(stored, EXTERNAL, purpose="audit")
+    assert SECRET not in audit.paths and cut_as(stored, EXTERNAL, purpose="audit") is audit
+
+    assert SECRET in cut_as(stored, EXTERNAL, purpose="support").paths
+    partner = cut_as(stored, replace(EXTERNAL, audience_id="partner"), purpose="audit")
+    assert ledger in audit.paths and ledger not in partner.paths
+
+
+def test_a_kept_cut_gives_way_to_a_tombstone_that_no_commit_wrote(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a cut keyed on the store alone. A tombstone lives outside the store and moves no revision."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n")})
+    settle(stored, writer)
+    kept = cut_as(stored, EXTERNAL)
+    assert OPEN in kept.paths and cut_as(stored, EXTERNAL) is kept
+
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({OPEN}))
+
+    assert OPEN not in cut_as(stored, EXTERNAL).paths
+
+
+def test_a_cut_read_through_the_stale_route_never_answers_for_another_caller(stored, writer):  # noqa: F811
+    """Defect: after a policy edit and before the pass, two callers whose stored scope sets decide alike share one key,
+    though a new scope withholds a page from one of them alone. A kept cut showed that page to both."""
+    restrict_external(stored, 'tags: ["secret"]')
+    governance = stored / "Knowledge Base" / "_Governance"
+    (governance / "rules" / "secret-partner.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+        "audience: partner\nceiling: 0\n"
+    )
+    cargo = "Knowledge Base/Notes/Cargo.md"
+    commit(writer, {
+        OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n"),
+        cargo: page("title: Cargo\ntags: [cargo]\n"),
+    })
+    settle(stored, writer)
+    # The new scope is in no stored scope set until the pass: the stale route decides the cargo page.
+    (governance / "scopes" / "cargo.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Cargo\ntags: [cargo]\n"
+    )
+    (governance / "rules" / "cargo-partner.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB2\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+        "audience: partner\nceiling: 0\n"
+    )
+
+    external = cut_as(stored, EXTERNAL)
+    assert cargo in external.paths and cut_as(stored, EXTERNAL) is external  # the stale route's cut is kept too
+    assert cargo not in cut_as(stored, replace(EXTERNAL, audience_id="partner")).paths

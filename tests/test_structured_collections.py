@@ -12,8 +12,8 @@ from record_fixtures import (
     copy_x3_fixture,
 )
 
-from exomem import memory_refs, record_formats, records
-from exomem import structured_collections as collections
+from evermatter import memory_refs, record_formats, records
+from evermatter import structured_collections as collections
 
 COLLECTION_ID = "bf7d5ef7-2e68-4b5f-8e4e-f0f58eb9ccaf"
 READER_V2_FIXTURE = Path(__file__).parent / "fixtures/records/reader-v2"
@@ -486,8 +486,8 @@ def test_canonical_manifest_cache_preserves_caller_vocabulary_admission(tmp_path
     from test_collection_store_writer import manifest_text
     from test_vocabulary_registries import _govern, _reset_governance
 
-    from exomem.governance.principal import RequestPrincipal, request_scope
-    from exomem.planning_values import PlanningValues, registry_path
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+    from evermatter.planning_values import PlanningValues, registry_path
 
     root = tmp_path / "vault"
     overlay = registry_path(root)

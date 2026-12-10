@@ -20,7 +20,7 @@ class CanonicalLog(tap.TapLog):
         if ((event == "ready_finished" and fields.get("outcome") == "ready")
                 or (event == "call" and fields.get("outcome") == "served")):
             try:
-                fields["canonical_state"] = read_end_state(Path(os.environ["EXOMEM_VAULT_PATH"]))
+                fields["canonical_state"] = read_end_state(Path(os.environ["EVERMATTER_VAULT_PATH"]))
             except Exception as error:  # noqa: BLE001 - preserve an unresolved instrument read
                 fields["canonical_state"] = {"unknown": [{"error": type(error).__name__}]}
             fields["timing_scope"] = "instrumented"

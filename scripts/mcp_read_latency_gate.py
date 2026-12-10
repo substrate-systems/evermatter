@@ -33,10 +33,10 @@ from typing import Any
 
 from release_arm import MeasurementRefused, extract_release, latest_release_tag, prepare_tag_runtime
 
-from exomem import latency_watch
-from exomem.env_compat import SETTING_PREFIXES
-from exomem.install_info import distribution_probe
-from exomem.request_latency_contract import load_contract
+from evermatter import latency_watch
+from evermatter.env_compat import SETTING_PREFIXES
+from evermatter.install_info import distribution_probe
+from evermatter.request_latency_contract import load_contract
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCHMARK = ROOT / "benchmarks/mcp-read-latency"
@@ -122,7 +122,7 @@ def require_derived_ready(state_root: Path) -> None:
     'rebuilding', so "not ready" is the product's own `rebuilds_pending`; its argument
     is a store path and resolves to the derived file beside it, which is the file itself.
     """
-    from exomem.collection_store import derived_rows
+    from evermatter.collection_store import derived_rows
 
     for derived in sorted(state_root.glob(f"*/{derived_rows.FILENAME}")):
         if derived_rows.rebuilds_pending(derived):
@@ -137,7 +137,7 @@ CONSISTENT = ("contract_revision", "contract_sha256", "profile_sha256", "cases_s
 
 
 def contract_sha256() -> str:
-    return hashlib.sha256(files("exomem").joinpath("request_latency_contract.json").read_bytes()).hexdigest()
+    return hashlib.sha256(files("evermatter").joinpath("request_latency_contract.json").read_bytes()).hexdigest()
 
 
 def file_sha256(path: Path) -> str:
@@ -273,6 +273,7 @@ def validate_document(document: dict) -> None:
 
 #: Wraps the managed worker so it can reach only its own coordinator and listener.
 #: AF_UNIX addresses are strings, so the worker's private socket is never refused.
+# Release boundary: each arm is a release with its own interpreter, and the base arm can predate the rename; the D5 removal review flips it.
 WORKER_GUARD = """
 import os, runpy, sys
 allowed = {int(port) for port in os.environ.pop("GATE_ALLOWED_PORTS").split(",") if port}
@@ -286,6 +287,7 @@ runpy.run_module("exomem.service_manager", run_name="__main__", alter_sys=True)
 """
 
 #: Issues the session the local ingress accepts, as the installed service does for its own clients.
+# Release boundary: each arm is a release with its own interpreter, and the base arm can predate the rename; the D5 removal review flips it.
 SESSION_ISSUE = """
 import asyncio
 from exomem import local_ingress, server_auth
@@ -298,15 +300,20 @@ async def main():
 asyncio.run(main())
 """
 
+# Release boundary: each arm is a release with its own interpreter, and the base arm can predate the rename; the D5 removal review flips it.
 INIT_VAULT = """
+import inspect
 import sys
 from pathlib import Path
 from exomem import init
 from exomem.governance.principal import library_scope
+# Both arms seed the nested vault the fixtures name; a base release older than the layout choice has no argument for it.
+layout = {'vault_layout': 'nested'} if 'vault_layout' in inspect.signature(init.init_vault).parameters else {}
 # Trusted offline fixture setup needs an explicit owner binding.
 with library_scope():
-    init.init_vault(Path(sys.argv[1]), force=sys.argv[2:] == ['overlay'])
+    init.init_vault(Path(sys.argv[1]), force=sys.argv[2:] == ['overlay'], **layout)
 """
+# Release boundary: each arm is a release with its own interpreter, and the base arm can predate the rename; the D5 removal review flips it.
 INIT_STATE = ("import sys; from pathlib import Path; from exomem import state_migration as m; "
               "Path(sys.argv[1]).mkdir(parents=True, exist_ok=True); m.migrate_vault_state_offline(Path(sys.argv[1]), "
               "authority=m.assert_offline_migration_authority(source='latency gate arm before seeding'))")
@@ -355,26 +362,26 @@ class Arm:
         # Paired arms run without the file watcher: with it, each fixture write cost about
         # two more CPU-seconds on the reference corpus and activation still abstained as warming when timed.
         environment.update({
-            "EXOMEM_VAULT_PATH": str(self.vault), "EXOMEM_STATE_ROOT": str(self.state),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(self.lease), "EXOMEM_LOG_DIR": str(self.logs),
-            "EXOMEM_MODE": "quiet", "EXOMEM_AUTO_QUIET": "0", "EXOMEM_FAST_DURABLE_ACK": "1",
-            "EXOMEM_DISABLE_WORKING_SET": "0", "EXOMEM_SEMANTIC_SEGMENTS": "1", "CUDA_VISIBLE_DEVICES": "",
-            "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1", "EXOMEM_DISABLE_FILE_WATCHER": "1",
-            "EXOMEM_WRITER_LEASE_URL": f"http://127.0.0.1:{self.coordinator_port}",
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "latency-gate", "EXOMEM_WRITER_LEASE_REPLICA_ID": "gate-service",
-            "EXOMEM_WRITER_LEASE_TOKEN": self.coordinator_token, "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-            "EXOMEM_LEASE_COORDINATOR_TOKEN": self.coordinator_token,
-            "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN": self.operator_token,
-            "FASTMCP_HOME": str(root / "auth-home"), "EXOMEM_BASE_URL": f"http://127.0.0.1:{self.public_port}",
+            "EVERMATTER_VAULT_PATH": str(self.vault), "EVERMATTER_STATE_ROOT": str(self.state),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(self.lease), "EVERMATTER_LOG_DIR": str(self.logs),
+            "EVERMATTER_MODE": "quiet", "EVERMATTER_AUTO_QUIET": "0", "EVERMATTER_FAST_DURABLE_ACK": "1",
+            "EVERMATTER_DISABLE_WORKING_SET": "0", "EVERMATTER_SEMANTIC_SEGMENTS": "1", "CUDA_VISIBLE_DEVICES": "",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1", "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+            "EVERMATTER_WRITER_LEASE_URL": f"http://127.0.0.1:{self.coordinator_port}",
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "latency-gate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "gate-service",
+            "EVERMATTER_WRITER_LEASE_TOKEN": self.coordinator_token, "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_LEASE_COORDINATOR_TOKEN": self.coordinator_token,
+            "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": self.operator_token,
+            "FASTMCP_HOME": str(root / "auth-home"), "EVERMATTER_BASE_URL": f"http://127.0.0.1:{self.public_port}",
             "GITHUB_CLIENT_ID": "gate-client", "GITHUB_CLIENT_SECRET": secrets.token_hex(32),
-            "EXOMEM_GITHUB_USERNAME": "gate-owner", "EXOMEM_GITHUB_USER_ID": "42",
-            "EXOMEM_JWT_SIGNING_KEY": secrets.token_hex(32), "TMPDIR": str(root / "tmp"),
+            "EVERMATTER_GITHUB_USERNAME": "gate-owner", "EVERMATTER_GITHUB_USER_ID": "42",
+            "EVERMATTER_JWT_SIGNING_KEY": secrets.token_hex(32), "TMPDIR": str(root / "tmp"),
             "XDG_STATE_HOME": str(root / "xdg"), "XDG_CONFIG_HOME": str(root / "config"),
             "XDG_DATA_HOME": str(root / "data"), "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
             **self.worker_settings})
         if self.file_watcher:
             # The product treats every nonempty value, including '0', as disabled.
-            environment.pop("EXOMEM_DISABLE_FILE_WATCHER", None)
+            environment.pop("EVERMATTER_DISABLE_FILE_WATCHER", None)
         return environment
 
     def run_python(self, code: str, *arguments: str) -> str:
@@ -400,6 +407,7 @@ class Arm:
     async def _start_coordinator(self) -> None:
         coordinator_log = (self.logs / "coordinator.log").open("ab")
         self.coordinator = subprocess.Popen(
+            # Release boundary: each arm is a release with its own interpreter, and the base arm can predate the rename; the D5 removal review flips it.
             [self.python, "-I", "-m", "exomem.lease_coordinator", "--host", "127.0.0.1",
              "--port", str(self.coordinator_port), "--database", str(self.root / "coordinator.sqlite")],
             env=self.env, stdout=coordinator_log, stderr=subprocess.STDOUT, cwd=self.root)
@@ -411,7 +419,7 @@ class Arm:
         A copy meets a coordinator that never enrolled its store, so the worker refuses every
         collection read until the owner's offline `collections adopt-local` previews and applies.
         """
-        from exomem.collection_store.connection import STORE_FILENAME
+        from evermatter.collection_store.connection import STORE_FILENAME
 
         if not any(self.state.glob(f"*/{STORE_FILENAME}")):
             progress(f"arm-store-adoption arm={self.name} skipped=no-collection-store")
@@ -419,6 +427,7 @@ class Arm:
 
         def adopt(*mode: str) -> dict:
             done = subprocess.run(
+                # Release boundary: each arm is a release with its own interpreter, and the base arm can predate the rename; the D5 removal review flips it.
                 [self.python, "-I", "-m", "exomem", "collections", "adopt-local", "--vault", str(self.vault),
                  "--why", "private latency sandbox copy", *mode],
                 env=self.env, cwd=self.root, capture_output=True, text=True, timeout=1800)
@@ -453,7 +462,7 @@ class Arm:
         self.worker = subprocess.Popen(
             [self.python, "-I", "-c", WORKER_GUARD, "worker", "--socket", str(self.socket),
              "--host", "127.0.0.1", "--port", str(self.public_port)],
-            env={**environment, "EXOMEM_INTERNAL_INGRESS_KEY": self.ingress_key,
+            env={**environment, "EVERMATTER_INTERNAL_INGRESS_KEY": self.ingress_key,
                  "GATE_ALLOWED_PORTS": f"{self.coordinator_port},{self.public_port}"},
             stdout=worker_log, stderr=subprocess.STDOUT, cwd=self.root)
         started = time.perf_counter()
@@ -629,8 +638,8 @@ class Arm:
         Planning has no bulk action, so it adds row by row with `add_plan_item`.
         Each collection is read back and must hold exactly the rows the generator authored.
         """
-        from exomem.records import BULK_UPSERT_MAX_ROWS
-        from exomem.structured_collections import plan_ref
+        from evermatter.records import BULK_UPSERT_MAX_ROWS
+        from evermatter.structured_collections import plan_ref
 
         why = "latency gate fixture"
         for kind, area, query_tool in (("records", "records", "query_records"),
@@ -667,7 +676,7 @@ async def time_cases(arms: dict[str, Arm], cases: list, *, repeats: int, timeout
 
     Repeat 0 is an unmeasured warm-up. The arm that goes first alternates across cases and repeats.
     """
-    from exomem.recall_canary import measure_call
+    from evermatter.recall_canary import measure_call
 
     samples = []
     for index, case in enumerate(cases):
@@ -786,10 +795,10 @@ def prepare_release(tag: str, scratch: Path) -> tuple[Path, Path]:
 def worker_settings(*, embeddings: bool, passthrough: list[str]) -> dict[str, str]:
     """The retrieval settings of an arm's worker; the recall gate's reference fixes the real-encoder ones."""
     if not embeddings:
-        return {"EXOMEM_DISABLE_EMBEDDINGS": "1"}
+        return {"EVERMATTER_DISABLE_EMBEDDINGS": "1"}
     settings = {key: os.environ[key] for key in passthrough if key in os.environ}
-    settings.update(EXOMEM_EMBED_BACKEND="onnx", EXOMEM_DISABLE_RANKING="1", EXOMEM_DISABLE_CLIP="1",
-                    EXOMEM_PRELOAD_MODELS="1")
+    settings.update(EVERMATTER_EMBED_BACKEND="onnx", EVERMATTER_DISABLE_RANKING="1", EVERMATTER_DISABLE_CLIP="1",
+                    EVERMATTER_PRELOAD_MODELS="1")
     return settings
 
 
@@ -908,7 +917,7 @@ def scratch_directory(path: Path | None):
 def run_paired(args: argparse.Namespace) -> dict:
     from synth_vault import gen_collection_cases, gen_collection_fixture, gen_note_cases
 
-    from exomem.recall_canary import load_cases
+    from evermatter.recall_canary import load_cases
 
     profile_path = BENCHMARK / "profile.json"
     profile = json.loads(profile_path.read_text())
@@ -953,7 +962,7 @@ def place_arm_state(golden_state: Path, root: Path) -> None:
     of the golden vault finds no state under the golden's key. Rename the leaf to the arm's key and
     match the migration manifest's vault identity, as a rehearsal copy does.
     """
-    from exomem.state_paths import vault_state_key
+    from evermatter.state_paths import vault_state_key
 
     leaves = [path for path in golden_state.iterdir() if path.is_dir()]
     if len(leaves) != 1:
@@ -961,7 +970,7 @@ def place_arm_state(golden_state: Path, root: Path) -> None:
     key = vault_state_key(root / "vault")
     leaf = root / "state" / key
     shutil.copytree(leaves[0], leaf, symlinks=True)
-    from exomem.state_migration import MANIFEST_NAME
+    from evermatter.state_migration import MANIFEST_NAME
 
     manifest = leaf / MANIFEST_NAME
     if manifest.is_file():
@@ -972,7 +981,7 @@ def place_arm_state(golden_state: Path, root: Path) -> None:
 
 def run_private(args: argparse.Namespace) -> dict:
     """Time a private prepared vault on both arms; its inputs never leave the operator's host."""
-    from exomem.recall_canary import load_cases
+    from evermatter.recall_canary import load_cases
 
     roots = {"base": args.arm_roots[0], "head": args.arm_roots[1]}
     raw = args.cases.read_bytes()
@@ -1073,7 +1082,7 @@ def pressure_observation() -> dict:
 async def measure_absolute(arm: Arm, cases: list, *, repeats: int, pressure_wait_seconds: float = 300,
                            cadence_seconds: float = ABSOLUTE_PRESSURE_CADENCE) -> dict:
     """Warm all cases, wait boundedly for quiet, then time rounds without pausing the worker."""
-    from exomem.recall_canary import measure_call
+    from evermatter.recall_canary import measure_call
 
     samples, observations, waiting = [], [], []
 
@@ -1196,7 +1205,7 @@ def summarize_absolute(result: dict, cases: list, bindings: dict[str, str], *, r
 
 def run_private_absolute(args: argparse.Namespace) -> dict:
     """Consume one fixed prepared root and private inputs without copying or preparing state."""
-    from exomem.recall_canary import load_cases
+    from evermatter.recall_canary import load_cases
 
     raw = args.cases.read_bytes()
     cases = load_cases(raw)

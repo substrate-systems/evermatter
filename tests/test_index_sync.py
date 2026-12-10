@@ -6,7 +6,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     embedding_backend,
     embeddings,
@@ -17,8 +17,8 @@ from exomem import (
     readiness,
     semantic_contract,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
+from evermatter import find as find_module
+from evermatter import vault as vault_module
 
 
 def _outcome(report: index_sync.IndexSyncReport, component: str):
@@ -37,7 +37,7 @@ def test_a_batch_write_completes_on_an_install_without_an_embedding_backend(
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
     target.write_text("# Item\n\nkeyword only\n", encoding="utf-8")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", True)
     deferred_index.clear_full(tmp_path)
 
@@ -75,13 +75,13 @@ def test_embedding_upsert_status_distinguishes_disabled_and_warmup(
     target.parent.mkdir(parents=True)
     target.write_text("# Item\n", encoding="utf-8")
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     disabled = embeddings.upsert_after_write_status(tmp_path, [target])
     assert disabled.status == "disabled"
     assert disabled.code == "embeddings_disabled"
     assert embeddings.upsert_after_write(tmp_path, [target]) is False
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     readiness.reset()
     readiness.begin_warm()
@@ -103,7 +103,7 @@ def test_embedding_upsert_status_distinguishes_completed_and_degraded(
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
     target.write_text("# Item\n", encoding="utf-8")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     readiness.reset()
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
@@ -121,6 +121,9 @@ def test_embedding_upsert_status_distinguishes_completed_and_degraded(
 
         def upsert_semantic_units(self, *_args) -> None:
             return None
+
+        def stored_states(self, _paths):
+            return {}
 
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: _Index())
 
@@ -154,7 +157,7 @@ def test_missing_model_files_keep_installed_runtime_indexing_retryable(
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
     target.write_text("# Item\n", encoding="utf-8")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_MODEL", None)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setitem(sys.modules, "onnxruntime", ModuleType("onnxruntime"))
@@ -173,12 +176,12 @@ def test_missing_model_files_keep_installed_runtime_indexing_retryable(
 def test_embedding_legacy_bool_ignores_claim_auxiliary_only_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import claims
+    from evermatter import claims
 
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
     target.write_text("# Item\n", encoding="utf-8")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     readiness.reset()
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
@@ -196,6 +199,9 @@ def test_embedding_legacy_bool_ignores_claim_auxiliary_only_failure(
 
         def upsert_semantic_units(self, *_args) -> None:
             return None
+
+        def stored_states(self, _paths):
+            return {}
 
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: _Index())
     monkeypatch.setattr(claims, "claim_level_enabled", lambda: True)
@@ -217,10 +223,10 @@ def test_embedding_delete_status_distinguishes_disabled_completed_and_degraded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rel = "Knowledge Base/Notes/item.md"
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     assert embeddings.delete_after_remove_status(tmp_path, [rel]).status == "disabled"
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
 
     class _Index:
@@ -247,7 +253,7 @@ def test_embedding_delete_status_distinguishes_disabled_completed_and_degraded(
 def test_upsert_report_contains_failures_and_continues_single_fanout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, find, lexstore, memory_refs
+    from evermatter import epistemic_graph, find, lexstore, memory_refs
 
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
@@ -321,7 +327,7 @@ def test_the_fan_out_attributes_its_time_to_each_component(tmp_path: Path) -> No
     span covering ~32 s of a governed write; the components underneath it were
     invisible, so the residual could not be attributed at all.
     """
-    from exomem import call_spans
+    from evermatter import call_spans
 
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
@@ -346,7 +352,7 @@ def test_watcher_upsert_routes_full_vault_generation_only_to_lexstore(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
@@ -392,7 +398,7 @@ def test_watcher_outside_delete_only_wakes_lexstore_not_kb_consumers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     calls: list[tuple[list[Path], list[str]]] = []
     monkeypatch.setattr(
@@ -427,7 +433,7 @@ def test_watcher_outside_delete_only_wakes_lexstore_not_kb_consumers(
 def test_delete_report_marks_known_synchronous_callbacks_completed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     rel = "Knowledge Base/Notes/item.md"
     monkeypatch.setattr(index_sync, "publish_corpus_delta", lambda *_args, **_kwargs: True)
@@ -456,7 +462,7 @@ def test_watcher_delete_skips_lexstore_after_combined_batch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     monkeypatch.setattr(
         lexstore,
@@ -481,7 +487,7 @@ def test_watcher_delete_skips_lexstore_after_combined_batch(
 def test_legacy_callback_internal_failures_report_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import lexstore, memory_refs
+    from evermatter import lexstore, memory_refs
 
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
@@ -506,7 +512,7 @@ def test_legacy_callback_internal_failures_report_incomplete(
 def test_durable_defer_report_does_not_enter_embedding_warmup_queue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, find, lexstore, memory_refs
+    from evermatter import epistemic_graph, find, lexstore, memory_refs
 
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
@@ -543,7 +549,7 @@ def test_durable_defer_report_does_not_enter_embedding_warmup_queue(
 def test_public_warm_defer_replay_does_not_strand_newer_duplicate_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, find, lexstore, memory_refs, warmup
+    from evermatter import epistemic_graph, find, lexstore, memory_refs, warmup
 
     target = tmp_path / "Knowledge Base" / "Notes" / "warm-race.md"
     target.parent.mkdir(parents=True)
@@ -551,8 +557,8 @@ def test_public_warm_defer_replay_does_not_strand_newer_duplicate_receipt(
     for module in (lexstore, memory_refs, epistemic_graph):
         monkeypatch.setattr(module, "upsert_after_write", lambda *_args: None)
     monkeypatch.setattr(find, "on_resolver_files_changed", lambda *_args: None)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(warmup, "warm_caches", lambda *_args, **_kwargs: {})
     readiness.reset()
@@ -580,7 +586,7 @@ def test_public_warm_defer_replay_does_not_strand_newer_duplicate_receipt(
 def test_durable_defer_with_no_semantic_paths_reports_accepted_noop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, find, lexstore, memory_refs
+    from evermatter import epistemic_graph, find, lexstore, memory_refs
 
     target = tmp_path / "Knowledge Base" / "config.json"
     target.parent.mkdir(parents=True)
@@ -628,7 +634,7 @@ def test_batch_atomic_write_collector_observes_existing_fanout_once(
 
     monkeypatch.setattr(index_sync, "upsert_after_write", _upsert)
     monkeypatch.setattr(
-        "exomem.file_watcher.register_self_write",
+        "evermatter.file_watcher.register_self_write",
         lambda *_args, **_kwargs: (corpus_published, corpus_published),
     )
     collected: list[index_sync.IndexSyncReport] = []
@@ -691,12 +697,12 @@ def test_incomplete_batch_log_names_components_without_paths_or_codes(
     )
     monkeypatch.setattr(index_sync, "upsert_after_write", lambda *_args, **_kwargs: report)
     monkeypatch.setattr(
-        "exomem.file_watcher.register_self_write",
+        "evermatter.file_watcher.register_self_write",
         lambda *_args, **_kwargs: (True, False),
     )
     monkeypatch.setattr(index_sync, "full_upsert_succeeded", lambda *_args: False)
     monkeypatch.setattr(index_sync, "record_failed_refresh", lambda *_args: None)
-    caplog.set_level("WARNING", logger="exomem.vault")
+    caplog.set_level("WARNING", logger="evermatter.vault")
 
     complete = vault_module.post_commit_batch_fanout(
         tmp_path, [tmp_path / private_path], None, None
@@ -716,8 +722,8 @@ def test_incomplete_batch_log_names_components_without_paths_or_codes(
 def test_graph_lock_error_reaches_index_sync_as_degraded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, find, lexstore, memory_refs
-    from exomem.cli_ops import OpError
+    from evermatter import epistemic_graph, find, lexstore, memory_refs
+    from evermatter.cli_ops import OpError
 
     target = tmp_path / "Knowledge Base" / "Notes" / "item.md"
     target.parent.mkdir(parents=True)
@@ -816,7 +822,7 @@ def test_delete_publication_failure_cannot_leave_graph_current_at_old_checkpoint
 def test_delete_report_continues_after_observable_component_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, find, lexstore, memory_refs
+    from evermatter import epistemic_graph, find, lexstore, memory_refs
 
     calls: list[str] = []
     monkeypatch.setattr(
@@ -874,8 +880,8 @@ def _warm_deferred_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     target.write_text(
         "# Warm accounting\n\nwarm deferral accounting probe\n", encoding="utf-8"
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     readiness.reset()
     readiness.begin_warm()
@@ -939,7 +945,7 @@ def test_covered_deferral_ignores_the_auxiliaries_embeddings_never_index(
     that receipt failed the same check again.
     """
     target = _warm_deferred_note(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_MODE", mode_name)
+    monkeypatch.setenv("EVERMATTER_MODE", mode_name)
     log = tmp_path / "Knowledge Base" / "log.md"
     log.write_text("# Log\n\n- wrote warm-accounting\n", encoding="utf-8")
     index = tmp_path / "Knowledge Base" / "index.md"
@@ -1118,12 +1124,12 @@ def test_contended_lexical_upsert_stays_swallowed_from_the_batch_report(
     refusal observable is the follow-up debt named in the proposal; this pin
     measures it so it cannot drift silently.
     """
-    from exomem import lexstore
-    from exomem.vault import vault_creation_lock
+    from evermatter import lexstore
+    from evermatter.vault import vault_creation_lock
 
     if not lexstore.fts5_available():
         pytest.skip("this SQLite build lacks FTS5/trigram")
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     page = tmp_path / "Knowledge Base" / "Notes" / "swallowed.md"
     page.parent.mkdir(parents=True)
     page.write_text(

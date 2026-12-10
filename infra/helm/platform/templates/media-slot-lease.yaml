@@ -40,13 +40,13 @@ spec:
               containerPort: 8768
               protocol: TCP
           env:
-            - name: EXOMEM_MEDIA_SLOT_POOL_MIB
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_SLOT_POOL_MIB
               value: {{ .Values.mediaSlotLease.poolMiB | quote }}
-            - name: EXOMEM_MEDIA_SLOT_QUEUE_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_SLOT_QUEUE_SECONDS
               value: {{ .Values.mediaSlotLease.queueSeconds | quote }}
-            - name: EXOMEM_MEDIA_SLOT_MAX_JOB_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_SLOT_MAX_JOB_SECONDS
               value: {{ .Values.mediaSlotLease.maxJobSeconds | quote }}
-            - name: EXOMEM_MEDIA_SLOT_MARGIN_SECONDS
+            - name: {{ include "exomem.settingPrefix" $ }}MEDIA_SLOT_MARGIN_SECONDS
               value: {{ .Values.mediaSlotLease.leaseMarginSeconds | quote }}
             - name: TMPDIR
               value: /tmp
@@ -134,6 +134,17 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ printf "exo-cell-%s" . }}
+              exomem.io/cloud-cell: {{ . }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exomem-cell
+              exomem.io/cell: {{ . }}
+            matchExpressions:
+              - key: exomem.io/cell-job
+                operator: DoesNotExist
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ printf "evm-cell-%s" . }}
               exomem.io/cloud-cell: {{ . }}
           podSelector:
             matchLabels:

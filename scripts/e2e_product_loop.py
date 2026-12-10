@@ -26,8 +26,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from exomem import context_refs, recall_summary
-from exomem.env_compat import SETTING_PREFIXES
+from evermatter import context_refs, recall_summary
+from evermatter.env_compat import SETTING_PREFIXES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -165,13 +165,13 @@ _STORE_OPERATOR_TOKEN = "e2e-store-operator-token"
 def _store_mode_env(home: Path, rig: _StoreRig) -> dict[str, str]:
     """The writer lease that store mode needs, on the arm's loopback coordinator."""
     return {
-        "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-        "EXOMEM_WRITER_LEASE_URL": rig.coordinator_url,
-        "EXOMEM_WRITER_LEASE_VAULT_ID": _LEASE_VAULT_ID,
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": "store-journey",
-        "EXOMEM_WRITER_LEASE_TOKEN": _LEASE_TOKEN,
-        "EXOMEM_WRITER_LEASE_TTL": str(_LEASE_TTL),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(home / "lease"),
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": rig.coordinator_url,
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": _LEASE_VAULT_ID,
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "store-journey",
+        "EVERMATTER_WRITER_LEASE_TOKEN": _LEASE_TOKEN,
+        "EVERMATTER_WRITER_LEASE_TTL": str(_LEASE_TTL),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(home / "lease"),
     }
 
 
@@ -193,18 +193,18 @@ def _clean_env(home: Path, vault: Path) -> dict[str, str]:
         {
             "HOME": str(home),
             "FASTMCP_HOME": str(home / "fastmcp"),
-            "EXOMEM_VAULT_PATH": str(vault),
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-            "EXOMEM_DISABLE_CLIP": "1",
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_DISABLE_RANKING_CONFIG": "1",
-            "EXOMEM_DISABLE_WARMUP": "1",
-            "EXOMEM_DISABLE_FILE_WATCHER": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
-            "EXOMEM_CONFIG_PATH": str(home / "exomem-config.json"),
-            "EXOMEM_STATE_ROOT": str(home / "state"),
+            "EVERMATTER_VAULT_PATH": str(vault),
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+            "EVERMATTER_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
+            "EVERMATTER_DISABLE_WARMUP": "1",
+            "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_CONFIG_PATH": str(home / "exomem-config.json"),
+            "EVERMATTER_STATE_ROOT": str(home / "state"),
             # Logs are the one piece of process state `resolve_log_dir()` puts
             # somewhere machine-global rather than under HOME (#569), so
             # isolating HOME is not enough: an installed server started here
@@ -214,7 +214,7 @@ def _clean_env(home: Path, vault: Path) -> dict[str, str]:
             # never sees it because nothing else is running there; a developer
             # box running the service sees it every time. Isolate the log root
             # for the same reason the vault and config are isolated.
-            "EXOMEM_LOG_DIR": str(home / "logs"),
+            "EVERMATTER_LOG_DIR": str(home / "logs"),
             "PYTHONUTF8": "1",
         }
     )
@@ -468,7 +468,7 @@ def _installed_records_summary_enabled(
 ) -> bool:
     result = _run(
         [str(python), "-c",
-         "import json; from exomem.collection_store.capability import records_summary_enabled; "
+         "import json; from evermatter.collection_store.capability import records_summary_enabled; "
          "print(json.dumps(records_summary_enabled()))"],
         env=env, cwd=cwd, timeout=60,
     )
@@ -686,7 +686,7 @@ def _operator_graph_snapshot(vault: Path) -> dict[str, Any]:
     Observation failure must not replace the workflow's original exception.
     """
     try:
-        from exomem import epistemic_graph, graph_sync
+        from evermatter import epistemic_graph, graph_sync
 
         facts: dict[str, Any] = {"acknowledgement": "not_observed"}
         # Managed readers initialize maintenance; use the fixed protocol's pure parsers and limits.
@@ -859,13 +859,13 @@ def _server_side_graph_state() -> str:
     Read-only, best-effort, and never raises: a diagnostic that can fail the
     run it is explaining is worse than no diagnostic.
     """
-    vault = os.environ.get("EXOMEM_VAULT_PATH")
+    vault = os.environ.get("EVERMATTER_VAULT_PATH")
     if not vault:
-        return "EXOMEM_VAULT_PATH unset; no server-side state read"
+        return "EVERMATTER_VAULT_PATH unset; no server-side state read"
     root = Path(vault)
     facts: list[str] = []
     try:
-        from exomem import graph_sync
+        from evermatter import graph_sync
 
         facts.append(f"graph_sync.status={graph_sync.status(root)!r}")
         # The status string is lossy in exactly the place that matters.
@@ -879,7 +879,7 @@ def _server_side_graph_state() -> str:
     except Exception as error:  # noqa: BLE001 - diagnostics never fail the run
         facts.append(f"graph_sync.status unavailable ({error!r})")
     try:
-        from exomem import freshness
+        from evermatter import freshness
 
         # The term that fences every reader. If this is true, no reader sees
         # the graph until something clears it, and the only thing that does is
@@ -888,14 +888,14 @@ def _server_side_graph_state() -> str:
     except Exception as error:  # noqa: BLE001
         facts.append(f"external_pending unavailable ({error!r})")
     try:
-        from exomem import deferred_index
+        from evermatter import deferred_index
 
         queued = deferred_index.list_graph_paths(root)
         facts.append(f"graph_queue_depth={len(queued)} sample={queued[:5]!r}")
     except Exception as error:  # noqa: BLE001
         facts.append(f"graph queue unavailable ({error!r})")
     try:
-        from exomem import mode
+        from evermatter import mode
 
         # Recovery cadence. A deadline shorter than this cannot observe a
         # recovery that only the periodic pass performs, so the interval
@@ -2140,8 +2140,8 @@ def _owner_cli(
     """
     run_env = dict(env)
     if operator:
-        run_env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = _STORE_OPERATOR_TOKEN
-    term = float(run_env.get("EXOMEM_WRITER_LEASE_TTL") or _LEASE_TTL)
+        run_env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = _STORE_OPERATOR_TOKEN
+    term = float(run_env.get("EVERMATTER_WRITER_LEASE_TTL") or _LEASE_TTL)
     deadline = time.monotonic() + term * 3 + 10
     retries = 0
     while True:
@@ -2242,7 +2242,7 @@ def _require_store_mode(args: argparse.Namespace, env: dict[str, str]) -> None:
         return
     with _step("the vault is in store mode", fatal=True):
         done = _owner_cli(
-            Path(args.python), env, Path(args.work), "-m", "exomem", "store-mode", "status",
+            Path(args.python), env, Path(args.work), "-m", "evermatter", "store-mode", "status",
             "--vault", args.vault, timeout=args.request_timeout,
         )  # fmt: skip
         result = _owner_json(done, "store-mode status")
@@ -2257,7 +2257,7 @@ def _installed_stdio(args: argparse.Namespace) -> int:
     work = Path(args.work)
     home = Path(args.home)
     # The installed journey takes the shipped default packet mode:
-    # `_clean_env` strips every EXOMEM_* setting.
+    # `_clean_env` strips every EVERMATTER_* setting.
     env = _clean_env(home, vault)
     state: dict[str, Any] = {}
     state["vault"] = str(vault)
@@ -2300,7 +2300,7 @@ def _installed_stdio(args: argparse.Namespace) -> int:
                 part=part,
             )
         )
-    from exomem import epistemic_graph, memory_refs
+    from evermatter import epistemic_graph, memory_refs
 
     _section("host work between sessions")
     reconcile_snapshots: dict[str, Any] = {}
@@ -2813,9 +2813,9 @@ def _installed_auth_required_records_refusal(args: argparse.Namespace) -> None:
         {
             "GITHUB_CLIENT_ID": "e2e-github-client-id",
             "GITHUB_CLIENT_SECRET": "e2e-github-client-secret",
-            "EXOMEM_GITHUB_USERNAME": "e2e-github-user",
-            "EXOMEM_GITHUB_USER_ID": "123456",
-            "EXOMEM_JWT_SIGNING_KEY": "e2e-jwt-signing-key",
+            "EVERMATTER_GITHUB_USERNAME": "e2e-github-user",
+            "EVERMATTER_GITHUB_USER_ID": "123456",
+            "EVERMATTER_JWT_SIGNING_KEY": "e2e-jwt-signing-key",
         }
     )
     server_log = work / "auth-required-http-server.log"
@@ -2826,7 +2826,7 @@ def _installed_auth_required_records_refusal(args: argparse.Namespace) -> None:
                 [
                     args.python,
                     "-m",
-                    "exomem",
+                    "evermatter",
                     "--transport",
                     "http",
                     "--host",
@@ -2835,7 +2835,7 @@ def _installed_auth_required_records_refusal(args: argparse.Namespace) -> None:
                     str(port),
                 ],
                 cwd=work,
-                env={**env, "EXOMEM_BASE_URL": f"http://127.0.0.1:{port}"},
+                env={**env, "EVERMATTER_BASE_URL": f"http://127.0.0.1:{port}"},
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -2876,7 +2876,7 @@ def _installed_http(args: argparse.Namespace) -> int:
     work = Path(args.work)
     home = Path(args.home)
     env = _clean_env(home, vault)
-    env["EXOMEM_REST_API_KEY"] = "e2e-rest-key"
+    env["EVERMATTER_REST_API_KEY"] = "e2e-rest-key"
     _require_store_mode(args, env)
     server_log = work / "http-server.log"
     with server_log.open("w", encoding="utf-8") as log:
@@ -2991,13 +2991,13 @@ def _lease_replica_env(
     home: Path, vault: Path, *, replica_id: str, coord_url: str, state_dir: Path
 ) -> dict[str, str]:
     env = _clean_env(home, vault)
-    env["EXOMEM_REST_API_KEY"] = "e2e-rest-key"
-    env["EXOMEM_WRITER_LEASE_URL"] = coord_url
-    env["EXOMEM_WRITER_LEASE_VAULT_ID"] = _LEASE_VAULT_ID
-    env["EXOMEM_WRITER_LEASE_REPLICA_ID"] = replica_id
-    env["EXOMEM_WRITER_LEASE_TOKEN"] = _LEASE_TOKEN
-    env["EXOMEM_WRITER_LEASE_TTL"] = str(_LEASE_TTL)
-    env["EXOMEM_WRITER_LEASE_STATE_DIR"] = str(state_dir)
+    env["EVERMATTER_REST_API_KEY"] = "e2e-rest-key"
+    env["EVERMATTER_WRITER_LEASE_URL"] = coord_url
+    env["EVERMATTER_WRITER_LEASE_VAULT_ID"] = _LEASE_VAULT_ID
+    env["EVERMATTER_WRITER_LEASE_REPLICA_ID"] = replica_id
+    env["EVERMATTER_WRITER_LEASE_TOKEN"] = _LEASE_TOKEN
+    env["EVERMATTER_WRITER_LEASE_TTL"] = str(_LEASE_TTL)
+    env["EVERMATTER_WRITER_LEASE_STATE_DIR"] = str(state_dir)
     return env
 
 
@@ -3040,8 +3040,8 @@ def _installed_lease(args: argparse.Namespace) -> int:
 
     _require_store_mode(args, _clean_env(home, vault))
     coord_env = _clean_env(home, vault)
-    coord_env["EXOMEM_LEASE_COORDINATOR_DB"] = str(work / "writer-leases.sqlite")
-    coord_env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = _LEASE_TOKEN
+    coord_env["EVERMATTER_LEASE_COORDINATOR_DB"] = str(work / "writer-leases.sqlite")
+    coord_env["EVERMATTER_LEASE_COORDINATOR_TOKEN"] = _LEASE_TOKEN
 
     coord_log = work / "coordinator.log"
     procs: list[subprocess.Popen] = []
@@ -3057,7 +3057,7 @@ def _installed_lease(args: argparse.Namespace) -> int:
                         [
                             args.python,
                             "-m",
-                            "exomem.lease_coordinator",
+                            "evermatter.lease_coordinator",
                             "--host",
                             "127.0.0.1",
                             "--port",
@@ -3373,9 +3373,9 @@ def _store_mode_rig(home: Path, vault: Path, python: Path, work: Path, timeout: 
     Yields the rig that every child process of the arm receives.
     """
     env = _clean_env(home, vault)
-    env["EXOMEM_LEASE_COORDINATOR_DB"] = str(work / "store-leases.sqlite")
-    env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = _LEASE_TOKEN
-    env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = _STORE_OPERATOR_TOKEN
+    env["EVERMATTER_LEASE_COORDINATOR_DB"] = str(work / "store-leases.sqlite")
+    env["EVERMATTER_LEASE_COORDINATOR_TOKEN"] = _LEASE_TOKEN
+    env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = _STORE_OPERATOR_TOKEN
     log_path = work / "store-coordinator.log"
     with log_path.open("w", encoding="utf-8") as log:
         coordinator, url = _start_on_free_port(
@@ -3383,7 +3383,7 @@ def _store_mode_rig(home: Path, vault: Path, python: Path, work: Path, timeout: 
                 [
                     str(python),
                     "-m",
-                    "exomem.lease_coordinator",
+                    "evermatter.lease_coordinator",
                     "--host",
                     "127.0.0.1",
                     "--port",
@@ -3480,11 +3480,34 @@ def _orchestrate(args: argparse.Namespace) -> int:
         )
         run_phase(
             "vault initialization",
-            [str(executable), "init", "--vault", str(vault)],
+            # Nested: the journeys name the wrapper; the older reader reads only nested vaults.
+            [str(executable), "init", "--vault", str(vault), "--layout", "nested"],
             env=env,
             cwd=work,
             timeout=30,
         )
+        # The product default: `init` with no layout flag makes a root vault,
+        # which the nested journeys above never reach.
+        root_vault = tmp / "root-vault"
+        run_phase(
+            "default layout initialization",
+            [str(executable), "init", "--vault", str(root_vault)],
+            env=env,
+            cwd=work,
+            timeout=30,
+        )
+        record = (root_vault / "_Schema" / "vault-layout.yaml").read_text(encoding="utf-8")
+        if record.splitlines()[0] != "layout: root" or (root_vault / "Knowledge Base").exists():
+            raise RuntimeError(f"installed init made no root vault by default: {record!r}")
+        reported = run_phase(
+            "default layout status",
+            [str(executable), "status", "--vault", str(root_vault), "--json"],
+            env=env,
+            cwd=work,
+            timeout=30,
+        )
+        if json.loads(reported.stdout.strip().splitlines()[-1])["layout"]["layout"] != "root":
+            raise RuntimeError(f"installed status did not report root: {reported.stdout[-1000:]}")
         initially_enabled = _installed_records_summary_enabled(python, env=env, cwd=work)
         print(
             f"product-e2e: installed wheel={wheels[-1].name} "
@@ -3696,10 +3719,10 @@ def main() -> int:
     parser.add_argument("--executable", default="")
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument(
-        "--older-python", default=os.environ.get("EXOMEM_TEST_OLDER_READER_PYTHON", "")
+        "--older-python", default=os.environ.get("EVERMATTER_TEST_OLDER_READER_PYTHON", "")
     )
     parser.add_argument(
-        "--compatible-python", default=os.environ.get("EXOMEM_TEST_COMPATIBLE_PYTHON", ""),
+        "--compatible-python", default=os.environ.get("EVERMATTER_TEST_COMPATIBLE_PYTHON", ""),
         help="the earlier wheel installation for SQLite rollback qualification",
     )
     parser.add_argument("--http-server", default="")

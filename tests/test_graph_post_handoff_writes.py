@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     epistemic_graph,
     file_watcher,
@@ -39,9 +39,9 @@ from exomem import (
     mode,
     mutation_lock,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 GENERATED = "Knowledge Base/Notes/Generated"
 #: Large enough that a whole-vault pass is an order of magnitude more work than
@@ -189,7 +189,7 @@ def _governed_write(root: Path, path: Path, marker: str) -> float:
     """
     from types import SimpleNamespace
 
-    from exomem.writer_lease import get_manager, mark_active_mutation_committed
+    from evermatter.writer_lease import get_manager, mark_active_mutation_committed
 
     text = path.read_text(encoding="utf-8") + f"\n- {marker}\n"
 
@@ -328,7 +328,10 @@ _MIN_LATENCY_SAMPLES = 3
 
 
 def _assert_incremental_latency(
-    acknowledgements: list[float], *, bound: float = ACK_BOUND_SECONDS
+    acknowledgements: list[float],
+    *,
+    bound: float = ACK_BOUND_SECONDS,
+    measure: str = "acknowledgement",
 ) -> None:
     assert len(acknowledgements) >= _MIN_LATENCY_SAMPLES, (
         f"this asserts the shape of a series, not one request: "
@@ -337,12 +340,12 @@ def _assert_incremental_latency(
     rendered = [round(seconds, 2) for seconds in acknowledgements]
     slowest = max(acknowledgements)
     assert slowest < bound, (
-        f"slowest acknowledgement {slowest:.2f}s exceeds the incremental bound "
+        f"slowest {measure} {slowest:.2f}s exceeds the incremental bound "
         f"{bound}s: {rendered}"
     )
     median = sorted(acknowledgements)[len(acknowledgements) // 2]
     assert median < ACK_MEDIAN_BOUND_SECONDS, (
-        f"median acknowledgement {median:.2f}s is outside the measured incremental "
+        f"median {measure} {median:.2f}s is outside the measured incremental "
         f"range: {rendered}"
     )
 
@@ -519,7 +522,7 @@ def test_writes_after_a_worker_replacement_stay_incremental(
     """
     root = live_handoff_vault
     generated = root / GENERATED
-    caplog.set_level("INFO", logger="exomem.epistemic_graph")
+    caplog.set_level("INFO", logger="evermatter.epistemic_graph")
 
     outcomes: list[epistemic_graph.GraphDispatchResult] = []
     real_dispatch = epistemic_graph.upsert_after_write
@@ -625,7 +628,7 @@ def test_a_governed_write_attributes_time_to_the_graph_incremental_pass(
     and nothing at all on the ordinary one. A span is a measurement, so the pin
     has to be a measurement.
     """
-    from exomem import call_spans
+    from evermatter import call_spans
 
     root = handoff_vault
     call_spans.reset()
@@ -677,7 +680,7 @@ def test_the_drain_daemon_republishes_a_stranded_marker_before_asking_for_a_rebu
     Spending a full pass on a sidecar whose rows may already match disk is the
     expensive answer to a question the cheap proof can settle.
     """
-    from exomem import graph_drain
+    from evermatter import graph_drain
 
     root = handoff_vault
     assert EpistemicGraphIndex(root).available() is True
@@ -904,7 +907,7 @@ def test_a_write_under_a_mark_on_its_own_paths_is_queued_repair(
     """
     root = live_handoff_vault
     generated = root / GENERATED
-    caplog.set_level("INFO", logger="exomem.epistemic_graph")
+    caplog.set_level("INFO", logger="evermatter.epistemic_graph")
 
     outcomes: list[epistemic_graph.GraphDispatchResult] = []
     real_dispatch = epistemic_graph.upsert_after_write
@@ -1039,7 +1042,7 @@ def test_writes_faster_than_the_drain_stay_incremental_on_a_covered_gap(
     """
     root = live_handoff_vault
     generated = root / GENERATED
-    caplog.set_level("INFO", logger="exomem.epistemic_graph")
+    caplog.set_level("INFO", logger="evermatter.epistemic_graph")
 
     # The fixture publishes through `rebuild_all` and leaves no graph_sync
     # lineage, so the first write to take the probe answers at genesis. Consume
@@ -1704,7 +1707,7 @@ def test_startup_graph_validation_waits_out_a_governed_write(
     root = handoff_vault
     watcher = file_watcher.FileWatcher(root, debounce_seconds=0.2)
     graph = EpistemicGraphIndex(root)
-    caplog.set_level("INFO", logger="exomem.file_watcher")
+    caplog.set_level("INFO", logger="evermatter.file_watcher")
 
     # Force the cheap durable proof to decline so the expensive branch -- the
     # one that needs the boundary -- is the branch under test.
@@ -1838,9 +1841,9 @@ from test_graph_post_handoff_writes import (  # noqa: E402
     _seed_live_freshness,
 )
 
-import exomem.server  # noqa: F401 - a serving worker has loaded its MCP surface before its first write
-from exomem import deferred_index, epistemic_graph, file_watcher, freshness  # noqa: E402
-from exomem.epistemic_graph import EpistemicGraphIndex  # noqa: E402
+import evermatter.server  # noqa: F401 - a serving worker has loaded its MCP surface before its first write
+from evermatter import deferred_index, epistemic_graph, file_watcher, freshness  # noqa: E402
+from evermatter.epistemic_graph import EpistemicGraphIndex  # noqa: E402
 
 root = Path(sys.argv[2])
 phase = sys.argv[1]
@@ -1871,9 +1874,9 @@ if phase == "outgoing_live":
     # then creates it, so its last publications move the resolver topology.
     from types import SimpleNamespace
 
-    from exomem import graph_sync, index_sync  # noqa: E402
-    from exomem import vault as vault_module  # noqa: E402
-    from exomem.writer_lease import get_manager, mark_active_mutation_committed  # noqa: E402
+    from evermatter import graph_sync, index_sync  # noqa: E402
+    from evermatter import vault as vault_module  # noqa: E402
+    from evermatter.writer_lease import get_manager, mark_active_mutation_committed  # noqa: E402
     from test_graph_post_handoff_writes import _note  # noqa: E402
 
     _seed_live_freshness(root)
@@ -1947,9 +1950,9 @@ _seed_live_freshness(root)
 # into a process with no delta origin.
 from types import SimpleNamespace  # noqa: E402
 
-from exomem import readiness  # noqa: E402
-from exomem.cli_ops import OpError  # noqa: E402
-from exomem.writer_lease import LeaseConfig, LeaseManager  # noqa: E402
+from evermatter import readiness  # noqa: E402
+from evermatter.cli_ops import OpError  # noqa: E402
+from evermatter.writer_lease import LeaseConfig, LeaseManager  # noqa: E402
 
 _manager = LeaseManager(LeaseConfig(state_dir=root / ".exomem" / "lease-state"))
 _admitted = []
@@ -2002,7 +2005,7 @@ for index in range(WRITE_COUNT):
 # The watcher's own compare-and-ack, run here because this child has no watcher
 # thread: `graph_drift` reads a public snapshot, and an unrepaired external mark
 # fences public reads, which would report the fence rather than any drift.
-from exomem import index_sync  # noqa: E402
+from evermatter import index_sync  # noqa: E402
 
 for _ in range(12):
     if not deferred_index.list_graph_paths(root):
@@ -2234,7 +2237,7 @@ def test_an_unbounded_residue_still_refuses_adoption(
     handoff_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A residue larger than one drain pass is a different corpus, not a repair."""
-    from exomem import graph_drain
+    from evermatter import graph_drain
 
     root = handoff_vault
     generated = root / GENERATED
@@ -2256,7 +2259,7 @@ def test_a_residue_adoption_keeps_reads_refusing_until_the_repair_lands(
     handoff_vault: Path,
 ) -> None:
     """The marker is one value for the whole projection, so it stays withdrawn."""
-    from exomem import index_sync
+    from evermatter import index_sync
 
     root = handoff_vault
     page = root / GENERATED / "generated-note-0091.md"
@@ -2362,7 +2365,7 @@ def test_a_declined_adoption_names_the_condition_it_declined_on(
     test above and the causes that can be produced are pinned here.
     """
     root = handoff_vault
-    caplog.set_level("INFO", logger="exomem.warmup")
+    caplog.set_level("INFO", logger="evermatter.warmup")
 
     def raises(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("the indexed membership read failed")
@@ -2395,9 +2398,9 @@ def test_the_warm_up_reports_the_reason_an_adoption_declined(
     handoff_vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The operator reads the warm-up line, not the return value."""
-    from exomem import warmup
+    from evermatter import warmup
 
-    caplog.set_level("INFO", logger="exomem.warmup")
+    caplog.set_level("INFO", logger="evermatter.warmup")
     monkeypatch.setattr(warmup, "warmup_enabled", lambda: True, raising=True)
     monkeypatch.setattr(
         EpistemicGraphIndex, "_recall_memberships", lambda _self, **_kwargs: None, raising=True
@@ -2423,7 +2426,7 @@ def test_the_warm_up_adopts_after_the_seed_and_the_resolver(
     on the unconditional start-up path rather than inside `warm_caches`, so this
     pins the order in `warm_graph_handoff`.
     """
-    from exomem import warmup
+    from evermatter import warmup
 
     root = handoff_vault
     order: list[str] = []
@@ -2474,10 +2477,10 @@ def test_start_up_adopts_the_snapshot_when_the_resource_mode_skips_cpu_caches(
     and the replacement worker's first governed writes rebuilt the whole vault
     (164.8 s, then 46.7 s and 46.7 s).
     """
-    from exomem import warmup
+    from evermatter import warmup
 
     root = handoff_vault
-    caplog.set_level("INFO", logger="exomem.warmup")
+    caplog.set_level("INFO", logger="evermatter.warmup")
 
     monkeypatch.setattr(warmup, "warmup_enabled", lambda: True, raising=True)
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True, raising=True)
@@ -2521,7 +2524,7 @@ def test_the_warm_up_adopts_before_it_builds_the_semantic_corpus(
     seconds. It belongs in the first seconds of the warm, ahead of everything a
     writer waits on, and the order is pinned here rather than commented.
     """
-    from exomem import readiness, semantic_contract, warmup
+    from evermatter import readiness, semantic_contract, warmup
 
     root = handoff_vault
     order: list[str] = []
@@ -2580,7 +2583,7 @@ def test_start_up_adopts_the_snapshot_while_the_retrieval_catalog_is_repaired(
     writes with no delta origin -- the 0.84.1 failure, reached by a different
     door.
     """
-    from exomem import warmup
+    from evermatter import warmup
 
     monkeypatch.setattr(warmup, "warmup_enabled", lambda: True, raising=True)
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: False, raising=True)
@@ -2599,7 +2602,7 @@ def test_the_cache_preload_gate_still_skips_the_disposable_caches(
     handoff_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Hoisting adoption out of the gate must not drag the caches out with it."""
-    from exomem import warmup
+    from evermatter import warmup
 
     monkeypatch.setattr(warmup, "warmup_enabled", lambda: True, raising=True)
     assert warmup.warm_caches(handoff_vault, preload_cpu_caches=False) == {}
@@ -2669,9 +2672,9 @@ def test_a_rebuild_retarget_keeps_the_recall_resolver(
 
 def _trace_warm(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[list[str], list[str]]:
     """Trace cold parses, graph handoff, cache work and readiness marks."""
-    from exomem import readiness, semantic_contract, service_standby, warmup
+    from evermatter import readiness, semantic_contract, service_standby, warmup
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     if "semantic_corpus" in service_standby.carried_warm_components():
         semantic_contract.warm_corpus_context(root)
 
@@ -2728,7 +2731,7 @@ def test_a_cold_warm_carries_nothing_and_runs_every_step(
     handoff_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The control. Subtracting a carried warm must not change a cold start."""
-    from exomem import service_standby, warmup
+    from evermatter import service_standby, warmup
 
     service_standby.reset_for_tests()
     order, marked = _trace_warm(monkeypatch, handoff_vault)
@@ -2756,7 +2759,7 @@ def test_a_promoted_warm_repeats_neither_the_adoption_nor_the_corpus_build(
     46.8 ms before that, so nothing about the second adoption could have
     returned a different answer.
     """
-    from exomem import service_standby, warmup
+    from evermatter import service_standby, warmup
 
     monkeypatch.setattr(
         service_standby,
@@ -2780,7 +2783,7 @@ def test_an_uncarried_component_is_still_warmed_after_promotion(
     handoff_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A partial carry subtracts exactly what it names and nothing else."""
-    from exomem import service_standby, warmup
+    from evermatter import service_standby, warmup
 
     monkeypatch.setattr(
         service_standby,
@@ -2808,7 +2811,7 @@ def test_the_carried_components_are_ready_before_the_warm_thread_starts(
     close, so `start_background` marks them synchronously and this pins that: by
     the time it returns -- before any request can be served -- the gate is open.
     """
-    from exomem import readiness, service_standby, warmup
+    from evermatter import readiness, service_standby, warmup
 
     monkeypatch.setattr(
         service_standby,
@@ -2843,7 +2846,7 @@ def test_a_cold_start_marks_nothing_ready_before_its_warm_runs(
     handoff_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The control for the above: carrying nothing must not open the gate early."""
-    from exomem import readiness, service_standby, warmup
+    from evermatter import readiness, service_standby, warmup
 
     service_standby.reset_for_tests()
     started = threading.Event()

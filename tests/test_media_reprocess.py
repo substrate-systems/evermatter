@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     extract,
     extraction_parts,
@@ -20,8 +20,8 @@ from exomem import (
     preserve,
     prior_extraction,
 )
-from exomem.asr_facts import AsrFacts
-from exomem.vault import parse_frontmatter
+from evermatter.asr_facts import AsrFacts
+from evermatter.vault import parse_frontmatter
 
 WRONG = "[0:01] wrong language text"
 RIGHT = "[0:01] tere maailm"
@@ -29,8 +29,8 @@ RIGHT = "[0:01] tere maailm"
 
 @pytest.fixture(autouse=True)
 def _isolated_runtime(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
@@ -191,7 +191,12 @@ def test_reprocess_publishes_when_a_part_of_the_old_extraction_is_missing(
 
     now = sidecar.read_text(encoding="utf-8")
     assert RIGHT in now
-    assert media_jobs.status(vault)["jobs"] == []
+    # The ledger keeps one row per recording. Only the transcript comparison that the first transcription queued is
+    # left on it, waiting for the full-text index that this vault does not build; the reprocess leaves no stage.
+    assert [
+        (job.do_ocr, job.do_clip, job.do_reembed, job.do_offload, job.do_match)
+        for job in media_jobs.MediaJobStore(vault).pending_jobs()
+    ] == [(False, False, False, False, True)]
     assert not extraction_parts.folder_for(sidecar).exists()
     (link,) = prior_extraction.links_of(now)
     kept = extraction_parts.whole_text(vault, vault / f"{link}.md", (vault / f"{link}.md").read_text(encoding="utf-8"))
@@ -310,7 +315,7 @@ def test_a_declaration_is_not_refused_when_the_worker_claims_the_job_right_after
 def test_a_language_and_the_multilingual_mode_together_are_refused_before_any_work(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     engine = _Engine(monkeypatch)
     binary, _sidecar, _worker = _completed(vault, "rec.mp3")
@@ -329,7 +334,7 @@ def test_a_language_and_the_multilingual_mode_together_are_refused_before_any_wo
 def test_a_declaration_the_process_operation_cannot_apply_is_refused_not_ignored(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     _Engine(monkeypatch)
     pdf = preserve.preserve_bytes(
@@ -549,7 +554,7 @@ def test_a_blocked_reprocess_leaves_the_completed_sidecar_alone_and_is_not_retri
 def test_a_reprocess_a_paused_start_blocked_runs_with_its_language_after_a_start_with_extraction(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     engine = _Engine(monkeypatch)
     binary, sidecar, worker = _completed(vault, "rec.mp3")
@@ -559,11 +564,11 @@ def test_a_reprocess_a_paused_start_blocked_runs_with_its_language_after_a_start
     monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
     started = None
     try:
-        monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
         assert server_runtime._start_media_worker(vault) is None
         (paused,) = media_jobs.status(vault)["jobs"]
 
-        monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+        monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
         started = server_runtime._start_media_worker(vault)
         assert started is not None
         deadline = time.monotonic() + 10

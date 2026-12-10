@@ -14,7 +14,7 @@ import pytest
 from test_capture_attempts import attempts, authored, reserve  # noqa: F401
 from test_passage_evidence import publish_reference
 
-from exomem import (
+from evermatter import (
     capture_attempts,
     embeddings,
     file_watcher,
@@ -23,19 +23,20 @@ from exomem import (
     held_fs,
     memory_refs,
     privacy_log,
+    reserved_paths,
     source_custody,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import owner_principal, request_scope
 
 IDENTITY = {"system": "archive", "record_id": "survey", "revision": "one"}
 
 
 @pytest.fixture
 def erasable(monkeypatch, vault):
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     # A Cloud cell keeps process logs content-private; tests outside that cell cover the unknown host log.
     monkeypatch.setattr(privacy_log, "content_private_logging_enabled", lambda env=None: True)
     # A service runs this daemon; without it a graph drop queued for repair never acknowledges.
@@ -156,7 +157,7 @@ def test_an_unsettled_answer_says_when_a_repeat_can_see_the_graph_drain(vault, a
 
 def test_a_quiet_vault_reaches_complete_and_settled_with_no_other_write(vault, attempts, erasable):
     """A creator cell may write nothing for days, so the erase alone must retire the graph's handoff record of the page."""
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     _manager, call = attempts
     path, reference, source_hash = capture(vault, call)
@@ -223,11 +224,19 @@ def _file_holders(file, encoded):
 
 def test_complete_leaves_no_row_or_file_that_names_or_holds_the_source(vault, attempts, erasable, tmp_path):
     """The birth claim: after complete, no live store under the vault or its state names the page or holds its text."""
-    from exomem import state_paths
+    from evermatter import state_paths
 
-    _manager, call = attempts
+    manager, call = attempts
     path, reference, source_hash = capture(vault, call)
     call("ask_memory", query="café dawn")
+    # Registering a relations file beside the page puts the page's name in the private-identity change log.
+    relations = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    with (
+        manager.mutation_guard(vault),
+        reserved_paths._subsystem_authority_scope("vault_store.relationships"),
+        reserved_paths._identity_coordination_scope(vault, descriptor_ids=(relations,)),
+    ):
+        reserved_paths._note_identity_changes(vault, relations, [path + reserved_paths.RELATIONS_FILE_SUFFIX])
     roots = [vault, state_paths.state_store_root(), tmp_path / "attempt-state"]
     needles = [path, path.rsplit("/", 1)[-1].removesuffix(".md"), "opens at dawn"]
     assert _holders(roots, needles)  # The sweep sees the Source while it exists.
@@ -237,6 +246,35 @@ def test_complete_leaves_no_row_or_file_that_names_or_holds_the_source(vault, at
     assert result["status"] == "complete", json.dumps(result)
     holders = _holders(roots, needles)
     assert holders == [], "\n".join(holders)
+
+
+def test_forget_also_removes_the_copy_that_a_cut_short_trim_left(tmp_path, monkeypatch):
+    """A trim writes the records that it keeps to a copy before it swaps them in. A process that dies
+    between the two leaves that copy, and an erased note's name in it would outlive the erasure."""
+    from evermatter import identity_change_log
+
+    token = tmp_path / "generation.txt"
+    identity_change_log.append_link(token, None, "first")
+    identity_change_log.append_done(token, "first", names=[("relations", "Old note.md")], families=[], overflow=False)
+    identity_change_log.append_link(token, "first", "second")
+    identity_change_log.append_done(
+        token, "second", names=[("relations", "Erased note.md")], families=[], overflow=False)
+
+    class Died(BaseException):
+        pass
+
+    def die(*_args):
+        raise Died
+
+    monkeypatch.setattr(identity_change_log.os, "replace", die)
+    with pytest.raises(Died):
+        identity_change_log.trim(token, "first")
+    monkeypatch.undo()
+    assert len(_holders([tmp_path], ["Erased note"])) == 2  # The log and the copy that the trim left.
+
+    assert identity_change_log.forget(token)
+
+    assert _holders([tmp_path], ["Erased note"]) == []
 
 
 def test_repeat_returns_the_same_target_and_a_conflicting_rebind_is_refused(vault, attempts, erasable):
@@ -261,9 +299,9 @@ def test_an_enrolled_capture_leaves_its_path_out_of_the_write_log(vault, attempt
 
     monkeypatch.setattr(privacy_log, "content_private_logging_enabled", lambda env=None: False)
     # The suite's embedding switch also silences the query logs.
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_QUERY_LOG", raising=False)
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     install_encoder(monkeypatch)
     _manager, call = attempts
     path, _reference, _hash = capture(vault, call)
@@ -283,7 +321,7 @@ def test_an_admitted_erasure_finishes_after_the_policy_is_disabled(vault, attemp
                                             source_identity={**IDENTITY, "record_id": "second"})
     first = erase(call, reference, source_hash)
     assert first["status"] == "pending" and first["settled"] is False, first
-    monkeypatch.delenv("EXOMEM_SOURCE_ERASURE_POLICY")
+    monkeypatch.delenv("EVERMATTER_SOURCE_ERASURE_POLICY")
 
     result = drive(call, reference, source_hash)
 
@@ -296,7 +334,7 @@ def test_a_catalogue_built_before_the_erase_is_not_adopted_after_it(vault, attem
     """A standby builds its catalogue apart from the erase; adopting it after the cutoff would serve the Source again."""
     import sqlite3
 
-    from exomem import lexstore
+    from evermatter import lexstore
 
     _manager, call = attempts
     assert lexstore.get_store(vault).rebuild_atomic()  # A live cell keeps its lexical index built.
@@ -316,7 +354,7 @@ def test_a_catalogue_staged_before_the_erase_is_not_adopted_at_boot(vault, attem
     """A new release stages its catalogue while the old cell serves; adopting it after the cutoff would serve the Source again."""
     import sqlite3
 
-    from exomem import catalogue_prewarm, lexstore
+    from evermatter import catalogue_prewarm, lexstore
 
     _manager, call = attempts
     assert lexstore.get_store(vault).rebuild_atomic()  # A live cell keeps its lexical index built.
@@ -343,7 +381,7 @@ def test_a_disabled_policy_refusal_reveals_no_target_and_writes_nothing(vault, a
     """A refused caller must not learn whether the Source exists, and the refusal must leave no private trace."""
     manager, call = attempts
     _path, reference, source_hash = capture(vault, call)
-    monkeypatch.delenv("EXOMEM_SOURCE_ERASURE_POLICY")
+    monkeypatch.delenv("EVERMATTER_SOURCE_ERASURE_POLICY")
 
     def schema():
         with manager.idempotency._connect() as conn:
@@ -363,8 +401,8 @@ def test_a_disabled_policy_refusal_reveals_no_target_and_writes_nothing(vault, a
 
 
 def test_store_mode_refuses_and_its_policy_read_reports_disabled(vault, attempts, erasable, monkeypatch):
-    from exomem import source_erasure
-    from exomem.vault_store import mode
+    from evermatter import source_erasure
+    from evermatter.vault_store import mode
 
     _manager, call = attempts
     monkeypatch.setattr(mode, "store_mode_active", lambda root: True)
@@ -384,11 +422,11 @@ def test_missing_manifest_and_page_is_unknown_never_complete(vault, attempts, er
 
 def test_unenrolled_source_is_refused(vault, attempts, erasable, monkeypatch):
     manager, call = attempts
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":[]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":[]}')
     args = authored()
     path = call("capture_source", **args)["source"]["path"]
     text = (vault / path).read_text(encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     with pytest.raises(Exception, match="SOURCE_ERASURE_NOT_ENROLLED"):
         erase(call, memory_refs.ref_from_markdown(text), vault_module.content_hash(text))
     assert (vault / path).read_text(encoding="utf-8") == text
@@ -453,7 +491,7 @@ def test_dependency_publication_after_the_cutoff_is_refused(vault, attempts, era
 
 def test_an_allocation_whose_page_never_published_is_retired_through_its_attempt(vault, attempts, erasable, monkeypatch):
     """Without this, a capture that crashed before publication would leave its allocation unerasable forever."""
-    from exomem import add
+    from evermatter import add
 
     manager, call = attempts
     args = authored()
@@ -476,7 +514,7 @@ def test_a_copy_reserved_before_its_native_binding_closes_as_no_effect(vault, at
     """A crash between the catalogue reservation and the native binding must not leave the erase unknown forever."""
     import uuid
 
-    from exomem import source_native_custody
+    from evermatter import source_native_custody
 
     manager, call = attempts
     _path, reference, source_hash = capture(vault, call)
@@ -517,7 +555,7 @@ def test_host_without_content_private_logs_reports_unknown(vault, attempts, eras
 
 def test_an_erase_whose_graph_index_was_disabled_settles_as_unknown(vault, attempts, erasable, monkeypatch):
     """A disabled graph index never drops the rows it stored, so the answer must settle rather than loop."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     _manager, call = attempts
     path, reference, source_hash = capture(vault, call)
@@ -525,7 +563,7 @@ def test_an_erase_whose_graph_index_was_disabled_settles_as_unknown(vault, attem
     while not epistemic_graph.holds_page(vault, path, source_hash=source_hash, reference=reference):
         assert time.monotonic() < deadline, "the graph never indexed the captured page"
         time.sleep(0.2)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     result = drive(call, reference, source_hash, seconds=20.0)
     derived = result["components"]["derived"]
     assert result["status"] == "unknown" and result["settled"] is True, json.dumps(result)
@@ -536,7 +574,7 @@ def test_an_erase_whose_graph_index_was_disabled_settles_as_unknown(vault, attem
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a file mode the process obeys")
 def test_a_read_that_fails_once_keeps_the_answer_open_until_a_repeat_finishes(vault, attempts, erasable):
     """A store that could not be read this time is no lasting unknown: the caller must repeat, not stop."""
-    from exomem import working_set_heat
+    from evermatter import working_set_heat
 
     _manager, call = attempts
     path, reference, source_hash = capture(vault, call)
@@ -602,13 +640,13 @@ def test_service_erases_a_captured_source_with_passages_until_every_owner_acknow
     from fastmcp import Client
     from test_vault_store_embeddings import install_encoder
 
-    from exomem import freshness, readiness, server
+    from evermatter import freshness, readiness, server
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     monkeypatch.delenv("KB_MCP_DISABLE_EMBEDDINGS", raising=False)
     install_encoder(monkeypatch)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     args = {"title": "Harbour survey", "source_kind": "session", "source_identity": IDENTITY,
             "passages": [{"key": "r/42", "text": "The lantern keeper logs oil."}]}
 
@@ -643,8 +681,8 @@ def test_service_erases_a_captured_source_with_passages_until_every_owner_acknow
             watcher = file_watcher.FileWatcher(vault)
             watcher._raw_witness.activate()
             assert watcher._flush_raw(census=True)
-            monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-            monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+            monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+            monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
             found = await until(lambda: answered("lantern"), "the passage index to answer")
             assert [hit["ref"] for hit in found["hits"]] == [reference], found
             listed = await call("inspect_memory", {"operation": "sources.inventory", "arguments": {"system": "archive"}})
@@ -700,10 +738,10 @@ def test_service_erases_a_captured_source_with_passages_until_every_owner_acknow
 _CHILD = """
 import os, sys, time
 from pathlib import Path
-from exomem import (_held_fs_posix, commands, graph_drain, graph_sync, held_fs, index_sync, privacy_log, source_custody,
+from evermatter import (_held_fs_posix, commands, graph_drain, graph_sync, held_fs, index_sync, privacy_log, source_custody,
                     source_eraser, writer_lease)
-from exomem.cli_ops import OpError
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import owner_principal, request_scope
 
 vault, state, reference, source_hash, phase, pages = sys.argv[1:]
 privacy_log.content_private_logging_enabled = lambda env=None: True  # As the erasable fixture does.
@@ -794,7 +832,7 @@ def _staged(vault, path: str) -> list[str]:
                                    "before_completion_record", "after_completion_record"])
 def test_a_process_killed_at_each_phase_is_finished_by_a_later_retry(vault, attempts, erasable, tmp_path, phase):
     """Each phase leaves a different durable state; a retry must reach complete from every one of them."""
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     _manager, call = attempts
     path, reference, source_hash = capture(vault, call)
@@ -834,14 +872,14 @@ def test_a_crash_after_the_page_move_finishes_when_another_source_takes_the_free
 def test_a_delayed_retry_from_a_fresh_process_finishes_without_touching_later_captures(vault, attempts, erasable,
                                                                                       monkeypatch):
     """A caller retries hours later from another process, after other Sources were captured."""
-    from exomem import source_eraser
+    from evermatter import source_eraser
 
     _manager, call = attempts
     path, reference, source_hash = capture(vault, call)
     monkeypatch.setattr(source_eraser._Eraser, "_derived", lambda self, progress, manifest: {"state": "pending"})
     assert erase(call, reference, source_hash)["status"] == "pending"
     monkeypatch.undo()
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     monkeypatch.setattr(privacy_log, "content_private_logging_enabled", lambda env=None: True)
     writer_lease.reset_managers_for_tests()
     other, other_ref, _other_hash = capture(vault, call, title="Second survey", source_identity={**IDENTITY, "record_id": "second"})
@@ -853,7 +891,7 @@ def test_a_delayed_retry_from_a_fresh_process_finishes_without_touching_later_ca
 
 def test_a_recapture_at_the_same_path_keeps_the_new_incarnation_indexed(vault, attempts, erasable, monkeypatch):
     """Path-keyed owners must drop the retired rows without dropping the fresh page that reuses the name."""
-    from exomem import lexstore, source_eraser
+    from evermatter import lexstore, source_eraser
 
     _manager, call = attempts
     assert lexstore.get_store(vault).rebuild_atomic()  # A live cell keeps its lexical index built.
@@ -861,7 +899,7 @@ def test_a_recapture_at_the_same_path_keeps_the_new_incarnation_indexed(vault, a
     monkeypatch.setattr(source_eraser._Eraser, "_derived", lambda self, progress, manifest: {"state": "pending"})
     assert erase(call, reference, source_hash)["status"] == "pending"
     monkeypatch.undo()
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     monkeypatch.setattr(privacy_log, "content_private_logging_enabled", lambda env=None: True)
     fresh_path, fresh_ref, fresh_hash = capture(vault, call)
     assert fresh_path == path and fresh_ref != reference
@@ -879,7 +917,7 @@ def _seed_unclosable_copies(vault, manager, reference: str, copies: int, unrelat
     import itertools
     import uuid
 
-    from exomem import source_native_custody
+    from evermatter import source_native_custody
 
     with manager.mutation_guard(vault):
         store = generated_fragment_store.GeneratedFragmentStore(vault)
@@ -949,7 +987,7 @@ def _progress_cost(vault, attempts, monkeypatch, copies: int, unrelated: int) ->
     _path, reference, source_hash = capture(vault, call)
     image_id = _seed_unclosable_copies(vault, manager, reference, copies, unrelated)
     assert erase(call, reference, source_hash)["status"] != "complete"  # Mismatched copies never acknowledge.
-    from exomem import source_eraser
+    from evermatter import source_eraser
 
     # The graph's currency probe reads two fixed sidecar rows; a background build's timing must not change the count.
     monkeypatch.setattr(source_eraser._Eraser, "_owner_done", lambda self, component, outcome, path, reused: True)
@@ -994,7 +1032,7 @@ def test_a_progress_call_costs_the_same_however_many_copies_or_unrelated_sources
 def test_a_refused_journal_restart_advances_the_retirement_generation_once(vault, attempts, monkeypatch):
     """The caller repeats until the journal restarts. Each advance makes a repair rebuild in flight decline, and a
     refused restart schedules that repair, so an advance on every repeat would keep the repair from publishing."""
-    from exomem import lexstore, source_eraser
+    from evermatter import lexstore, source_eraser
 
     manager, _call = attempts
 
@@ -1018,7 +1056,7 @@ def test_a_refused_journal_restart_advances_the_retirement_generation_once(vault
 
 def test_an_erasure_waits_for_the_face_store_to_drop_the_pages_rows(vault, attempts, erasable, monkeypatch):
     """Catches an erasure reported complete while the face store's cleanup failed."""
-    from exomem import face_groups
+    from evermatter import face_groups
 
     _manager, call = attempts
     _path, reference, source_hash = capture(vault, call)

@@ -15,8 +15,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from exomem import capture_sweep, epistemic_graph
-from exomem.vault import WikilinkResolver
+from evermatter import capture_sweep, epistemic_graph
+from evermatter.vault import WikilinkResolver
 
 A = "Knowledge Base/Notes/a.md"
 B = "Knowledge Base/Notes/b.md"
@@ -76,6 +76,8 @@ def _corpus(
         resolver_stems=resolver.stems,
         resolver_titles=resolver.titles,
         resolver_candidates_by_key=resolver.candidates_by_key,
+        resolver_link_index=resolver.link_index,
+        obsidian_rule=[],
     )
 
 
@@ -189,7 +191,7 @@ def test_no_prior_eligible_page_is_still_only_one_page_total(tmp_path: Path) -> 
 def test_withheld_when_structural_suggestions_is_off(
     monkeypatch, tmp_path: Path
 ) -> None:
-    from exomem import envelope
+    from evermatter import envelope
 
     _seed(tmp_path, {A: _link_body()})
     monkeypatch.setattr(envelope, "active", lambda *a, **k: {"structural_suggestions": "off"})
@@ -201,7 +203,7 @@ def test_withheld_when_structural_suggestions_is_off(
 
 def test_withheld_while_a_mutation_batch_is_active(tmp_path: Path) -> None:
     """Two notes in one batch count once: the seam is silent inside the batch."""
-    from exomem import due_state
+    from evermatter import due_state
 
     _seed(tmp_path, {A: _link_body()})
     page = _page(NEW, ((NAME, 3),))
@@ -224,7 +226,7 @@ def test_a_warming_graph_sends_nothing(tmp_path: Path) -> None:
 
 def test_a_disabled_graph_index_sends_nothing(monkeypatch, tmp_path: Path) -> None:
     _seed(tmp_path, {A: _link_body()})
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     page = _page(NEW, ((NAME, 3),))
     corpus = _corpus(tmp_path, pages={A: _page_state(A, title="A")})
 

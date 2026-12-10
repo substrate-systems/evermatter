@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # Shared service-location helpers for macOS/Linux. Source from the other scripts:
 #   . "$SCRIPT_DIR/_service-common.sh"
 #
@@ -10,12 +11,79 @@
 #
 # The rendered launchd plist / systemd unit is the source of truth, so ask it.
 
-exomem_label() { echo "com.exomem"; }
-exomem_service_name() { echo "exomem"; }
+# The installer-owned POSIX name decision: the installed unit anchors it, because the CLI bin
+# directory already uses `$XDG_DATA_HOME/evermatter` and macOS application support is case-insensitive.
+# A shell mirror of evermatter.install_names.posix_name, kept in step by tests/test_install_names.py.
+_exomem_unit_file_for_name() {
+    local name="$1"
+    case "$(uname -s)" in
+        Darwin) printf '%s/Library/LaunchAgents/com.%s.plist\n' "$HOME" "$name" ;;
+        Linux)  printf '%s/systemd/user/%s.service\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "$name" ;;
+        *)      return 1 ;;
+    esac
+}
+
+_exomem_config_root_for_name() {
+    local name="$1"
+    local capitalized
+    case "$name" in
+        exomem) capitalized="Exomem" ;;
+        evermatter) capitalized="Evermatter" ;;
+        *) return 1 ;;
+    esac
+    case "$(uname -s)" in
+        Darwin) printf '%s/Library/Application Support/%s\n' "$HOME" "$capitalized" ;;
+        Linux)  printf '%s/%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "$name" ;;
+        *)      return 1 ;;
+    esac
+}
+
+_exomem_default_service_root_for_name() {
+    local name="$1"
+    case "$(uname -s)" in
+        Darwin) printf '%s/service\n' "$(_exomem_config_root_for_name "$name")" ;;
+        Linux)  printf '%s/%s/service\n' "${XDG_DATA_HOME:-$HOME/.local/share}" "$name" ;;
+        *)      return 1 ;;
+    esac
+}
+
+_exomem_unlinked_install_path() {
+    local path="$1"
+    [[ ( -e "$path" || -L "$path" ) && ! -L "$path" && ! -L "${path%/*}" ]]
+}
+
+exomem_installer_name() {
+    local new_unit old_unit old_config old_service_root
+    new_unit="$(_exomem_unit_file_for_name evermatter)" || return 1
+    old_unit="$(_exomem_unit_file_for_name exomem)" || return 1
+    old_config="$(_exomem_config_root_for_name exomem)" || return 1
+    old_service_root="$(_exomem_default_service_root_for_name exomem)" || return 1
+    if [[ -e "$new_unit" || -L "$new_unit" ]]; then
+        printf 'evermatter\n'
+    elif [[ -e "$old_unit" || -L "$old_unit" ]] \
+        || _exomem_unlinked_install_path "$old_config/service.env" \
+        || _exomem_unlinked_install_path "$old_service_root"; then
+        printf 'exomem\n'
+    else
+        printf 'evermatter\n'
+    fi
+}
+
+exomem_config_root() {
+    _exomem_config_root_for_name "$(exomem_installer_name)"
+}
+
+exomem_default_service_root() {
+    _exomem_default_service_root_for_name "$(exomem_installer_name)"
+}
+
+exomem_label() { printf 'com.%s\n' "$(exomem_installer_name)"; }
+exomem_service_name() { exomem_installer_name; }
 
 EXOMEM_SERVICE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-receipt.py"
-EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/exomem/managed_stop.py"
+EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/managed_stop.py"
+EXOMEM_SERVICE_STATE_BINDING_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/service_state_binding.py"
 
 exomem_lock_managed_operator() {
     exomem_lock_file "$1/operator.lock" "$2"
@@ -36,41 +104,41 @@ exomem_lock_file() {
 
 # Setting names. The package (env_compat) holds this rule; the shell readers keep
 # this one copy, and tests/test_setting_names_in_step.py keeps it in step. A setting
-# `EXOMEM_X` may also be named `EVERMATTER_X` or the pre-rename `KB_MCP_X`; read
-# `EXOMEM_X`, else `EVERMATTER_X`, else `KB_MCP_X`. A placement setting (it picks
-# the vault or a state root) that a source names both `EXOMEM_X` and `EVERMATTER_X`
+# `EVERMATTER_X` may also be named `EXOMEM_X` or the pre-rename `KB_MCP_X`; read
+# `EVERMATTER_X`, else `EXOMEM_X`, else `KB_MCP_X`. A placement setting (it picks
+# the vault or a state root) that a source names both `EVERMATTER_X` and `EXOMEM_X`
 # with different values is refused: a guess runs on the wrong data. The message
-# names both variables, never the values. Any other conflict lets `EXOMEM_X` win.
+# names both variables, never the values. Any other conflict lets `EVERMATTER_X` win.
 #
-# exomem_resolve_setting LOOKUP SOURCE EXOMEM_X [LOOKUP_ARGS...] prints the value.
+# exomem_resolve_setting LOOKUP SOURCE EVERMATTER_X [LOOKUP_ARGS...] prints the value.
 # LOOKUP LITERAL_NAME [LOOKUP_ARGS...] prints that one name's value and returns 1
 # when the source does not set it, so a set but empty name still counts as set.
 exomem_resolve_setting() {
     local lookup="$1" source="$2" name="$3" suffix
-    local explicit="" evermatter="" legacy=""
-    local has_explicit=1 has_evermatter=1 has_legacy=1
+    local canonical="" previous="" legacy=""
+    local has_canonical=1 has_previous=1 has_legacy=1
     shift 3
-    if [[ "$name" != EXOMEM_* ]]; then
+    if [[ "$name" != EVERMATTER_* ]]; then
         "$lookup" "$name" "$@" || true
         return 0
     fi
-    suffix="${name#EXOMEM_}"
-    if explicit="$("$lookup" "EXOMEM_$suffix" "$@")"; then has_explicit=0; fi
-    if evermatter="$("$lookup" "EVERMATTER_$suffix" "$@")"; then has_evermatter=0; fi
+    suffix="${name#EVERMATTER_}"
+    if canonical="$("$lookup" "EVERMATTER_$suffix" "$@")"; then has_canonical=0; fi
+    if previous="$("$lookup" "EXOMEM_$suffix" "$@")"; then has_previous=0; fi
     if legacy="$("$lookup" "KB_MCP_$suffix" "$@")"; then has_legacy=0; fi
-    if (( has_explicit == 0 )); then
-        if (( has_evermatter == 0 )) && [[ "$evermatter" != "$explicit" ]]; then
+    if (( has_canonical == 0 )); then
+        if (( has_previous == 0 )) && [[ "$previous" != "$canonical" ]]; then
             # The closed set of settings that choose where data lives, defined by the package itself.
             case "$suffix" in
                 VAULT_PATH|STATE_ROOT|HOSTED_STATE_ROOT)
-                    echo "EVERMATTER_$suffix and EXOMEM_$suffix are set to different values in $source, so it is unclear which to use. Set each value once, under its EVERMATTER_ name, and remove or unset the other name, then run it again." >&2
+                    echo "EXOMEM_$suffix and EVERMATTER_$suffix are set to different values in $source, so it is unclear which to use. Set each value once, under its EVERMATTER_ name, and remove or unset the other name, then run it again." >&2
                     return 2
                     ;;
             esac
         fi
-        printf '%s' "$explicit"
-    elif (( has_evermatter == 0 )); then
-        printf '%s' "$evermatter"
+        printf '%s' "$canonical"
+    elif (( has_previous == 0 )); then
+        printf '%s' "$previous"
     elif (( has_legacy == 0 )); then
         printf '%s' "$legacy"
     fi
@@ -84,31 +152,31 @@ exomem_process_env_lookup() {
     printf '%s' "${!literal}"
 }
 
-# Read EXOMEM_X out of the process environment under any of its names.
+# Read EVERMATTER_X out of the process environment under any of its names.
 exomem_process_setting() {
     exomem_resolve_setting exomem_process_env_lookup "the process environment" "$1"
 }
 
-# Force EXOMEM_X to a value for every process this shell starts: set it and remove the
-# EVERMATTER_X and KB_MCP_X spellings from the process environment. A child that
+# Force EVERMATTER_X to a value for every process this shell starts: set it and remove the
+# EXOMEM_X and KB_MCP_X spellings from the process environment. A child that
 # inherited both names with different values would refuse to start (the package rule
 # above), so a forced value that left an inherited alias in place would stop it.
 exomem_export_setting() {
     local name="$1" value="$2"
-    [[ "$name" == EXOMEM_?* ]] || { echo "exomem_export_setting takes an EXOMEM_ name, not $name" >&2; return 2; }
-    unset "EVERMATTER_${name#EXOMEM_}" "KB_MCP_${name#EXOMEM_}"
+    [[ "$name" == EVERMATTER_?* ]] || { echo "exomem_export_setting takes an EVERMATTER_ name, not $name" >&2; return 2; }
+    unset "EXOMEM_${name#EVERMATTER_}" "KB_MCP_${name#EVERMATTER_}"
     export "$name=$value"
 }
 
 exomem_transition_receipt_path() {
     local service_id="$1" root
     [[ "$service_id" =~ ^[A-Za-z0-9_.@-]+$ ]] || return 2
-    if [[ -n "${EXOMEM_TRANSITION_RECEIPT_ROOT:-}" ]]; then
-        root="$EXOMEM_TRANSITION_RECEIPT_ROOT"
+    if [[ -n "${EVERMATTER_TRANSITION_RECEIPT_ROOT:-}" ]]; then
+        root="$EVERMATTER_TRANSITION_RECEIPT_ROOT"
     elif [[ "$(uname -s)" == "Darwin" ]]; then
-        root="$HOME/Library/Application Support/Exomem/transitions"
+        root="$(exomem_config_root)/transitions"
     else
-        root="${XDG_STATE_HOME:-$HOME/.local/state}/exomem/transitions"
+        root="$(exomem_state_home)/transitions"
     fi
     [[ "$root" == /* ]] || return 2
     printf '%s/%s.json\n' "$root" "$service_id"
@@ -286,7 +354,8 @@ exomem_service_python() {
 
 exomem_service_is_managed() {
     local unit="${1:-}"
-    [[ -f "$unit" ]] && grep -Eq '^ExecStart=.* -m exomem\.service_manager serve([[:space:]]|$)' "$unit"
+    # Both names: a unit from before the rename says exomem; the D5 removal review drops it.
+    [[ -f "$unit" ]] && grep -Eq '^ExecStart=.* -m (evermatter|exomem)\.service_manager serve([[:space:]]|$)' "$unit"
 }
 
 exomem_managed_runtime_dir() {
@@ -300,7 +369,8 @@ for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
     if line.startswith("ExecStart="):
         args = shlex.split(line.partition("=")[2])
         start = 2 if args[1:2] == ["-I"] else 1
-        if args[start:start + 3] == ["-m", "exomem.service_manager", "serve"]:
+        # Both names: a unit from before the rename says exomem; the D5 removal review drops it.
+        if args[start:start + 3] in (["-m", "evermatter.service_manager", "serve"], ["-m", "exomem.service_manager", "serve"]):
             print(args[args.index("--runtime-dir") + 1])
             break
 PY
@@ -554,125 +624,65 @@ exomem_wait_worker_pid() {
     return 1
 }
 
+# Whether following $1's own symlinks reaches the path $2 itself, not merely where
+# it resolves: a realpath comparison cannot tell a forward link at the old path from
+# a reverse link at the new one when both end at the same data; this literal walk can.
+# A hop cap stands in for the cycle set the Python mirror keeps. Bash 3.2-safe.
+_exomem_links_through() {
+    local current="$1" waypoint="$2" target hops=0
+    while [[ -L "$current" && $hops -lt 40 ]]; do
+        target="$(readlink "$current")" || return 1
+        [[ "$target" == /* ]] || target="$(dirname "$current")/$target"
+        [[ "$target" == "$waypoint" ]] && return 0
+        current="$target"
+        hops=$((hops + 1))
+    done
+    return 1
+}
+
+# The state home under the machine's one product name: `evermatter` when that
+# state home is a real directory or the `exomem` one links to it while it does
+# not itself link back (the link `--undo` leaves); else `exomem` when the `exomem`
+# state home or another old location exists; else `evermatter`.
+# A shell mirror of evermatter.machine_paths.name_for, kept in step by tests/test_state_move.py.
+exomem_state_home() {
+    local base="${XDG_STATE_HOME:-$HOME/.local/state}" old_location
+    # Python's Path drops a trailing slash; the link-chain comparison below must see the same spelling.
+    while [[ "$base" == */ && "$base" != / ]]; do base="${base%/}"; done
+    local -a old_locations=("$HOME/.exomem/config.json")
+    if [[ "$(uname -s)" == "Darwin" && -z "${XDG_STATE_HOME:-}" ]]; then
+        old_locations+=("$HOME/Library/Application Support/exomem/local-imports"
+            "$HOME/Library/Application Support/exomem/cloud-imports")
+    fi
+    if [[ -d "$base/evermatter" && ! -L "$base/evermatter" ]] || {
+        [[ -L "$base/exomem" && -d "$base/evermatter" ]] &&
+            [[ "$(cd -P "$base/exomem" && pwd -P)" == "$(cd -P "$base/evermatter" && pwd -P)" ]] &&
+            ! _exomem_links_through "$base/evermatter" "$base/exomem"
+    }; then
+        printf '%s/evermatter\n' "$base"
+        return
+    fi
+    for old_location in "$base/exomem" "${old_locations[@]}"; do
+        if [[ -e "$old_location" || -L "$old_location" ]]; then
+            printf '%s/exomem\n' "$base"
+            return
+        fi
+    done
+    printf '%s/evermatter\n' "$base"
+}
+
 exomem_platform_state_root() {
-    printf '%s/exomem/state\n' "${XDG_STATE_HOME:-$HOME/.local/state}"
+    printf '%s/state\n' "$(exomem_state_home)"
 }
 
 # Return and, when absent, persist the exact state root consumed by both the
 # target interpreter and its managed service. The helper prints only that path;
-# it never renders the rest of the service environment.
+# it never renders the rest of the service environment. The reader and writer
+# live in the package (service_state_binding.py), which `evermatter move-state`
+# shares; the service's interpreter runs that file as its stdin program.
 exomem_bind_service_state_root() {
     local unit_file="$1" python="$2" preferred="${3:-}" mode="${4:-bind}"
-    "$python" - "$unit_file" "$(uname -s)" "$preferred" "$mode" <<'PY'
-from __future__ import annotations
-
-import os
-import plistlib
-import re
-import sys
-from pathlib import Path
-
-unit = Path(sys.argv[1])
-platform = sys.argv[2]
-preferred = sys.argv[3].strip()
-mode = sys.argv[4]
-
-def atomic_write(path: Path, data: bytes) -> None:
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_bytes(data)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
-
-# The binding may be named under any of the state root's names. The rule is
-# exomem_resolve_setting's (read EXOMEM_, else EVERMATTER_, else KB_MCP_; refuse
-# EXOMEM_ against EVERMATTER_ with different values), kept in step by
-# tests/test_setting_names_in_step.py. The writer below persists the binding as EVERMATTER_STATE_ROOT.
-NAMES = ("EXOMEM_STATE_ROOT", "EVERMATTER_STATE_ROOT", "KB_MCP_STATE_ROOT")
-EMITTED = NAMES[1]
-
-def resolve_existing(found: dict[str, str], source: str) -> str:
-    found = {name: value.strip() for name, value in found.items()}
-    explicit = found.get(NAMES[0])
-    if explicit is not None and NAMES[1] in found and found[NAMES[1]] != explicit:
-        raise SystemExit(
-            f"{NAMES[1]} and {NAMES[0]} are set to different values in {source}, "
-            "so it is unclear which to use. Set each value once, under its EVERMATTER_ name, "
-            "and remove or unset the other name, then run it again."
-        )
-    return next((found[name] for name in NAMES if name in found), "")
-
-if platform == "Darwin":
-    binding_path = unit
-    payload = plistlib.loads(unit.read_bytes())
-    environment = payload.setdefault("EnvironmentVariables", {})
-    existing = resolve_existing(
-        {name: str(environment[name]) for name in NAMES if name in environment}, str(unit)
-    )
-else:
-    text = unit.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^EnvironmentFile=([^\n]+)$", text)
-    if not match:
-        raise SystemExit("managed systemd unit has no EnvironmentFile")
-    encoded = match.group(1).strip().lstrip("-")
-    env_path = Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), encoded))
-    binding_path = env_path
-    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
-    found: dict[str, str] = {}
-    for line in lines:
-        name, sep, value = line.partition("=")
-        if sep and name in NAMES:
-            if len(value) >= 2 and value[0] == value[-1] == '"':
-                value = value[1:-1].replace(r'\"', '"').replace(r"\\", "\\")
-            found[name] = value
-    existing = resolve_existing(found, str(env_path))
-if mode == "binding-path":
-    print(binding_path.expanduser().resolve(strict=False))
-    raise SystemExit(0)
-
-resolved_existing = (
-    str(Path(existing).expanduser().resolve(strict=False)) if existing else ""
-)
-resolved_preferred = (
-    str(Path(preferred).expanduser().resolve(strict=False)) if preferred else ""
-)
-if mode == "bind" and resolved_existing and resolved_preferred and resolved_existing != resolved_preferred:
-    raise SystemExit("managed EXOMEM_STATE_ROOT does not match the durable transition receipt")
-selected = resolved_existing or resolved_preferred
-if not selected or not Path(selected).is_absolute():
-    raise SystemExit("managed EXOMEM_STATE_ROOT must be absolute")
-if mode == "select":
-    print(selected)
-    raise SystemExit(0)
-if mode != "bind":
-    raise SystemExit("invalid state-root binding mode")
-
-# A binding that this writes is persisted as EVERMATTER_STATE_ROOT. An empty binding under
-# any name is filled in that name's place and the file's other names for it are removed, so
-# the file never holds two names for the state root. A binding that is already set is left
-# as the file wrote it.
-if platform == "Darwin":
-    if not existing:
-        for name in NAMES:
-            environment.pop(name, None)
-        environment[EMITTED] = selected
-        atomic_write(unit, plistlib.dumps(payload, sort_keys=False))
-else:
-    if not existing:
-        rendered = selected.replace("\\", "\\\\").replace('"', r'\"')
-        written = False
-        kept = []
-        for line in lines:
-            if line.partition("=")[0] not in NAMES:
-                kept.append(line)
-            elif not written:
-                kept.append(f'{EMITTED}="{rendered}"')
-                written = True
-        if not written:
-            kept.append(f'{EMITTED}="{rendered}"')
-        env_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(env_path, ("\n".join(kept) + "\n").encode())
-print(selected)
-PY
+    "$python" - "$unit_file" "$(uname -s)" "$preferred" "$mode" <"$EXOMEM_SERVICE_STATE_BINDING_TOOL"
 }
 
 exomem_select_service_state_root() {
@@ -777,7 +787,7 @@ exomem_dotenv_file_value() {
     exomem_resolve_setting exomem_dotenv_file_lookup "$env_file" "$name" "$env_file"
 }
 
-# Refuse an EXOMEM_/EVERMATTER_ conflict on the hosted state root in the process environment
+# Refuse an EVERMATTER_/EXOMEM_ conflict on the hosted state root in the process environment
 # or in any dotenv file named here. Call it with the vault and state-root reads, before the
 # service stops or anything is published: the first process that reads the hosted state root
 # refuses a conflict, and by then the service is down. Prints the resolver's message (both
@@ -785,9 +795,9 @@ exomem_dotenv_file_value() {
 exomem_refuse_hosted_state_root_conflicts() {
     local dotenv_file
     for dotenv_file in "$@"; do
-        exomem_dotenv_file_value "$dotenv_file" EXOMEM_HOSTED_STATE_ROOT > /dev/null || return $?
+        exomem_dotenv_file_value "$dotenv_file" EVERMATTER_HOSTED_STATE_ROOT > /dev/null || return $?
     done
-    exomem_process_setting EXOMEM_HOSTED_STATE_ROOT > /dev/null
+    exomem_process_setting EVERMATTER_HOSTED_STATE_ROOT > /dev/null
 }
 
 # Read one setting out of <repo>/.env, or nothing.
@@ -962,12 +972,12 @@ exomem_uv_cli_repair_command() {
 }
 
 exomem_managed_manifest_path() {
-    if [[ -n "${EXOMEM_MANAGED_INSTALL_MANIFEST:-}" ]]; then
-        printf '%s\n' "$EXOMEM_MANAGED_INSTALL_MANIFEST"
+    if [[ -n "${EVERMATTER_MANAGED_INSTALL_MANIFEST:-}" ]]; then
+        printf '%s\n' "$EVERMATTER_MANAGED_INSTALL_MANIFEST"
     elif [[ "$(uname -s)" == "Darwin" ]]; then
-        printf '%s\n' "$HOME/Library/Application Support/Exomem/managed-install.json"
+        printf '%s\n' "$(exomem_config_root)/managed-install.json"
     else
-        printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/exomem/managed-install.json"
+        printf '%s\n' "$(exomem_config_root)/managed-install.json"
     fi
 }
 
@@ -1004,11 +1014,19 @@ PY
 
 # The manifest names ONE service: the one the CLI and TUI route to. Only the
 # default unit, or the service the manifest already names, may rewrite it; a
-# second service on this machine leaves it where it points.
+# second service on this machine leaves it where it points. While the default
+# unit is installed, a second service also leaves an absent manifest absent:
+# the default service writes it at its own next upgrade. With no default unit,
+# the second service is the only one here and may write it.
 exomem_write_owned_managed_manifest() {
     local unit="$1" python="$2" service_version="$3" service_profile="$4" service_target="$5"
-    local vault_root="${6:-}" path current=""
+    local vault_root="${6:-}" path current="" default_unit=""
     path="$(exomem_managed_manifest_path)"
+    if ! exomem_unit_is_default "$unit" && [[ ! -f "$path" ]] \
+        && default_unit="$(exomem_unit_file)" && [[ -f "$default_unit" ]]; then
+        echo "Managed install manifest left absent: $unit is not the default service."
+        return 0
+    fi
     if ! exomem_unit_is_default "$unit" && [[ -f "$path" ]]; then
         # An unreadable manifest is the default service's to repair, not ours to claim.
         current="$("$python" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("service_target") or "")' "$path" 2>/dev/null || true)"
@@ -1019,7 +1037,7 @@ exomem_write_owned_managed_manifest() {
     fi
     # The unit's own environment names the vault the service serves. The field is optional.
     [[ -n "$vault_root" ]] \
-        || vault_root="$(exomem_unit_env_value "$unit" EXOMEM_VAULT_PATH "$python")" \
+        || vault_root="$(exomem_unit_env_value "$unit" EVERMATTER_VAULT_PATH "$python")" \
         || vault_root=""
     exomem_write_managed_manifest \
         "$python" "$service_version" "$service_profile" "$service_target" "$vault_root"
