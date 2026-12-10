@@ -367,6 +367,10 @@ The branch image is this checkout's `cloud` image with `vault-store-cloud-v1` re
 
 Every arm runs with `EVERMATTER_RECALL_REEMBED=off`, so the rehearsal measures with dense recall off. Recall embedding is the same work in every arm and this batch does not change it, so the paired gates lose nothing. A fresh vault's first-start recall build does not fit any phase budget. The report's `configuration` records this.
 
+Jobs A and B also run every arm with `EVERMATTER_DISABLE_EMBEDDINGS=1`. The recall switch does not reach a store-mode vault's vector drain. After cell-init's migration, that drain stamps every page again (`vault_store/vectors.py`). The seed vault holds no vectors, so the store arm would encode the whole vault, for longer than any phase, while no file arm does that work. With embeddings off in every paired arm, no arm does it. The store-load drill that sets the read bars also runs with embeddings off. Job C pairs no arms and keeps embeddings on. The report's `configuration.arm_environment` names each job's setting.
+
+The report's `quiescence` record adds up each phase's waits for quiet arms. For each arm, it counts the sampled seconds in which queued work or CPU kept the arm busy, so that an overrun phase names the arm and the condition that held it.
+
 Each job has phase budgets (`store_measure.BUDGETS`): the plan's, with longer vault phases, because at the load target an arm's catalogue build and start work outlast the plan's vault phases. A phase that spends its budget stops, and the job fails its own budget check before the step's timeout. `store_measure_gates.py` holds the gate arithmetic.
 
 The report holds every measured figure and leaves the job only as `age` ciphertext, encrypted to the dispatch's `report_recipient`. The mode uploads no diagnostics and runs no `summarize.py`. The log and the step summary carry verdicts only.
