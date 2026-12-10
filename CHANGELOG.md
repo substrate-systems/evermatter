@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.234.1](https://github.com/substrate-systems/evermatter/compare/v0.234.0...v0.234.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **budget:** stop a committed save's advice at the call's deadline ([#3974](https://github.com/substrate-systems/evermatter/issues/3974)) ([5c19ee3](https://github.com/substrate-systems/evermatter/commit/5c19ee3b66e225b6d194651fea0a79a46fc61f12))
+* explain when a collection is unavailable ([#3984](https://github.com/substrate-systems/evermatter/issues/3984)) ([16d351f](https://github.com/substrate-systems/evermatter/commit/16d351f5977b78ba26b6c434af3773ad5d4c75a0))
+* **intake:** word the turn notes for every surface ([#3849](https://github.com/substrate-systems/evermatter/issues/3849)) ([4cbc7b1](https://github.com/substrate-systems/evermatter/commit/4cbc7b1971cdc2e0d2a358834812da0224894d5c))
+* **recall:** give active requests a turn during reference repair ([#3982](https://github.com/substrate-systems/evermatter/issues/3982)) ([c3ab5cf](https://github.com/substrate-systems/evermatter/commit/c3ab5cf7cd2fa086a554db0384494970e6bd46ac))
+* **recall:** keep found pages when a later step times out ([#3979](https://github.com/substrate-systems/evermatter/issues/3979)) ([e3c553e](https://github.com/substrate-systems/evermatter/commit/e3c553e934b5a5561fbeb4a41a8a9b7ae152b680))
+* **store:** avoid rechecking records after routine upkeep ([#3978](https://github.com/substrate-systems/evermatter/issues/3978)) ([b196370](https://github.com/substrate-systems/evermatter/commit/b19637016100f0adf3cd3acea9ef71a8150bee9c))
+* **store:** let tool-written vaults migrate and keep owner counts in store mode ([#3957](https://github.com/substrate-systems/evermatter/issues/3957)) ([2f32f29](https://github.com/substrate-systems/evermatter/commit/2f32f299de5e3347611c7a427e4cd222e50ba261))
+
+
+### Performance
+
+* **saves:** answer faster when the activity log is long ([#3750](https://github.com/substrate-systems/evermatter/issues/3750)) ([bcbdc73](https://github.com/substrate-systems/evermatter/commit/bcbdc7313595ac68a8119412830ee39c9619cf63))
+
 ## [0.234.0](https://github.com/substrate-systems/evermatter/compare/v0.233.0...v0.234.0) (2026-12-10)
 
 
