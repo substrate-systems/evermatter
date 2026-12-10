@@ -682,3 +682,22 @@ def test_a_commit_from_another_connection_after_a_rolled_back_write_is_decided_a
         assert elsewhere
         assert store.inspect_collection(CID)["coverage"]["committed"] == 1
         assert record_memory(store.root, "query", collection=CID)["total_matched"] == 1
+
+
+def test_a_drop_names_the_code_whose_write_the_cache_did_not_account(store):
+    """A write that nothing accounted drops every kept view decision. A log that says only "unrecorded write"
+    hides which job made it, so the drop names the code that opened the transaction, or says that no transaction did."""
+    store.create_collection(manifest_path(), manifest_text(), why="create")
+    store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
+    cache = store.handle.release_cache
+
+    with store.handle.transaction() as conn:
+        conn.execute("UPDATE item_rows SET body = body WHERE item_key = ?", (KEY,))
+    assert cache.last_drop == (
+        "unrecorded write in test_collection_store_release_cache."
+        "test_a_drop_names_the_code_whose_write_the_cache_did_not_account"
+    )
+
+    store.connection.execute("UPDATE item_rows SET body = body WHERE item_key = ?", (KEY,))
+    cache.check()
+    assert cache.last_drop == "unrecorded write outside a transaction"

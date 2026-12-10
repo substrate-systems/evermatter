@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -45,6 +46,21 @@ UNSUPPORTED_WRITERS = (
     "unsupported: once one finds the other's replica, its collection writes refuse with "
     "COLLECTION_STORE_DIVERGED until the owner runs adopt-local, while reads and knowledge writes continue."
 )
+
+
+def _transaction_owner() -> str | None:
+    """The code that opened the transaction in progress, for the release cache's log of why it dropped.
+
+    The caller's module and function, found past this module and `contextlib`'s wrapper: a fixed set of code
+    sites that names no path, title or principal. A transaction that opens no caller frame has no owner.
+    """
+    frame = sys._getframe(1)
+    # Skips this module's frames and `contextlib`'s wrapper: the two modules between the caller and here.
+    while frame is not None and frame.f_globals.get("__name__") in (__name__, contextmanager.__module__):
+        frame = frame.f_back
+    if frame is None:
+        return None
+    return f"{frame.f_globals.get('__name__', '?').rpartition('.')[2]}.{frame.f_code.co_qualname}"
 
 
 class _StoreConnection(sqlite3.Connection):
@@ -465,7 +481,7 @@ class WriterConnection:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin(collection_free=collection_free)
+        cache.begin(collection_free=collection_free, owner=_transaction_owner())
         self._owns_transaction = True
         try:
             yield self.connection

@@ -21,7 +21,16 @@ from itertools import chain, islice, zip_longest
 from pathlib import Path
 from typing import Any
 
-from .. import access, call_spans, capabilities, context_refs, find_corpus, sensitivity_classes, state_paths, vault
+from .. import (
+    access,
+    call_spans,
+    capabilities,
+    context_refs,
+    find_corpus,
+    sensitivity_classes,
+    state_paths,
+    vault,
+)
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
 from ..governance import authorization_session_authority as authority
@@ -1262,6 +1271,9 @@ class ReleaseCache:
         #: (equal inputs give equal digests within one process only).
         self.view_decisions = self.view_hits = 0
         self.last_drop = self.kept_key_digest = None
+        #: The code that opened the transaction in progress (`begin`), which `last_drop` names for a write that
+        #: nothing accounted, so the log shows which job left it.
+        self.owner = None
         self.pending = None
         #: The collections whose projection state rows (in-place hold marks included) the open transaction
         #: wrote, which no collection state, row decision or membership reads; `wrote_views` fills it, `begin`
@@ -1286,7 +1298,7 @@ class ReleaseCache:
             stamp = self._stamp()
             if stamp[0] != self.accounted or stamp[1:] != self.observed[1:] or self.unmanaged:
                 self.unmanaged = True
-                self.last_drop = self._moved(stamp)
+                self.last_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
                 self.clear()
         else:
             changed = self._stamp() != self.observed
@@ -1294,13 +1306,13 @@ class ReleaseCache:
                 # total_changes does not rewind on ROLLBACK. An unknown transaction
                 # stays non-reusable until its owner leaves that transaction.
                 self.unmanaged = self.conn.in_transaction and (changed or self.unmanaged)
-                self.last_drop = self._moved(self._stamp())
+                self.last_drop = self._moved(self._stamp(), "outside a transaction")
                 self.clear()
 
-    def _moved(self, stamp):
-        """What moved the database stamp, as the corpus admission log names it."""
+    def _moved(self, stamp, where):
+        """What moved the database stamp, as the corpus admission log names it; ``where`` says which write."""
         return ("other connection" if stamp[1] != self.observed[1] else
-                "schema change" if stamp[2] != self.observed[2] else "unrecorded write")
+                "schema change" if stamp[2] != self.observed[2] else f"unrecorded write {where}")
 
     def clear(self):
         self.discard_history()
@@ -1393,7 +1405,7 @@ class ReleaseCache:
     def queued_history_sweep(self):
         return self.history_sweep_next if self.history_sweep_staged else self.history_sweep
 
-    def begin(self, *, collection_free=False):
+    def begin(self, *, collection_free=False, owner=None):
         """Open a transaction's accounting; ``collection_free`` explains each change it makes.
 
         A collection-free transaction writes only the vault store's own tables (its pages, manifest,
@@ -1402,12 +1414,14 @@ class ReleaseCache:
         flag is trusted: `check` and `prepare` take every change of such a transaction as explained, so
         a raw write to a collection table inside one goes unseen. Only a writer statement (`account`)
         or mutation (`touch`) restores the ordinary accounting and drops the kept decisions at `finish`.
+        ``owner`` names the code that opened the transaction, for `last_drop`.
         """
         self.check()
         self.pending = {}
         self.views_written = set()
         self.unmanaged = False
         self.free = collection_free
+        self.owner = owner
         self.replacements = {}
         self.accounted = self.conn.total_changes
         self.prepared = {}
@@ -1479,8 +1493,9 @@ class ReleaseCache:
         dropped = self._dropped(committed)
         if dropped is _EVERY:
             self.projections.clear()
-            self.last_drop = ("rollback" if not committed else "unrecorded write" if not recorded
-                              else "write that names no collection")
+            reason = ("rollback" if not committed else "unrecorded write" if not recorded
+                      else "write that names no collection")
+            self.last_drop = f"{reason} in {self.owner or 'an unnamed transaction'}"
         elif dropped is not None:
             self._drop_views(dropped, "collection write" if self.pending else "view write")
         # The shared decisions drop by this one rule. Ahead of the bookkeeping below: a `finish` that raises
@@ -1546,6 +1561,7 @@ class ReleaseCache:
         self.history_queue_next = {}
         self._charge_history()
         self.pending = None
+        self.owner = None
         self.views_written = set()
         self.replacements = {}
         self.prepared = {}
