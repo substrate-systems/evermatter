@@ -550,13 +550,13 @@ def _outcome_for_decision(
     compiler, then by the guard) is neither hashed nor recorded twice.
     """
     collector = _collector()
-    # Outside a disclosure boundary nothing is recorded, so the whole-vault gate below is not worth its proof.
-    if collector is None:
+    # Outside a disclosure boundary, or in a sink, whose outcomes nothing emits, nothing is recorded, so the
+    # whole-vault gate below is not worth its proof and claiming a path would only hash the page for nobody.
+    if collector is None or collector.sink:
         return
     if (decision is not None and _file_policy_empty(vault_root, policy)
             and not raw_protection.marked(rel_path)):
         return
-    # Nothing emits a sink's outcomes, so claiming a path in it would only hash the page for nobody.
     if not _claim_path_outcome(
         collector, rel_path, outcome, decision.level if decision is not None else None,
     ):
