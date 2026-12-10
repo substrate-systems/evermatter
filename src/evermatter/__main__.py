@@ -4400,7 +4400,7 @@ def _pack_main(argv: list[str]) -> int:
     # The one word after the action names what it works on, so a person never writes JSON for it.
     if rest and not rest[0].startswith("-"):
         target, rest = rest[0], rest[1:]
-        if action in {"preview", "install", "upgrade"}:  # nosemgrep: ep-word-set -- the closed pack actions that take a source.
+        if action in {"preview", "install", "upgrade"}:  # nosemgrep: ep-word-set, ep-word-membership -- the command schema fixes which pack actions take a source.
             local = Path(target).expanduser()
             rest = ["--source", json.dumps({"path": str(local.resolve())} if local.exists() else {"zip": target}), *rest]
         else:

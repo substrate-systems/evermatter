@@ -331,7 +331,7 @@ def assign_symbols(plan: Plan) -> None:
                 plan.identities[item.id] = build.placeholder_identity(plan.pack.id, item.id)
             if item.page and item.action != SKIP_ACTION:
                 plan.links[item.id] = build.link_target(item.page)
-        elif item.kind == KIND_SKILL and item.action in (CREATE, MAP_ACTION, PRESENT):
+        elif item.kind == KIND_SKILL and item.action in (CREATE, MAP_ACTION, PRESENT):  # nosemgrep: ep-word-membership -- these plan actions each supply a skill path.
             page = item.target or item.page
             plan.methods[item.id] = f"[[{build.link_target(str(page))}]]"
             plan.links[item.id] = build.link_target(str(page))
@@ -378,7 +378,7 @@ def validate_collections(root: Path, plan: Plan) -> None:
         except CollectionError as error:
             raise PackError(error.code, f"the part {part.id!r} is refused as a collection: {error.reason}.",
                             "Correct the part's manifest so that it passes, then preview again.", part=part.id,
-                            **{key: value for key, value in error.details.items() if key in ("field", "expected", "example", "received")}) from error
+                            **{key: value for key, value in error.details.items() if key in ("field", "expected", "example", "received")}) from error  # nosemgrep: ep-word-membership -- these named keys are collection validation diagnostics.
         parsed[part.id] = manifest
     for item in plan.parts:
         if item.kind != KIND_COLLECTION or item.action not in (CREATE, PRESENT):

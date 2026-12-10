@@ -1048,7 +1048,7 @@ def op_bootstrap(
         profile != "compact"
         or (session_requested and session_unavailable is None)
         # The section index reports each section's actual size, including adoption.
-        or section in ("all", "adoption", "index")
+        or section in ("all", "adoption", "index")  # nosemgrep: ep-word-membership -- the bootstrap schema fixes its section names.
     )
     pack_listing = (
         pack_list_module.bootstrap_list(vault_root, selected_packs, principal, selected_only=profile != "full")

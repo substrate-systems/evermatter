@@ -169,7 +169,7 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
 
 def _place(text: Text, offset: int) -> str:
     """Where a finding sits: the field, and the line when the value is the body or holds several lines."""
-    if text.where != "body" and "\n" not in text.value.strip("\n"):
+    if text.where != "body" and "\n" not in text.value.strip("\n"):  # nosemgrep: ep-lexical-intent -- body is an export location label, and the newline check chooses its display format.
         return text.where
     return f"{text.where} line {text.value.count(chr(10), 0, max(offset, 0)) + 1}"
 
