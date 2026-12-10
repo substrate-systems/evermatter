@@ -33,6 +33,7 @@ from evermatter import (
     lexstore,
     memory_refs,
     page_names,
+    recall_summary,
     request_budget,
     working_set,
     working_set_index,
@@ -1594,23 +1595,24 @@ def test_projection_stops_when_the_next_lead_plus_the_guard_reserve_no_longer_fi
     monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
     project = context_task.project_source
 
-    def one_second_projection(root, source_ref, caller, **kwargs):
+    def two_second_projection(root, source_ref, caller, **kwargs):
         source = project(root, source_ref, caller, **kwargs)
         if kwargs.get("expected_hash") is None:
-            clock[0] += 1.0
+            clock[0] += 2.0
         return source
 
-    monkeypatch.setattr(context_task, "project_source", one_second_projection)
-    packet, budget = _activate_within(vault, 3.5, turn=turn, max_chars=8000)
+    monkeypatch.setattr(context_task, "project_source", two_second_projection)
+    packet, budget = _activate_within(vault, 7, turn=turn, max_chars=8000)
     task = packet["task_context"]
 
     assert len(task["candidates"]) == 2
     assert task["state"] == "partial"
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
-    # A time cut, not a size cut: the reply must not tell the agent to ask again with a larger max_chars.
-    assert context_task.PROJECTION_STAGE in budget.truncated
-    assert any("ran out of time" in limit for limit in packet["limits"])
-    assert not any("max_chars" in limit for limit in packet["limits"])
+    # The reserve stop is this call's only cut, and it is a time cut, not a size cut: the reply must say time ran
+    # out rather than tell the agent to ask again with a larger max_chars.
+    assert budget.truncated == [context_task.PROJECTION_STAGE] and budget.skipped == []
+    assert recall_summary._LIMIT_OUT_OF_TIME in packet["limits"]
+    assert recall_summary._LIMIT_DID_NOT_FIT not in packet["limits"]
 
 
 @pytest.mark.parametrize("method_backed, expected", [(False, 2), (True, 1)], ids=["light", "method_backed"])
