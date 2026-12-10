@@ -2626,7 +2626,10 @@ def _liftable_frontmatter_targets(
             return None
         # A target that is no captured material cannot be cited here; the refusal that names the
         # rich form is the honest answer, where the commit's closure refusal would say to drop it.
-        if source_closure.resolve_reference(vault_root, target, resolver=resolver, visible=visible) is None:
+        source = source_closure.resolve_reference(
+            vault_root, target, resolver=resolver, visible=visible
+        )
+        if source is None:
             return None
         lifted.append((sources_field, target))
     return lifted

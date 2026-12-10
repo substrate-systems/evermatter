@@ -141,21 +141,18 @@ def evaluate(
     resolver: Callable[[], vault.WikilinkResolver],
     status_basis: lifecycle_statuses.Basis,
     type_basis: note_types.Basis,
+    visible: Callable[[str], bool] | None = None,
 ) -> Coverage:
     """Judge every page `source` names in `ingested_into`.
 
-    `lookup` returns the parsed page at a vault-relative path, or None when the
-    caller has no such page to see. The audit passes its admitted pages, so a page
-    a caller may not read reports as missing, exactly as it would in a vault
-    without it. `resolver` is called only when the Source names a derivative.
+    `lookup` reads pages in scope for coverage. `visible` controls which resolver candidates the
+    caller may see. A ranking can omit a page from coverage even though it can compete for a title.
+    `resolver` is called only when the Source names a derivative.
     """
     references = _entries(source.frontmatter.get("ingested_into"))
     if not references:
         return Coverage(())
     snapshot = resolver()
-
-    def visible(path: str) -> bool:
-        return lookup(path) is not None
 
     # A note that cites a Source this one corrects cites the same stored bytes, so it counts as citing this one.
     accepted = (source.rel_path, *_corrected_paths(root, source, lookup=lookup, resolver=snapshot, visible=visible))
@@ -182,7 +179,7 @@ def _corrected_paths(
     *,
     lookup: Callable[[str], ParsedPage | None],
     resolver: vault.WikilinkResolver,
-    visible: Callable[[str], bool],
+    visible: Callable[[str], bool] | None,
 ) -> tuple[str, ...]:
     """The pages `source` corrects, nearest first, as far as the caller can see them.
 
@@ -210,7 +207,7 @@ def _claims(
     source_paths: Sequence[str],
     resolver: vault.WikilinkResolver,
     type_basis: note_types.Basis,
-    visible: Callable[[str], bool],
+    visible: Callable[[str], bool] | None,
 ) -> bool:
     """Whether the page's `sources:` claim resolves to one of `source_paths` under source closure."""
     return any(

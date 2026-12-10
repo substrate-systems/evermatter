@@ -171,31 +171,25 @@ def locate(
         else:
             if _EXTERNAL_LOCATOR.match(target):
                 return None
+            canonical = ""
             try:
-                canonical, warning = vault.normalize_wikilink(
-                    target,
-                    root,
-                    resolver=resolver,
-                    strict=True,
-                    visible=visible,
-                )
+                if "/" in target:
+                    # The exact Source may be newer than the title index. Check that path first.
+                    canonical, _warning = vault.normalize_wikilink(
+                        target, root, strict=True, visible=visible,
+                        targeted_namespace_contains=lambda key: (
+                            (visible is None or visible(key + ".md"))
+                            and vault.names_markdown_file(root, key)
+                        ),
+                    )
             except vault.UnresolvedWikilinkError:
-                if "/" not in target:
-                    raise
-                # A page saved a moment ago may not be in the resolver's derived rows yet. A path
-                # names its file without them, as the link check in `record_governance` reads it.
+                pass
+            if not canonical:
                 canonical, warning = vault.normalize_wikilink(
-                    target,
-                    root,
-                    resolver=resolver,
-                    targeted_namespace_contains=lambda key: (
-                        (visible is None or visible(key + ".md")) and vault.names_markdown_file(root, key)
-                    ),
-                    strict=True,
-                    visible=visible,
+                    target, root, resolver=resolver, strict=True, visible=visible,
                 )
-            if warning:
-                return None
+                if warning:
+                    return None
             relative = canonical.split("#", 1)[0] + ".md"
     except (
         memory_refs.ReferenceError,

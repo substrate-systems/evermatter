@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dataclass_fields
@@ -2569,7 +2569,7 @@ def resolve_corpus_wikilinks(
             resolved[raw] = (ReferenceWikilinkResolution("resolved", prior[0]) if len(prior) == 1
                              else ReferenceWikilinkResolution("ambiguous"))
     remaining = {key for raw, key in slashed.items() if raw not in resolved}
-    retired: set[str] = set()
+    retired: Collection[str] = ()
     if remaining:
         try:
             retired = aliases.stored_link_targets(context.vault_root, remaining)
@@ -6877,6 +6877,7 @@ def _resolve_target(
     visible: Callable[[str], bool] | None = None,
     *,
     source_path: str | None = None,
+    retired: Callable[[str], str | None] | None = None,
 ) -> tuple[str, str | None, str | None, str | None]:
     page_part, authored_anchor, alias = _target_parts(raw_target)
     if not page_part and authored_anchor and source_path:
@@ -6885,7 +6886,7 @@ def _resolve_target(
         return "resolved", f"{source_path}#{authored_anchor}", authored_anchor, alias
     try:
         normalized, _, candidate = vault._normalize_wikilink(
-            raw_target, root, resolver=resolver, strict=True, visible=visible
+            raw_target, root, resolver=resolver, strict=True, visible=visible, retired=retired,
         )
     except vault.AmbiguousWikilinkError:
         return "ambiguous", None, authored_anchor, alias
@@ -7099,14 +7100,19 @@ def stored_relationship_fact(
 
 def _relation_facts_from_rows(
     root: Path,
-    raw_facts: Iterable[Mapping[str, Any]],
+    raw_facts: Sequence[Mapping[str, Any]],
     resolver: vault.WikilinkResolver | None,
     registry: relation_registry.RelationRegistry,
     resolved_states: Mapping[str, SemanticPageState],
     writer_view: tuple[str, Callable[[str], bool]] | None,
 ) -> tuple[RelationFact, ...]:
+    from .collection_store import aliases
+
     occurrences: Counter[tuple[str, str, str, str, str, str]] = Counter()
     facts: list[RelationFact] = []
+    retired = aliases.batch_link_targets(
+        root, lambda: (raw["raw_target"] for raw in raw_facts if not raw.get("bound_target")),
+    )
     for raw in foreground_priority.yielding_in_bulk(raw_facts):
         state = raw["authored"]
         selected_registry = _authored_relations(state, registry)
@@ -7123,6 +7129,7 @@ def _relation_facts_from_rows(
                 if writer_view is not None and state.path == writer_view[0]
                 else None,
                 source_path=state.path,
+                retired=retired,
             )
         resolved_base = resolved_target.split("#", 1)[0] if resolved_target else None
         target_state = resolved_states.get(resolved_base or "")
@@ -7463,11 +7470,14 @@ def _qualifying_body_wikilink_targets(
     visible: Callable[[str], bool] | None = None,
 ) -> tuple[str, ...]:
     """Resolve body links by normalized set membership without relation facts."""
+    from .collection_store import aliases
+
     resolver = corpus.link_resolver()
+    retired = aliases.batch_link_targets(corpus.vault_root, lambda: (raw for raw, _ in page.body_wikilinks))
     targets: list[str] = []
     for raw_target, _line in page.body_wikilinks:
         status, resolved, _anchor, _alias = _resolve_target(
-            corpus.vault_root, raw_target, resolver, visible  # type: ignore[arg-type]
+            corpus.vault_root, raw_target, resolver, visible, retired=retired  # type: ignore[arg-type]
         )
         if status != "resolved" or resolved is None:
             continue

@@ -3769,6 +3769,7 @@ def _check_unprocessed_sources(
     today = today or dt.date.today()
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     type_basis = note_types.Basis(vault_root)
+    visible = vault_module.writer_link_visibility(vault_root)
     if lookup is None:
         lookup = {page.rel_path: page for page in pages}.get
 
@@ -3810,6 +3811,7 @@ def _check_unprocessed_sources(
             resolver=resolver,
             status_basis=status_basis,
             type_basis=type_basis,
+            visible=visible,
         )
         if coverage.compiled:
             continue

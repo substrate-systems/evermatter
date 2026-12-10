@@ -110,20 +110,20 @@ def retired_spellings(target):
 
 @canonical_read
 def stored_link_targets(vault_root, targets):
-    """The requested names reserved by rows this request can read."""
+    """Map each requested name reserved by a readable row to its retired item path."""
     from . import ownership, runtime
 
     if _CHECKING_LINK.get():
-        return set()
+        return {}
     spellings = {target: retired_spellings(target) for target in targets}
     paths = {path for forms in spellings.values() for path in forms}
     if not paths:
-        return set()
+        return {}
     if bound_writer(vault_root) is None:
         proof = ownership.current(vault_root)
         paths = {path for path in paths if proof.owner(vault_root, path) is not None}
         if not paths:
-            return set()
+            return {}
     # A named, owned path needs a decision even if the serving store has released its idle writer.
     return runtime.read_served(vault_root, lambda: _stored_link_targets(vault_root, spellings, paths), queue=True)
 
@@ -161,9 +161,33 @@ def _stored_link_targets(vault_root, spellings, paths):
                     continue
                 raise
             admitted.update(by_id[row_id] for row_id in released)
-        return {target for target, forms in spellings.items() if not admitted.isdisjoint(forms)}
+        return {
+            target: path
+            for target, forms in spellings.items()
+            if (path := next((form for form in forms if form in admitted), None)) is not None
+        }
     finally:
         _CHECKING_LINK.reset(checking)
+
+
+def batch_link_targets(vault_root, raw_targets):
+    """Make one retired-path lookup for the links in a resolution pass, only when needed."""
+    from .. import vault
+
+    proved = None
+
+    def lookup(target):
+        nonlocal proved
+        if not retired_spellings(target):
+            return None
+        if proved is None:
+            proved = stored_link_targets(
+                vault_root,
+                {vault.wikilink_page_key(vault.split_wikilink_target(raw)[0]) for raw in raw_targets()},
+            )
+        return proved.get(target)
+
+    return lookup
 
 
 class LinkTargets:
