@@ -263,4 +263,6 @@ def busy_answer(error: BaseException) -> OpError | None:
     answer = OpError(BUSY_CODE, error.message, error.remediation, details=details)
     # The reply leads with the busy sentence only for an answer the budget ended (`agent_refusal.reply`).
     answer.busy_answer = True  # type: ignore[attr-defined]
+    # The intake reads it from the answer it keeps for (`write_intake_kept._keep_exit`).
+    answer.nothing_to_keep = getattr(error, "nothing_to_keep", False)  # type: ignore[attr-defined]
     return answer

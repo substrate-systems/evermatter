@@ -1722,7 +1722,7 @@ def test_a_started_maintenance_job_answers_with_its_handle_when_the_terminal_rea
     assert [job["run_id"] for job in jobs if not job["preview"]] == [started["run_id"]]
 
 
-@pytest.mark.parametrize("failure", ["not_released", "filter_fault"])
+@pytest.mark.parametrize("failure", ["not_released", "not_released_in_budget", "filter_fault"])
 def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_released(stored, monkeypatch, failure):
     """Defect: a save whose leaf wrote nothing (the same evidence kept again) answered
     MUTATION_ACKNOWLEDGEMENT_PENDING "uncertain" when the store could not release its reply, as if
@@ -1732,6 +1732,9 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
     from evermatter.governance import egress
 
     worker_writes(monkeypatch)
+    if failure == "not_released_in_budget":
+        # The answer budget (always on in Cloud) rebuilds the busy refusal as its own answer.
+        monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
     evidence = {"scope": "northwind-hp7", "category": "notes", "filename": "visit.txt",
                 "content": "The technician replaced the fan on the second visit.\n"}
     postfilter = egress.postfilter
@@ -1748,7 +1751,7 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
         kept = call(stored, "preserve_evidence", **evidence)
         server = runtime._SERVERS[stored.resolve()]
         with monkeypatch.context() as cut, pytest.raises(OpError) as refused:
-            if failure == "not_released":
+            if failure != "filter_fault":
                 cut.setattr(server, "read_write_terminal", no_turn_left)
             else:
                 cut.setattr(egress, "postfilter", failing_filter)
@@ -1757,7 +1760,7 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
 
     assert "duplicate_of" not in kept
     assert again["duplicate_of"]["path"] == kept["path"]
-    if failure == "not_released":
+    if failure != "filter_fault":
         assert refused.value.code == "COLLECTION_STORE_BUSY"
         assert refused.value.details["committed"] is False
         assert refused.value.details["status"] == "retryable"

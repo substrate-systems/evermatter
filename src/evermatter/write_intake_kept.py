@@ -1074,7 +1074,7 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
 
     if getattr(error, "kept", None) is not None or not isinstance(error, Exception):
         return None
-    if getattr(error, "keeps_input", True) is False:
+    if getattr(error, "nothing_to_keep", False) is True:
         return None
     refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
