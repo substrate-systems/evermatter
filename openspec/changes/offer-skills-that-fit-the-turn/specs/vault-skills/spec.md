@@ -2,7 +2,7 @@
 
 ### Requirement: Skills are served through the MCP skills extension
 
-To an unrestricted caller, the server SHALL declare the MCP skills extension and list each visible, live skill, 50 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
+To an unrestricted caller, the server SHALL declare the MCP skills extension and list each visible, live skill it can serve exactly, 50 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
 The served `SKILL.md` SHALL be the page, its frontmatter written from the listed values as JSON, then a trailer rendering its `skill` block. A restricted caller SHALL get an empty list; an unlisted skill or file SHALL read as not found.
 
 #### Scenario: A client lists an Evermatter skill
@@ -28,6 +28,23 @@ The served `SKILL.md` SHALL be the page, its frontmatter written from the listed
 #### Scenario: A new skill is listed without an install
 - **WHEN** an agent writes a new skill page and a client then sends `skills/list`
 - **THEN** the list holds the new skill
+
+### Requirement: A skill the extension cannot serve exactly is withheld alone and reported
+
+The skills extension SHALL withhold a skill whose front matter or files it cannot serve exactly, and SHALL still list the caller's other skills.
+Inspection SHALL report each such skill to its owner once, naming the reason and the fix without quoting the front matter.
+
+#### Scenario: A skill whose front matter cannot be served exactly is withheld and reported
+- **WHEN** a live skill's front matter holds a value with no JSON spelling, a key longer than the 1,024 characters YAML allows a key as the served page writes it, or a credential that the scrubber finds only once a YAML escape such as `\x68` is decoded
+- **THEN** `skills/list` holds the owner's other skills but not that one, inspection reports it once with the reason and the fix, and the skill takes no place in the per-server count
+
+#### Scenario: A skill with a file the server cannot read is withheld and reported
+- **WHEN** the vault's file layer refuses to read one file of a live skill's folder
+- **THEN** `skills/list` holds the owner's other skills but not that one, and inspection reports it once, naming the file
+
+#### Scenario: Front matter that YAML parses but cannot construct fails only its page
+- **WHEN** a skill page's front matter holds a value such as `updated: 2026-02-30`, which YAML parses but cannot construct
+- **THEN** the page reads as having invalid front matter, so it is no skill, and the lexical refresh and `skills/list` still serve every other page
 
 ### Requirement: The skills extension serves only what reaches full disclosure
 

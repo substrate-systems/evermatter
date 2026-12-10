@@ -29,7 +29,7 @@ No per-turn model judgment is added. The judgment's recorded results are in the 
 
 ## Impact
 
-Code: `skills_extension` (the extension, new), `skills_context` (the live-skill list that the catalogue and the extension share), `skill_block` and `skill_files` (files), `skill_findings` (name format, description length, folder limits, Claude client limits), `claude_skill_limits` (the client limits, in one data file), `server` (registers the extension), `served_context` and `method_use` (evidence), and the scaffold's audit reference.
+Code: `skills_extension` (the extension, new), `skills_context` (the live-skill list that the catalogue and the extension share), `skill_block` and `skill_files` (files), `skill_serving` (the served skill, or why the extension withholds it, for the extension and the audit), `skill_findings` (name format, description length, folder limits, Claude client limits), `claude_skill_limits` (the client limits, in one data file), `server` (registers the extension), `served_context` and `method_use` (evidence), and the scaffold's audit reference.
 
 The change adds no model call, ranker or threshold, and no list decides fit. The author's description stays the only text that decides fit, and the agent decides, as it does for a client's own skill. The client limits, with the file types a scanned connector passes and the dependency lock-file names, live in one data file, `claude_skill_limits.json`; the lock-file names go beyond what the client documentation lists.
 
