@@ -13,10 +13,12 @@ import json
 import multiprocessing
 import os
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import uuid
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -26,8 +28,15 @@ from test_vault_store_migration import ALPHA, RELEASED, migrate_apply, vault  # 
 
 from evermatter import cell_lease, cloud_import_job, init, vault_portability
 from evermatter.cloud_import import ArchiveRefused
-from evermatter.collection_store import authority, capability
-from evermatter.vault_store import availability, import_release, marker, mode, release
+from evermatter.collection_store import authority, capability, replica
+from evermatter.vault_store import (
+    availability,
+    drained_export,
+    import_release,
+    marker,
+    mode,
+    release,
+)
 
 pytestmark = pytest.mark.skipif(not shutil.which("age"), reason="real age executable required")
 
@@ -155,6 +164,29 @@ def test_an_unproven_claim_refuses_before_the_swap_and_the_destination_is_unchan
         assert ALPHA in refused.value.member
     assert files(destination) == before
     assert not list(destination.parent.glob(".restore-prior-*"))
+
+
+@pytest.mark.parametrize("outside", ["absolute", "parent"])
+def test_a_proof_path_outside_the_archive_refuses(cell, tmp_path, outside):
+    """Defect: the archive author's proof names a file outside staging and the import hashes it, which answers
+    whether that file exists and what it holds."""
+    source, _, _ = cell
+    tree = exported_tree(source, tmp_path / "export")
+    elsewhere = tmp_path / "outside.txt"
+    elsewhere.write_bytes(b"a file outside the archive")
+    path = str(elsewhere) if outside == "absolute" else os.path.relpath(elsewhere, tree)
+    with closing(sqlite3.connect(replica.replica_path(tree))) as db, db:
+        (raw,) = db.execute("SELECT value FROM store_meta WHERE key = ?", (drained_export.PROOF_KEY,)).fetchone()
+        proof = json.loads(raw)
+        # The entry matches the outside file, so only the path rule can refuse it.
+        proof["pages"].append([path, hashlib.sha256(elsewhere.read_bytes()).hexdigest()])
+        db.execute("UPDATE store_meta SET value = ? WHERE key = ?", (json.dumps(proof), drained_export.PROOF_KEY))
+
+    with pytest.raises(ArchiveRefused) as refused:
+        import_release.admit(tree)
+
+    assert refused.value.code == import_release.CLAIM_UNPROVEN
+    assert refused.value.paths == [path]
 
 
 def test_a_replay_after_a_stop_between_the_swap_and_the_release_releases(cell, tmp_path, monkeypatch):

@@ -20,7 +20,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..cloud_import import ArchiveRefused
+from ..cloud_import import ArchiveRefused, _relative_parts
 from ..collection_store import authority, connection, replica
 from . import drained_export, marker, mode
 
@@ -73,6 +73,9 @@ def admit(staging: Path) -> Admitted | None:
     proof = drained_export.read_proof(_replica_meta(replica.replica_path(staging)))
     if proof is None or proof["claim"] != claim:
         raise _unproven(["the export carries no drained-export proof for this vault's store claim"])
+    outside = [path for path in [*(path for path, _ in proof["pages"]), *proof["held"]] if not _inside(path)]
+    if outside:
+        raise _unproven(sorted(set(outside)))
     differing = [path for path, sha256 in proof["pages"] if _sha256(staging, path) != sha256]
     differing += [path for path in proof["held"] if _sha256(staging, path) is None]
     if differing:
@@ -87,6 +90,18 @@ def _replica_meta(path: Path) -> dict[str, str]:
             return dict(reader.execute("SELECT key, value FROM store_meta"))
     except (sqlite3.Error, OSError):
         return {}
+
+
+def _inside(rel: str) -> bool:
+    """Whether a proof path names a file inside staging by the archive member rule.
+
+    The archive author writes the proof, so an absolute or ``..`` path would hash a file outside the archive and
+    answer whether that file exists or what it holds.
+    """
+    try:
+        return bool(_relative_parts(rel, 0))
+    except ArchiveRefused:
+        return False
 
 
 def _sha256(root: Path, rel: str) -> str | None:
