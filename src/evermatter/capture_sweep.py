@@ -318,12 +318,10 @@ def hints(
 ) -> dict[str, list[str]]:
     """Bounded, best-effort names the committed page reaches for without a page.
 
-    One digest-cached registry file read and nothing else. The wikilinks were
-    parsed by the preflight and resolution runs against the corpus context that
-    same preflight already built, so no writer lease is held and no vault-wide
-    read happens here; the single file is the entity-type extension registry,
-    which `entity_types.load_entity_types` opens and then serves from a digest
-    cache, and which `audit`'s own recurrence sweep opens for the same reason.
+    The preflight already parsed the links and built the corpus context.
+    Resolution uses that context and the prior-path index. This holds no writer
+    lease and walks no vault files. The audit and this advisory share the cached
+    entity-type registry.
 
     Nothing is promised. A first mention in plain prose with no wikilink is not
     detected, and detecting it would need exactly the semantic judgement this

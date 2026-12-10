@@ -13,6 +13,7 @@ An unavailable or older index claims nothing: no read scans the vault for lineag
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping
@@ -228,6 +229,30 @@ def from_connection(vault_root: Path, conn: sqlite3.Connection) -> PriorClaims:
     """
     rows = _rows(conn)
     return PriorClaims(vault_root, True, [(str(a), str(b), str(c)) for a, b, c in rows], conn)
+
+
+def claimants_for_keys(vault_root: Path, keys: Iterable[str]) -> dict[str, set[str]]:
+    """Fetch only the indexed prior paths a batched link lookup asks for."""
+    keys = set(keys)
+    if not keys:
+        return {}
+    spellings = sorted(keys | {key + ".md" for key in keys})
+
+    def query(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+        paths = trusted_views.source(conn, "prior_paths")
+        return conn.execute(  # noqa: S608 - the table is a trusted schema source, never a link value.
+            f"SELECT prior_path,path FROM {paths} WHERE prior_path IN (SELECT value FROM json_each(?)) "
+            "ORDER BY prior_path,path",
+            (json.dumps(spellings),),
+        ).fetchall()
+
+    stored, _ = _index_files(vault_root)
+    by_key: dict[str, set[str]] = {}
+    for prior, path in _read(vault_root, stored, query) or ():
+        key = prior.removesuffix(".md")
+        if key in keys:
+            by_key.setdefault(key, set()).add(path)
+    return by_key
 
 
 _CACHE: dict[str, tuple[tuple[object, ...], PriorClaims]] = {}

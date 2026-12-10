@@ -2903,3 +2903,28 @@ def test_a_slashed_title_resolves_through_the_context_maps(tmp_path: Path) -> No
     assert (result.status, result.path) == (
         "resolved", "Knowledge Base/Notes/Ideas/garden-greenhouse-plan.md"
     )
+
+
+def test_reference_snapshot_checks_prior_paths_before_slashed_titles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter import memory_refs
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    notes = tmp_path / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True)
+    target = "Notes/Former/garden-plan"
+    moved = "Knowledge Base/Notes/moved.md"
+    (notes / "moved.md").write_text(
+        "---\ntitle: Moved plan\nmoved_from:\n"
+        "  - path: Knowledge Base/Notes/Former/garden-plan.md\n---\n\n# Plan\n",
+        encoding="utf-8",
+    )
+    (notes / "other.md").write_text(f"---\ntitle: {target}\n---\n\n# Other\n", encoding="utf-8")
+    memory_refs.ReferenceIndex(tmp_path).rebuild_all()
+    freshness.clear()
+    freshness.rebaseline(tmp_path)
+    semantic_contract.build_corpus_context(tmp_path)
+    snapshot = semantic_contract.current_reference_identity_snapshot(tmp_path)
+    result = semantic_contract.resolve_reference_wikilink(tmp_path, snapshot, target)
+    assert (result.status, result.path) == ("resolved", moved)

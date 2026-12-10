@@ -2520,8 +2520,7 @@ def _resolve_reference_wikilink_from_context(
 ) -> ReferenceWikilinkResolution:
     """Resolve against immutable context maps, preserving union ambiguity for bare names.
 
-    A slashed target follows the resolver's own stage list (`vault.wikilink_lookup_stages`):
-    the path as written, its Knowledge-Base-relative form, then the title, so a slashed
+    A slashed target checks its exact path, its managed-relative form, a prior path, and then the title, so a slashed
     name that no path owns still reaches a page titled exactly that way. A bare name keeps
     this copy's own rule: its stem and title matches are one set, so a page whose file name
     is the name and another whose title is the name make the link ambiguous. A relation's
@@ -2539,6 +2538,12 @@ def _resolve_reference_wikilink_from_context(
         return ReferenceWikilinkResolution("unresolved")
     if all(axis != "stem" for axis, _key in stages):
         for axis, key in stages:
+            if axis == "title":
+                prior = vault.prior_path_pages(context.vault_root, cleaned, context.link_resolver(), visible=visible)
+                if len(prior) > 1:
+                    return ReferenceWikilinkResolution("ambiguous")
+                if prior:
+                    return ReferenceWikilinkResolution("resolved", prior[0])
             keys: Iterable[str] = (
                 (key,) if axis == "path" else context.resolver_titles.get(key, ())
             )
@@ -2596,7 +2601,7 @@ def resolve_reference_wikilink(
     snapshot: ReferenceIdentitySnapshot | None,
     raw_target: str,
 ) -> ReferenceWikilinkResolution:
-    """Resolve from one exact current cached context without filesystem work."""
+    """Resolve from one exact current cached context without walking the vault or rereading pages."""
     root = Path(vault_root)
     if snapshot is None or not reference_identity_snapshot_is_current(root, snapshot):
         return ReferenceWikilinkResolution("unavailable")

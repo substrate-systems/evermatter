@@ -7963,8 +7963,8 @@ class LexicalStore:
         }
         if not path_keys:
             return
-        claims = prior_claims.current(self.vault_root)
-        paths = sorted({path for keys in path_keys.values() for key in keys for path in claims.claimants(key)})
+        claims = prior_claims.claimants_for_keys(self.vault_root, (key for keys in path_keys.values() for key in keys))
+        paths = sorted({path for claimants in claims.values() for path in claimants})
         pages = lexical_source(conn, "pages")
         cut = "" if released is None else f" AND {released.page('p.path')}"
         _, indexable = access.indexable_filter(self.vault_root)
@@ -7981,20 +7981,27 @@ class LexicalStore:
             visible.update((path, vault.WikilinkCandidate(path, vault.title_key(title) if title else None, title))
                            for path, title in rows if allowed(path))
 
-        retired = aliases.LinkTargets(self.vault_root)
+        titled = {}
         for target in path_keys:
             checkpoint()
 
             def prior_proof(axis: str, key: str) -> vault.WikilinkMatches:
-                witnesses = tuple(visible[path] for path in claims.claimants(key) if path in visible) if axis == "path" else ()
+                paths = sorted(claims.get(key, ())) if axis == "path" else ()
+                witnesses = tuple(visible[path] for path in paths if path in visible)
                 return vault.WikilinkMatches(witnesses[:2], len(witnesses) < 2)
 
             historical = vault.select_wikilink(target, prior_proof)
             if historical.status != "missing":
                 selected[target] = historical
-            elif selected[target].axis == "title" and retired(vault.wikilink_page_key(vault.split_wikilink_target(target)[0])):
-                # Retired rows reserve their names, but cannot supply ordinary graph endpoints.
-                selected[target] = vault.WikilinkResolution("missing")
+            elif selected[target].axis == "title":
+                titled[target] = vault.wikilink_page_key(vault.split_wikilink_target(target)[0])
+
+        if titled:
+            # Retired rows reserve their names, but cannot supply ordinary graph endpoints.
+            retired = aliases.stored_link_targets(self.vault_root, titled.values())
+            for target, key in titled.items():
+                if key in retired:
+                    selected[target] = vault.WikilinkResolution("missing")
 
     @contextlib.contextmanager
     def _query_connection(self):

@@ -10,6 +10,7 @@ and the links of one query resolve through one ``LinkTargets``, which reads each
 
 from __future__ import annotations
 
+import json
 from contextvars import ContextVar
 
 from .. import collection_profiles
@@ -23,13 +24,14 @@ from .summary import SUMMARY
 #: nesting at one row, even where rows link to each other.
 _CHECKING_LINK = ContextVar("exomem_retired_link_check", default=False)
 #: The row of a summary collection that keeps ``path`` as its retired alias.
-_RETIRED = ("SELECT i.collection_id,i.item_key FROM items i JOIN collections c ON c.collection_id=i.collection_id "
-            "WHERE i.view_path=? AND c.view_mode=?")
+_SUMMARY_ITEMS = "FROM items i JOIN collections c ON c.collection_id=i.collection_id WHERE c.view_mode=?"
 
 
 def retired(conn, path):
     """``(collection_id, item_key)`` of the row whose retired alias is ``path``, or None."""
-    return conn.execute(_RETIRED, (path, SUMMARY)).fetchone()
+    return conn.execute(
+        f"SELECT i.collection_id,i.item_key {_SUMMARY_ITEMS} AND i.view_path=?", (SUMMARY, path),
+    ).fetchone()
 
 
 @canonical_read(projection=True)
@@ -95,6 +97,37 @@ def link_target(vault_root, target):
     caller that resolves many links resolves them through one ``LinkTargets`` instead.
     """
     return LinkTargets(vault_root)(target)
+
+
+@canonical_read
+def stored_link_targets(vault_root, targets):
+    """The requested names reserved by rows this in-process store request can read."""
+    from .. import get_page
+
+    writer = bound_writer(vault_root)
+    if writer is None or _CHECKING_LINK.get():
+        return set()
+    spellings = {target: get_page.spellings(target) for target in targets}
+    paths = {path for forms in spellings.values() for path in forms}
+    if not paths:
+        return set()
+    checking = _CHECKING_LINK.set(True)
+    try:
+        rows = writer.connection.execute(
+            f"SELECT i.view_path,i.collection_id,i.item_key {_SUMMARY_ITEMS} "
+            "AND i.view_path IN (SELECT value FROM json_each(?)) ORDER BY i.collection_id",
+            (SUMMARY, json.dumps(sorted(paths))),
+        ).fetchall()
+        released = {}
+        admitted = set()
+        for path, cid, key in rows:
+            if cid not in released:
+                released[cid] = _released_keys(writer, cid)
+            if key in released[cid]:
+                admitted.add(path)
+        return {target for target, forms in spellings.items() if not admitted.isdisjoint(forms)}
+    finally:
+        _CHECKING_LINK.reset(checking)
 
 
 class LinkTargets:

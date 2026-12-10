@@ -281,6 +281,7 @@ def _corpus(
         resolver_candidates_by_key=resolver.candidates_by_key,
         resolver_link_index=resolver.link_index,
         obsidian_rule=[],
+        link_resolver=lambda: resolver,
     )
 
 
