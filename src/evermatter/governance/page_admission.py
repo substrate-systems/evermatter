@@ -23,7 +23,8 @@ from .policy import Policy
 
 # Bump when normalized subjects or the simple-page proof change; independent of policy revisions.
 # Version 2: a fence behind repeated byte-order marks is ambiguous metadata (`frontmatter_valid` False).
-FACTS_VERSION = 2
+# Version 3 treats a header that exceeds the YAML merge budget as unreadable.
+FACTS_VERSION = 3
 
 
 def create_schema(conn: sqlite3.Connection) -> None:

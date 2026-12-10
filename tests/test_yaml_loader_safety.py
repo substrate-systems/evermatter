@@ -55,11 +55,12 @@ def test_python_object_tags_do_not_construct() -> None:
     assert body.startswith("body")
 
 
-def test_an_over_budget_merge_cannot_certify_empty_frontmatter_for_admission(monkeypatch):
+@pytest.mark.parametrize("merge_key", ["<<", "!!merge inherited"], ids=["implicit", "explicit"])
+def test_an_over_budget_merge_cannot_certify_empty_frontmatter_for_admission(monkeypatch, merge_key):
     monkeypatch.setattr(vault, "_YAML_MERGE_PAIRS", 3)
     page = (
         "---\ndefaults: &defaults {mode: normal, label: example}\n"
-        "settings: {<<: *defaults, mark: checked}\n---\n\nBody\n"
+        f"settings: {{{merge_key}: *defaults, mark: checked}}\n---\n\nBody\n"
     )
 
     with pytest.raises(vault.FrontmatterError, match="FRONTMATTER_WORK_LIMIT"):

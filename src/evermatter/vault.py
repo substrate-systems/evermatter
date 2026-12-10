@@ -8929,7 +8929,9 @@ def yaml_safe_load(text: str):
     schema; `!!python/*` tags raise ConstructorError instead of constructing.
     Pinned by tests/test_yaml_loader_safety.py — do not widen the loader.
     """
-    return yaml.load(text, Loader=_BoundedMergeSafeLoader)  # noqa: S506 — safe schema, see above
+    # YAML spells an implicit merge as << and starts each explicit tag with !.
+    loader = _BoundedMergeSafeLoader if "<<" in text or "!" in text else _YAML_SAFE_LOADER
+    return yaml.load(text, Loader=loader)  # noqa: S506 — safe schema, see above
 
 
 def yaml_safe_dump_for_parse(value: Any) -> str:

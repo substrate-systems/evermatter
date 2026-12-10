@@ -383,7 +383,7 @@ class ContextCatalogue:
 
     def built(self) -> bool:
         """Whether one complete fold has finished: a cold catalogue is not a small one."""
-        return self._meta("built") == "1"
+        return self._meta("built") == _built_basis()
 
     def tags_filled(self) -> bool:
         """Whether one full fold has stored every entry's tags since `entry_tags` was added."""
@@ -1360,7 +1360,7 @@ class _Fold:
 
     def _meta_updates(self, freshness_stamp: str | None) -> dict[str, str]:
         updates = {
-            "built": "1",
+            "built": _built_basis(),
             "conventions_hash": self.registry.conventions_hash,
             "status_dependency": json.dumps(list(self.basis.dependency)),
             "activation_token": json.dumps(list(self.activation_token)),
@@ -1372,6 +1372,13 @@ class _Fold:
         if freshness_stamp is not None:
             updates["freshness_key"] = freshness_stamp
         return updates
+
+
+def _built_basis() -> str:
+    """Make updates and rollbacks refold entries interpreted by another parser."""
+    from . import semantic_index
+
+    return f"parser:{semantic_index.PARSER_VERSION}"
 
 
 def _read_page(absolute: Path, vault_root: Path) -> Any:
