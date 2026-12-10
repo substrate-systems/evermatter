@@ -272,6 +272,28 @@ def test_an_exact_wikilink_uses_only_the_directory_the_editor_opens(vault: Path)
         assert gate.resolve(f"[[{tail}]]") == (f"{KB}/{tail}",)
 
 
+@pytest.mark.parametrize("opens_wrapper", [False, True], ids=["vault-editor", "managed-editor"])
+def test_a_verified_editor_path_needs_no_second_root_probe(vault: Path, monkeypatch, opens_wrapper: bool) -> None:
+    tail = "Notes/Insights/Overview.md"
+    exact = f"{KB}/{tail}"
+    if opens_wrapper:
+        (vault / KB / ".obsidian").mkdir(exist_ok=True)
+    _write(vault, exact)
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _publish(vault)
+    probe = artifact_census._probe
+    opened = []
+
+    def probe_editor_file(root, relative):
+        opened.append(relative)
+        return probe(root, relative) if relative == exact else "unknown"
+
+    monkeypatch.setattr(artifact_census, "_probe", probe_editor_file)
+    link = f"[[{tail if opens_wrapper else exact}]]"
+    assert _gate(vault, link) == link
+    assert opened == [exact]
+
+
 def test_a_wrapped_editor_uses_the_canonical_path_for_its_physical_folder(vault: Path, monkeypatch) -> None:
     actual = KB.swapcase()
     (vault / KB / ".obsidian").mkdir(exist_ok=True)

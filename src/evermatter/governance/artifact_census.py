@@ -1018,15 +1018,13 @@ def stored_paths(vault_root: Path, paths: set[str]) -> frozenset[str]:
         return view.held_pages(paths).union(view.binary_records(paths))
 
 
-def direct_paths(vault_root: Path, token: str, census: CensusView) -> DiskMatches | None:
-    """The vault paths that a path-shaped token names on disk, by one no-follow check each.
+def direct_paths(vault_root: Path, candidates: tuple[str, ...], census: CensusView) -> DiskMatches | None:
+    """Check the exact vault-relative names chosen by the resolver.
 
-    The token is vault-relative, or relative to the knowledge base folder. A
-    path that cannot be ruled out leaves the result unknown. The overlay and
+    A candidate that cannot be ruled out leaves the result unknown. The overlay and
     the release check both use each held file's actual spelling. A new exact
     name can retire a disappeared equivalent once the gate rules out store ownership.
     """
-    candidates = tuple(dict.fromkeys((token, managed_join(token))))
     present, created = [], []
     retired: set[str] = set()
     for relative in candidates:
