@@ -138,7 +138,7 @@ def require_confirmation_available(ref: str | None = None) -> None:
 
 
 def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -> dict[str, Any]:
-    """Record a decision on the row `ref` for the person to confirm; change nothing else.
+    """Settle landed or superseded now, or prepare another decision for the person to confirm.
 
     The row is a kept save, or a failed queued save for a `dismiss`. It is the caller's own, or one that the save
     notice names to the caller: a row of the caller's own client registration, for a caller that may read stored details.
@@ -344,6 +344,21 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     now = time.time()
     ended, pins = None, ()
     try:
+        deadline = time.monotonic() + write_intake._RECEIPT_SNAPSHOT_SECONDS  # noqa: SLF001
+        with write_intake._bounded_receipt_snapshot(vault_root) as conn:  # noqa: SLF001
+            if not write_intake_redeem.reaches(conn, intake_id, caller):
+                raise write_intake.reference_unavailable(caller.started_at, lookup=False)
+            observed = write_intake_unknown.read_unknown_row(conn, intake_id)
+        if observed is not None and not observed["kept_custody"] and observed["claim_read_at"] is None:
+            # Check the earlier writer before taking the intake write lock. If the check ends the row,
+            # the write below answers from that outcome and cannot supersede a save that already landed.
+            if write_intake_unknown.settle_by_claims(vault_root, observed, deadline=deadline) == "open":
+                return write_intake_kept.not_confirmed_yet("")
+        if (outcome == SUPERSEDED and observed is not None and observed["read_first_mark"] is None
+                and write_intake_unknown._classify_met(  # noqa: SLF001 - share legacy classification with the queue
+                    vault_root, observed, now=now, window=0, deadline=deadline,
+                ) == "open"):
+            return write_intake_kept.not_confirmed_yet("")
         with write_intake._write(vault_root) as conn:  # noqa: SLF001
             # The read-first mark below names the late columns, which a store of an earlier release lacks.
             write_intake_kept._add_late_columns(conn)  # noqa: SLF001
@@ -352,6 +367,10 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             _check_open(row, SETTLE)
+            if not row["kept_custody"]:
+                current = write_intake_unknown.read_unknown_row(conn, intake_id)
+                if observed is None or current["generation"] != observed["generation"] or current["claim_read_at"] is None:
+                    return write_intake_kept.not_confirmed_yet(row["title"] or "")
             if outcome == LANDED:
                 # The state that a target check match writes, arguments kept; `finished_at` starts the applied
                 # answer's window. Its kept files go, as the person's own `landed` settlement releases them.
@@ -363,11 +382,8 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
                                                        "why": reason}), now, now, intake_id),
                 ).fetchone()
             else:
-                marked = conn.execute("SELECT id, command, arguments, argument_form, surface, read_first "
-                                      "FROM intake WHERE id = ?", (intake_id,)).fetchone()
-                read_first = (bool(marked["read_first"]) if marked["read_first"] is not None
-                              else write_intake_unknown.classify(conn, marked, now))
-                if not read_first:
+                marked = conn.execute("SELECT read_first FROM intake WHERE id = ?", (intake_id,)).fetchone()
+                if not marked["read_first"]:
                     return _not_read_first(ref, row["title"])
                 conn.execute(
                     "UPDATE intake SET state = ?, superseded_at = ?, prepared_decision = NULL, "

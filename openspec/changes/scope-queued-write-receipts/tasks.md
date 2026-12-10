@@ -7,6 +7,5 @@
 
 ## 2. Verify the released package
 
-- [x] 2.1 Check the public receipt and local recovery workflows on the released wheel with disposable state and a prior receipt store.
-      Verified with the v0.234.0 release wheel, including legacy receipt recovery and local settlement.
+- [ ] 2.1 Check the public receipt and local recovery workflows on the released wheel with disposable state and a prior receipt store.
 - [ ] 2.2 Verify that a token refresh keeps receipt access through the real connector.

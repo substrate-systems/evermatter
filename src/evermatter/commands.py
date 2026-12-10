@@ -12873,7 +12873,7 @@ def op_triage_memory(
     if str(action or "").strip().lower() in get_args(write_intake_settle.Decision) and (
         context_refs.parse_ref(named, write_intake.NAMESPACE) if isinstance(named, str) else None
     ):
-        # A kept save's settlement or dismissal: prepared here, completed only by the person.
+        # Landed and superseded settle here. The person confirms dismissal and not-landed separately.
         others = (until, expected_fingerprint, source_path, decision)
         if (item_id is not None and ref is not None) or any(value is not None for value in others):
             raise ValueError(

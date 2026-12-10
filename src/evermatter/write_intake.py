@@ -3137,16 +3137,16 @@ class Admission:
 
     def _open_receipt_reply(self, started: float, reason: str, *, hold: bool = False) -> tuple[dict[str, Any], OpenReceipt | None]:
         """The reply of an uncertain save, and its receipt when this call wrote one that its request settles."""
+        from .write_intake_kept import pending_save_summary
+
         assert self.identity is not None
         reply = self._accept(reason=reason, started=started, settles_through=self.identity, hold_head=hold)
         intake_id = str(reply["queued_write"]["ref"]).removeprefix(REF_PREFIX)
         receipt = None
         if hold and _receipt_request_runs(intake_id):
             receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl)
-        title = _stored_title(self.arguments, self.command) or "this save"
-        reply = {**reply, "committed": None, "user_summary": (
-            f"Not confirmed yet: Evermatter is still finishing {title} and will tell you the outcome on your next call."
-        )}
+        title = _stored_title(self.arguments, self.command) or ""
+        reply = {**reply, "committed": None, "user_summary": pending_save_summary(title)}
         return reply, receipt
 
     def _known_answer(
@@ -3281,6 +3281,7 @@ class Admission:
         return None
 
     def _landed_since_give_up(self, now: float) -> dict[str, Any] | None:
+        from .write_intake_kept import already_landed_answer
         from .writer_lease import get_manager
 
         try:
@@ -3303,8 +3304,7 @@ class Admission:
             raise _scoped_retry_unavailable() from None
         if completed is None:
             return None
-        return {"success": True, "committed": True, "replayed": True, "state": APPLIED,
-                "user_summary": "Saved: an identical save already landed."}
+        return already_landed_answer()
 
     def _newest_answer(self, now: float) -> dict[str, Any] | _Held | None:
         """The answer by state of the newest retained row of the origin, for a caller that reads no receipt."""
@@ -3345,9 +3345,9 @@ class Admission:
     def _landed_answer(self, row: sqlite3.Row, payload: sqlite3.Row | None, *, details: bool) -> dict[str, Any]:
         """"Saved" for another sign-in's applied save: the state alone, or its outcome where this caller may read it."""
         from .governance import egress, principal
+        from .write_intake_kept import already_landed_answer
 
-        landed = {"success": True, "committed": True, "replayed": True, "state": APPLIED,
-                  "user_summary": "Saved: an identical save already landed."}
+        landed = already_landed_answer()
         root, who = self.drainer.vault_root, principal.effective_principal()
         reach = _registration_reach(who, details and _stored_details_admitted(root, who))
         if not write_intake_access.in_range(row, reach):

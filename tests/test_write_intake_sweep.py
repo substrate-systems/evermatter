@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 import subprocess
 import sys
 import threading
@@ -379,10 +380,27 @@ def test_a_claim_that_stays_unknown_leaves_its_row_runs_nothing_and_is_read_once
     assert _held(vault) == 0
 
 
+def test_an_unconfirmed_call_can_check_its_claim_while_an_unrelated_receipt_writer_runs(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    from evermatter import write_intake_unknown
+
+    writer, holder = managers
+    ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=False)
+    intake_id = ref.removeprefix(write_intake.REF_PREFIX)
+    with sqlite3.connect(writer.idempotency.path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        assert write_intake_unknown.hold_of(vault, intake_id, window=600, now=time.time()) is None
+
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "failed"
+    assert _held(vault) == 0
+
+
 def _as_an_earlier_release_left_them(vault: Path) -> None:
-    """Drop every mark this release adds to an unknown row: read-first, claim, call digest and target key."""
+    """Model earlier unknown rows with no classification and no terminal for the queued generation."""
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.execute("UPDATE intake SET read_first = NULL, read_first_at = NULL, claim_key = NULL, "
+                     "generation = CASE WHEN kept_custody = 0 THEN generation + 1 ELSE generation END, "
                      "claim_read_at = NULL, argument_digest = CASE WHEN kept_custody = 1 THEN argument_digest END, "
                      "resolved_target = CASE WHEN kept_custody = 1 THEN resolved_target END "
                      "WHERE error_code = 'MUTATION_OUTCOME_UNKNOWN'")
@@ -392,6 +410,20 @@ def _read_first_of(vault: Path, ref: str) -> tuple:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         return conn.execute("SELECT state, read_first, outcome FROM intake WHERE id = ?",
                             (ref.removeprefix(write_intake.REF_PREFIX),)).fetchone()
+
+
+def test_retry_before_the_sweep_closes_an_earlier_releases_unknown_observation(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    _writer, holder = managers
+    ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=False)
+    _as_an_earlier_release_left_them(vault)
+    assert _read_first_of(vault, ref)[:2] == ("failed", None)
+
+    _send(_command("observe_memory"), vault, _OBSERVATION)
+
+    assert _read_first_of(vault, ref)[0] != "failed"
+    assert _held(vault) == 1
 
 
 def test_one_pass_settles_and_classifies_the_unknown_saves_that_an_earlier_release_left(
@@ -441,7 +473,12 @@ def test_one_pass_settles_and_classifies_the_unknown_saves_that_an_earlier_relea
         ).kept["ref"]
     _as_an_earlier_release_left_them(vault)
 
-    # Exercise classification independently of claim settlement.
+    # A match cannot settle an earlier row while its claim may still write.
+    with monkeypatch.context() as active_claim:
+        active_claim.setattr(write_intake_unknown, "stands", lambda *_args: ("open", None))
+        assert write_intake_unknown.sweep_unclassified(vault) == 0
+        assert _read_first_of(vault, queued_edit)[:2] == ("failed", None)
+    # With no surviving claim, classify and infer from the target.
     assert write_intake_unknown.sweep_unclassified(vault) == 1
 
     state, _mark, outcome = _read_first_of(vault, queued_edit)

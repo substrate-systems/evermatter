@@ -3421,8 +3421,9 @@ def _mutation_outcome_unknown_error() -> OpError:
     return OpError(
         "MUTATION_OUTCOME_UNKNOWN",
         "the executing process terminated before recording this mutation's outcome",
-        "Read the target to check whether the change landed before you send anything. Retries with this identity "
-        "stay fail-closed, so send a change that is still wanted under a new identity.",
+        "Read the target to check whether the change landed before you send anything. An identical retry cannot "
+        "run. If the change is missing and still wanted, use a current target version or a new request key "
+        "when the client offers one.",
         details={"status": "uncertain", "committed": None, "abandoned": True},
     )
 
@@ -4742,27 +4743,32 @@ class IdempotencyStore:
             return False
         return not _probe_owner_liveness(self.state_dir, owner)
 
-    def dead_redeem_claim(self, key: str, commit_evidence: Any) -> tuple[str, Any]:
+    def dead_redeem_claim(
+        self, key: str, commit_evidence: Any, *, read_timeout: float | None = None,
+    ) -> tuple[str, Any]:
         """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
         "missing" when no claim exists, "open" while its owner may still run it, "applied" after a complete save
         or a commit whose result was lost, "partial" after a save that left parts unapplied, "uncommitted" after a
         known no-write, and "unknown" otherwise. The evidence is the stored public reply for "applied" and
         "partial", the stored refusal for a refused "uncommitted", else `None`. An open claim whose owner is gone
-        first takes the retry path's transition (`_abandon_if_dead`).
+        first takes the retry path's transition (`_abandon_if_dead`). A foreground read supplies a timeout
+        and leaves that recovery to the sweep so a reply needs no idempotency write lock.
         """
         if not self.path.exists():
             return "missing", None
-        now = self.clock()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                "commit_secret FROM mutations WHERE key = ?",
-                (key,),
-            ).fetchone()
-            if row is not None:
-                row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+        select = ("SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
+                  "commit_secret FROM mutations WHERE key = ?")
+        if read_timeout is not None:
+            with self._connect(timeout=read_timeout, read_only=True) as conn:
+                row = conn.execute(select, (key,)).fetchone()
+        else:
+            now = self.clock()
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(select, (key,)).fetchone()
+                if row is not None:
+                    row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
         if row is None:
             return "missing", None
         try:

@@ -402,6 +402,49 @@ def test_the_change_asked_for_again_runs_once_its_read_first_save_is_superseded(
     assert (vault / _PAGE).read_text(encoding="utf-8").count("lose index-scan speed") == 1
 
 
+def test_a_read_first_save_with_an_open_claim_cannot_be_superseded_or_resent(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    from evermatter import write_intake_unknown
+
+    sender = _login("login-a")
+    _writer, holder = managers
+    monkeypatch.setattr(write_intake_unknown, "stands", lambda *_args: ("open", None))
+    ref = _queued_unknown_edit(vault, holder, monkeypatch, sender)
+    original = (vault / _PAGE).read_bytes()
+
+    with request_scope(sender):
+        reply = write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person asked again")
+    assert reply["state"] == "applying" and "settled" not in reply
+    resent = _send(_command("edit_memory"), vault, _EDIT, principal=sender)
+    assert resent["state"] == "applying" and resent["committed"] is None
+    assert _state(vault, ref)["superseded_at"] is None
+    assert (vault / _PAGE).read_bytes() == original
+
+
+def test_a_recovery_read_deadline_leaves_later_queued_saves_running(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    from test_write_intake import _Hold, _wait_for_state
+
+    from evermatter import request_budget, write_intake_target
+
+    sender = _login("login-a")
+    _writer, holder = managers
+
+    def expired(*_args, **_kwargs):
+        raise request_budget.ReadBudgetExhausted()
+
+    with monkeypatch.context() as slow:
+        slow.setattr(write_intake_target, "check", expired)
+        ref = _queued_unknown_edit(vault, holder, slow, sender)
+    assert _state(vault, ref)["error_code"] == kept.OUTCOME_UNKNOWN
+
+    with _Hold(holder, vault):
+        accepted = _send(_command("remember"), vault, _remember_kwargs(vault, 994), principal=sender)
+    assert _wait_for_state(vault, accepted["queued_write"]["ref"], "applied")
+
+
 def test_superseded_classifies_a_kept_edit_that_an_earlier_release_left_unmarked(
     vault: Path, managers, drainer, signed_logins,
 ) -> None:

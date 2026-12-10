@@ -1367,7 +1367,8 @@ def classify_unresolved(conn: sqlite3.Connection, intake_id: str, generation: in
 
     try:
         conn.execute(
-            "UPDATE intake SET read_first = ?, read_first_at = CASE WHEN ? THEN ? ELSE read_first_at END "
+            "UPDATE intake SET read_first = ?, claim_read_at = NULL, "
+            "read_first_at = CASE WHEN ? THEN ? ELSE read_first_at END "
             f"WHERE id = ? AND generation = ? AND {unresolved_effect_sql()}",
             (int(read_first), read_first, now, intake_id, generation),
         )
@@ -1617,9 +1618,9 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
     call_digest = digest(write_intake_pins.identity(captured.arguments, declared) or captured.arguments)
     unresolved = write_intake_access.unresolved_effect_sql()
     now = time.time()
+    deadline = time.monotonic() + _HOLD_READ_SECONDS
     try:
-        with write_intake._store(root, mode="read",  # noqa: SLF001
-                                 deadline=time.monotonic() + _HOLD_READ_SECONDS) as conn:
+        with write_intake._store(root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
             if not ready(conn):
                 return Hold(None, captured.title or "" if _adds(command, captured) else None)
             columns = f"{_HOLD_COLUMNS}, {unknown_columns(conn)}{unresolved} AS unresolved"
@@ -1654,14 +1655,41 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
     title = captured.title or ""
     for row in rows.values():
         if row["state"] == write_intake.APPLIED and (row["finished_at"] or 0.0) + window > now:
-            return Hold(_landed_answer())
+            return Hold(already_landed_answer())
         if not row["unresolved"] or row["superseded_at"] is not None:
             continue
-        read_first, marked_at = bool(row["read_first"]), row["read_first_at"]
+        if not row["kept_custody"]:
+            keys = tuple(key for key in write_intake_unknown.claims_of(root, row) if key != claim_key)
+            try:
+                if keys and write_intake_unknown.stands(root, keys, deadline)[0] == "open":
+                    return Hold(not_confirmed_yet(title))
+            except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
+                raise _hold_unreadable() from error
         if row["read_first_mark"] is None:
-            # An earlier release left the row unmarked: classify it once, from now.
-            read_first, marked_at = write_intake_unknown._classify_met(root, row["id"], now)  # noqa: SLF001
-        if read_first and marked_at is not None and marked_at + window > now:
+            held = write_intake_unknown._classify_met(  # noqa: SLF001 - share legacy classification with the queue
+                root, row, now=now, window=window, deadline=deadline,
+            )
+            if held == "open":
+                raise _hold_unreadable()
+            if held == "settled":
+                try:
+                    with write_intake._bounded_receipt_snapshot(  # noqa: SLF001
+                            root, seconds=deadline - time.monotonic()) as conn:
+                        settled = conn.execute("SELECT state, finished_at FROM intake WHERE id = ?",
+                                               (row["id"],)).fetchone()
+                except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
+                    raise _hold_unreadable() from error
+                if settled is not None and settled["state"] == write_intake.APPLIED:
+                    if (settled["finished_at"] or 0.0) + window > now:
+                        return Hold(already_landed_answer())
+                    continue
+                # Another writer changed the row while the earlier call was being classified.
+                raise _hold_unreadable()
+            read_first = held == "read_first"
+        else:
+            marked_at = row["read_first_at"]
+            read_first = row["read_first"] and marked_at is not None and marked_at + window > now
+        if read_first:
             ref = None
             if row["id"] in owned_refs:
                 from .governance.principal import effective_principal
@@ -1669,10 +1697,6 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
                 write_intake._check_login(effective_principal(), write=True, exact=True, record_delivery=True)
                 ref = write_intake.ref_for(row["id"])
             raise held_read_first_refusal(title, ref=ref)
-        if not row["kept_custody"]:
-            keys = tuple(key for key in write_intake_unknown.claims_of(root, row) if key != claim_key)
-            if keys and write_intake_unknown.stands(root, keys)[0] == "open":
-                return Hold(not_confirmed_yet(title))
     known = bool(rows) and all(
         row["state"] == write_intake.APPLIED
         or (not row["unresolved"] and row["superseded_at"] is None and row["error_code"] != OUTCOME_UNKNOWN)
@@ -1691,19 +1715,24 @@ def _adds(command: Any, captured: Capture) -> bool:
     return custody is not None and custody.effect in ("append", "create")  # nosemgrep: ep-word-membership -- closed EffectKind values
 
 
-def _landed_answer() -> dict[str, Any]:
-    # The state alone: an identical save's stored outcome holds no result that this caller may be given.
+def already_landed_answer() -> dict[str, Any]:
+    """Confirm an earlier save without releasing its stored result."""
     return {"success": True, "committed": True, "replayed": True, "state": "applied",
             "user_summary": "Saved: an identical save already landed."}
 
 
 def not_confirmed_yet(title: str) -> dict[str, Any]:
     """The answer to an identical call while a claim of its unknown save may still commit: it runs nothing."""
+    return {"success": True, "committed": None, "replayed": True, "state": "applying",
+            "user_summary": pending_save_summary(title)}
+
+
+def pending_save_summary(title: str) -> str:
+    """Describe a save whose claim may still write."""
     from .write_intake_settle import named
 
-    return {"success": True, "committed": None, "replayed": True, "state": "applying",
-            "user_summary": (f"Not confirmed yet: Evermatter is still finishing {named(title)} and will tell you "
-                             "the outcome on your next call.")}
+    return (f"Not confirmed yet: the save of {named(title)} may still finish. "
+            "Read the target later to check what landed.")
 
 
 def held_read_first_refusal(title: str, *, ref: str | None = None) -> Exception:

@@ -944,12 +944,16 @@ def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
     return ended
 
 
-def _claim_stands(vault_root: Path, manager: Any, claim: str | None) -> tuple[str, Any]:
+def _claim_stands(
+    vault_root: Path, manager: Any, claim: str | None, *, read_timeout: float | None = None,
+) -> tuple[str, Any]:
     if claim is None:
         return "missing", None
     key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
     evidence = partial(manager.exact_commit_evidence, vault_root, key_digest)
-    return manager.idempotency.dead_redeem_claim(claim, evidence)
+    if read_timeout is None:
+        return manager.idempotency.dead_redeem_claim(claim, evidence)
+    return manager.idempotency.dead_redeem_claim(claim, evidence, read_timeout=read_timeout)
 
 
 def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Ending | None:

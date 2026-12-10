@@ -186,6 +186,12 @@ The agent SHALL wait for a new instruction after telling the person what the tar
 - **AND** the agent settles the earlier save as `superseded` with a reason
 - **THEN** the save leaves `unsettled_writes`
 
+#### Scenario: An agent leaves a read-first save open while its earlier claim can still write
+
+- **WHEN** an earlier claim may still write and the agent tries to settle the save
+- **THEN** the service leaves the save open and says the outcome is unconfirmed
+- **AND** an identical call runs nothing while that claim remains open
+
 #### Scenario: An earlier release's edit is classified before it is superseded
 
 - **WHEN** an upgraded store holds a kept edit that an earlier release left with an unknown effect, and no pass has classified it yet
@@ -270,6 +276,12 @@ A queued save whose replay ends with an unresolved effect SHALL first take the t
 - **AND** the row holds every value that the update sent
 - **THEN** the save ends applied and marked inferred
 - **AND** no notice names it
+
+#### Scenario: The target check runs out of time
+
+- **WHEN** the target check reaches its deadline before it can verify a queued save
+- **THEN** the drainer records the effect as unknown
+- **AND** it continues with the remaining queue
 
 #### Scenario: A claim that completes later settles the save
 

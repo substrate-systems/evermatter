@@ -30,6 +30,11 @@ STEP_ARGUMENT_BYTES = 16 * 1024 * 1024
 CLAIM_INDEX = "intake_unknown_claims"
 
 
+def _replay_column(columns: set[str]) -> str:
+    # Only an acknowledgement-pending receipt adds a replay key to the store.
+    return "replay_key" if "replay_key" in columns else "NULL AS replay_key"
+
+
 def claims_of(vault_root: Path, row: Mapping[str, Any]) -> tuple[str, ...]:
     """The claims through which an unknown queued row may still settle: its open receipt's, then its own replay's."""
     from . import write_intake, writer_lease
@@ -46,7 +51,7 @@ def claims_of(vault_root: Path, row: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(key for key in (replay_key, own) if key))
 
 
-def stands(vault_root: Path, keys: tuple[str, ...]) -> tuple[Stands, Any]:
+def stands(vault_root: Path, keys: tuple[str, ...], deadline: float | None = None) -> tuple[Stands, Any]:
     """How the claims `keys` stand together. An open claim wins: the save may still commit through it.
 
     A settled claim answers next. Every other claim, unknown, missing or one whose owner lock is provably free, is
@@ -58,7 +63,12 @@ def stands(vault_root: Path, keys: tuple[str, ...]) -> tuple[Stands, Any]:
     manager = get_manager()
     settled: tuple[Stands, Any] | None = None
     for key in keys:
-        state, found = write_intake_redeem._claim_stands(vault_root, manager, key)  # noqa: SLF001
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            return "open", None
+        state, found = write_intake_redeem._claim_stands(  # noqa: SLF001
+            vault_root, manager, key, read_timeout=remaining,
+        )
         if state == "open":
             return "open", None
         if state in ("applied", "partial", "uncommitted") and settled is None:  # nosemgrep: ep-word-membership -- closed `dead_redeem_claim` states
@@ -79,20 +89,22 @@ def install_claim_index(conn: sqlite3.Connection) -> None:
         log.debug("the unknown-claim index waits for the store's late columns", exc_info=True)
 
 
-def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, found: Any) -> bool:
+def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, found: Any, *,
+           deadline: float | None = None, by_target: bool = False) -> bool:
     """Settle one unknown queued row by its claim, under a conditional write on its state and generation.
 
     "applied" ends it applied, "partial" ends it `SAVE_INCOMPLETE` naming what the claim left out, "uncommitted" ends
     it failed with nothing committed, and "final" records `claim_read_at` so that no pass reads the claims again. An
     "open" claim leaves the row. Returns whether the row changed.
     """
-    from . import write_intake, write_intake_access
+    from . import write_intake, write_intake_access, write_intake_kept
 
     if state == "open":
         return False
     now = time.time()
     unresolved = write_intake_access.unresolved_effect_sql()
-    with write_intake._write(vault_root) as conn:  # noqa: SLF001
+    with write_intake._write(vault_root, deadline=deadline, work_deadline=deadline) as conn:  # noqa: SLF001
+        write_intake_kept._add_late_columns(conn)  # noqa: SLF001 - a foreground retry can reach a store before startup migration
         install_claim_index(conn)
         if state == "final":
             return conn.execute(
@@ -100,12 +112,15 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
                 (now, intake_id, generation),
             ).rowcount == 1
         if state == "applied":
-            outcome = {"settled_by_claim": True, "committed": True}
+            outcome = {"inferred" if by_target else "settled_by_claim": True, "committed": True}
             if isinstance(found, Mapping):
                 outcome = {**write_intake._bounded_outcome(found), **outcome}  # noqa: SLF001
+            # A later edit can mark the save read-first while the target proof runs.
+            guard = "AND claim_read_at IS NOT NULL AND read_first IS NULL" if by_target else ""
             changed = conn.execute(
                 "UPDATE intake SET state = ?, arguments = NULL, error_code = NULL, outcome = ?, updated_at = ?, "
-                f"finished_at = ? WHERE id = ? AND generation = ? AND {unresolved} RETURNING origin, origin_ttl",
+                f"finished_at = ? WHERE id = ? AND generation = ? AND {unresolved} {guard} "
+                "RETURNING origin, origin_ttl",
                 (write_intake.APPLIED, write_intake._report_json(outcome), now, now, intake_id,  # noqa: SLF001
                  generation),
             ).fetchone()
@@ -209,23 +224,37 @@ def target_matches(vault_root: Path, command: str, leaf: Mapping[str, Any] | Non
     named = write_intake.command_named(command)
     if named is None or leaf is None:
         return False
-    check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=_CHECK_SECONDS), bound_store_reads=True)
+    check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=_CHECK_SECONDS), bound_store_reads=True,
+                                         parent=request_budget.current_checkpoint())
     try:
         custody = save_custody(named, leaf)
         if custody is None:
             return False
         with request_scope(write_intake.restore_principal(principal)), request_budget.checking(check):
             return write_intake_target.check(vault_root, custody, leaf) == "match"
+    except request_budget.ReadBudgetExhausted:
+        return False
     except Exception:  # noqa: BLE001 - an unreadable target leaves the outcome for the owner
         log.debug("an unknown queued save's target could not be checked", exc_info=True)
         return False
 
 
-def settle_by_claims(vault_root: Path, row: Mapping[str, Any]) -> Stands:
+def settle_by_claims(vault_root: Path, row: Mapping[str, Any], *, deadline: float | None = None) -> Stands:
     """Read the claims of one unknown queued row and settle it by them, as a resend that meets it does."""
-    state, found = stands(vault_root, claims_of(vault_root, row))
-    if state != "open":
-        settle(vault_root, row["id"], row["generation"], state, found)
+    from . import request_budget
+    from .cli_ops import OpError
+
+    try:
+        state, found = stands(vault_root, claims_of(vault_root, row), deadline)
+        if deadline is not None and time.monotonic() >= deadline:
+            return "open"
+        if state != "open":
+            settle(vault_root, row["id"], row["generation"], state, found, deadline=deadline)
+    except (OSError, sqlite3.Error, OpError, TimeoutError, request_budget.ReadBudgetExhausted):
+        if deadline is None:
+            raise
+        # A foreground deadline cannot prove that the earlier claim stopped writing.
+        return "open"
     return state
 
 
@@ -242,7 +271,7 @@ def sweep_claims(vault_root: Path) -> int:
                             (CLAIM_INDEX,)).fetchone() is None:
                 return 0  # the first unknown queued row creates it (`install_claim_index`)
             present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
-            replay = "replay_key" if "replay_key" in present else "NULL AS replay_key"
+            replay = _replay_column(present)
             rows = conn.execute(
                 f"SELECT id, generation, principal, {replay} FROM intake INDEXED BY {CLAIM_INDEX} "
                 f"WHERE {_claim_set_sql()} ORDER BY seq DESC LIMIT ?", (STEP_ROWS,),
@@ -284,9 +313,11 @@ def sweep_unclassified(vault_root: Path) -> int:
                             (write_intake_kept.UNCLASSIFIED_INDEX,)).fetchone() is None:
                 return 0
             size = 0
+            replay = _replay_column({column[1] for column in conn.execute("PRAGMA table_info(intake)")})
             # Row by row: the cursor parses no row past the byte bound.
             for row in conn.execute(
-                "SELECT id, generation, command, arguments, argument_form, surface, principal, kept_custody, "
+                "SELECT id, generation, command, arguments, argument_form, surface, principal, "
+                f"kept_custody, {replay}, claim_read_at, "
                 "COALESCE(length(CAST(arguments AS BLOB)), 0) AS argument_bytes "
                 f"FROM intake INDEXED BY {write_intake_kept.UNCLASSIFIED_INDEX} "
                 f"WHERE {_unclassified_sql()} ORDER BY seq DESC LIMIT ?", (STEP_ROWS,),
@@ -316,7 +347,7 @@ def _unclassified_sql() -> str:
     return f"{write_intake_access.unresolved_effect_sql()} AND read_first IS NULL"
 
 
-def _classify_swept(vault_root: Path, row: sqlite3.Row) -> bool:
+def _classify_swept(vault_root: Path, row: sqlite3.Row, *, deadline: float | None = None) -> bool:
     """Classify one unmarked row, or end it applied when its target holds what it sent; whether it ended."""
     from . import write_intake, write_intake_kept
 
@@ -328,12 +359,21 @@ def _classify_swept(vault_root: Path, row: sqlite3.Row) -> bool:
             principal = json.loads(row["principal"]) or {}
         except (TypeError, ValueError):
             queued = False
-    if queued and target_matches(vault_root, row["command"], leaf, principal):
-        return _end_inferred(vault_root, row["id"], row["generation"])
+    if queued:
+        if row["claim_read_at"] is None:
+            claim_state = settle_by_claims(vault_root, row, deadline=deadline)
+            if claim_state != "final":
+                return claim_state != "open"
+        if target_matches(vault_root, row["command"], leaf, principal):
+            return settle(vault_root, row["id"], row["generation"], "applied", None,
+                          deadline=deadline, by_target=True)
     target = (write_intake_kept.failure_target(vault_root, row["command"], leaf, principal)
               if queued and leaf is not None else None)
     now = time.time()
-    with write_intake._write(vault_root) as conn:  # noqa: SLF001
+    with write_intake._write(vault_root, deadline=deadline, work_deadline=deadline) as conn:  # noqa: SLF001
+        current = read_unknown_row(conn, row["id"])
+        if current is None or current["generation"] != row["generation"] or current["read_first_mark"] is not None:
+            return False
         classify(conn, row, now)
         if queued and leaf is not None:
             install_claim_index(conn)
@@ -342,28 +382,6 @@ def _classify_swept(vault_root: Path, row: sqlite3.Row) -> bool:
                 write_intake_kept.record_failure_target(conn, row["id"], row["generation"], target)
     write_intake._note_failed(vault_root)  # noqa: SLF001 - the reply's block reads the row again
     return False
-
-
-def _end_inferred(vault_root: Path, intake_id: str, generation: int) -> bool:
-    """End an unknown queued row applied, marked inferred: its target holds what it sent."""
-    from . import write_intake, write_intake_access
-
-    now = time.time()
-    with write_intake._write(vault_root) as conn:  # noqa: SLF001
-        changed = conn.execute(
-            "UPDATE intake SET state = ?, arguments = NULL, error_code = NULL, outcome = ?, updated_at = ?, "
-            f"finished_at = ? WHERE id = ? AND generation = ? AND {write_intake_access.unresolved_effect_sql()} "
-            "RETURNING origin, origin_ttl",
-            (write_intake.APPLIED, write_intake._report_json({"inferred": True, "committed": True}),  # noqa: SLF001
-             now, now, intake_id, generation),
-        ).fetchone()
-    if changed is None:
-        return False
-    origin, ttl = changed
-    write_intake._note_finished(vault_root, origin, intake_id, now + ttl if ttl is not None else None,  # noqa: SLF001
-                                state=write_intake.APPLIED)
-    write_intake._note_failed(vault_root)  # noqa: SLF001
-    return True
 
 
 #: What an unknown queued row does to its identical call (`hold_of`); None runs the call.
@@ -377,44 +395,70 @@ def hold_of(vault_root: Path, intake_id: str, *, window: float, now: float, read
     "settled" when its claim settled it just now, so the caller answers from the row again. An unclassified row,
     which an earlier release left, is classified first, once. Reads the stored call only for that.
     """
-    from . import write_intake, write_intake_access, write_intake_kept
+    from . import write_intake
 
-    unresolved = write_intake_access.unresolved_effect_sql()
-    with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
-        columns = write_intake_kept.unknown_columns(conn)
-        present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
-        kept = "kept_custody" if "kept_custody" in present else "0 AS kept_custody"
-        replay = "replay_key" if "replay_key" in present else "NULL AS replay_key"
-        row = conn.execute(f"SELECT id, generation, principal, {columns}{kept}, {replay} FROM intake "
-                           f"WHERE id = ? AND {unresolved}", (intake_id,)).fetchone()
+    deadline = time.monotonic() + write_intake._RECEIPT_SNAPSHOT_SECONDS  # noqa: SLF001
+    with write_intake._bounded_receipt_snapshot(vault_root) as conn:  # noqa: SLF001
+        row = read_unknown_row(conn, intake_id)
     if row is None:
         return None
-    read_first, marked_at = bool(row["read_first"]), row["read_first_at"]
-    if row["read_first_mark"] is None:
-        read_first, marked_at = _classify_met(vault_root, intake_id, now)
-    if read_first and marked_at is not None and marked_at + window > now:
-        return "read_first"
     if read_claims and not row["kept_custody"] and row["claim_read_at"] is None:
-        state = settle_by_claims(vault_root, row)
+        state = settle_by_claims(vault_root, row, deadline=deadline)
         if state == "open":
             return "open"
         if state != "final":
             return "settled"
+    if row["read_first_mark"] is None:
+        return _classify_met(vault_root, row, now=now, window=window, deadline=deadline)
+    if row["read_first"] and row["read_first_at"] is not None and row["read_first_at"] + window > now:
+        return "read_first"
     return None
 
 
-def _classify_met(vault_root: Path, intake_id: str, now: float) -> tuple[bool, float | None]:
-    """Classify the unmarked row that an identical call met; its mark and the time its window counts from."""
+def read_unknown_row(conn: sqlite3.Connection, intake_id: str) -> sqlite3.Row | None:
+    """Read the unresolved row's claim binding, including rows from before the later columns."""
     from . import write_intake_access, write_intake_kept
 
-    with write_intake_kept._transaction(vault_root, time.monotonic() + write_intake_kept.WRITE_BOUND_SECONDS,  # noqa: SLF001
-                                        prepare=True) as conn:
-        row = conn.execute("SELECT id, command, arguments, argument_form, surface, read_first, read_first_at "
-                           f"FROM intake WHERE id = ? AND {write_intake_access.unresolved_effect_sql()}",
-                           (intake_id,)).fetchone()
-        if row is None:
-            return False, None
-        if row["read_first"] is not None:
-            return bool(row["read_first"]), row["read_first_at"]
-        read_first = classify(conn, row, now)
-        return read_first, now if read_first else None
+    unresolved = write_intake_access.unresolved_effect_sql()
+    columns = write_intake_kept.unknown_columns(conn)
+    present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+    kept = "kept_custody" if "kept_custody" in present else "0 AS kept_custody"
+    replay = _replay_column(present)
+    return conn.execute(f"SELECT id, generation, principal, {columns}{kept}, {replay} FROM intake "
+                        f"WHERE id = ? AND {unresolved}", (intake_id,)).fetchone()
+
+
+def _classify_met(vault_root: Path, receipt: sqlite3.Row, *, now: float, window: float, deadline: float) -> Held | None:
+    """Use the sweep's backfill before a foreground retry can retire an earlier row's classification."""
+    from . import request_budget, write_intake, write_intake_access, write_intake_kept
+    from .cli_ops import OpError
+
+    intake_id = receipt["id"]
+    try:
+        # A retry can meet this row before the startup pass adds the late columns.
+        with write_intake_kept._transaction(vault_root, deadline, prepare=True) as conn:  # noqa: SLF001
+            replay = _replay_column({column[1] for column in conn.execute("PRAGMA table_info(intake)")})
+            row = conn.execute("SELECT id, generation, command, arguments, argument_form, surface, principal, "
+                               f"kept_custody, {replay}, claim_read_at FROM intake WHERE id = ? AND generation = ? AND "
+                               f"{write_intake_access.unresolved_effect_sql()} AND read_first IS NULL",
+                               (intake_id, receipt["generation"])).fetchone()
+        if row is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "open"
+            checkpoint = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=remaining),
+                                                       bound_store_reads=True)
+            with request_budget.checking(checkpoint):
+                if _classify_swept(vault_root, row, deadline=deadline):
+                    return "settled"
+        with write_intake._bounded_receipt_snapshot(vault_root, seconds=deadline - time.monotonic()) as conn:  # noqa: SLF001
+            current = read_unknown_row(conn, intake_id)
+    except (OSError, sqlite3.Error, OpError, TimeoutError, request_budget.ReadBudgetExhausted):
+        return "open"
+    if current is None or current["generation"] != receipt["generation"]:
+        return "settled"
+    if current["read_first_mark"] is None:
+        return "open"
+    if current["read_first"] and current["read_first_at"] is not None and current["read_first_at"] + window > now:
+        return "read_first"
+    return None

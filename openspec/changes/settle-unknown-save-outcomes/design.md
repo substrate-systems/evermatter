@@ -162,12 +162,12 @@ The stored outcome of an applied save goes only to a caller whose scope lies in 
 
 ### 5. Evidence settles what it can
 
-- **The target check at the verdict.** A queued save whose replay ends with an unresolved effect (`write_intake.py:2299-2311`, `write_intake.py:2448-2455`) takes the target check of its effect kind. This is the check that a kept save takes at the seam (`write_intake_kept.py:1177-1197`). It reads under the row's principal, within a bounded read budget, in the drainer. A match ends the row applied and marked inferred.
+- **The target check at the verdict.** A queued save whose replay ends with an unresolved effect (`write_intake.py:2299-2311`, `write_intake.py:2448-2455`) takes the target check of its effect kind. This is the check that a kept save takes at the seam (`write_intake_kept.py:1177-1197`). It reads under the row's principal within a bounded read budget. A match ends the row applied and marked inferred. A timeout leaves the effect unknown and the drainer continues.
 - **A claim that may still commit.** Two claims can record an outcome after the intake recorded an unknown one:
   - the earlier claim that an open receipt settles through, its `replay_key`;
   - the row's own last replay identity, `intake:<id>` or `intake:<id>:<gen>` from the row's id and generation (`write_intake.py:1715`). A replay that gives up on `MUTATION_ACKNOWLEDGEMENT_PENDING` past the head wait ends the row unknown while its request may still commit (`write_intake.py:100-104`, `write_intake.py:2047-2052`, `write_intake.py:2448-2455`).
 
-  While such a claim still runs, an identical call meets it and waits, or answers "Not confirmed yet". A resend whose newest row is such a row reads the claim first. The sweep reads the same claims in one bounded step of its 30 s pass, up to 64 rows, newest first. The claim's state decides:
+  An identical call or an agent's settlement reads the claim first. The foreground check reads the idempotency store within the receipt budget. It answers "Not confirmed yet" when the claim may still write or the check runs out of time. The sweep recovers abandoned claims and reads up to 64 rows in one step of its 30 s pass, newest first. The claim's state decides:
   - A completed claim settles the row as the replay would have: applied, or `SAVE_INCOMPLETE` when the result names parts that it left out (`write_intake.py:2040-2045`).
   - A committed failure, or a refusal with `committed: false`, ends the row failed with that outcome.
   - A pending claim leaves the row for the next pass.
@@ -176,7 +176,7 @@ The stored outcome of an applied save goes only to a caller whose scope lies in 
   Each settlement is a conditional write on the row's state and generation. A partial index covers queued unresolved rows with no `claim_read_at`. The first such row creates it, as the first recorded digest creates `intake_failed_call` (`write_intake_kept.py:1221-1223`).
 - **Unknown saves that an earlier release left.** One sweep step takes unresolved rows, queued or kept, whose `read_first` is null, through a partial index on that set.
   - For each row it sets `read_first` from the row's command and stored arguments, as decision 3 says. Every update is read-first from that time.
-  - For a queued row that holds its arguments, it also records the call digest and the target key, and runs the target check once, under the row's principal and a bounded read budget.
+  - For a queued row that holds its arguments, it also records the call digest and the target key, and runs the target check once, under the row's principal and a bounded read budget. An identical call that gets there first uses the same backfill within its receipt budget.
   - A pass stops at 64 rows or 16 MiB of stored arguments, whichever comes first, and always takes at least one row.
   - A classified row leaves the step's set, so the step ends when none remain.
 

@@ -391,9 +391,10 @@ def test_a_restart_with_unreadable_intake_cannot_repeat_an_unresolved_effect(
     write_intake.stop(vault)
     key = ref.removeprefix(write_intake.REF_PREFIX)
     with write_intake._write(vault) as database:
+        # Model an earlier attempt with neither retained arguments nor a replay terminal for its generation.
         database.execute(
             "UPDATE intake SET state='failed', commit_reached=1, error_code='MUTATION_OUTCOME_UNKNOWN', "
-            "outcome=NULL, finished_at=accepted_at-origin_ttl-1 WHERE id=?",
+            "outcome=NULL, generation=generation+1, finished_at=accepted_at-origin_ttl-1 WHERE id=?",
             (key,),
         )
 
@@ -421,7 +422,8 @@ def test_a_restart_with_unreadable_intake_cannot_repeat_an_unresolved_effect(
     # settle-unknown-save-outcomes, decision 3).
     with pytest.raises(OpError) as held:
         _send(remember, vault, arguments)
-    assert held.value.code == "SAVE_HELD_READ_FIRST" and ref not in json.dumps(held.value.as_public_dict())
+    assert held.value.code == "SAVE_HELD_READ_FIRST"
+    assert held.value.as_public_dict()["kept_diagnostics"] == {"ref": ref}
     assert len(_pages_titled(vault, "Queued save 22")) == 1
 
 
@@ -599,7 +601,7 @@ def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drain
                     with pytest.raises(OpError) as refused:
                         _send(command, vault, arguments, principal=sender)
                     assert refused.value.code == "SAVE_HELD_READ_FIRST"
-                    assert refused.value.details == {"committed": False}
+                    assert refused.value.details == {"committed": False, "kept_diagnostics": {"ref": ref}}
                 else:
                     retry = _send(command, vault, arguments, principal=sender)
                     assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
@@ -1868,7 +1870,9 @@ def test_another_sign_ins_identical_call_after_the_earlier_save_was_refused_runs
     ended: set[str] = set()
     sender, later = _sign_ins_of_one_client(monkeypatch, ended=ended)
     remember, arguments = _command("remember"), _remember_kwargs(vault, 985)
-    with _Hold(holder, vault):
+    with _Hold(holder, vault), monkeypatch.context() as before_replay:
+        # This case requires revocation before the drainer checks the login.
+        before_replay.setattr(write_intake, "_claim_head", lambda _vault: 0.05)
         ref = _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"]
         ended.add("login-a")
     assert _failed_and_drained(vault, ref)["error"]["code"] == "INTAKE_LOGIN_REVOKED"
