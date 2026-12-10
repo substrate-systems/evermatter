@@ -2470,8 +2470,12 @@ def _file_policy_empty(
     # The AND of the per-path answers above, which a bound writer does not change: a store that routes no path
     # leaves each one the empty-policy answer. Under a bound writer a caller that RAW or a connector ceiling
     # restricts keeps the gate, as it always has, so only an unrestricted caller's answers change. `principal` is
-    # the caller being decided, which can differ from the request's own, as for a context provider.
-    if bound_writer(vault_root) is not None and caller_restricted(vault_root, principal=principal):
+    # the caller being decided, which can differ from the request's own, as for a context provider. A caller that
+    # no surface bound resolves to the most restrictive one here: `caller_restricted(None)` would read it as
+    # unrestricted wherever no connector boundary is armed.
+    if bound_writer(vault_root) is not None and caller_restricted(
+        vault_root, principal=principal if principal is not None else effective_principal()
+    ):
         return False
     return ownership.routes_no_path(vault_root)
 

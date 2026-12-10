@@ -2779,6 +2779,29 @@ def test_the_owner_keeps_referent_counts_while_the_service_binds_its_store_write
     assert guest_gate is (vault_backend == "store")
 
 
+
+def test_a_caller_that_no_surface_bound_stays_restricted_while_the_service_binds_its_store_writer(
+    tmp_path: Path, vault_backend: str
+) -> None:
+    """Code that forgot to bind a principal reads as the most restrictive caller. Under a bound store writer on a
+    vault with no policy, the gate stays active for it and the walk keeps no page, as before the owner fix."""
+    vault = _materialize(tmp_path / "vault", _filler(), "external")
+    shutil.rmtree(vault / KB / "_Governance")
+    _reset()
+    pages = sorted(path.relative_to(vault).as_posix() for path in vault.rglob("*.md"))
+    with backend_writer(vault):
+        gate_active = egress.gate_state(vault)[1]
+        keep = egress.release_walk_filter(vault)
+        kept = [page for page in pages if keep is None or keep(page)]
+
+    if vault_backend == "store":
+        assert gate_active is True
+        assert kept == []
+    else:
+        # File mode binds no writer, so only the content floor decides, as it always has.
+        assert gate_active is False
+        assert kept == pages
+
 def test_a_guest_deletes_a_page_a_marked_page_links_as_if_the_linker_were_absent(
     tmp_path: Path,
 ) -> None:
