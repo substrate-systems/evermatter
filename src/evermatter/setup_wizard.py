@@ -750,46 +750,53 @@ def run_setup(
     else:
         report("vault", f"[done] {vault_path}")
 
-    # 2. pre-init scan — the "you already have notes here" moment
-    try:
-        adoption = adopt_module.adopt(vault_path)
-        scan = adoption["overview"]
-    except adopt_module.AdoptError as e:
-        report("scan", f"[failed: {e}]")
-        return finish()
-    totals = scan["totals"]
-    print_fn("")
-    print_fn(
-        f"  Scanned: {totals['files']} files ({totals['markdown']} markdown) "
-        f"in {totals['dirs']} folders."
-    )
-    busiest = sorted(
-        (e for e in scan["tree"] if e["path"]),
-        key=lambda e: -e["files_recursive"],
-    )[:3]
-    for entry in busiest:
-        print_fn(f"    {entry['path']}/  ({entry['files_recursive']} files)")
-    junk_total = sum(scan["junk"]["counts"].values())
-    if junk_total:
-        print_fn(f"    {junk_total} junk candidate(s) — zero-byte or sync-conflict copies.")
-    # The process binds the vault's layout only when init runs, so these lines name the layout init gives it.
+    # A store already has a managed layout. Setup refreshes it without an inventory of its pages.
+    existing_store = store_mode.store_mode_active(vault_path)
+    scan = None
+    available_packs = knowledge_packs_module.list_builtin_packs()
     try:
         target_layout, is_vault = init_module.layout_for(vault_path)
     except LayoutError:
         target_layout = None
-    if target_layout is Layout.ROOT:
-        print_fn(f"    The vault root: {'already a vault' if is_vault else 'not a vault yet'}")
+    if existing_store:
+        packs = knowledge_packs_module.selected_pack_state(vault_path)["packs"]
+        report("scan", "[skipped: existing store]")
     else:
-        kb_state = "already present" if scan["kb"]["present"] else "not present yet"
-        print_fn(f"    {managed_root_label(layout=target_layout)}: {kb_state}")
-    packs = adoption.get("pack_suggestions") or []
+        try:
+            adoption = adopt_module.adopt(vault_path)
+            scan = adoption["overview"]
+        except adopt_module.AdoptError as e:
+            report("scan", f"[failed: {e}]")
+            return finish()
+        totals = scan["totals"]
+        print_fn("")
+        print_fn(
+            f"  Scanned: {totals['files']} files ({totals['markdown']} markdown) "
+            f"in {totals['dirs']} folders."
+        )
+        busiest = sorted(
+            (e for e in scan["tree"] if e["path"]),
+            key=lambda e: -e["files_recursive"],
+        )[:3]
+        for entry in busiest:
+            print_fn(f"    {entry['path']}/  ({entry['files_recursive']} files)")
+        junk_total = sum(scan["junk"]["counts"].values())
+        if junk_total:
+            print_fn(f"    {junk_total} junk candidate(s) — zero-byte or sync-conflict copies.")
+        if target_layout is Layout.ROOT:
+            print_fn(f"    The vault root: {'already a vault' if is_vault else 'not a vault yet'}")
+        else:
+            kb_state = "already present" if scan["kb"]["present"] else "not present yet"
+            print_fn(f"    {managed_root_label(layout=target_layout)}: {kb_state}")
+        packs = adoption.get("pack_suggestions") or []
+        available_packs = adoption.get("available_packs") or available_packs
+        report("scan", "[done]")
     if packs:
         print_fn(f"    Likely packs: {_format_pack_suggestions(packs)}")
     print_fn("")
     print_fn(f"  Contract: {overview_module.scope_note(layout=target_layout)}")
     print_fn("  Adoption: run `evermatter adopt` anytime for manifest review, source copy, and compile planning.")
     print_fn("")
-    report("scan", "[done]")
 
     # 3. init — never forced from the wizard
     from .collection_store import admission
@@ -818,7 +825,7 @@ def run_setup(
             else:
                 refresh = {"paths": init_module.refresh_shipped_schema(vault_path)}
         except OSError as exc:
-            report("init", f"[skipped: {managed_root_label()} already exists] (refresh failed: {exc})")
+            report("init", f"[skipped: existing vault] (refresh failed: {exc})")
         except OpError as error:
             report("init", f"[failed: {error.message} {error.remediation}]")
             return finish()
@@ -834,7 +841,8 @@ def run_setup(
             )
             if refresh.get("lease") == "expires":
                 suffix += f". Writer lease hand-back is unconfirmed ({refresh['lease_reason']})."
-            report("init", f"[skipped: {managed_root_label()} already exists]{suffix}")
+            status = "existing store" if existing_store else f"{managed_root_label()} already exists"
+            report("init", f"[skipped: {status}]{suffix}")
     except OpError as error:
         # A vault that init cannot create or read (a name it would create, a layout it cannot read)
         # is a failed step with its remedy; the steps after it name the missing vault themselves.
@@ -845,7 +853,7 @@ def run_setup(
         selected_ids = _choose_pack_ids(
             input_fn,
             print_fn,
-            available=adoption.get("available_packs") or knowledge_packs_module.list_builtin_packs(),
+            available=available_packs,
             suggested=packs,
             yes=yes,
         )
@@ -874,11 +882,18 @@ def run_setup(
         return finish()
 
     # 3c. personalize — propose per-subtree access governance for sibling folders
-    try:
-        prep = personalize_module.scan_and_classify(vault_path)
-    except personalize_module.PersonalizeError as e:
-        report("personalize", f"[failed: {e}]")
-        prep = None
+    prep = None
+    if existing_store:
+        report("personalize", "[skipped: use evermatter personalize to review sibling access]")
+    else:
+        try:
+            # A fresh vault can switch to store mode during init. Reuse its first scan for siblings.
+            if store_mode.store_mode_active(vault_path):
+                prep = personalize_module.scan_and_classify(vault_path, overview_fn=lambda _: scan)
+            else:
+                prep = personalize_module.scan_and_classify(vault_path)
+        except personalize_module.PersonalizeError as e:
+            report("personalize", f"[failed: {e}]")
     if prep is not None:
         if not prep.needs_write:
             report("personalize", "[skipped: no sibling folders need governing]")

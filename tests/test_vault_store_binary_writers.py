@@ -873,6 +873,44 @@ def test_a_schema_reclaim_removes_the_overlay_folders_that_it_empties_as_file_mo
         assert store_rows(root, "SELECT path FROM store_projection_queue") == []
 
 
+def test_init_refuses_an_existing_store_without_its_projection(stored, tmp_path, capsys, monkeypatch):
+    (stored / "Knowledge Base").rename(tmp_path / "saved-projection")
+    monkeypatch.setattr(init_module, "NEW_VAULT_LAYOUT", Layout.ROOT)
+    before = revision(stored)
+
+    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored)]) == 1
+
+    assert "already holds a vault" in capsys.readouterr().err
+    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored), "--force"]) == 1
+    assert "Restore the managed folder" in capsys.readouterr().err
+    assert not (stored / "Knowledge Base").exists()
+    assert not (stored / "_Schema").exists()
+    assert revision(stored) == before
+
+
+def test_init_force_keeps_the_store_when_a_shipped_destination_cannot_be_held(stored, capsys, monkeypatch):
+    guidance = init_module.shipped_schema_target(stored) / "SKILL.md"
+    guidance.parent.mkdir(parents=True, exist_ok=True)
+    guidance.write_text("# Existing guidance\n", encoding="utf-8")
+    target = guidance.relative_to(stored).as_posix()
+    before = revision(stored)
+    capture = vault_module.PathGuard.capture
+
+    def cannot_hold_guidance(root, relative, **options):
+        if relative == target:
+            raise vault_module.PathGuardError("PATH_GUARD_UNSAFE", "cannot hold shipped guidance")
+        return capture(root, relative, **options)
+
+    monkeypatch.setattr(vault_module.PathGuard, "capture", staticmethod(cannot_hold_guidance))
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+
+    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored), "--force"]) == 1
+
+    assert "cannot hold shipped guidance" in capsys.readouterr().err
+    assert guidance.read_text(encoding="utf-8") == "# Existing guidance\n"
+    assert revision(stored) == before
+
+
 @pytest.mark.parametrize("handback_fails", [False, True])
 def test_init_force_requires_the_offline_owner_and_commits_missing_store_markers(stored, capsys, handback_fails):
     """The public command must admit the offline owner before writing and commit missing markers to the store."""

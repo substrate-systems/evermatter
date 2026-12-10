@@ -861,6 +861,13 @@ def store_mode_route(vault_root, operation, step, *, operator=True):
     """
     require_owner(vault_root, operation)
     root = Path(vault_root).resolve()
+    managed = managed_root(root)
+    if not managed.is_dir():
+        # A producer must hold the managed directory before it can admit the writer.
+        raise connection.CollectionStoreError(
+            "COLLECTION_STORE_MANAGED_DIR_MISSING",
+            f"The store already holds this vault. Restore the managed folder at {managed} and retry.",
+        )
 
     def apply(session, manager, fence_client):
         manager.start_renewer()

@@ -90,7 +90,7 @@ def _setup(vault: Path, home: Path, recorder: Recorder, **overrides):
     return code, "\n".join(lines)
 
 
-@pytest.mark.parametrize("opening_state", ["fresh", "existing", "legacy"])
+@pytest.mark.parametrize("opening_state", ["fresh", "existing", "legacy", "unprojected"])
 def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, opening_state):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     if opening_state == "fresh":
@@ -108,6 +108,16 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
         schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
         shipped = schema_doc.read_bytes()
         schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+        if opening_state == "unprojected":
+            (vault_root / "Knowledge Base").rename(tmp_path / "saved-projection")
+
+    original_walk = setup_wizard.overview_module._walk
+
+    def file_mode_walk(root, scan):
+        assert not store_mode.store_mode_active(root), "setup ran a full vault scan after migration"
+        return original_walk(root, scan)
+
+    monkeypatch.setattr(setup_wizard.overview_module, "_walk", file_mode_walk)
 
     run_setup = setup_wizard.run_setup
     lines: list[str] = []
@@ -130,6 +140,13 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
     monkeypatch.setattr(setup_wizard, "run_setup", isolated_setup)
     arguments = ["--vault", str(vault_root), "--yes", "--lean", "--stdio", "--no-hooks",
                  "--skip-claude-register", "--no-learning-instruction"]
+    if opening_state == "unprojected":
+        assert Context().run(setup_wizard.setup_main, arguments) == 1
+        assert any("Restore the managed folder" in line for line in lines)
+        assert not (vault_root / "Knowledge Base").exists()
+        assert store_mode.store_mode_active(vault_root)
+        assert schema_doc.read_text(encoding="utf-8") == "Older shipped guidance.\n"
+        return
     assert Context().run(setup_wizard.setup_main, arguments) == 0, "\n".join(lines)
     assert store_mode.store_mode_active(vault_root)
     layout.bind(vault_root)
