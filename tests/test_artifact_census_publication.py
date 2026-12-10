@@ -213,6 +213,30 @@ def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unico
     assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
 
 
+def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(vault: Path) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/Café.md")
+    existing = _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")
+    _publish(vault)
+    literal = existing.with_name("Café.md")
+    if literal.exists():
+        pytest.skip("This filesystem treats the two spellings as the same name.")
+    literal.write_bytes(b"Another page with the exact spelling.")
+
+    assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
+
+
+def test_a_withheld_path_can_contain_an_admitted_wikilink(vault: Path) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{RELEASED_DIR}/Public.md")
+    secret = f"{WITHHELD_DIR}/[[Public]].pdf"
+    _write(vault, secret)
+    text = f"See [[Public]] and `{secret}`."
+
+    assert _gate(vault, text) == f"See [[Public]] and `{egress.WITHHELD_REFERENCE}`."
+    _publish(vault)
+    assert _gate(vault, text) == f"See [[Public]] and `{egress.WITHHELD_REFERENCE}`."
+
+
 @pytest.mark.parametrize(("filename", "encoded"), [("Archived plan.md", "Archived%20plan.md"),
                                                    ("Archived#plan.pdf", "Archived%23plan.pdf")])
 def test_an_unmatched_wikilink_redacts_a_withheld_url_encoded_path(vault: Path, filename: str, encoded: str) -> None:

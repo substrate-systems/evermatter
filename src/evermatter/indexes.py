@@ -21,7 +21,15 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from . import call_spans, homes, kbdir, markdown_relations, note_types, obsidian_links
+from . import (
+    call_spans,
+    homes,
+    kbdir,
+    markdown_regions,
+    markdown_relations,
+    note_types,
+    obsidian_links,
+)
 from .entity_types import EntityTypeRegistry, core_registry, load_entity_types
 from .kbdir import is_managed_root_name, managed_join, managed_relative
 from .vault import (
@@ -2001,8 +2009,11 @@ def _released_item(
     kb_relative = kbdir.bound().layout is kbdir.Layout.NESTED and obsidian_uses_kb_root(vault_root)
 
     def literal(name: str) -> str | None:
+        # Backticks inside a name can pair with another label in the listing's own renderer.
+        if "`" in name:
+            return None
         code = f"`{name}`"
-        return code if _code_spans(code) == [name] else None
+        return code if markdown_regions.inline_code(code) == (name,) else None
 
     def linked_label(path: str) -> str | None:
         target = obsidian_links.page_text(path)

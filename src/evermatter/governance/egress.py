@@ -8984,11 +8984,11 @@ class _ArtifactReferenceGate:
         key = held_fs.vault_name_key(token)
         indexed = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
         found = {path for path in indexed if held_fs.vault_name_key(path) == key}
+        # A published census can predate the literal spelling even when it knows a normalised equivalent.
+        if self.census.published and token not in found and token in self._directly_named(token):
+            found.add(token)
         if found:
             return tuple(sorted(found))
-        # A published census can predate an exact file. The guarded probe also records incomplete checks.
-        if self.census.published and token in self._directly_named(token):
-            return (token,)
         filings = tuple(path for path in self.filings.paths(key) if held_fs.vault_name_key(path) == key)
         return self._with_filings((), filings)
 
@@ -9178,7 +9178,7 @@ class _ArtifactReferenceGate:
             return text
         self._ensure_index()
 
-        def _replacement(token: str) -> tuple[str, str]:
+        def _decision(token: str) -> tuple[bool, str]:
             if self.exempt:
                 canonical = _canonical_reference(token)
                 # Compare both forms: the caller may have supplied either the
@@ -9188,7 +9188,7 @@ class _ArtifactReferenceGate:
                 ):
                     # The caller sent this. Echoing it back tells them nothing;
                     # replacing it tells them the item exists.
-                    return token, ""
+                    return False, ""
             candidates = self.resolve(token)
             wikilink = token.startswith("[[") and token.endswith("]]")
             page = vault.split_wikilink_target(token)[0] if wikilink and candidates else ""
@@ -9198,44 +9198,43 @@ class _ArtifactReferenceGate:
             if candidates is None or (
                 candidates and not all(self._permits(rel) for rel in candidates)
             ):
-                return WITHHELD_REFERENCE, ""
-            return token, page
+                return True, ""
+            return False, page
 
-        aliases = (*self.census.literals, self.tombstone_literals)
-
-        def _gate_literals(prose: str) -> str:
-            spans = artifact_census.literal_alias_spans(prose, aliases)
-            if self.census.published:
-                spans = artifact_census.with_path_spans(prose, spans)
-            if not spans:
-                return prose
-            pieces: list[str] = []
-            cursor = 0
-            for start, end in spans:
-                pieces.append(prose[cursor:start])
-                pieces.append(_replacement(prose[start:end])[0])
-                cursor = end
-            pieces.append(prose[cursor:])
-            return "".join(pieces)
-
-        output: list[str] = []
-        prose: list[str] = []
-        cursor = 0
+        blocked: list[tuple[int, int]] = []
+        admitted_pages: list[tuple[int, int]] = []
         for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
-            prose.append(text[cursor:match.start()])
             token = match.group()
-            replacement, page = _replacement(token)
+            withheld, page = _decision(token)
             if page:
-                # The page passed as a link. Its anchor and alias still pass as prose.
-                start = token.index(page, 2)
-                prose.append(token[:start])
-                output.extend((_gate_literals("".join(prose)), page))
-                prose = [token[start + len(page):]]
-            else:
-                prose.append(replacement)
-            cursor = match.end()
-        prose.append(text[cursor:])
-        output.append(_gate_literals("".join(prose)))
+                start = match.start() + token.index(page, 2)
+                admitted_pages.append((start, start + len(page)))
+            if withheld:
+                blocked.append(match.span())
+
+        # Scan the original text so a filename can span a token that happens to look like a wikilink.
+        spans = artifact_census.literal_alias_spans(text, (*self.census.literals, self.tombstone_literals))
+        if self.census.published:
+            spans = artifact_census.with_path_spans(text, spans)
+        pages = iter(admitted_pages)
+        admitted = next(pages, None)
+        for start, end in spans:
+            while admitted is not None and admitted[1] <= start:
+                admitted = next(pages, None)
+            if admitted is not None and admitted[0] <= start and end <= admitted[1]:
+                continue  # The link decision covers its page alone. Aliases, anchors and larger filenames still count.
+            if _decision(text[start:end])[0]:
+                blocked.append((start, end))
+
+        if not blocked:
+            return text
+        output: list[str] = []
+        cursor = 0
+        for start, end in sorted(blocked):
+            if start >= cursor:
+                output.extend((text[cursor:start], WITHHELD_REFERENCE))
+            cursor = max(cursor, end)
+        output.append(text[cursor:])
         return "".join(output)
 
     def gate_payload(self, value: Any, *, scan_strings: bool = False) -> Any:
