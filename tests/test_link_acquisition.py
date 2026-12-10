@@ -767,6 +767,21 @@ def test_a_call_scoped_acquirer_never_adopts_another_jobs_stale_lease(upload_env
         acquirer.stop(timeout=1)
 
 
+def test_the_runtime_start_resumes_after_a_call_created_the_acquirer(upload_env, origin, monkeypatch, tmp_path):
+    """A save that reaches the vault before the runtime starts must not leave a clean stop's unfinished job behind."""
+    ref = _stranded_open_record(upload_env, monkeypatch, tmp_path, origin, lease_age=0)
+    vault = upload_env[0]
+    job_id = ref.rsplit("/", 1)[-1]
+    link_acquisition._lease_path(vault, job_id).unlink()  # a clean stop drops the lease of a job it could not finish
+    first_owner = link_acquisition._read(vault, job_id)["owner"]
+    link_acquisition.acquirer_for(vault)  # a call arrives first
+    acquirer = link_acquisition.start(vault)
+    try:
+        assert link_acquisition._read(vault, job_id)["owner"] != first_owner
+    finally:
+        acquirer.stop(timeout=1)
+
+
 def test_a_second_adopter_of_one_stale_job_loses_the_claim(upload_env, origin, monkeypatch, tmp_path):
     """Two runtimes that both see the stale lease run the job once: the claim touches the lease under the mutex."""
     ref = _stranded_open_record(

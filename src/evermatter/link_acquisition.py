@@ -507,8 +507,11 @@ def _acquirer(vault_root: Path) -> tuple[Acquirer, bool]:
 def start(vault_root: Path) -> Acquirer:
     """Start this process's acquirer for one vault and run its open jobs again: the serving runtime calls it once."""
     acquirer, created = _acquirer(vault_root)
+    # A call can create the acquirer before the runtime starts it; the start that turns adoption on still
+    # resumes, because a clean stop dropped its unfinished jobs' leases and the heartbeat sees only leases.
+    adopting = created or not acquirer.adopts
     acquirer.adopts = True
-    if created:
+    if adopting:
         acquirer.resume()
     return acquirer
 
