@@ -21,7 +21,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from . import call_spans, homes, kbdir, markdown_relations, note_types
+from . import call_spans, homes, kbdir, markdown_relations, note_types, obsidian_links
 from .entity_types import EntityTypeRegistry, core_registry, load_entity_types
 from .kbdir import is_managed_root_name, managed_join, managed_relative
 from .vault import (
@@ -2028,7 +2028,7 @@ def _released_item(
             shown = _listing_name(path)
             # A wikilink names the vault-relative path, as the writers do, so that the listing's renderer writes the
             # vault's own link form; inline code keeps the managed-relative name that `add` and `note` write.
-            names.setdefault(shown, f"[[{path.removesuffix('.md')}]]" if link else f"`{shown}`")
+            names.setdefault(shown, f"[[{obsidian_links.page_text(path)}]]" if link else f"`{shown}`")
         date = _ITEM_DATE.match(line.strip())
         listed = " ".join(names.values())
         return f"- {date.group(1)} — {listed}" if date else f"- {listed}"

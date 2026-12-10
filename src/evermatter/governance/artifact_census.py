@@ -38,7 +38,15 @@ from re._casefix import _EXTRA_CASES as _SRE_EXTRA_CASES
 from types import MappingProxyType
 from urllib.parse import unquote
 
-from .. import context_refs, foreground_priority, held_fs, originals, request_budget, vault
+from .. import (
+    context_refs,
+    foreground_priority,
+    held_fs,
+    obsidian_links,
+    originals,
+    request_budget,
+    vault,
+)
 from ..kbdir import (
     managed_join,
     managed_root_key,
@@ -325,7 +333,7 @@ def _alias_table(rows: Mapping[str, list[str]]) -> Mapping[str, tuple[str, ...]]
 
 
 def add_alias(table: dict[str, list[str]], alias: str, rel: str) -> None:
-    rows = table.setdefault(alias.casefold(), [])
+    rows = table.setdefault(held_fs.vault_name_key(alias), [])
     if rel not in rows:
         rows.append(rel)
 
@@ -572,6 +580,10 @@ class CensusView:
     def stems(self, key: str) -> tuple[str, ...]:
         rows = self.base.by_stem.get(key, ())
         return rows if self.overlay is None else _joined(rows, self.overlay.by_stem.get(key, ()))
+
+    def link_group(self, key: str) -> tuple[str, ...]:
+        # A link keeps an attachment's full name and uses a Markdown page's basename.
+        return tuple(path for path in _joined(self.names(key), self.stems(key)) if obsidian_links.basename_key(path) == key)
 
     @property
     def literals(self) -> tuple[LiteralAliases, ...]:

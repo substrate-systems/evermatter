@@ -29,7 +29,7 @@ use `/`.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -137,16 +137,6 @@ def build_index(paths: Iterable[str]) -> dict[str, list[str]]:
     return index
 
 
-def ends_with_link_text(path: str, text: str) -> bool:
-    """Whether the link text `text` names the file at `path` by Obsidian's trailing-path rule: the file's path,
-    without `.md`, is the text or ends with it at a folder boundary, compared under `vault_name_key`.
-
-    `IndexResolver.resolve` applies the same comparison through keys it builds once per basename group."""
-    full = vault_name_key(_without_suffix(path))
-    key = vault_name_key(_without_suffix(text.strip()))
-    return full == key or full.endswith("/" + key)
-
-
 class IndexResolver:
     """`resolve_link` over a single index, for a caller that resolves many link texts.
 
@@ -155,8 +145,9 @@ class IndexResolver:
     alone costs n squared.
     """
 
-    def __init__(self, index: Index) -> None:
-        self._index = index
+    def __init__(self, index: Index | Callable[[str], Sequence[str]]) -> None:
+        # A published census supplies groups on demand without building another index over the whole vault.
+        self._lookup = index if callable(index) else index.get
         self._keyed: dict[str, tuple[dict[str, set[str]], dict[str, set[str]]]] = {}
 
     def _group(self, key: str) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
@@ -165,7 +156,7 @@ class IndexResolver:
         if found is None:
             exact: dict[str, set[str]] = {}
             tails: dict[str, set[str]] = {}
-            for path in self._index.get(key, ()):
+            for path in self._lookup(key) or ():
                 parts = vault_name_key(_without_suffix(path)).split("/")
                 exact.setdefault("/".join(parts), set()).add(path)
                 for depth in range(1, len(parts)):

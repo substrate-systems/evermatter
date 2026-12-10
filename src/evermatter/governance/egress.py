@@ -8962,12 +8962,14 @@ class _ArtifactReferenceGate:
         self._index_entered = True
         self.census = artifact_census.request_census(self.vault_root)
         self.filings = self.census.filings
+        self._link_paths = obsidian_links.IndexResolver(self.census.link_group)
+        self._link_filings = obsidian_links.IndexResolver(self.filings.link_group)
         self.tombstone_paths, self.tombstone_literals = artifact_census.tombstone_aliases(
             self.tombstones, managed_root_rel()
         )
 
     def _paths_for(self, alias: str) -> tuple[str, ...] | None:
-        key = alias.casefold()
+        key = held_fs.vault_name_key(alias)
         found = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
         return self._with_filings(found, self.filings.paths(key))
 
@@ -9059,11 +9061,11 @@ class _ArtifactReferenceGate:
             if (direct := self._paths_for(sibling)) != ():
                 return direct
         if "/" not in token:
-            key = token.casefold()
+            key = held_fs.vault_name_key(token)
             if (named := self._with_filings(self.census.names(key), self.filings.names(key))) != ():
                 return named
             if wikilink or "." not in token:
-                key = Path(token).stem.casefold()
+                key = held_fs.vault_name_key(Path(token).stem)
                 if (stemmed := self._with_filings(self.census.stems(key), self.filings.stems(key))) != ():
                     return stemmed
         if self.census.published:
@@ -9088,28 +9090,7 @@ class _ArtifactReferenceGate:
                 if self.census.published and not token.lower().endswith(suffix):
                     if named := self._directly_named(token + suffix):
                         return tuple(sorted(named))
-                return self._trailing(token)
-        return ()
-
-    def _trailing(self, token: str) -> tuple[str, ...] | None:
-        """The files whose path ends with ``token`` at a folder boundary, which Obsidian takes a path to name when no
-        file has it in full (`obsidian_links.IndexResolver.resolve`). A `root` vault's writers write that form for a
-        page that shares its name; without this a restricted listing could not tie such an item to its page and
-        dropped it, and a reference in that form went unjudged."""
-        name = token.rsplit("/", 1)[-1].casefold()
-        stem = Path(name).stem
-        # A link text names a page without `.md` and any other file with its extension: the name or the stem group.
-        for found, proposed in (
-            (self.census.names(name), self.filings.names(name)),
-            (self.census.stems(stem), self.filings.stems(stem)),
-        ):
-            # Filter before `_with_filings` reads any page: an unrelated original of the same name decides nothing.
-            ending = self._with_filings(
-                (path for path in found if obsidian_links.ends_with_link_text(path, token)),
-                tuple(path for path in proposed if obsidian_links.ends_with_link_text(path, token)),
-            )
-            if ending != ():
-                return ending
+                return self._with_filings(self._link_paths.resolve(token).paths, self._link_filings.resolve(token).paths)
         return ()
 
     def _permits(self, rel_path: str) -> bool:
@@ -9279,9 +9260,10 @@ def release_generated_listing(
         # the name of a page after it moved or went; with no page to decide, the name is withheld (None).
         # `None` withholds the name at the first spelling that returns it; only `()` (no page) tries the next one.
         found = next((paths for form in forms if (paths := gate.resolve(form)) != ()), ())
-        if not found or not all(gate._permits(path) for path in found):
+        # A listing cannot rebuild a link when its source does not identify a single page.
+        if not found or len(found) != 1 or not gate._permits(found[0]):
             return None
-        return min(found)
+        return found[0]
 
     return indexes.released_listing(
         Path(vault_root), rel_path, text, keep=keep,

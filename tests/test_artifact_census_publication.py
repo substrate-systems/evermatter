@@ -188,6 +188,16 @@ def test_an_unindexed_file_that_a_wikilink_names_exactly_wins_over_a_trailing_ma
     assert gated == f"See {egress.WITHHELD_REFERENCE} for the memo."
 
 
+def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unicode_name(vault: Path) -> None:
+    _withhold_from_external(vault, "Notes/Patterns/**")
+    _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")
+    _write(vault, f"{KB}/Sources/Notes/Patterns/Café.md")
+    _publish(vault)
+
+    assert _gate(vault, "See [[Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
+    assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
+
+
 def test_a_path_shaped_reference_that_names_no_file_or_leaves_the_vault_passes_unchanged(
     vault: Path,
 ) -> None:
