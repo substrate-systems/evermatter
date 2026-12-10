@@ -9169,6 +9169,11 @@ class _ArtifactReferenceGate:
                     # replacing it tells them the item exists.
                     return token
             candidates = self.resolve(token)
+            if candidates == () and "%" in token:
+                # Redact unresolved links that used URL encoding before literal wikilink lookup was available.
+                page, wikilink = self._unwrap(token)
+                if wikilink and (decoded := unquote(page)) != page:
+                    candidates = self.resolve(f"[[{decoded}]]")
             if candidates is None or (
                 candidates and not all(self._permits(rel) for rel in candidates)
             ):
