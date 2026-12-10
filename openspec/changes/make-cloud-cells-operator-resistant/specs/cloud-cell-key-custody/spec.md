@@ -617,6 +617,11 @@ A re-key, owner export or deletion requested without any secret SHALL run only a
 - **WHEN** a thief who holds only an owner session cookie tries to use a matured wait to export the vault
 - **THEN** the platform refuses, because it asks again for a fresh emailed code and the TOTP check
 
+#### Scenario: A matured wait is used once and lapses
+
+- **WHEN** an owner has used a matured wait for one export, or the matured wait has lasted as long as the wait did
+- **THEN** a further export, deletion or re-key without a secret needs a new wait
+
 #### Scenario: The real owner cancels after maturity
 
 - **WHEN** a passkey, password or code unwrap ceremony completes after the wait has matured and before it is used
@@ -629,13 +634,18 @@ A re-key, owner export or deletion requested without any secret SHALL run only a
 
 ### Requirement: A locked cell refuses saves and tells the owner
 
-While a tenant-locked cell is `locking` or `locked`, the gateway SHALL refuse a save and SHALL NOT queue it in plaintext. The reply SHALL lead with a sentence that the assistant can repeat to the owner: memory is locked, the save was not kept, and the unlock link. The control plane SHALL email the owner, without content, when the cell locks and again after 24 hours locked. The gateway SHALL also refuse saves while the cell's lock state is unknown, and SHALL NOT queue them in plaintext.
+While a tenant-locked cell is `locking` or `locked`, the gateway SHALL refuse a save and SHALL NOT queue it in plaintext. The reply SHALL lead with a sentence that the assistant can repeat to the owner: memory is locked, the save was not kept, and the unlock link. The control plane SHALL email the owner, without content, when the cell locks and again after 24 hours locked.
 
 #### Scenario: A save while locked
 
 - **WHEN** an assistant saves to a locked cell
 - **THEN** the reply leads with a sentence that says memory is locked, the save was not kept, and where to unlock
 - **AND** no copy of the save is stored anywhere
+
+#### Scenario: The lock state is unknown
+
+- **WHEN** cellctl has lost the node or the agent, so the cell's lock state is unknown
+- **THEN** the gateway forwards the request and lets the cell answer, and queues no save in plaintext
 
 #### Scenario: A cell stays locked for a day
 

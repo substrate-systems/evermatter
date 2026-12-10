@@ -258,7 +258,7 @@ Received entries SHALL appear within ten minutes of receipt. The log SHALL list:
 - every gap in the record;
 - every owner export, every operation grant signed for an import and every deletion of the cell, each recorded in the control database when it happens, with whether its grant was signed and whether it came through the application, an entry that catches mistakes, not a compromised control plane.
 
-Each received entry SHALL give time, identity tier (routine, deploy, admin, or service for a credential that a running service holds), action and target. Each control-database entry SHALL give its kind, its time and whether its grant was signed, and SHALL say whether it came through the application or was written directly in the database.
+Each received entry SHALL give time, identity tier (routine, deploy, admin, or service for a credential that a running service holds), action and target. Each control-database entry SHALL give its kind, its time and whether its grant was signed, and SHALL say whether it came through the application, was written directly in the database, or predates the trigger and so is unknown.
 It SHALL show a stated reason only where a content-free structured source supplies one; otherwise the reason SHALL be unavailable.
 It SHALL NOT collect free-text reasons or copy arbitrary annotations into a reason.
 It SHALL NOT contain vault content, and it SHALL render every field as text.
