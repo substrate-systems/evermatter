@@ -201,6 +201,11 @@ A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an 
 - **WHEN** an owner asks to remove the only remaining unlock method
 - **THEN** the platform refuses, and the wrap stays
 
+#### Scenario: Leaving the unlock dialog
+
+- **WHEN** an owner opens Home's unlock dialog and chooses Cancel in its list of methods
+- **THEN** the dialog closes, no unlock runs, and a live wait stays live
+
 ### Requirement: A PRF passkey unlocks in its own ceremony
 
 The unlock SHALL use the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home SHALL evaluate PRF only in the unlock ceremony and the unwrap ceremony, never at sign-in, with a per-credential random salt that the wrap stores, and user verification SHALL be required. Only Home's origin SHALL serve code that runs either ceremony. Enrolment SHALL unlock twice and check the key-check value before the wrap counts.
@@ -518,6 +523,7 @@ In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey'
 
 - **WHEN** the owner's device clock runs several minutes ahead and the owner signs a client-chosen challenge
 - **THEN** the browser takes the issue time from the server's time in the lock status plus the time elapsed on the device, and the platform accepts the proof
+- **AND** the browser signs every lock proof this way, platform-issued or client-chosen
 
 #### Scenario: A replayed ceremony
 
@@ -538,6 +544,11 @@ A re-key SHALL create a new tenant-locked cell under a new client-minted root wi
 - **WHEN** the owner of an unlocked cell completes the unwrap ceremony with a passkey and re-keys
 - **THEN** the vault serves from a new cell under a new cell root key, and no wrap or code of the old cell opens it
 - **AND** the old cell is marked for deletion only in the cutover transaction, after the import is verified
+
+#### Scenario: The cutover keeps the lock readable
+
+- **WHEN** the cutover transaction of a re-key marks the old cell `deleted`
+- **THEN** the same transaction writes the new cell's lock record, so no moment exists in which the tenant's live cell reads as unlocked and a sign-in reset can start
 
 #### Scenario: A failed import
 
@@ -625,6 +636,11 @@ Turning the lock on for any cell SHALL need, in the request for the first tenant
 - **WHEN** the account has a confirmed authenticator app and the request carries no app code, a wrong one, or arrives while the app is locked after failed codes
 - **THEN** the lock stays off
 
+#### Scenario: A deleted locked cell no longer counts as locked
+
+- **WHEN** a tenant's locked cell is deleted and its lock record remains
+- **THEN** the sign-in reset, the refusal of code-key changes and Home's sign-in factors card read only the tenant's live cell's lock, so the deleted cell's record does not count
+
 #### Scenario: A sign-in reset waits when the lock turns on
 
 - **WHEN** a sign-in reset is waiting when the lock turns on
@@ -636,11 +652,12 @@ Turning the lock on for any cell SHALL need, in the request for the first tenant
 - **WHEN** the lock turns on for a cell
 - **THEN** the owner receives a notice by email and in Home
 
-#### Scenario: The lock-enable flow warns about a single sign-in factor
+#### Scenario: The lock-enable flow warns about losing the only passkey device
 
 - **WHEN** an owner turns the lock on
-- **THEN** the flow warns that an owner whose only sign-in factor is a lost passkey, with no secret left, cannot start the wait and loses the vault
-- **AND** it recommends a second sign-in factor on another device, because a phone that held both the passkey and the app is lost with both
+- **THEN** the flow says that an owner who loses the only passkey device signs in again with the recovery code, and that without that code too no request can start and the vault is lost
+- **AND** it says that a second passkey or an authenticator app on another device avoids this
+- **AND** while the lock is on, Home's recommendation to add an authenticator app shows the same line
 
 ### Requirement: An owner with no secret left waits for notice
 
@@ -687,7 +704,7 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 #### Scenario: A use before the sweep
 
 - **WHEN** an owner uses a matured wait before the platform's sweep has marked it
-- **THEN** the owner receives the use notice only, not the notice that the sweep sends
+- **THEN** the owner receives the use notice only, which announces the use, and the sweep never sends its notice for that wait
 
 #### Scenario: A session cookie cannot use a matured wait
 
@@ -716,8 +733,8 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 
 #### Scenario: The cell of a live wait is deleted
 
-- **WHEN** the cell of a live wait is deleted
-- **THEN** the wait ends
+- **WHEN** the cell of a live wait is deleted, by any path
+- **THEN** the wait ends in the same transaction
 - **AND** the owner can start a new wait for a later locked cell
 
 #### Scenario: No live locked cell
@@ -726,12 +743,17 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 - **THEN** an owner export or deletion needs neither an unwrap ceremony nor a wait, and subscription state does not block either
 - **AND** the platform answers a request to start a wait that no wait is needed
 
-#### Scenario: An owner whose only sign-in factor was a lost passkey
+#### Scenario: An owner who lost only the passkey device
 
-- **WHEN** an owner with no secret left also lost the passkey that was the account's only sign-in factor
-- **THEN** that owner cannot start the wait, because starting it needs a session and a passkey or app check
-- **AND** that owner cannot recover sign-in first, because account recovery needs a code and the sign-in reset cannot start while the lock is on, so the vault is lost
-- **AND** Home's page for a lost secret states this dead end plainly
+- **WHEN** an owner loses the passkey device that held the only sign-in factor, and keeps the recovery code
+- **THEN** that owner signs in again through account recovery with the code, which the lock does not gate, and the recovery-code wrap unlocks the cell
+
+#### Scenario: An owner who lost the passkey device and every code
+
+- **WHEN** an owner lost the passkey device, the recovery code and any contact code, and holds no authenticator app on another device
+- **THEN** that owner cannot start the wait, because starting it needs a passkey or app check
+- **AND** that owner cannot sign in again, because account recovery needs a code and the sign-in reset cannot start while the lock is on, so the vault is lost
+- **AND** Home's page for an owner who lost every unlock method says that the request cannot start and the vault is lost
 
 ### Requirement: A locked cell refuses saves and tells the owner
 
