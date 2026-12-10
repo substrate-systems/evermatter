@@ -33,7 +33,7 @@ One field definition serves both saves. `path` is required and must be absolute:
 
 The call issues one sizeless `exomem-upload:` ticket bound to the save. `/upload` accepts it for one request up to the one-request cap. On a personal server `POST /upload/sessions` accepts it with any `Upload-Length` up to the session cap. The session route checks the owner's authority, the session hold quota, the allowance and disk room before it spends the ticket, and each refusal is typed and leaves the ticket usable. The quota check moved from issue to session open, because only the open knows the size. `restore_ticket` writes a ticket back to the store it came from. The earlier claim and its exchange route are gone: one credential, spent once on either route, replaces two.
 
-A save-bound parts session derives its ID and secret separately from the ticket's nonce. The session stores only the secret's hash. A repeat can find one already-created session without scanning the upload store. It returns the same session only after rechecking the issuing login, file length and digest. A missing, changed or expired session cannot create a second session from a spent ticket.
+A save-bound parts session derives its ID from the ticket's nonce. The server generates an independent random secret and keeps it in the owner-only session record until expiry. A repeat can find one already-created session without scanning the upload store. It returns the same session and secret only after rechecking the issuing login, file length and digest. A missing, changed or expired session cannot create a second session from a spent ticket.
 
 ### A served sender, fetched and checked before it runs
 
@@ -49,7 +49,7 @@ The client applies its existing shell permission policy to `send.shell`. A local
 
 A bound send answers 201 when its save committed or found the file already saved. It answers 202 when the bytes are held and the save was refused or has an uncertain outcome. It answers 4xx or 5xx when nothing was kept. Every answer carries one JSON object that leads with `outcome`, which the Cloud gateway requires. A one-request line exits 0 only when a 201 carries a readable outcome. `Exomem-Upload-State` stays on a session's `GET` and `HEAD`, where the parts send polls it. Once a bound session's bytes are in, the header names the arrival save's verdict as the status record does: `saved`, `held`, `kept` or `unknown`. A parts send exits 0 only when a `saved` read carries a readable outcome. Both sends print the not-confirmed sentence and the status read if the saved outcome is unreadable. A held, kept or unknown save keeps its verdict, and the sender prints the status read.
 
-Personal saves also frame their small diagnostics object in a response header. The sender prints the whole value, so a filename with braces or non-ASCII characters needs no JSON parsing in the shell. A local file refusal describes the current attempt and points to the status for any earlier attempt.
+Personal saves also frame their small diagnostics object in a response header. The sender prints the whole value, so a filename with braces or non-ASCII characters needs no JSON parsing in the shell. A local file refusal describes the current attempt and points to the status for any earlier attempt. The Cloud sender reads a receipt only after the transport reports a complete response.
 
 ### Arrival saves run keyed and never queue
 

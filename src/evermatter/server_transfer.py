@@ -2357,7 +2357,7 @@ async def _serve_session_create(
             target=target,
             max_bytes=session_max_bytes,
             source_handoff=ticket["source_handoff"] if ticket is not None else None,
-            credentials=upload_handoff.bound_session_credentials(ticket["nonce"]) if bound_ticket else None,
+            recover_open=bound_ticket,
         )
     except preserve_module.PreserveError as exc:
         return await refused(exc.code, exc.reason, 400)

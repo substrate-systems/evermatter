@@ -223,7 +223,7 @@ def _answering_gateway(status: int, headers: dict):
 @pytest.mark.parametrize(
     ("status", "headers", "sentences"),
     [(201, {}, [NOT_KNOWN, READ_STATUS]),
-     (401, {}, ["Evermatter Cloud refused this upload as used, expired or copied wrong.", READ_STATUS]),
+     (401, {}, ["Evermatter Cloud refused this used, expired or mistyped upload.", READ_STATUS]),
      (413, {}, ["Not sent: the file is too large for Evermatter Cloud. Nothing was kept."]),
      (429, {"Retry-After": "60"}, [UNAVAILABLE]),
      (503, {"Retry-After": "120"}, [UNAVAILABLE]),

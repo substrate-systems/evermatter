@@ -707,9 +707,9 @@ def create(
     target: dict[str, Any],
     max_bytes: int,
     source_handoff: dict[str, Any] | None = None,
-    credentials: tuple[str, str] | None = None,
+    recover_open: bool = False,
 ) -> tuple[Session, str]:
-    """Open a session for `length` bytes; return it with the secret only the client keeps.
+    """Open a session for `length` bytes and return it with its secret.
 
     `target` is what the commit needs (destination, filename, flags); the route
     has validated it.
@@ -728,7 +728,7 @@ def create(
             if source_handoff is not None:
                 store = _store(vault_root, delegated=True)
                 private_state.sync_directory(store.parent)
-            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, credentials)
+            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, recover_open)
     except Timeout as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
@@ -755,9 +755,13 @@ def _open_sessions(vault_root: Path, now: float, *, binding: str | None = None) 
     return live, unsent
 
 
+def _bound_session_id(ticket_sha256: str) -> str:
+    return SOURCE_ID_PREFIX + ticket_sha256[:32]
+
+
 def _create_locked(
     vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
-    source_handoff: dict[str, Any] | None, credentials: tuple[str, str] | None,
+    source_handoff: dict[str, Any] | None, recover_open: bool,
 ) -> tuple[Session, str]:
     now = _now()
     live, reserved = _open_sessions(vault_root, now, binding=binding)
@@ -776,7 +780,9 @@ def _create_locked(
     if reserved + length > shutil.disk_usage(store).free:
         raise SessionError("UPLOAD_SESSION_NO_SPACE", "not enough free disk space for this upload", 507)
     prefix = SOURCE_ID_PREFIX if source_handoff is not None else ""
-    session_id, secret = credentials or (prefix + secrets.token_hex(16), secrets.token_urlsafe(32))
+    ticket_sha256 = source_handoff["ticket_sha256"] if recover_open and source_handoff is not None else None
+    session_id = _bound_session_id(ticket_sha256) if ticket_sha256 is not None else prefix + secrets.token_hex(16)
+    secret = secrets.token_urlsafe(32)
     record = {
         "id": session_id,
         "binding": binding,
@@ -790,6 +796,9 @@ def _create_locked(
         "expires": now + TTL_SECONDS,
         **({"source_handoff": source_handoff, "durable_offset": 0} if source_handoff is not None else {}),
     }
+    if ticket_sha256 is not None:
+        # A spent ticket can locate the record but must go through the checked open route to read its secret.
+        record["open_secret"] = secret
     part = store / f"{session_id}.part"
     # A startup sweep uses the same lock when it finds a part before its record.
     with _session_lock(store, session_id, timeout=_LOCK_WAIT_SECONDS):
@@ -802,6 +811,21 @@ def _create_locked(
             raise
         running = _running(session_id)
         running.size, running.digest = 0, hashlib.sha256()
+    return Session(store, record, vault_root), secret
+
+
+def find_bound_session(
+    vault_root: Path, *, ticket_sha256: str, length: int, sha256: str,
+) -> tuple[Session, str] | None:
+    """Read an existing matching opening record. The caller must recheck the issuing login before returning it."""
+    store = _store(vault_root, delegated=True)
+    record = _read_record(store, _bound_session_id(ticket_sha256))
+    if (record is None or _expired(record, _now()) or record["source_handoff"].get("ticket_sha256") != ticket_sha256
+            or record.get("length") != length or record.get("sha256") != sha256):
+        return None
+    secret = record.get("open_secret")
+    if not isinstance(secret, str) or not valid_session_secret(secret):
+        return None
     return Session(store, record, vault_root), secret
 
 

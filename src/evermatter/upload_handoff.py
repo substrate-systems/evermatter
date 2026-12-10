@@ -7,7 +7,6 @@ import base64
 import contextlib
 import contextvars
 import hashlib
-import hmac
 import json
 import logging
 import math
@@ -128,14 +127,6 @@ def hold_secret(nonce: str) -> str:
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
-def bound_session_credentials(nonce: str) -> tuple[str, str]:
-    """The ID and secret a save-bound ticket can recover after a lost session-open reply."""
-    key = nonce.encode("ascii")
-    identifier = hmac.digest(key, b"evermatter-upload-session-id", "sha256")[:16].hex()
-    secret = hmac.digest(key, b"evermatter-upload-session-secret", "sha256")
-    return upload_sessions.SOURCE_ID_PREFIX + identifier, base64.urlsafe_b64encode(secret).decode("ascii").rstrip("=")
-
-
 def recover_bound_session(
     vault_root: Path, token: str, *, length: int, sha256: str,
 ) -> tuple[upload_sessions.Session, str] | None:
@@ -143,21 +134,21 @@ def recover_bound_session(
     nonce = parse_ticket(token)
     if nonce is None:
         return None
-    name, secret = bound_session_credentials(nonce)
     try:
-        session = upload_sessions.open_session(vault_root, name, secret)
-        record = session.record
-        if ("save" not in record["target"] or session.length != length or record["sha256"] != sha256
-                or record["source_handoff"]["ticket_sha256"] != hashlib.sha256(nonce.encode("ascii")).hexdigest()):
+        existing = upload_sessions.find_bound_session(
+            vault_root, ticket_sha256=hashlib.sha256(nonce.encode("ascii")).hexdigest(), length=length, sha256=sha256,
+        )
+        if existing is None:
             return None
-        sender = source_principal(vault_root, record)
+        session, _ = existing
+        sender = source_principal(vault_root, session.record)
     except SourceOriginBusy:
         raise
     except (upload_sessions.SessionError, ValueError, KeyError, TypeError):
         return None
     if cloud_cell.is_cloud_issuer_family(sender.issuer_family):
         return None
-    return session, secret
+    return existing
 
 
 def upload_endpoint(value: str) -> str:
@@ -620,7 +611,7 @@ _LINE_REFUSED = "Not sent: Evermatter refused the upload. Nothing was kept; save
 #: The gateway's own answers on the Cloud line, which carry no `outcome` of the cell's. A 429 and a 503 share
 #: one sentence that names no time: the gateway puts it in `Retry-After`, which only a curl from 7.84 on can
 #: print, and as a number of seconds or a date.
-_CLOUD_TICKET_REFUSED = "Evermatter Cloud refused this upload as used, expired or copied wrong."
+_CLOUD_TICKET_REFUSED = "Evermatter Cloud refused this used, expired or mistyped upload."
 _CLOUD_TOO_LARGE = "Not sent: the file is too large for Evermatter Cloud. Nothing was kept."
 _CLOUD_BUSY = "Not sent: Evermatter Cloud is unavailable; try again later. Nothing was kept."
 
@@ -754,7 +745,7 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
         f'[ $s -le {cap} ]||{{ echo "{over}";exit 1;}};{quoted}'
         r"""x=0;r=$(printf 'Authorization: Bearer %s\n' "$T"|curl -sm600 -H@- """
         # A `-w` value that starts with `@` names a file to read the format from, so the marker leads with `#`.
-        f'-F"file=@\\"${"q" if escape else "f"}\\"" -w\'#%{{http_code}}\' {shlex.quote(endpoint)})||x=$?;'
+        f'-F"file=@\\"${"q" if escape else "f"}\\"" -w\'#%{{http_code}}\' {shlex.quote(endpoint)})||{{ x=$?;r=;}};'
         "b=${r%#*};"
         # The same field framing as the personal sender. printf avoids dash echo's expansion of backslashes.
         f'm=$(printf %s "$b"|sed -n {_sh(_OUTCOME_FIELD)});'

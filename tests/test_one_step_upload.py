@@ -636,8 +636,17 @@ def test_a_spent_ticket_cannot_reopen_parts_for_changed_bytes_or_an_ended_login(
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
     ticket = _ticket(reply)
     size = upload_sessions.ticket_request_max_bytes() + 1
+    # The session secret comes from fresh server randomness, even though its ID is repeatable.
+    session_secret = "S" * 43
+    monkeypatch.setattr(upload_sessions.secrets, "token_urlsafe", lambda _size: session_secret)
     opened = _open_session(upload_env, ticket, size)
     assert opened.status_code == 201, opened.text
+    assert opened.headers[upload_sessions.SECRET_HEADER] == session_secret
+
+    recovered = _open_session(upload_env, ticket, size)
+    assert recovered.status_code == 201, recovered.text
+    assert recovered.headers["location"] == opened.headers["location"]
+    assert recovered.headers[upload_sessions.SECRET_HEADER] == session_secret
 
     mismatched = _open_session(upload_env, ticket, size, payload=b"different digest")
     assert mismatched.status_code != 201 and upload_sessions.SECRET_HEADER not in mismatched.headers
@@ -972,6 +981,23 @@ def _sender_app(status: int, text: str):
 
 NO_REACH = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
 REFUSED_START = "Not sent: Evermatter refused the upload. Nothing was kept; save it again."
+
+
+@needs_shell
+def test_a_truncated_cloud_receipt_does_not_confirm_a_save(tmp_path):
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    tools = tmp_path / "short-reply-bin"
+    tools.mkdir()
+    curl = tools / "curl"
+    curl.write_text("#!/bin/sh\nprintf '%s' '{\"outcome\":\"Saved recording.\",#201'\nexit 18\n")
+    curl.chmod(0o755)
+    line = upload_handoff._cloud_line("https://capture.example/upload", str(file), 100, "sample-ticket")
+
+    rc, output = _run_line("set -e; " + line, tmp_path, tools=tools)
+
+    assert rc != 0
+    assert output.splitlines()[:2] == [NOT_KNOWN, upload_handoff._READ_STATUS], output
 
 
 @needs_shell
