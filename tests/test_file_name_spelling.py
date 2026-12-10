@@ -115,6 +115,18 @@ def test_moving_a_fullwidth_named_note_onto_its_own_path_renames_it_to_the_nfkc_
     assert FULLWIDTH_BRACKETS not in _names(vault / INSIGHTS)
 
 
+def test_a_move_does_not_create_an_ambiguous_spelling_of_another_page(vault: Path) -> None:
+    target = _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
+    start = f"{INSIGHTS}/{SEED_PAGE}"
+    original = (vault / target).read_bytes()
+
+    with pytest.raises(ValueError, match="DEST_EXISTS: destination already exists"):
+        commands.op_move_file(vault, old_path=start, new_path=target)
+
+    assert (vault / start).is_file() and (vault / target).read_bytes() == original
+    assert not (vault / unicodedata.normalize("NFKC", target)).exists()
+
+
 def test_a_title_with_fullwidth_punctuation_gets_a_name_that_nfkc_leaves_alone(vault: Path) -> None:
     title = "検索の失敗：再現（２回目）！"
 

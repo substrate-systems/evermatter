@@ -323,8 +323,8 @@ def test_contract_storage_uses_configured_kb_name_and_rejects_casefolded_filenam
 
 def test_a_contract_save_is_refused_beside_a_file_that_only_nfkc_tells_apart(tmp_path: Path) -> None:
     """A path opens one name per NFKC spelling, so `A（B）.md` and `A(B).md` together make both unreadable."""
-    from exomem import workflow_contracts
-    from exomem.init import init_vault
+    from evermatter import workflow_contracts
+    from evermatter.init import init_vault
 
     init_vault(tmp_path)
     # A contract title is NFKC-stable, so the full-width file is one that a person named by hand.

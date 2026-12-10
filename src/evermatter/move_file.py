@@ -74,6 +74,7 @@ from .vault import (
     read_guarded_text,
     resolve_under_vault,
     respell_new_path,
+    sibling_name_variants,
     walk_vault_md,
     write_log_entry,
 )
@@ -880,7 +881,7 @@ def _refuse_reserved_destination(
         raise MoveFileError(code=code, reason=error.reason) from None
 
 
-def _refuse_taken_destination(vault_root: Path, new_rel: str) -> None:
+def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) -> None:
     """Refuse a file-mode destination that a file, a folder or an original holds, or that is reserved."""
     try:
         reserved_paths.inspect_generic_path(vault_root, new_rel)
@@ -899,8 +900,11 @@ def _refuse_taken_destination(vault_root: Path, new_rel: str) -> None:
             raise MoveFileError(
                 "MOVE_FAILED", "held destination acquisition was refused"
             ) from None
-        # A pooled or evicted original holds its logical path with no file there.
-        if originals.is_note_path(new_rel) or not originals.available(vault_root, new_rel):
+        destination = PurePosixPath(new_rel)
+        # A spelling-only move may vacate its own matching leaf. Another matching leaf would make the result ambiguous.
+        variants = sibling_name_variants(vault_root / destination.parent, destination.name)
+        if (all(destination.with_name(name).as_posix() == replacing for name in variants)
+                and (originals.is_note_path(new_rel) or not originals.available(vault_root, new_rel))):
             return
     raise MoveFileError(
         code="DEST_EXISTS",
@@ -1278,7 +1282,7 @@ def _move_file_local(
             if (collision := store_read.case_refusal(vault_root, destination, vacated)) is not None:
                 raise MoveFileError(code=collision.code, reason=collision.message)
     else:
-        _refuse_taken_destination(vault_root, new_rel)
+        _refuse_taken_destination(vault_root, new_rel, old_rel)
     if not recovering_from_trash:
         _refuse_reserved_destination(vault_root, old_rel, new_rel, validate_only=validate_only)
 
