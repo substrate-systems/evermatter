@@ -2252,6 +2252,23 @@ class GraphRepairQueued(GraphRebuildInProgress):
         )
 
 
+class GraphRowsInStore(GraphRebuildInProgress):
+    """A store-mode vault keeps its graph rows in the store, so no whole-vault sidecar pass runs (design D9).
+
+    A subclass because it means what `GraphRebuildInProgress` means to every caller: the outcome is pending
+    rather than failed, it may not mark the registry, and the caller keeps its marker, receipts and epoch.
+    They stay for a rollback to file mode, which rebuilds the sidecar.
+    """
+
+    def __init__(self) -> None:
+        GraphRebuildRegistrationError.__init__(
+            self,
+            "GRAPH_SYNC_ROWS_IN_STORE",
+            "This vault's graph rows live in its store, and graph readers read them there; "
+            "a rollback to file mode rebuilds the graph sidecar.",
+        )
+
+
 class GraphSidecarReplaceUnavailable(GraphRebuildRegistrationError):
     """Windows has an open reader; retain the old sidecar and recover later."""
 

@@ -659,7 +659,8 @@ def _is_vault(path: Path) -> bool:
     from .vault_store import mode, readonly
 
     try:
-        # Through the read-only opener, so a backup Job's read-only clone is a vault, or its store is unknown.
+        # The backup Job calls this inside `readonly.clone_reads`, where both reads take the read-only opener:
+        # its read-only clone is a vault, or its store is unknown. Outside it, the mode read is the live one.
         return mode.store_mode_active(path) and readonly.holds_page(
             path, managed_join(f"_Schema/{_SCHEMA_SENTINEL}", layout=Layout.NESTED))
     except (ValueError, OSError, state_migration.StateMigrationManifestError):
@@ -11365,16 +11366,18 @@ def _names_a_page(target: str) -> bool:
 
 
 def render_wikilink_target(
-    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None
+    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
 ) -> str:
     """Render a canonical target for the detected Obsidian vault root.
 
     A `root` vault gets the shortest text that names the page alone (`WikilinkResolver.short_link`); a
     `nested` vault keeps its vault-rooted or KB-relative form. `resolver` is the writer's own, which holds the
-    pages it is about to write; a `root` vault without it reads the process-shared resolver.
+    pages it is about to write; a `root` vault without it reads the process-shared resolver. ``shorten=False``
+    keeps a `root` vault's full path: the short form counts every file, so text for a reader who may not see
+    them all must not use it.
     """
     if kbdir.bound().layout is Layout.ROOT:
-        if not _names_a_page(target):
+        if not shorten or not _names_a_page(target):
             return target
         page, separator, anchor = target.partition("#")
         if resolver is None:
@@ -11402,7 +11405,7 @@ def written_link_target(
 
 
 def render_wikilinks_for_vault(
-    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None
+    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
 ) -> str:
     """Render canonical wikilinks in generated Markdown for this vault root.
 
@@ -11417,14 +11420,15 @@ def render_wikilinks_for_vault(
         inner = full[2:-2]
         target, separator, alias = inner.partition("|")
         if (
-            resolver is None
+            shorten
+            and resolver is None
             and kbdir.bound().layout is Layout.ROOT
             and _names_a_page(target.strip())
         ):
             from . import find
 
             resolver = find.shared_resolver(vault_root)
-        rendered = render_wikilink_target(target.strip(), vault_root, resolver=resolver)
+        rendered = render_wikilink_target(target.strip(), vault_root, resolver=resolver, shorten=shorten)
         if rendered == target.strip():
             continue
         replacement = f"[[{rendered}|{alias}]]" if separator else f"[[{rendered}]]"
@@ -12005,10 +12009,9 @@ def normalize_body_wikilinks(
 #: A title that holds one of these cannot be written as a link: the link grammar reads `/` as a path,
 #: `#` as an anchor, `|` as an alias, the brackets as the link's own edge, and a line break ends it.
 #: A backtick opens a code span, which blanks the link, or the links up to the next backtick, for a writer.
-_LINK_TITLE_REFUSED = frozenset("/#|[]`\r\n")
-#: A filename that holds any of these cannot be linked as `[[Name]]`: the title characters above, plus `^`,
-#: which opens a block reference. A single set, derived from the title set, so the parser's grammar is read once.
-LINK_FILENAME_REFUSED = _LINK_TITLE_REFUSED | frozenset("^")
+_LINK_TITLE_REFUSED = obsidian_links.PAGE_TEXT_DELIMITERS | frozenset("/")
+#: The shared link delimiters, with the path separator also excluded from a filename.
+LINK_FILENAME_REFUSED = obsidian_links.LINK_FILENAME_DELIMITERS | frozenset("/")
 
 
 @dataclass(frozen=True, slots=True)
