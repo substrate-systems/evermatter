@@ -271,18 +271,17 @@ The command SHALL keep at most the number of comments that the service reports a
 - **WHEN** the person gives `--discussion-scope notes`
 - **THEN** the discussion page is filed under the scope `notes`, and the service's scope is not used
 
-### Requirement: A discussion over one upload is left out
+### Requirement: A discussion larger than the service keeps is left out
 
-The discussion file goes up in one upload, because Evidence has no resumable ticket. The comment maximum SHALL be at most 10,000; a larger value SHALL fall back to the default with a warning. When the reduced file is over the one-upload limit, the command's own or the service's `EXOMEM_UPLOAD_MAX_BYTES`, the command SHALL file the media without it and say in its first line that the comments were not kept and why. It SHALL cache nothing of that file.
+The service SHALL take the discussion file in parts when it is larger than one request, as it takes any other upload. The comment maximum SHALL be at most 10,000; a larger value SHALL fall back to the default with a warning. When the service refuses the reduced file as `TOO_LARGE`, the command SHALL file the media without it and say in its first line that the comments were not kept, with the service's reason. It SHALL cache nothing of that file.
 
-#### Scenario: The reduced comments are too large
-- **WHEN** the reduced discussion file is larger than one upload takes
-- **THEN** the media is filed and the first output line says that the comments were not kept, with the file's size and the limit
-- **AND** no discussion page is filed
+#### Scenario: The reduced comments are larger than one request
+- **WHEN** the reduced discussion file is larger than one request takes
+- **THEN** the file goes up in parts and the discussion page is filed
 
-#### Scenario: The owner's upload limit is lower
-- **WHEN** the service refuses the discussion upload as larger than its `EXOMEM_UPLOAD_MAX_BYTES`
-- **THEN** the media is filed and the first output line says that the comments were not kept and names that setting
+#### Scenario: The service keeps no file that large
+- **WHEN** the service refuses the discussion upload as `TOO_LARGE`
+- **THEN** the media is filed and the first output line says that the comments were not kept, with the service's reason, which names its limit
 - **AND** no discussion page is filed
 
 #### Scenario: The maximum is over the ceiling

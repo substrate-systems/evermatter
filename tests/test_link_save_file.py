@@ -631,40 +631,35 @@ def test_the_discussion_is_filed_where_the_service_says_and_where_the_agent_name
     assert ("notes", "threads") in [p.relative_to(vault).parts[2:4] for p in _evidence_pages(vault)]
 
 
-def test_comments_over_what_one_upload_takes_are_not_kept_and_the_media_is_filed_and_the_line_says_so(
-    service, capsys, tmp_path, monkeypatch
-):
-    # Failure caught: a discussion too large for one upload that fails the whole save again on every rerun.
+def test_comments_over_one_request_go_in_parts_and_are_filed(service, capsys, tmp_path, monkeypatch):
+    # Failure caught: a discussion larger than one request that the Evidence upload drops instead of sending in parts.
     vault = service[0]
     index(vault)
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 2_000)
-    calls = _Calls(service[1])
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "2000")
 
-    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments(40))), client=calls)
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments(40))))
 
     assert code == 0, err
-    first = out.splitlines()[0]
-    assert first.startswith("Saved: clip.mp4 is kept with its link;") and "The comments were not kept:" in first
-    assert "over the 2,000 bytes that one upload takes" in first
-    assert _evidence_pages(vault) == [] and "discussion" not in _front(vault, out)
-    assert [arguments["lane"] for name, arguments in calls.calls if name == "upload_files"] == ["source"]
+    assert "The comments were not kept" not in out
+    [page] = _evidence_pages(vault)
+    assert "discussion" in _front(vault, out)
 
 
-def test_comments_over_the_services_own_upload_limit_are_not_kept_and_the_media_is_filed_and_the_line_says_so(
+def test_comments_over_the_largest_file_the_service_keeps_are_not_kept_and_the_media_is_filed_and_the_line_says_so(
     service, capsys, tmp_path, monkeypatch
 ):
-    # Failure caught: an owner's lower upload limit that fails the whole save on every rerun, as an unreachable service.
+    # Failure caught: a service refusal of the comments that fails the whole save on every rerun, as an unreachable service.
     vault = service[0]
     index(vault)
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 1_000_000)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "2000")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "2000")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_SESSION_MAX_BYTES", "3000")
 
     code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments(40))))
 
     assert code == 0, err
     first = out.splitlines()[0]
     assert first.startswith("Saved: clip.mp4 is kept with its link;") and "The comments were not kept:" in first
-    assert "EXOMEM_UPLOAD_MAX_BYTES" in first
+    assert "the service refused their file. This file is" in first and "EVERMATTER_UPLOAD_SESSION_MAX_BYTES" in first
     assert _evidence_pages(vault) == [] and "discussion" not in _front(vault, out)
 
 

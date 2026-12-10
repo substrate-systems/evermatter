@@ -956,7 +956,7 @@ def _discussion_name(tie: _FileTie) -> str:
 
 
 class _DiscussionTooLarge(Exception):
-    """The reduced comments do not fit one upload. A rerun cannot change that, so the save goes on without them."""
+    """The service keeps no file as large as the reduced comments. A rerun cannot change that, so the save goes on without them."""
 
 
 async def _file_discussion(
@@ -965,7 +965,7 @@ async def _file_discussion(
 ) -> _FiledDiscussion | None:
     """File the reduced comments as an Evidence page, once. A rerun after an interruption reuses the page its cache names.
 
-    Raises `_DiscussionTooLarge` for comments over what one upload takes; the caller files the media without them.
+    Raises `_DiscussionTooLarge` for comments larger than the service keeps; the caller files the media without them.
     """
     cached = private_json.read_object(directory / "discussion-page.json")
     if cached is not None:
@@ -978,19 +978,11 @@ async def _file_discussion(
         return None
     path = directory / "discussion.json"
     if not path.is_file():  # a rerun sends the bytes of the first reduction
-        payload = reduced.to_bytes()
-        # Evidence has no resumable ticket, so the one-upload limit bounds the file. Nothing is cached when it is over:
-        # a rerun after the owner lowers the comment limit then reduces afresh.
-        from . import upload_handoff
-
-        if len(payload) > upload_handoff.MAX_BYTES:
-            raise _DiscussionTooLarge(
-                f"their file is {len(payload):,} bytes, over the {upload_handoff.MAX_BYTES:,} bytes that one upload takes"
-            )
-        path.write_bytes(payload)
+        # The service sends a file larger than one request in parts, so only its own refusal below bounds the size.
+        path.write_bytes(reduced.to_bytes())
     name = _discussion_name(tie)
     digest = await asyncio.to_thread(_digest, path)
-    # The reduced comments are small, so their ticket is one-shot; the file is read under the cache folder.
+    # The file is read under the cache folder; a file larger than one request gets a ticket that sends it in parts.
     size = path.stat().st_size
     descriptor = await _call(
         client, "upload_files",
@@ -998,12 +990,11 @@ async def _file_discussion(
     )
     refusal = descriptor.get("error")
     if isinstance(refusal, dict) and refusal.get("code") == "TOO_LARGE":
-        # The owner's own upload limit is lower than the file: a rerun cannot change that either, so the save goes on
-        # without the comments, and nothing is cached, so a rerun after either limit changes reduces afresh.
+        # The file is over the largest one the service keeps: a rerun cannot change that, so the save goes on without
+        # the comments. Nothing is cached, so a rerun after the limit or the comment maximum changes reduces afresh.
+        # The service's own message names its limit, which differs between a personal server and Cloud.
         path.unlink(missing_ok=True)
-        raise _DiscussionTooLarge(
-            f"their file is {size:,} bytes, over the one-upload limit that the service sets (EXOMEM_UPLOAD_MAX_BYTES)"
-        )
+        raise _DiscussionTooLarge(f"the service refused their file. {str(refusal.get('message'))[:300]}")
     if refusal is not None:
         detail = refusal.get("message") if isinstance(refusal, dict) else refusal
         raise LinkSaveError("SAVE_REFUSED", f"the service refused the upload of the comments: {str(detail)[:400]}")
