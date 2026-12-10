@@ -6848,6 +6848,18 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 assert response.status_code == 200, response.text
                 return response.json()["result"]
 
+            async def settle_during_outage(arguments):
+                nonlocal unreadable, withhold_next
+                await auth_sessions._validation_cache_io(cache.get, bearer)
+                withhold_next = True
+                with monkeypatch.context() as issuer_outage:
+                    issuer_outage.setattr(authority, "_stale_grace_seconds", 60.0)
+                    issuer_outage.setattr(authority, "_validate_authoritatively", validate_during_network_outage)
+                    blocked = await call(arguments, tool="decide_review_item")
+                    assert unreadable and await authority.validate(bearer) is not None
+                unreadable = False
+                return blocked
+
             with _Hold(holder, vault):
                 withhold_next = True
                 with monkeypatch.context() as issuer_outage:
@@ -6995,6 +7007,19 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
 
             settle = {"review_item": ref, "decision": "settle", "outcome": "landed",
                       "why": "An independent check found the save in the note."}
+            # A resendable receipt can return stored details when it refuses supersession.
+            with write_intake._write(vault) as intake:
+                intake.execute("UPDATE intake SET read_first = 0, read_first_at = NULL WHERE id = ?",
+                               (ref.removeprefix(write_intake.REF_PREFIX),))
+            supersede = {**settle, "outcome": "superseded"}
+            declined = await call(supersede, tool="decide_review_item")
+            assert declined["structuredContent"]["diagnostics"]["code"] == "KEPT_SAVE_NOT_READ_FIRST"
+            blocked = await settle_during_outage(supersede)
+            assert blocked["structuredContent"]["error"]["code"] == "AUTHORIZATION_CHANGED_BEFORE_RESULT"
+            assert ref not in str(blocked) and "read_first" not in str(blocked)
+            missing = await settle_during_outage({**supersede, "review_item": write_intake.ref_for("f" * 32)})
+            assert missing["structuredContent"]["error"] == blocked["structuredContent"]["error"]
+
             settled = await call(settle, tool="decide_review_item")
             assert settled["structuredContent"]["settled"] == {"ref": ref, "outcome": "landed"}
             released = await call(settle, tool="decide_review_item")
@@ -7007,14 +7032,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             hidden = await call(settle, tool="decide_review_item", credential=later_bearer)
             assert hidden["structuredContent"]["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
 
-            # At the final boundary a cached bearer still verifies, but the saved receipt needs a live issuer.
-            await auth_sessions._validation_cache_io(cache.get, bearer)
-            withhold_next = True
-            with monkeypatch.context() as issuer_outage:
-                issuer_outage.setattr(authority, "_stale_grace_seconds", 60.0)
-                issuer_outage.setattr(authority, "_validate_authoritatively", validate_during_network_outage)
-                blocked = await call(settle, tool="decide_review_item")
-                assert unreadable and await authority.validate(bearer) is not None
+            blocked = await settle_during_outage(settle)
             assert blocked["structuredContent"]["error"]["code"] == "AUTHORIZATION_CHANGED_BEFORE_RESULT"
             assert ref not in str(blocked) and "Already settled" not in str(blocked)
 

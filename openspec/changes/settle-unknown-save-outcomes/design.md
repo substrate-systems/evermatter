@@ -200,7 +200,7 @@ The sweep's existing steps do not change, and the sweep never runs a save.
 
 Decision 12 keeps the agent away from an unknown row because a wrong call duplicates a write and dismissal deletes content. Neither settlement applies or deletes the save. A `superseded` row is what decision 15 already leaves of a kept row that a later save supersedes. Both settlements reach the unresolved rows that a dismissal reaches (`write_intake_redeem.reaches`), including failed queued rows.
 
-A receipt that was already applied when settlement began uses ordinary exact receipt access. A caller who read an unresolved receipt during settlement can hear that the same attempt has landed. Both replies use the authoritative receipt check at transport release. Immediate settlements read the receipt again on each call. A generic cached reply would skip the receipt access check on a later sign-in.
+A receipt that was already applied when settlement began uses ordinary exact receipt access. A caller who read an unresolved receipt during settlement can hear that the same attempt has landed. Every immediate settlement reply uses the authoritative login check at transport release. That also covers a refusal, a missing receipt, or a reply that tells the caller to wait. Immediate settlements read the receipt again on each call. A generic cached reply would skip the receipt access check on a later sign-in.
 
 Neither settlement needs a confirmation link, so both run on a Cloud cell while its switch is off. A `not_landed` settlement and a dismissal still go to the person. The first makes a save redeemable, and the second deletes content.
 

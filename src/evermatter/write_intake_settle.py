@@ -352,6 +352,8 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
 
     principal = current_principal()
     caller = write_intake_redeem.access(vault_root, principal)
+    # Check release for refusals and pending replies too, before learning whether the receipt exists.
+    write_intake.require_receipt_release(principal)
     ref = write_intake.ref_for(intake_id)
     reason = why.strip()[:_WHY_CHARS]
     unresolved = write_intake_access.unresolved_effect_sql()
@@ -389,11 +391,9 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
                     conn, intake_id, caller, include_registration=False,
                 ):
                     raise write_intake.reference_unavailable(caller.started_at, lookup=False)
-                write_intake.require_receipt_release(principal)
                 return {"user_summary": "Already settled: the earlier save landed.",
                         "settled": {"ref": ref, "outcome": LANDED}}
             if outcome == SUPERSEDED and row["state"] == write_intake_kept.KEPT and row["superseded_at"] is not None:
-                write_intake.require_receipt_release(principal)
                 return {"user_summary": "Already settled: the earlier save was superseded.",
                         "settled": {"ref": ref, "outcome": SUPERSEDED}}
             _check_open(row, SETTLE)
@@ -435,7 +435,6 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     else:
         summary = ("Settled as superseded: the earlier save leaves the open saves. Send the change once only if the "
                    "person asked for it again after you told them what the target holds.")
-    write_intake.require_receipt_release(principal)
     return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}
 
 
