@@ -6141,7 +6141,16 @@ class EpistemicGraphIndex:
         Inside `_publishing_behind()` a pass that saw only recorded movement
         publishes behind: the report carries `behind`, the graph reports itself
         not current, and the queue holds every change the pass did not derive.
+
+        Every whole-vault pass starts here, so this is where a store-mode vault
+        refuses one (design D9): its graph rows live in the store, so the pass
+        could not publish, and each drain or worker start paid it again.
         """
+        from .vault_store import mode
+
+        if mode.store_mode_active(self.vault_root):
+            # Prevents the unpublishable pass; the caller keeps its debt for a rollback, which rebuilds the sidecar.
+            raise graph_sync.GraphRowsInStore()
         with foreground_priority.bulk():
             return self._rebuild_all_off_boundary_bulk(
                 accept_stabilized_build=accept_stabilized_build
@@ -14715,16 +14724,7 @@ def _record_full_marker_dispatch(result: GraphDispatchResult) -> GraphDispatchRe
 
 
 def converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
-    """Converge one observed full marker through a full rebuild.
-
-    A store-mode vault runs no rebuild (design D9), whichever drain or caller asks: its graph rows live
-    in the store, so the pass could not publish, kept the marker and ran again on each worker start.
-    """
-    from .vault_store import mode
-
-    if mode.store_mode_active(vault_root):
-        # The marker stays: a rollback to file mode needs this rebuild to bring the sidecar current.
-        return _record_full_marker_dispatch(GraphDispatchResult("not_required", "graph_rows_in_store"))
+    """Converge one observed full marker through a full rebuild."""
     return _record_full_marker_dispatch(_converge_full_graph_marker(vault_root))
 
 
@@ -14817,6 +14817,9 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         # after failing to acquire the canonical boundary merely to decorate
         # the outcome with a checkpoint sampled outside that boundary.
         return GraphDispatchResult("failed", "graph_boundary_busy")
+    except graph_sync.GraphRowsInStore:
+        # No pass ran. The marker stays: a rollback to file mode needs this rebuild to bring the sidecar current.
+        return GraphDispatchResult("not_required", "graph_rows_in_store", checkpoint)
     except graph_sync.GraphRebuildInProgress:
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_rebuild_in_progress")

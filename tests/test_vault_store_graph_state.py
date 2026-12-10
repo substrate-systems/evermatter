@@ -223,3 +223,28 @@ def test_the_deferred_index_drain_leaves_a_store_mode_vaults_full_rebuild_marker
 
     assert not any(dispatch.whole_vault_attempted for dispatch in dispatches)
     assert deferred_index.graph_full_rebuild_pending(stored) == 1
+
+
+def test_the_deferred_index_drain_runs_no_whole_vault_graph_pass_to_replay_a_store_mode_vaults_full_receipts(
+    stored, monkeypatch
+):
+    """Defect: with full receipts queued and file mode's graph not current, each drain of a store-mode vault ran
+    the whole-vault graph pass to bring the sidecar current before it replayed them. File mode's graph state
+    stays as it was, because a rollback to file mode rebuilds the sidecar."""
+    leave_file_modes_graph_debt(stored)
+    # No per-path repair is queued, so only a whole-vault pass could make the graph current.
+    deferred_index.clear_graph(stored)
+    deferred_index.add_full(stored, [ALPHA])
+    passes = []
+    whole_vault_pass = epistemic_graph.EpistemicGraphIndex._rebuild_all_locked
+
+    def recorded_pass(index):
+        passes.append(index.vault_root)
+        return whole_vault_pass(index)
+
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_locked", recorded_pass)
+
+    index_sync.drain_deferred_work(stored)
+
+    assert passes == []
+    assert graph_sync.status(stored)["state"] == "recovery_required"
