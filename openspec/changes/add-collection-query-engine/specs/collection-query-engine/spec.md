@@ -22,8 +22,12 @@ The system SHALL accept a closed version-1 structured query over Records, Planni
 - **THEN** it is bound as literal data and cannot change the prepared query or schema
 
 #### Scenario: Undeclared executable input is refused
-- **WHEN** a request supplies SQL, an unknown operator, an undeclared field or a cross-vault relation
+- **WHEN** a structured-grammar request supplies SQL in a grammar field, an unknown operator, an undeclared field or a cross-vault relation
 - **THEN** validation refuses before item values are read and identifies only authorized request field paths
+
+#### Scenario: Governed SQL is a separate mode
+- **WHEN** a request sends a statement as the query's `sql` key
+- **THEN** the structured grammar does not compile it, and `governed-sql-queries` governs it
 
 ### Requirement: Declared indexes have migration-owned lifecycle and budgets
 
@@ -244,7 +248,7 @@ The engine SHALL remain default-off until parent P1a prerequisites and phase gat
 
 ### Requirement: Agent query lifecycle supports self-correction
 
-The system SHALL expose compose, explain, safe cost preview, dry-run and execution through one versioned query envelope on existing non-frozen MCP tool names, sharing the same IR and query leaf with CLI/REST. Explain SHALL identify authorized logical indexes/access stages, bounds and release strategy without raw SQL or hidden statistics. Compose SHALL normalize/validate without value reads; dry-run SHALL bind/admit/prepare without executing results or persistent changes. Saved views SHALL accept typed value parameters only and SHALL be revalidated after incremental query refinement. Errors SHALL carry a stable code, request field, expected/allowed released values, repair guidance and retryability suitable for an agent to correct its request.
+The system SHALL expose compose, explain, safe cost preview, dry-run and execution through one versioned query envelope on existing non-frozen MCP tool names, sharing the same IR and query leaf with CLI/REST. For the structured grammar, explain SHALL identify authorized logical indexes/access stages, bounds and release strategy without raw SQL or hidden statistics. Compose SHALL normalize/validate without value reads; dry-run SHALL bind/admit/prepare without executing results or persistent changes. Saved views SHALL accept typed value parameters only and SHALL be revalidated after incremental query refinement. Errors SHALL carry a stable code, request field, expected/allowed released values, repair guidance and retryability suitable for an agent to correct its request.
 
 #### Scenario: Agent refines an expensive query
 - **WHEN** an agent previews a wide time-range reduction beyond admitted cost
@@ -364,7 +368,7 @@ Declared daily/ISO-week rollups SHALL use each record's source-local day basis a
 
 ### Requirement: Unified query IR preserves governance across backends
 
-The system SHALL use a backend-neutral typed IR for documents, collection rows and graph references with stable semantic/ontology identities. Source scans, declared joins, reductions and sibling traversals SHALL carry one row-and-field admission plan; every backend SHALL compile its release predicates and reject withheld-field dependencies before evaluation/projection/reduction. SQLite SHALL be the only delivered backend in this change. Unknown or unavailable domain/operation capabilities SHALL refuse explicitly. Future backends SHALL pass the same semantic/rows-absent corpus and cancellation/snapshot contract without requiring changed agent queries or weakened release rules. Markdown documents SHALL remain file-canonical, with current read-only metadata/unit projections. Scale tiers SHALL distinguish measured embedded gates from future hosted/billions targets and use explicit migration/equivalence proof for promotion.
+The system SHALL use a backend-neutral typed IR for documents, collection rows and graph references with stable semantic/ontology identities. Source scans, declared joins, reductions and sibling traversals SHALL carry one row-and-field admission plan; every backend SHALL compile its release predicates and reject withheld-field dependencies before evaluation/projection/reduction. SQLite SHALL be the only delivered backend in this change. Unknown or unavailable domain/operation capabilities SHALL refuse explicitly. Future backends SHALL pass the same semantic/rows-absent corpus and cancellation/snapshot contract without requiring changed agent queries or weakened release rules. The governed SQL mode is outside this neutrality promise: its statements are SQLite SQL over a SQLite sandbox whatever engine holds the store. Markdown documents SHALL remain file-canonical, with current read-only metadata/unit projections. Scale tiers SHALL distinguish measured embedded gates from future hosted/billions targets and use explicit migration/equivalence proof for promotion.
 
 #### Scenario: Same request targets a backend lacking admitted traversal
 - **WHEN** the fake adapter used by contract tests does not support a required graph/release operation

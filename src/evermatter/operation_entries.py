@@ -660,7 +660,8 @@ RECORDS = CommandOperations(
             effect="read",
         ),
         _entry(
-            "query", READ_RECORDS, _RECORD_QUERY_FIELDS, ("collection",), effect="read", row_list=True,
+            # A SQL statement names its own relations; record_memory requires collection of every other query.
+            "query", READ_RECORDS, _RECORD_QUERY_FIELDS, (), effect="read", row_list=True,
             release_proof=True,
             # Named bodies, aggregates, timelines and audit history have no row-list release proof yet (S3).
             queued_arguments=("view", "query", "item_key", "aggregate", "timeline", "include_agent_history"),
