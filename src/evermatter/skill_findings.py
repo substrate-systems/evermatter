@@ -238,6 +238,7 @@ def _folder_limits(root: Path, live: list[tuple[str, str]], behind: set[str]) ->
         released = skill_files.release_folders(
             root, skill_files.walk_folders(root, [path for path, _name in chunk]), downloadable=downloadable,
         )
+        inspectable: dict[str, tuple[skill_files.FolderFile, ...]] = {}
         for path, name in chunk:
             # A chunk of large skills sniffs many files, so the deadline is checked per skill as well.
             request_budget.checkpoint()
@@ -258,17 +259,33 @@ def _folder_limits(root: Path, live: list[tuple[str, str]], behind: set[str]) ->
                 continue
             try:
                 page = skill_serving.serve_page(root, path)
-                if isinstance(page, skill_serving.Withheld):
-                    withheld = page
-                elif page.frontmatter.get("name") != name or not isinstance(page.frontmatter.get("description"), str):
-                    # The current page no longer matches the catalogue row.
-                    unlisted.add(path)
-                    behind.add(path)
-                    continue
-                else:
-                    withheld = _client_findings(root, path, listed.files, limits, found[CLIENT_LIMIT])
             except reserved_paths.ReservedPathLeafError:
                 # The read found a changed path. The next audit checks the new version.
+                unlisted.add(path)
+                behind.add(path)
+                continue
+            if isinstance(page, skill_serving.Withheld):
+                unlisted.add(path)
+                found[WITHHELD].append(_withheld(path, page))
+            elif page.frontmatter.get("name") != name or not isinstance(page.frontmatter.get("description"), str):
+                # The current page no longer matches the catalogue row.
+                unlisted.add(path)
+                behind.add(path)
+            else:
+                inspectable[path] = listed.files
+        # Check canonical file prefixes across the chunk in one pass and retain only their text flags.
+        refs = (file.ref for files in inspectable.values() for file in files)
+        stored_text = {
+            ref: None if prefix is None else skill_files.is_text_prefix(prefix)
+            for ref, prefix in reserved_paths.iter_stored_generic_prefixes(
+                root, refs, max_bytes=skill_files.SNIFF_BYTES,
+            )
+        }
+        for path, files in inspectable.items():
+            request_budget.checkpoint()
+            try:
+                withheld = _client_findings(root, path, files, stored_text, limits, found[CLIENT_LIMIT])
+            except reserved_paths.ReservedPathLeafError:
                 unlisted.add(path)
                 behind.add(path)
                 continue
@@ -333,7 +350,7 @@ def _withheld(path: str, withheld: skill_serving.Withheld) -> AuditFinding:
 
 def _client_findings(
     root: Path, path: str, files: tuple[skill_files.FolderFile, ...],
-    limits: claude_skill_limits.ClientLimits, out: list[AuditFinding],
+    stored_text: dict[str, bool | None], limits: claude_skill_limits.ClientLimits, out: list[AuditFinding],
 ) -> skill_serving.Withheld | None:
     """One finding per Claude client limit a served skill breaks.
 
@@ -346,10 +363,6 @@ def _client_findings(
     over: list[str] = []
     refused: list[str] = []
     scanned = 0
-    # Stored references use the same path rules as the extension, even if a projection is stale.
-    prefixes = reserved_paths.read_stored_generic_prefixes(
-        root, (file.ref for file in files), max_bytes=skill_files.SNIFF_BYTES,
-    )
     md_bytes = _skill_page_bytes(root, path)
     if md_bytes is not None:
         # `SKILL.md` sits at the skill folder's root, so no folder the client refuses text in can hold it.
@@ -359,11 +372,10 @@ def _client_findings(
     for file in files:
         request_budget.checkpoint()
         try:
-            if file.ref in prefixes:
-                head = prefixes[file.ref]
-                if head is None:
+            if file.ref in stored_text:
+                is_text = stored_text[file.ref]
+                if is_text is None:
                     raise reserved_paths.ReservedPathLeafError("MISSING")
-                is_text = skill_files.is_text_prefix(head)
             else:
                 is_text = skill_files.sniff_text(root, file)
         except reserved_paths.ReservedPathLeafError as error:

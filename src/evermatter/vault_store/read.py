@@ -545,9 +545,11 @@ class StoreSnapshot:
             return {rel: sources[rel].body for rel in rels if rel in sources}
         return dict(self._each(rels, "path, body"))
 
-    def body_prefixes(self, rels: Iterable[str], max_bytes: int) -> dict[str, bytes]:
-        """Return at most ``max_bytes`` of each requested body from this pinned revision."""
-        return dict(self._each(rels, f"path, substr(body, 1, {max(0, int(max_bytes))})"))
+    def body_prefixes(self, rels: Iterable[str], max_bytes: int) -> Iterator[tuple[str, bytes]]:
+        """Yield at most ``max_bytes`` of each requested body from this pinned revision."""
+        for path, prefix in self._each(rels, f"path, substr(body, 1, {max(0, int(max_bytes))})"):
+            request_budget.checkpoint()
+            yield path, prefix
 
     def _each(
         self, rels: Iterable[str], columns: str, *, source: str | None = None,

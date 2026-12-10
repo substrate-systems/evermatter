@@ -2102,22 +2102,31 @@ def _read_stored_generic(
     return GenericFileSnapshot(page.body, None, page.meta.mtime)
 
 
-def read_stored_generic_prefixes(
+def iter_stored_generic_prefixes(
     vault_root: Path, refs: Iterable[str], *, max_bytes: int,
-) -> dict[str, bytes | None]:
-    """Return bounded prefixes for generic files the store serves, with None for missing pages."""
+) -> Iterator[tuple[str, bytes | None]]:
+    """Yield bounded prefixes for generic files the store serves, with None for missing pages."""
     from .vault_store import mode, read
 
     if not mode.store_mode_for_reads(vault_root):
-        return {}
-    paths = {ref: _generic_relative(ref, physical=False) for ref in refs}
-    owned = read.owned_as_pages(vault_root, paths.values())
-    paths = {ref: rel for ref, rel in paths.items() if owned[rel]}
-    if not paths:
-        return {}
+        return
+    by_path: dict[str, list[str]] = {}
+    for ref in refs:
+        request_budget.checkpoint()
+        if not classify_logical(ref).blocked:
+            path = _generic_relative(ref, physical=False)
+            by_path.setdefault(path, []).append(ref)
+    owned = read.owned_as_pages(vault_root, by_path)
+    by_path = {path: names for path, names in by_path.items() if owned[path]}
+    if not by_path:
+        return
     with read.snapshot(vault_root) as view:
-        prefixes = view.body_prefixes(paths.values(), max_bytes)
-    return {ref: prefixes.get(rel) for ref, rel in paths.items()}
+        for path, prefix in view.body_prefixes(tuple(by_path), max_bytes):
+            for ref in by_path.pop(path):
+                yield ref, prefix
+    for names in by_path.values():
+        for ref in names:
+            yield ref, None
 
 
 def _generic_relative(value: object, *, physical: bool) -> str:
