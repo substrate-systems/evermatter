@@ -6,7 +6,7 @@
 
 ## 2. Selector and relations
 
-- [ ] 2.1 Pin the stored claim forms, each with a canary that fails before lineage: path, title and `memory:` forms of `sources`, a body relation, a store-held relationship, a reverse-bound field, a page that cites a row, a title-form link value, a move, a trash and a recovery in one derivation batch.
+- [x] 2.1 Pin the stored claim forms, each with a canary that fails before lineage: path, title and `memory:` forms of `sources`, a body relation, a store-held relationship, a reverse-bound field, a page that cites a row, a title-form link value, a move, a trash and a recovery in one derivation batch.
 - [x] 2.2 Add `inherits_sensitivity` to the relation behaviours and assign it in the core pack.
 - [x] 2.3 Add the `sensitivity` selector and its compile rules.
 
