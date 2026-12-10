@@ -4940,11 +4940,22 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
     assert status["receipt"]["hash"] == hashlib.sha256(LABEL).hexdigest(), status
 
 
+@pytest.mark.parametrize(
+    ("fault", "outcome", "state"),
+    [
+        # The store would not release the reply of a leaf that wrote nothing: a definite not-saved, bytes held.
+        (runtime.TerminalReadUnavailable("terminal_read_not_taken"), "Not saved:", "held"),
+        # A fault while reading the reply leaves the outcome unknown, so the send recovers by digest.
+        (RuntimeError("terminal filter fault"), "Whether it was saved is not known yet.", None),
+    ],
+    ids=["reply-not-released", "reply-read-fault"],
+)
 def test_a_source_save_whose_withheld_reply_cannot_recover_by_digest_names_no_other_page(
-        stored, upload_env, monkeypatch):  # noqa: F811
-    """Two Source captures of the same bytes make two pages, so a digest lookup for the second
-    save's withheld reply can name the first capture's page — a receipt for a page this save did
-    not write. The withheld answer names no page, and the status names the second save's own."""
+        stored, upload_env, monkeypatch, fault, outcome, state):  # noqa: F811
+    """A second Source capture of the same bytes reuses the first capture's page and writes nothing, so a digest
+    lookup for its withheld reply would hand back the first capture's page as this save's receipt. Whatever the
+    withheld answer is, it names no page as this save's, and the status is the second save's own; the held file's
+    next save reaches the reused page's own answer."""
     from evermatter import schema as schema_module
     from evermatter import upload_handoff
     from exomem.governance import principal
@@ -4953,7 +4964,7 @@ def test_a_source_save_whose_withheld_reply_cannot_recover_by_digest_names_no_ot
     worker_writes(monkeypatch)
 
     def no_turn_left(_work):
-        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+        raise fault
 
     with store_thread(stored):
         with principal.request_scope(who):
@@ -4977,10 +4988,11 @@ def test_a_source_save_whose_withheld_reply_cannot_recover_by_digest_names_no_ot
 
     assert arrived_first.status_code == 201, arrived_first.text
     first_page = arrived_first.json()["diagnostics"]["page"]
-    # Held bytes whose save was not known when the send answered.
     assert arrived.status_code == 202, arrived.text
     body = arrived.json()
-    assert body["outcome"] == "Whether it was saved is not known yet.", body
+    assert body["outcome"].startswith(outcome), body
+    if state is not None:
+        assert status["state"] == state, status
     assert first_page not in json.dumps(body), body
     assert first_page not in json.dumps(status), status
     assert status["state"] != "failed", status
