@@ -30,6 +30,7 @@ from evermatter.governance import artifact_census, egress, lifecycle, membership
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 from evermatter.vault_store.importer import Importer, ImportReport
 from evermatter.writer_lease import invoke_command
+from tests.conftest import bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
 WITHHELD_DIR = f"{KB}/Notes/Patterns"
@@ -44,7 +45,7 @@ def _fresh_census():
 
 
 def _withhold_from_external(vault: Path, *globs: str, ceiling: int = 0) -> None:
-    governance = vault / KB / "_Governance"
+    governance = policy.governance_root(vault)
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
     (governance / "rules").mkdir(parents=True, exist_ok=True)
     paths = ", ".join(f'"{glob}"' for glob in globs)
@@ -188,6 +189,20 @@ def test_an_unindexed_file_that_a_wikilink_names_exactly_wins_over_a_trailing_ma
     assert gated == f"See {egress.WITHHELD_REFERENCE} for the memo."
 
 
+def test_a_bare_wikilink_probes_a_new_root_markdown_page_before_using_a_namesake(tmp_path, monkeypatch):
+    root = bind_root_vault(tmp_path / "root", monkeypatch)
+    initialize_vault_state_offline(root, source="artifact census root fixture")
+    _withhold_from_external(root, "Brief.md")
+    _write(root, "Archive/Brief.md")
+    _write(root, "Brief")
+    _publish(root)
+    assert _gate(root, "[[Brief]]") == "[[Brief]]"
+
+    _write(root, "Brief.md")  # The root Markdown page wins even before the census learns about it.
+
+    assert _gate(root, "[[Brief]]") == egress.WITHHELD_REFERENCE
+
+
 def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unicode_name(vault: Path) -> None:
     _withhold_from_external(vault, "Notes/Patterns/**")
     _write(vault, f"{WITHHELD_DIR}/Cafe\u0301.md")
@@ -211,12 +226,13 @@ def test_an_unmatched_wikilink_redacts_a_withheld_url_encoded_path(vault: Path, 
 def test_a_released_wikilink_keeps_its_literal_page_name(vault: Path) -> None:
     _withhold_from_external(
         vault, "Notes/Insights/Stop.md", "Notes/Insights/Release Notes.md",
-        "Notes/Insights/Project%20Plan.md", "Notes/Patterns/**",
+        "Notes/Insights/Project%20Plan.md", "Notes/Insights/Brief.pdf", "Notes/Patterns/**",
     )
     for path in (
         f"{RELEASED_DIR}/Stop!.md", f"{RELEASED_DIR}/Stop.md",
         f"{RELEASED_DIR}/Release%20Notes.md", f"{RELEASED_DIR}/Release Notes.md",
         f"{RELEASED_DIR}/Project Plan.md", f"{RELEASED_DIR}/Project%20Plan.md",
+        f"{RELEASED_DIR}/Brief.md", f"{RELEASED_DIR}/Brief.pdf",
         f"{WITHHELD_DIR}/Draft.md",
     ):
         _write(vault, path)
@@ -226,6 +242,8 @@ def test_a_released_wikilink_keeps_its_literal_page_name(vault: Path) -> None:
         f"See [[{RELEASED_DIR}/Stop!]] and [[{RELEASED_DIR}/Release%20Notes]]."
     )
     assert _gate(vault, f"[[{RELEASED_DIR}/Project Plan.md]]") == f"[[{RELEASED_DIR}/Project Plan.md]]"
+    assert _gate(vault, f"[[Brief]] and [[{RELEASED_DIR}/Brief]]") == f"[[Brief]] and [[{RELEASED_DIR}/Brief]]"
+    assert _gate(vault, "[[Brief.pdf]]") == egress.WITHHELD_REFERENCE
     assert _gate(vault, f"[[{RELEASED_DIR}/Stop!#{WITHHELD_DIR}/Draft.md|{WITHHELD_DIR}/Draft.md]]") == (
         f"[[{RELEASED_DIR}/Stop!#{egress.WITHHELD_REFERENCE}|{egress.WITHHELD_REFERENCE}]]"
     )

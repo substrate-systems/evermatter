@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -934,6 +935,10 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
     """The listing looked an item's name up by full path or bare name only, so it dropped an item that a `root`
     vault's writer had linked by the end of its path, although the reader may read the page."""
     restrict_external(stored_root, 'tags: ["secret"]')
+    pdf = stored_root / "Sources/Papers/Brief.pdf"
+    pdf.parent.mkdir(parents=True, exist_ok=True)
+    binary = b"Another artifact with the same stem."
+    pdf.write_bytes(binary)
     index = (
         "# Index\n\n## Recent activity\n\n"
         "- 2026-01-01 — [[Papers/Open study]]\n"
@@ -943,6 +948,9 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         "- [[Papers/Release%20Notes]]\n"
         "- 2026-01-03 — [[Release%20Notes]]\n"
         "- [[Papers/Guide.md.md]]\n"
+        "- 2026-01-04 — [[Sources/Papers/Guide.md]]\n"
+        "- 2026-01-05 — [[Brief]]\n"
+        "- 2026-01-06 — [[Sources/Papers/Brief]]\n"
         "- [[Papers/Shared notes]]\n"
         "- [[Shared 1.2]]\n"
         "- 2026-01-02 — `Sources/Papers/Guide.md`\n"
@@ -961,6 +969,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
             write.PagePut("Sources/Papers/Release Notes.md", b"# Spaced name\n"),
             write.PagePut("Sources/Papers/Guide.md", b"# Guide original\n"),
             write.PagePut("Sources/Papers/Guide.md.md", b"# Guide companion\n"),
+            write.PagePut("Sources/Papers/Brief.md", b"# Brief\n"),
             write.PagePut("Sources/First/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/Second/Papers/Shared notes.md", b"# Shared notes\n"),
             write.PagePut("Sources/First/Shared 1.2.md", b"# Shared 1.2\n"),
@@ -968,6 +977,7 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
             write.PagePut("Insights/Withheld.md", b"---\ntags: [secret]\n---\n# Withheld\n"),
             write.PagePut("index.md", index.encode()),
         ),
+        binaries=(write.BinaryRecord("Sources/Papers/Brief.pdf", hashlib.sha256(binary).hexdigest(), len(binary)),),
     ))
     settle(stored_root, bound)
     read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
@@ -983,6 +993,9 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
     assert "- 2026-01-03 — [[Sources/Papers/Release%20Notes]]\n" in external
     assert "[[Sources/Papers/Release Notes]]" not in external
     assert "- [[Sources/Papers/Guide.md.md]]\n" in external
+    assert "- 2026-01-04 — [[Sources/Papers/Guide]]\n" in external
+    assert "- 2026-01-05 — [[Sources/Papers/Brief]]\n" in external
+    assert "- 2026-01-06 — [[Sources/Papers/Brief]]\n" in external
     assert "Shared notes" not in external
     assert "Shared 1.2" not in external
     assert "- 2026-01-02 — `Sources/Papers/Guide`\n" in external

@@ -8962,30 +8962,55 @@ class _ArtifactReferenceGate:
         self._index_entered = True
         self.census = artifact_census.request_census(self.vault_root)
         self.filings = self.census.filings
-        self._link_paths = obsidian_links.IndexResolver(self.census.link_group)
-        self._link_filings = obsidian_links.IndexResolver(self.filings.link_group)
+        self._link_pages = obsidian_links.IndexResolver(lambda key: self.census.link_group(key, markdown=True))
+        self._link_files = obsidian_links.IndexResolver(lambda key: self.census.link_group(key, markdown=False))
+        self._link_filings = obsidian_links.IndexResolver(lambda key: self.filings.link_group(key, markdown=False))
         self.tombstone_paths, self.tombstone_literals = artifact_census.tombstone_aliases(
             self.tombstones, managed_root_rel()
         )
 
-    def _paths_for(self, alias: str, *, literal_wikilink: bool = False) -> tuple[str, ...] | None:
+    def _paths_for(self, alias: str) -> tuple[str, ...] | None:
         key = held_fs.vault_name_key(alias)
         found = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
-        proposed = self.filings.paths(key)
-        if literal_wikilink:
-            def authored(path: str) -> bool:
-                # The census keeps URL-decoded aliases for prose. A link names the path as written.
-                return "%" not in path or key != held_fs.vault_name_key(unquote(path)) or key == held_fs.vault_name_key(path)
-
-            found = tuple(path for path in found if authored(path))
-            proposed = tuple(path for path in proposed if authored(path))
-        return self._with_filings(found, proposed)
+        return self._with_filings(found, self.filings.paths(key))
 
     def _directly_named(self, token: str) -> tuple[str, ...]:
         found = self._directly.get(token)
         if found is None:
             found = self._directly[token] = artifact_census.direct_paths(self.vault_root, token)
         return found
+
+    def _exact_link_path(self, token: str) -> tuple[str, ...] | None:
+        key = held_fs.vault_name_key(token)
+        indexed = (*self.census.paths(key), *self.tombstone_paths.get(key, ()))
+        found = {path for path in indexed if held_fs.vault_name_key(path) == key}
+        if found:
+            return tuple(sorted(found))
+        # A published census can predate an exact file. The guarded probe also records incomplete checks.
+        if self.census.published and token in self._directly_named(token):
+            return (token,)
+        filings = tuple(path for path in self.filings.paths(key) if held_fs.vault_name_key(path) == key)
+        return self._with_filings((), filings)
+
+    def _link_candidates(self, token: str, sibling: str | None) -> tuple[str, ...] | None:
+        """The artifacts a wikilink can open, using its literal page spelling."""
+        spellings = dict.fromkeys(path for path in (token, sibling, managed_form(token)) if path is not None)
+        suffix = obsidian_links.MARKDOWN_SUFFIX
+        attachment = obsidian_links.names_attachment(token)
+        for path in spellings:
+            if (obsidian_links.visible(path) or (attachment and obsidian_links.visible_attachment(path))) and (
+                exact := self._exact_link_path(path)
+            ) != ():
+                return exact
+            if not path.lower().endswith(suffix) and obsidian_links.visible(path + suffix) and (
+                implied := self._exact_link_path(path + suffix)
+            ) != ():
+                return implied
+        if attachment:
+            originals = self._with_filings(self._link_files.resolve(token).paths, self._link_filings.resolve(token).paths)
+            if originals != ():
+                return originals
+        return self._link_pages.resolve(token).paths
 
     def _filing(self, logical: str) -> tuple[str, ...] | None:
         """The path that a reference to the original at `logical`, a path the census lists no file at, is judged on.
@@ -9034,7 +9059,7 @@ class _ArtifactReferenceGate:
         return token, False
 
     def resolve(
-        self, value: str, *, directory: str | None = None, decode_wikilink: bool = False,
+        self, value: str, *, directory: str | None = None, legacy_wikilink: bool = False,
     ) -> tuple[str, ...] | None:
         self._ensure_index()
         token, wikilink = self._unwrap(value)
@@ -9060,27 +9085,30 @@ class _ArtifactReferenceGate:
             token = paths[0]
         elif (encoded := context_refs.encoded_path(token)) is not None:
             token = unquote(encoded)
-        if not wikilink or decode_wikilink:
+        authored = token
+        if not wikilink or legacy_wikilink:
             token = unquote(token)
+        decoded_link = wikilink and token != authored
         token = token.replace("\\", "/").strip().strip("/")
         if not token:
             return ()
-        literal_wikilink = wikilink and not decode_wikilink
+        sibling = f"{directory.rstrip('/')}/{token}" if directory and "/" not in token else None
+        if wikilink and (not legacy_wikilink or decoded_link):
+            candidates = self._link_candidates(token, sibling)
+            if candidates != () or not legacy_wikilink:
+                return candidates
         # Each lookup also takes the originals that a pooled archive keeps no file for, so that a reference to one
         # resolves to the same paths as a reference to an ordinary file would. `None` withholds the reference.
-        if (direct := self._paths_for(token, literal_wikilink=literal_wikilink)) != ():
+        if (direct := self._paths_for(token)) != ():
             return direct
-        sibling = None
-        if directory is not None and "/" not in token:
-            sibling = f"{directory.rstrip('/')}/{token}" if directory else token
-            if (direct := self._paths_for(sibling, literal_wikilink=literal_wikilink)) != ():
-                return direct
+        if sibling is not None and (direct := self._paths_for(sibling)) != ():
+            return direct
         if "/" not in token:
             key = held_fs.vault_name_key(token)
             if (named := self._with_filings(self.census.names(key), self.filings.names(key))) != ():
                 return named
             if wikilink or "." not in token:
-                key = obsidian_links.basename_key(token) if wikilink else key
+                key = held_fs.vault_name_key(Path(token).stem)
                 if (stemmed := self._with_filings(self.census.stems(key), self.filings.stems(key))) != ():
                     return stemmed
         if self.census.published:
@@ -9092,21 +9120,8 @@ class _ArtifactReferenceGate:
                     named = self._directly_named(shaped)
                     if named:
                         return tuple(sorted(named))
-        if "/" in token:
-            # A path that names a file exactly, here or under the managed root, names only that file even when a
-            # deeper file's path ends with the same text.
-            if (rooted := managed_form(token)) != token:
-                if (direct := self._paths_for(rooted, literal_wikilink=literal_wikilink)) != ():
-                    return direct
-            # Obsidian's trailing-path rule comes last, and only for link text: a path that Evermatter writes in
-            # inline code or a log heading is exact.
-            if wikilink:
-                # The census may predate the exact page, and the disk check above used the link's literal spelling.
-                suffix = obsidian_links.MARKDOWN_SUFFIX
-                if self.census.published and not token.lower().endswith(suffix):
-                    if named := self._directly_named(token + suffix):
-                        return tuple(sorted(named))
-                return self._with_filings(self._link_paths.resolve(token).paths, self._link_filings.resolve(token).paths)
+        if "/" in token and (rooted := managed_form(token)) != token:
+            return self._paths_for(rooted)
         return ()
 
     def _permits(self, rel_path: str) -> bool:
@@ -9177,9 +9192,9 @@ class _ArtifactReferenceGate:
             candidates = self.resolve(token)
             wikilink = token.startswith("[[") and token.endswith("]]")
             page = vault.split_wikilink_target(token)[0] if wikilink and candidates else ""
-            if candidates == () and "%" in token and wikilink:
-                # Redact unresolved links that used URL encoding before literal wikilink lookup was available.
-                candidates = self.resolve(token, decode_wikilink=True)
+            if candidates == () and wikilink:
+                # Legacy aliases can redact an unresolved link, but cannot supply a listing destination.
+                candidates = self.resolve(token, legacy_wikilink=True)
             if candidates is None or (
                 candidates and not all(self._permits(rel) for rel in candidates)
             ):

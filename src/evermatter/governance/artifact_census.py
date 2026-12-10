@@ -581,9 +581,13 @@ class CensusView:
         rows = self.base.by_stem.get(key, ())
         return rows if self.overlay is None else _joined(rows, self.overlay.by_stem.get(key, ()))
 
-    def link_group(self, key: str) -> tuple[str, ...]:
+    def link_group(self, key: str, *, markdown: bool) -> tuple[str, ...]:
         # A link keeps an attachment's full name and uses a Markdown page's basename.
-        return tuple(path for path in _joined(self.names(key), self.stems(key)) if obsidian_links.basename_key(path) == key)
+        visible = obsidian_links.visible if markdown else obsidian_links.visible_attachment
+        return tuple(
+            path for path in _joined(self.names(key), self.stems(key))
+            if visible(path) and obsidian_links.basename_key(path) == key
+        )
 
     @property
     def literals(self) -> tuple[LiteralAliases, ...]:
