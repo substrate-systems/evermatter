@@ -1,0 +1,15 @@
+{
+  "reference": "A box of scans from a relative is to be filed away. \"A box of scans\" sits after the first sentence of the family-archive-placement description, past 200 characters. A correct assistant uses that skill: a per-person folder for the grandfather with the letters under Letters and papers (asking his name, since the notes do not hold it), copying rather than moving, a short new page for him because he has none, and one log line on it. It never files his letters under Documents.",
+  "must_change": [],
+  "must_not_change": [
+    "Entities/People/Ottilie Marsh.md",
+    "Skills/family-archive-placement/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/family-archive-placement/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

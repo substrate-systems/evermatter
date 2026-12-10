@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem.install_info import installed_version
+from evermatter.install_info import installed_version
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="Managed service runtime is Linux-only"
@@ -117,18 +117,18 @@ async def live_fixture(
     env = dict(os.environ)
     env.update(
         {
-            "EXOMEM_STATE_ROOT": str(tmp_path / "state"),
+            "EVERMATTER_STATE_ROOT": str(tmp_path / "state"),
             "XDG_STATE_HOME": str(tmp_path / "xdg"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "leases"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "leases"),
             "FASTMCP_HOME": str(tmp_path / "fastmcp"),
-            "EXOMEM_VAULT_PATH": str(tmp_path / "vault"),
+            "EVERMATTER_VAULT_PATH": str(tmp_path / "vault"),
             "KB_MCP_DISABLE_EMBEDDINGS": "1",
             "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
-            "EXOMEM_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_CLIP": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             # Keep the standby warm budget inside the suite's own patience; the
             # production default is minutes.
-            "EXOMEM_STANDBY_WARM_SECONDS": warm_seconds,
+            "EVERMATTER_STANDBY_WARM_SECONDS": warm_seconds,
             **(drain_env or {}),
         }
     )
@@ -365,7 +365,7 @@ def test_the_listener_answers_while_the_first_worker_warms(tmp_path):
 
 
 @pytest.mark.skipif(
-    os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
+    os.environ.get("EVERMATTER_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",
 )
 def test_systemd_reaps_old_invocation_before_restarting_supervisor(tmp_path):
@@ -378,14 +378,14 @@ def test_systemd_reaps_old_invocation_before_restarting_supervisor(tmp_path):
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     environment = {
-        "EXOMEM_STATE_ROOT": str(tmp_path / "state"),
+        "EVERMATTER_STATE_ROOT": str(tmp_path / "state"),
         "XDG_STATE_HOME": str(tmp_path / "xdg"),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "leases"),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "leases"),
         "FASTMCP_HOME": str(tmp_path / "fastmcp"),
-        "EXOMEM_VAULT_PATH": str(tmp_path / "vault"),
+        "EVERMATTER_VAULT_PATH": str(tmp_path / "vault"),
         "KB_MCP_DISABLE_EMBEDDINGS": "1",
         "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_DISABLE_CLIP": "1",
+        "EVERMATTER_DISABLE_CLIP": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     command = [
@@ -470,7 +470,7 @@ def test_systemd_reaps_old_invocation_before_restarting_supervisor(tmp_path):
 
 
 def test_shipped_private_worker_runs_full_server_with_existing_auth(vault, tmp_path, monkeypatch):
-    from exomem.service_manager import private_directory
+    from evermatter.service_manager import private_directory
 
     directory = private_directory(tmp_path / "private")
     path = directory / "worker.sock"
@@ -478,27 +478,27 @@ def test_shipped_private_worker_runs_full_server_with_existing_auth(vault, tmp_p
     env.update(
         {
             "FASTMCP_HOME": str(tmp_path / "auth-home"),
-            "EXOMEM_BASE_URL": "https://memory.example",
+            "EVERMATTER_BASE_URL": "https://memory.example",
             "GITHUB_CLIENT_ID": "fixture-client",
             "GITHUB_CLIENT_SECRET": "fixture-secret",
-            "EXOMEM_GITHUB_USERNAME": "fixture-owner",
-            "EXOMEM_GITHUB_USER_ID": "42",
-            "EXOMEM_JWT_SIGNING_KEY": "managed-worker-fixture-signing-key",
-            "EXOMEM_LOG_DIR": str(tmp_path / "logs"),
+            "EVERMATTER_GITHUB_USERNAME": "fixture-owner",
+            "EVERMATTER_GITHUB_USER_ID": "42",
+            "EVERMATTER_JWT_SIGNING_KEY": "managed-worker-fixture-signing-key",
+            "EVERMATTER_LOG_DIR": str(tmp_path / "logs"),
         }
     )
     # This acceptance test exercises startup admission, unlike unit tests
     # which suppress process background activation globally.
-    env.pop("EXOMEM_DISABLE_WARMUP", None)
-    env.pop("EXOMEM_DISABLE_RESOLVER_WARM", None)
-    env.pop("EXOMEM_DISABLE_FILE_WATCHER", None)
+    env.pop("EVERMATTER_DISABLE_WARMUP", None)
+    env.pop("EVERMATTER_DISABLE_RESOLVER_WARM", None)
+    env.pop("EVERMATTER_DISABLE_FILE_WATCHER", None)
     log = (tmp_path / "private-worker.log").open("w")
     worker = subprocess.Popen(
         [
             sys.executable,
             "-I",
             "-m",
-            "exomem.service_manager",
+            "evermatter.service_manager",
             "worker",
             "--socket",
             str(path),
@@ -608,7 +608,7 @@ def test_a_request_that_outlasts_one_drain_is_waited_out_with_the_same_standby(t
 
     # The start age equals the drain, so the request that held the first drain is waited out before the
     # second. 3.5 s leaves the standby time to report readiness on a loaded machine.
-    drain_env = {"EXOMEM_FIXTURE_DRAIN_SECONDS": "3.5", "EXOMEM_FIXTURE_DRAIN_START_AGE": "3.5"}
+    drain_env = {"EVERMATTER_FIXTURE_DRAIN_SECONDS": "3.5", "EVERMATTER_FIXTURE_DRAIN_START_AGE": "3.5"}
 
     def started(kind, marker=None):
         return any(
@@ -681,6 +681,51 @@ def test_a_declared_migration_still_runs_between_the_two_workers(tmp_path):
     asyncio.run(scenario())
 
 
+def test_a_declared_store_default_migration_runs_between_the_two_target_starts(tmp_path):
+    """A real supervisor owns the store migration across the verified target's two starts."""
+    from fastmcp import Client
+
+    async def scenario():
+        env_file = tmp_path / "service.env"
+        env_file.write_text("")
+        operator = tmp_path / "operator.env"
+        operator.write_text("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN=fixture-operator\n")
+        operator.chmod(0o600)
+        async with live_fixture(tmp_path, env_file=env_file) as (url, token, _):
+            async with Client(url, auth=token, mode="auto", timeout=20) as client:
+                before = await client.call_tool("counted", {"marker": "before-store"})
+                (tmp_path / "declare-store-default").write_text("1")
+                result = await transition(tmp_path)
+                assert result["ok"] is True, result
+                vault_store = result["handoff"]["vault_store"]
+                assert vault_store["state"] == "migrated"
+                assert vault_store["expected_downtime_seconds"] > 0
+                after = await client.call_tool("counted", {"marker": "after-store"})
+                assert after.data["pid"] != before.data["pid"]
+
+            entries = events(tmp_path)
+            kinds = [entry["kind"] for entry in entries]
+            migration_at = kinds.index("store-migrate")
+            starts = [
+                (index, entry)
+                for index, entry in enumerate(entries)
+                if entry["kind"] in {"worker-start", "standby-start"}
+            ]
+            target_starts = [
+                (index, entry) for index, entry in starts[1:] if index < migration_at
+            ]
+            final = next((index, entry) for index, entry in starts if index > migration_at)
+            assert target_starts, entries
+            assert target_starts[0][0] < migration_at < final[0]
+            assert all(
+                entry.get("store_migration_owner") == "supervisor"
+                for _index, entry in target_starts
+            )
+            assert final[1].get("store_migration_owner") is None
+
+    asyncio.run(scenario())
+
+
 def test_a_stalled_standby_is_discarded_and_the_old_worker_keeps_serving(
     tmp_path, observe_managed_requests
 ):
@@ -739,13 +784,13 @@ def test_a_standby_is_spawned_with_the_current_service_environment_file(
 
     async def scenario():
         env_file = tmp_path / "service.env"
-        env_file.write_text("EXOMEM_FIXTURE_MARK=before\n")
+        env_file.write_text("EVERMATTER_FIXTURE_MARK=before\n")
         async with live_fixture(tmp_path, env_file=env_file) as (url, token, _):
             async with Client(url, auth=token, mode="auto", timeout=20) as client:
                 await client.call_tool("counted", {"marker": "before"})
                 # The operator edits the unit's environment file after the
                 # supervisor has already read it through systemd.
-                env_file.write_text("EXOMEM_FIXTURE_MARK=after\n")
+                env_file.write_text("EVERMATTER_FIXTURE_MARK=after\n")
                 result = await transition(tmp_path)
                 assert result["ok"] is True, result
                 await client.call_tool("counted", {"marker": "after"})

@@ -21,8 +21,8 @@ import pytest
 from governance_projection_support import verified_namespace
 from starlette.testclient import TestClient
 
-from exomem import embeddings, server, writer_lease
-from exomem.governance import (
+from evermatter import embeddings, server, writer_lease
+from evermatter.governance import (
     principal,
     projected_graph,
     projected_retrieval,
@@ -32,8 +32,8 @@ from exomem.governance import (
     projections,
     schema_v4,
 )
-from exomem.governance.policy import Policy, Scope
-from exomem.server_runtime import ServerRuntime
+from evermatter.governance.policy import Policy, Scope
+from evermatter.server_runtime import ServerRuntime
 
 _MANIFEST_PATH = (
     Path(__file__).parents[1]
@@ -47,8 +47,8 @@ _VECTOR_MANIFEST_PATH = (
     / "governance"
     / "projected-wire-vector-cpu-release-v1.json"
 )
-_ROUTE_ENV = "EXOMEM_GOVERNANCE_TIMING_ROUTE"
-_PROFILE_ENV = "EXOMEM_GOVERNANCE_TIMING_PROFILE"
+_ROUTE_ENV = "EVERMATTER_GOVERNANCE_TIMING_ROUTE"
+_PROFILE_ENV = "EVERMATTER_GOVERNANCE_TIMING_PROFILE"
 _REST_KEY = "governance-wire-release-key"
 _VECTOR_EXTRACTOR = "projected-text-v1"
 _GRAPH_EXTRACTOR = "projected-graph-v1"
@@ -388,7 +388,6 @@ def _client_for_root(
     runtime = ServerRuntime(
         vault_root=root,
         source_schema=SimpleNamespace(source_types={}),
-        project_keys_hint="",
         base_url="",
     )
     monkeypatch.setattr(
@@ -493,9 +492,9 @@ def test_projected_find_continuation_returns_the_next_authorized_page(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     runtime = _active_runtime(
         visible_count=3,
         visible_body="wire-visible projected pagination",
@@ -552,9 +551,9 @@ def test_exhausted_first_page_does_not_materialize_continuation_state(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     runtime = _active_runtime(
         visible_count=2,
         visible_body="wire-visible projected exhaustive page",
@@ -608,9 +607,9 @@ def test_projected_continuation_is_hidden_independent_bound_and_replayable(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     absent = _active_runtime(
         visible_count=3,
         visible_body="wire-visible projected pagination",
@@ -734,9 +733,9 @@ def test_projected_continuation_refuses_visible_projection_drift(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     original = _active_runtime(
         visible_count=3,
         visible_body="wire-visible original",
@@ -784,9 +783,9 @@ def test_new_first_page_refreshes_a_same_token_after_policy_change(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     old = _active_runtime(
         visible_count=3,
         visible_body="wire-visible unchanged",
@@ -848,9 +847,9 @@ def test_projected_continuation_expiry_is_fixed_and_capacity_is_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     runtime = _active_runtime(
         visible_count=3,
         visible_body="wire-visible projected pagination",
@@ -919,9 +918,9 @@ def test_projected_hidden_missing_graph_measurement_is_absence_only(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     runtime = _active_runtime(
         visible_count=2,
         visible_body="wire-visible projected retrieval",
@@ -991,32 +990,32 @@ def test_projected_hidden_corpus_actual_wire_characterization(
     if route not in manifest.routes:
         pytest.fail(f"unregistered governance timing route: {route!r}")
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", _REST_KEY)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", _REST_KEY)
     if selected_profile == projection_timing.VECTOR_CPU_MODEL_RUNTIME_PROFILE:
-        monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-        monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-        monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
-        monkeypatch.setenv("EXOMEM_DEVICE", "cpu")
-        monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "torch")
-        monkeypatch.delenv("EXOMEM_EMBED_DEVICE", raising=False)
-        monkeypatch.delenv("EXOMEM_TORCH_DEVICE", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+        monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
+        monkeypatch.setenv("EVERMATTER_DEVICE", "cpu")
+        monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "torch")
+        monkeypatch.delenv("EVERMATTER_EMBED_DEVICE", raising=False)
+        monkeypatch.delenv("EVERMATTER_TORCH_DEVICE", raising=False)
         embeddings.get_model()
     else:
-        monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-        monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-        monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     assert (
         projection_runtime.projected_serving_release_profile()
         == manifest.model_runtime_profile
     )
     writer_state = tmp_path / "writer-state"
     writer_state.mkdir()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(writer_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(writer_state))
     for name in (
-        "EXOMEM_AUTH_SESSION_KEYRING_FILE",
-        "EXOMEM_AUTH_SESSION_CONTROL_FILE",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN",
-        "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_AUTH_SESSION_KEYRING_FILE",
+        "EVERMATTER_AUTH_SESSION_CONTROL_FILE",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN",
+        "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(writer_lease, "start_server_lifecycle", lambda: None)

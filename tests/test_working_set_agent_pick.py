@@ -34,8 +34,8 @@ from test_working_set_carry import (
 )
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import commands, lexstore, working_set, working_set_index, working_set_runtime
-from exomem.governance.principal import request_scope
+from evermatter import commands, lexstore, working_set, working_set_index, working_set_runtime
+from evermatter.governance.principal import request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -101,7 +101,7 @@ def test_an_agent_picked_research_note_returns_its_units_not_invalid_anchor(
 def test_malformed_status_keeps_picked_units_when_status_definitions_are_withheld(
     tmp_path: Path,
 ) -> None:
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     init_vault(tmp_path)
     _seed_carry_pages(tmp_path)
@@ -251,7 +251,7 @@ def test_a_captured_session_entry_is_labelled_for_read_page() -> None:
     `read_page` target even though the header's default follow-up for
     every other `recent_context` line is now `recall_context(anchor=...)`.
     """
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     packet = {
         "recent_context": [
@@ -289,7 +289,7 @@ def test_the_named_pages_menu_now_offers_the_anchor_remedy() -> None:
     admits, so the hook's own closing line for that menu must offer the
     remedy that actually works — `anchor=`, not `read_page`, which is
     what a page not eligible this way still needs."""
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     packet = {
         "recent_context": [],
@@ -335,7 +335,7 @@ def test_the_named_pages_menu_now_offers_the_anchor_remedy() -> None:
 
 def test_the_deployed_hook_mirror_stays_byte_identical() -> None:
     root = Path(__file__).resolve().parents[1]
-    packaged = root / "src" / "exomem" / "_hooks" / "exomem_retrieve_nudge.py"
+    packaged = root / "src" / "evermatter" / "_hooks" / "exomem_retrieve_nudge.py"
     deployed = root / "plugins" / "claude-code" / "hooks" / "exomem_retrieve_nudge.py"
 
     assert deployed.read_bytes() == packaged.read_bytes()
@@ -525,7 +525,7 @@ def test_the_header_routes_by_kind() -> None:
     eligible `anchor` refs (a unit/state ref is not a page path at all, and a
     session capture is raw material) and must be routed to `read_page`;
     every other kind keeps the `anchor=` default."""
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     for kind in ("unit", "pointer", "state", "session"):
         assert kind in hook._WORKING_SET_HEADER, hook._WORKING_SET_HEADER
@@ -539,7 +539,7 @@ def test_a_resolved_packet_still_shows_its_answer_at_a_small_hook_ceiling() -> N
     a small hook ceiling — capped to at most half of it, mirroring the
     packet's own `_budgeted_recent` reservation, so current state/units/
     pointers — the actual answer — still have room."""
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     packet = {
         "recent_context": [
@@ -713,7 +713,7 @@ def test_a_small_ceiling_still_renders_a_recent_line(carried_by: str) -> None:
     600 or less no recent line fitted and a carried or picked packet at 400
     rendered nothing at all. The recent line comes back, and at 600 the
     answer keeps its place beside it."""
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     packet = _carried_hook_packet(carried_by)
 

@@ -6,27 +6,27 @@ import pytest
 
 pytest.importorskip("textual")
 
-from exomem.tui.backend import AskOutcome, ensure_semantic_unit  # noqa: E402
-from exomem.tui.format import (  # noqa: E402
+from evermatter.tui.backend import AskOutcome, ensure_semantic_unit  # noqa: E402
+from evermatter.tui.format import (  # noqa: E402
     first_words,
     fit,
     label_field,
     truncate_path,
     wrap,
 )
-from exomem.tui.screens.ask import hit_rows, pack_to_text, warming_lanes  # noqa: E402
-from exomem.tui.screens.capture import derive_title, first_observation  # noqa: E402
-from exomem.tui.screens.continue_ import checkpoint_age  # noqa: E402
-from exomem.tui.screens.home import health_lines, status_lines  # noqa: E402
-from exomem.tui.screens.review import item_kind, item_why, queue_rows  # noqa: E402
-from exomem.tui.theme import (  # noqa: E402
+from evermatter.tui.screens.ask import hit_rows, pack_to_text, warming_lanes  # noqa: E402
+from evermatter.tui.screens.capture import derive_title, first_observation  # noqa: E402
+from evermatter.tui.screens.continue_ import checkpoint_age  # noqa: E402
+from evermatter.tui.screens.home import health_lines, status_lines  # noqa: E402
+from evermatter.tui.screens.review import item_kind, item_why, queue_rows  # noqa: E402
+from evermatter.tui.theme import (  # noqa: E402
     GLYPHS_ASCII,
     GLYPHS_UNICODE,
     make_skin,
     no_color_requested,
     pick_glyphs,
 )
-from exomem.tui.widgets import BarRow, continuation, receipt  # noqa: E402
+from evermatter.tui.widgets import BarRow, continuation, receipt  # noqa: E402
 from rich.text import Text  # noqa: E402
 
 SKIN = make_skin(GLYPHS_UNICODE)
@@ -300,7 +300,7 @@ def test_selection_fill_gains_no_hue_it_was_not_given():
     that cannot invent a hue: a near-neutral resolves against the greyscale
     ramp, where channel collapse is impossible by construction.
     """
-    from exomem.tui.theme import SELECTION_BG
+    from evermatter.tui.theme import SELECTION_BG
 
     def spread(hex_colour: str) -> int:
         channels = [int(hex_colour[i : i + 2], 16) for i in (1, 3, 5)]
@@ -316,7 +316,7 @@ def test_selection_fill_gains_no_hue_it_was_not_given():
 
 
 def test_accent_and_text_roles_survive_quantisation():
-    from exomem.tui.theme import ACCENT, SECONDARY, TEXT
+    from evermatter.tui.theme import ACCENT, SECONDARY, TEXT
 
     assert _to_256(ACCENT)[0] == 214, "the brand amber must land on ANSI 214"
     # supporting copy has to stay clearly brighter than the background
@@ -331,7 +331,7 @@ def test_selection_fill_leaves_the_row_readable():
     what made selected rows look muddy. The fill has to stay legible against
     every foreground role it can sit behind.
     """
-    from exomem.tui.theme import SECONDARY, SELECTION_BG, TEXT
+    from evermatter.tui.theme import SECONDARY, SELECTION_BG, TEXT
 
     def luminance(hex_colour: str) -> float:
         def channel(index: int) -> float:
@@ -354,7 +354,7 @@ def test_selection_fill_leaves_the_row_readable():
 def test_selected_rows_lift_metadata_out_of_dim():
     from rich.text import Text
 
-    from exomem.tui.widgets import BarRow
+    from evermatter.tui.widgets import BarRow
 
     row = BarRow("x", [(1, Text("title", style=SKIN.text)), (3, Text("meta", style=SKIN.dim))])
     selected = row.render(SKIN, True)
@@ -370,7 +370,7 @@ def test_a_long_status_word_never_collides_with_its_detail():
     `ljust` is a no-op once the label already exceeds the field, so any status
     word longer than the receipt column ran straight into its own message.
     """
-    from exomem.tui.format import label_field
+    from evermatter.tui.format import label_field
 
     for word in ("vault", "not scanned", "recall failed", "queue unavailable"):
         assert label_field("✗", word).endswith(" "), f"{word!r} loses its separator"
@@ -381,7 +381,7 @@ def test_a_long_status_word_never_collides_with_its_detail():
 
 def test_selection_fill_is_exactly_neutral():
     """No hue at any depth: the accent lives in the bar, not the fill."""
-    from exomem.tui.theme import SELECTION_BG
+    from evermatter.tui.theme import SELECTION_BG
 
     channels = [int(SELECTION_BG[i : i + 2], 16) for i in (1, 3, 5)]
     assert max(channels) == min(channels), f"{SELECTION_BG} carries a tint"
@@ -390,7 +390,7 @@ def test_selection_fill_is_exactly_neutral():
 
 def test_context_pane_wraps_its_prose_instead_of_cutting_it():
     """Regression: `bound to the fingerp…` hid what the action binds to."""
-    from exomem.tui.screens.review import context_lines
+    from evermatter.tui.screens.review import context_lines
 
     item = {
         "ref": "exomem://review/aa",
@@ -416,7 +416,7 @@ def test_primary_text_never_quantises_to_a_hue():
     where the terminal can show it; the 256-colour skin substitutes a value
     that lands on the neutral greyscale ramp.
     """
-    from exomem.tui.theme import GLYPHS_UNICODE, TEXT, make_skin
+    from evermatter.tui.theme import GLYPHS_UNICODE, TEXT, make_skin
 
     def cast(hex_colour: str) -> int:
         _number, exact = _to_256(hex_colour)
@@ -429,7 +429,7 @@ def test_primary_text_never_quantises_to_a_hue():
 
 
 def test_every_neutral_role_stays_neutral_at_256_colours():
-    from exomem.tui.theme import GLYPHS_UNICODE, make_skin
+    from evermatter.tui.theme import GLYPHS_UNICODE, make_skin
 
     skin = make_skin(GLYPHS_UNICODE, truecolor=False)
     for role in ("text", "secondary", "dim"):
@@ -456,7 +456,7 @@ def test_no_neutral_theme_variable_acquires_a_hue_at_256_colours():
     near-neutral after the terminal quantises it. Warm-by-design roles are
     excluded by the same rule, since their authored value is already warm.
     """
-    from exomem.tui.theme import dark_theme
+    from evermatter.tui.theme import dark_theme
 
     offenders = []
     for name, value in dark_theme(truecolor=False).to_color_system().generate().items():
@@ -473,7 +473,7 @@ def test_no_neutral_theme_variable_acquires_a_hue_at_256_colours():
 
 def test_the_authored_theme_is_the_one_that_would_have_failed():
     """Pins the bug: the truecolor theme is exactly what breaks when quantised."""
-    from exomem.tui.theme import dark_theme
+    from evermatter.tui.theme import dark_theme
 
     authored = str(dark_theme(truecolor=True).to_color_system().generate()["foreground"])
     assert _spread(authored) <= 12, "the authored foreground is a near-neutral"

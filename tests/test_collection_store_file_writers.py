@@ -28,13 +28,13 @@ from test_collection_store_service import OWNER, call
 from test_collection_store_writer import CID, KEY, OTHER
 from test_governance_egress import EXTERNAL, write_rule, write_scope
 
-from exomem import commands, curation, episode_workflow, records, writer_lease
-from exomem import schema as schema_module
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import chain, connection, curation_step, runtime
-from exomem.collection_store.preview import bound_writer
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import commands, curation, episode_workflow, records, writer_lease
+from evermatter import schema as schema_module
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import chain, connection, curation_step, runtime
+from evermatter.collection_store.preview import bound_writer
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 X3_LOG = "Knowledge Base/Records/Health/X3/Training Log.md"
 EPISODE = "ep-" + "5e" * 16

@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import memory_refs, method_use, served_context, sidecar_store
-from exomem.governance import principal
+from evermatter import memory_refs, method_use, served_context, sidecar_store
+from evermatter.governance import principal
 
 SKILL = "Knowledge Base/Skills/signal-triage/SKILL.md"
 MANIFEST = "Knowledge Base/Records/Engineering/Signals/_collection.md"
@@ -58,7 +58,7 @@ def _log(directory: Path, name: str, field: str, events: list[tuple[float, str]]
 def logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory = tmp_path / "logs"
     directory.mkdir()
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(directory))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(directory))
     return directory
 
 
@@ -139,8 +139,8 @@ def test_a_committed_bulk_upsert_reaches_the_write_log_under_its_manifest(
     tmp_path: Path, logs: Path, monkeypatch: pytest.MonkeyPatch, shape: dict, logged: bool
 ) -> None:
     """A bulk upsert once never reached the write log, because only `outcome: committed` counted as a commit."""
-    from exomem import commands, query_log, structured_collections
-    from exomem import record_memory as record_memory_module
+    from evermatter import commands, query_log, structured_collections
+    from evermatter import record_memory as record_memory_module
 
     monkeypatch.setattr(query_log, "_disabled", lambda: False)  # the suite turns local logging off
     monkeypatch.setattr(record_memory_module, "record_memory", lambda *_args, **_kwargs: dict(shape))
@@ -340,7 +340,7 @@ def test_the_links_of_many_read_skills_cost_one_catalogue_query(
     """The catalogue was queried once per read skill, so the readout slowed with every skill the owner had read."""
     from test_context_catalogue import _built
 
-    from exomem import context_catalogue
+    from evermatter import context_catalogue
 
     paths = [f"Knowledge Base/Skills/chain-{index:02d}/SKILL.md" for index in range(12)]
     for index, path in enumerate(paths):
@@ -479,3 +479,64 @@ def test_a_served_method_whose_ref_names_no_page_leaves_the_rest_of_the_report_s
     (entry,) = report["methods"]
     assert entry["path"] is None and entry["opened"]["unknown"] == 1
     assert _skill(report["catalogue"], SKILL)["offered"] == 1
+
+
+def _extension_read(root: Path, at: float, ref: str = SKILL) -> None:
+    with served_context._connect(root) as connection:  # noqa: SLF001 - the table's own writer
+        connection.execute(
+            "INSERT INTO skill_invocations (id, timestamp, principal, view, ref) VALUES (?, ?, 'owner', 'maps', ?)",
+            (f"read-{at}", at, ref),
+        )
+
+
+def _extension(root: Path) -> dict:
+    return method_use.report(root, served_context.sidecar_path(root), resolver_for=lambda: None, disabled=False)["extension_reads"]
+
+
+def test_each_extension_read_of_a_skill_counts_once_as_an_extension_read(vault: Path, logs: Path) -> None:
+    _vault(vault)
+    now = time.time()
+    _extension_read(vault, now - 600)
+    _extension_read(vault, now - 300)
+
+    (entry,) = _extension(vault)["skills"]
+
+    assert (entry["path"], entry["extension_reads"]) == (SKILL, 2)
+
+
+def test_an_extension_read_past_the_retention_is_swept(vault: Path, logs: Path) -> None:
+    now = time.time()
+    _extension_read(vault, now - (served_context.SERVED_CONTEXT_RETENTION_DAYS + 1) * 86400, "old")
+    _extension_read(vault, now - 60, "recent")
+    served_context.sweep(vault, now=now)
+
+    refs = [entry["ref"] for entry in _extension(vault)["skills"]]
+
+    assert refs == ["recent"]
+
+
+def test_a_sidecar_from_before_the_release_reports_no_extension_reads(vault: Path, logs: Path) -> None:
+    _vault(vault)
+    sidecar = _served(vault, time.time() - 3 * HOUR)
+    with closing(sqlite3.connect(sidecar)) as connection, connection:
+        connection.execute("DROP TABLE skill_invocations")
+
+    report = method_use.report(vault, sidecar, resolver_for=lambda: None, disabled=False)
+
+    assert report["extension_reads"]["skills"] == []
+
+
+def test_the_extension_section_says_what_the_service_cannot_see(vault: Path, logs: Path) -> None:
+    _extension_read(vault, time.time())
+
+    meaning = _extension(vault)["meaning"].lower()
+
+    # Each limit is named by the words a reader needs, any of which a rewording may use instead.
+    limits = {
+        "a client's own skills are invisible": ("own skill folder", "client's own"),
+        "a cached copy is invisible": ("cached",),
+        "a read is not a use": ("not a use", "reads track uses"),
+        "no key reaches both a recall and a read": ("no key",),
+    }
+    missing = [limit for limit, words in limits.items() if not any(word in meaning for word in words)]
+    assert missing == []

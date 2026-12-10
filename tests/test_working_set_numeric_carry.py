@@ -6,7 +6,7 @@ import pytest
 from test_working_set_carry import seed_ordinary_notes
 from test_working_set_index import _seed_structure, _write
 
-from exomem import commands, lexstore, working_set_index, working_set_runtime
+from evermatter import commands, lexstore, working_set_index, working_set_runtime
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")

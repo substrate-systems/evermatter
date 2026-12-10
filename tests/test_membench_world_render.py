@@ -28,7 +28,7 @@ from benchmarks.membench.world.pack import PACKS_DIR, load_pack
 from benchmarks.membench.world.planner import PLANTED, RoundSpec, Thread, plan_world
 from benchmarks.membench.world.render import RenderRefused, anchor_problems, holds, render
 from benchmarks.membench.world.surface import LEVELS, STATED, BankRefused, load_bank
-from exomem.public_artifact_privacy import scan_artifact
+from evermatter.public_artifact_privacy import scan_artifact
 
 VOCABULARY = Vocabulary.load()
 CATALOGUE = load_catalogue(implemented=core.implemented())
@@ -363,8 +363,8 @@ def test_relation_snapshots_preserve_original_text_and_never_repeat_endpoint_con
     """Relation evidence must not restate an implicit statement at the stated level."""
     from membench.ids import sentinel, sentinels_in, stable_id
 
-    from exomem.markdown_relations import parse_markdown_relations
-    from exomem.semantic_units import parse_semantic_units
+    from evermatter.markdown_relations import parse_markdown_relations
+    from evermatter.semantic_units import parse_semantic_units
 
     rendering = render(PLAN, CATALOGUE, BANK, "unmarked")
     world = PLAN.world()

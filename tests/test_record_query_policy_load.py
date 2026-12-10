@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import record_governance
-from exomem.governance import egress
+from evermatter import record_governance
+from evermatter.governance import egress
 
 
 def test_query_loads_release_policy_once_for_a_thousand_authorization_checks(

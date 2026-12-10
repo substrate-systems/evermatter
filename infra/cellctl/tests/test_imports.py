@@ -558,9 +558,10 @@ async def test_late_intent_removes_adoption_before_discard_publication(cell_db, 
     )
 
     # This cross-package workflow runs with the runtime package installed beside cellctl.
-    cloud_import_job = pytest.importorskip("exomem.cloud_import_job")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    cloud_import_job = pytest.importorskip("evermatter.cloud_import_job")
+    # Set after the import, which promotes an old-prefix name only once: name the setting the code reads.
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     await _seed_cell(cell_db, CELL, "late-adopt-discard")
     app = await asyncpg.connect(cell_db.dsn(role="substrate_app"))
     controller = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
@@ -585,7 +586,7 @@ async def test_late_intent_removes_adoption_before_discard_publication(cell_db, 
         adopted.mkdir(parents=True)
         (adopted / "note.md").write_text("Imported note\n")
         # The adopting import left its receipt; a discard refuses a stage whose receipt it cannot read.
-        from exomem import import_stage
+        from evermatter import import_stage
         receipt = import_stage.receipt_path(vault, str(import_id))
         receipt.parent.mkdir(parents=True, exist_ok=True)
         receipt.write_text(json.dumps({"request": {"import_id": str(import_id), "cell_id": CELL, "kind": "adopt"},

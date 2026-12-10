@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import (
+from evermatter import (
     cli_ops,
     deferred_index,
     epistemic_graph,
@@ -18,7 +18,7 @@ from exomem import (
     vault,
     writer_lease,
 )
-from exomem import find as find_module
+from evermatter import find as find_module
 
 KB = "Knowledge Base/Notes/Insights"
 

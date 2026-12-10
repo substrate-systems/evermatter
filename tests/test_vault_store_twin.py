@@ -23,10 +23,10 @@ from test_vault_store_migration import BETA, DIAGRAM, build_indexes, vault  # no
 from test_vault_store_served import call, derived, service  # noqa: F401
 from test_vault_store_write_path import planned, store_rows
 
-from exomem import compiled_history, delete_directory, delete_file, move_file, recover_from_trash
-from exomem import vault as vault_module
-from exomem.collection_store import connection
-from exomem.vault_store import importer, ownership, projector, verify
+from evermatter import compiled_history, delete_directory, delete_file, move_file, recover_from_trash
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection
+from evermatter.vault_store import importer, ownership, projector, verify
 
 pytestmark = [
     pytest.mark.timeout(300),

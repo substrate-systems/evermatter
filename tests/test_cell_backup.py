@@ -12,8 +12,8 @@ from uuid import UUID
 
 import pytest
 
-from exomem import cell_backup
-from exomem.__main__ import main
+from evermatter import cell_backup
+from evermatter.__main__ import main
 
 CELL = "abcdefghijklmnop"
 SNAPSHOT = "a" * 64
@@ -71,9 +71,9 @@ esac
         "PRUNE_READY_FILE": str(tmp_path / "prune-ready"),
         "RESTIC_REPOSITORY": REPOSITORY,
         "RESTIC_PASSWORD": "sample-password",
-        "EXOMEM_CLOUD_CELL_ID": CELL,
-        "EXOMEM_CLOUD_BACKUP_ENDPOINT": ENDPOINT,
-        "EXOMEM_CLOUD_BACKUP_BUCKET": "backups",
+        "EVERMATTER_CLOUD_CELL_ID": CELL,
+        "EVERMATTER_CLOUD_BACKUP_ENDPOINT": ENDPOINT,
+        "EVERMATTER_CLOUD_BACKUP_BUCKET": "backups",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv(cell_backup.MEDIA_EDGE_URL_ENV, raising=False)
@@ -185,8 +185,8 @@ def test_external_sigterm_forwards_to_restic_and_keeps_the_published_snapshot(jo
 import sys
 from pathlib import Path
 
-from exomem import cell_backup
-from exomem.__main__ import main
+from evermatter import cell_backup
+from evermatter.__main__ import main
 
 job = Path(sys.argv[1])
 cell_backup.DATA = job / "data"
@@ -230,7 +230,7 @@ def test_restore_accepts_grant_shape_and_passes_only_the_snapshot_to_restic(job,
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires the Linux protected restore worker")
 def test_protected_restore_never_falls_back_when_the_authority_is_unavailable(job, monkeypatch):
-    monkeypatch.delenv("EXOMEM_CLOUD_RESTORE_EXECUTOR_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_RESTORE_EXECUTOR_URL", raising=False)
     operation = "00000000-0000-4000-8000-000000000001"
 
     assert main(["cell-restore", "--protected", "--snapshot", SNAPSHOT, "--operation-id", operation]) == 1
@@ -289,7 +289,7 @@ def test_clone_with_a_missing_source_does_not_empty_the_destination(job):
 
 @pytest.mark.parametrize("check_fails", [False, True])
 def test_bad_vault_is_different_from_a_vault_check_that_could_not_run(job, monkeypatch, check_fails):
-    from exomem import vault
+    from evermatter import vault
 
     def check(path):
         if check_fails:

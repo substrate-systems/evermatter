@@ -74,8 +74,10 @@ DEVIATIONS = (
 SEED = """
 import io, json, os, random, sys
 from pathlib import Path
-from exomem.governance.principal import library_scope
-from exomem.preserve import MAX_UPLOAD_BYTES, preserve_stream
+from evermatter.governance.principal import library_scope
+from evermatter.preserve import preserve_stream
+# The largest drawn original: one request's limit, which every release's preserve accepts.
+MAX_ORIGINAL_BYTES = 100 * 1024 * 1024
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
 start, stop, mean, category = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 count, total = 0, 0
@@ -83,7 +85,7 @@ with library_scope():
     for index in range(start, stop):
         # Seeded by index, so every run draws the same sizes; index 0 is exactly the mean.
         drawn = mean if index == 0 else round(random.Random(index).expovariate(1 / mean))
-        size = min(MAX_UPLOAD_BYTES, max(1, drawn))  # preserve refuses a larger upload
+        size = min(MAX_ORIGINAL_BYTES, max(1, drawn))
         result = preserve_stream(vault, scope='rehearsal', category=category, filename=f'original-{index:05d}.bin',
                                  stream=io.BytesIO(os.urandom(size)), content_type='application/octet-stream')
         count += 1
@@ -95,7 +97,7 @@ print(json.dumps({'count': count, 'bytes': total}))
 NOTES = r"""
 import json, os, sys
 from pathlib import Path
-from exomem.vault import kb_root
+from evermatter.vault import kb_root
 folder = kb_root(Path(os.environ['EXOMEM_VAULT_PATH'])) / 'Notes' / sys.argv[2]
 folder.mkdir(parents=True, exist_ok=True)
 for index in range(int(sys.argv[1])):
@@ -107,7 +109,7 @@ print(json.dumps({'notes': int(sys.argv[1])}))
 MEASURE = """
 import json, os, sys, time
 from pathlib import Path
-from exomem import original_fixity as fixity
+from evermatter import original_fixity as fixity
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
 
 def timed(call):
@@ -144,8 +146,8 @@ print(json.dumps({
 CASES = """
 import hashlib, io, json, os, sys
 from pathlib import Path
-from exomem.governance.principal import library_scope
-from exomem.preserve import preserve_stream
+from evermatter.governance.principal import library_scope
+from evermatter.preserve import preserve_stream
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
 size = int(sys.argv[1])
 payloads = {'plain': os.urandom(size), 'shared': os.urandom(size), 'pooled': os.urandom(size)}
@@ -166,7 +168,7 @@ print(json.dumps({'paths': paths, 'digests': digests}))
 MUTATE = """
 import json, os, stat, sys
 from pathlib import Path
-from exomem import original_pool
+from evermatter import original_pool
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
 mode, relative, digest = sys.argv[1:4]
 if mode == 'delete-file':
@@ -194,7 +196,7 @@ print(json.dumps({'mode': mode}))
 READ = """
 import hashlib, json, os, sys
 from pathlib import Path
-from exomem import originals
+from evermatter import originals
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
 found = {}
 for relative in sys.argv[1:]:
@@ -217,7 +219,7 @@ print(json.dumps(found))
 ROWS = """
 import json, os, sqlite3, sys
 from pathlib import Path
-from exomem import original_fixity as fixity
+from evermatter import original_fixity as fixity
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
 connection = sqlite3.connect(f'file:{fixity.table_path(vault)}?mode=ro', uri=True, timeout=5)
 print(json.dumps({relative: [row[0] for row in connection.execute('SELECT state FROM originals WHERE path = ?', (relative,))]
@@ -228,7 +230,7 @@ print(json.dumps({relative: [row[0] for row in connection.execute('SELECT state 
 STATUS = """
 import json, os
 from pathlib import Path
-from exomem import original_fixity as fixity
+from evermatter import original_fixity as fixity
 print(json.dumps({'off': fixity.disabled(), 'status': fixity.status(Path(os.environ['EXOMEM_VAULT_PATH']))}))
 """
 

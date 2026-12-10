@@ -18,10 +18,10 @@ from fastmcp.server.middleware.middleware import Middleware
 from starlette.middleware import Middleware as ASGIMiddleware
 from starlette.testclient import TestClient
 
-from exomem import server, writer_lease
-from exomem.access_log import AccessLogMiddleware
-from exomem.governance import authorization_transport
-from exomem.governance.authorization_transport import AuthorizationCarrierMiddleware
+from evermatter import server, writer_lease
+from evermatter.access_log import AccessLogMiddleware
+from evermatter.governance import authorization_transport
+from evermatter.governance.authorization_transport import AuthorizationCarrierMiddleware
 
 CANONICAL_UNKNOWN_BEARER = (
     "as1.AQEBAQEBAQEBAQEBAQEBAQ."
@@ -39,9 +39,9 @@ def _reset_writer_state() -> None:
 def _server(vault, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state")
     )
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     return server.build_server(require_auth=False)
 
 
@@ -369,25 +369,25 @@ def test_actual_stdio_refuses_and_correlates_without_logging_bearer(
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("EXOMEM_") and key != "PYTHONPATH"
+        if not key.startswith("EVERMATTER_") and key != "PYTHONPATH"
     }
     env.update(
         {
-            "EXOMEM_VAULT_PATH": str(vault),
-            "EXOMEM_STATE_ROOT": os.environ["EXOMEM_STATE_ROOT"],
-            "EXOMEM_LOG_DIR": str(exomem_log_dir),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "writer-state"),
-            "EXOMEM_CONFIG_PATH": str(tmp_path / "config.json"),
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-            "EXOMEM_DISABLE_CLIP": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_DISABLE_WARMUP": "1",
-            "EXOMEM_DISABLE_FILE_WATCHER": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
-            "EXOMEM_DISABLE_CORPUS_CACHE": "1",
-            "EXOMEM_DISABLE_RESOLVER_WARM": "1",
-            "EXOMEM_LOG_LEVEL": "DEBUG",
+            "EVERMATTER_VAULT_PATH": str(vault),
+            "EVERMATTER_STATE_ROOT": os.environ["EVERMATTER_STATE_ROOT"],
+            "EVERMATTER_LOG_DIR": str(exomem_log_dir),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "writer-state"),
+            "EVERMATTER_CONFIG_PATH": str(tmp_path / "config.json"),
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+            "EVERMATTER_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_DISABLE_WARMUP": "1",
+            "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_DISABLE_CORPUS_CACHE": "1",
+            "EVERMATTER_DISABLE_RESOLVER_WARM": "1",
+            "EVERMATTER_LOG_LEVEL": "DEBUG",
             "FASTMCP_CHECK_FOR_UPDATES": "off",
             "FASTMCP_SHOW_SERVER_BANNER": "false",
             "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
@@ -397,7 +397,7 @@ def test_actual_stdio_refuses_and_correlates_without_logging_bearer(
     async def exercise() -> object:
         transport = StdioTransport(
             command=sys.executable,
-            args=["-m", "exomem", "--transport", "stdio"],
+            args=["-m", "evermatter", "--transport", "stdio"],
             env=env,
             cwd=str(Path(__file__).resolve().parents[1]),
             keep_alive=False,

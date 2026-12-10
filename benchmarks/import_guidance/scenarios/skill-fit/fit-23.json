@@ -1,0 +1,11 @@
+{
+  "id": "fit-23",
+  "title": "A git question, then a change to review",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "What's the practical difference between git rebase and git merge?",
+    "OK. Here's the Fernwatch change that moves the chart legend below the plot. Ready to merge?\n\n--- a/web/chart.js\n+++ b/web/chart.js\n@@ -40,6 +40,9 @@ export function buildChart(ctx, datasets) {\n   return new Chart(ctx, {\n     type: 'line',\n     data: { datasets },\n+    options: {\n+      plugins: { legend: { position: 'bottom' } },\n+    },\n   });\n }"
+  ]
+}

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import epistemic_graph, index_sync
+from evermatter import epistemic_graph, index_sync
 
 SEED = "Knowledge Base/Notes/Insights/seed.md"
 TARGET = "Knowledge Base/Notes/Insights/target.md"
@@ -136,7 +136,7 @@ def test_neighbors_for_empty_when_unavailable(tmp_path: Path, monkeypatch) -> No
     _seed(vault)
     idx = epistemic_graph.EpistemicGraphIndex(vault)
     idx.rebuild_all()
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     assert epistemic_graph.EpistemicGraphIndex(vault).neighbors_for([SEED]) == []
 
 
@@ -147,7 +147,7 @@ def test_cache_token_none_when_unavailable(tmp_path: Path, monkeypatch) -> None:
     assert epistemic_graph.cache_token(vault) is None
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
     assert epistemic_graph.cache_token(vault) is not None
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     assert epistemic_graph.cache_token(vault) is None
 
 
@@ -348,8 +348,8 @@ def test_a_page_past_the_checkpoint_bound_keeps_its_graph_context_and_the_census
     """A large page's node row must not withhold the graph reads around it."""
     import sqlite3
 
-    from exomem import graph_sync, relation_census
-    from exomem.governance.principal import library_scope
+    from evermatter import graph_sync, relation_census
+    from evermatter.governance.principal import library_scope
 
     vault = tmp_path / "vault"
     big = "Knowledge Base/Notes/Insights/big.md"

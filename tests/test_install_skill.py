@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import install_skill as install_module
-from exomem import package_skills, semantic_authoring
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter import install_skill as install_module
+from evermatter import package_skills, semantic_authoring
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 EXPECTED_WORKFLOW_SKILLS = [
     "evermatter-continue",
@@ -81,9 +81,9 @@ def test_install_skill_force_overwrites_cleanly(tmp_path: Path) -> None:
 
 
 def test_install_skill_via_cli(tmp_path: Path) -> None:
-    """`python -m exomem install-skill --target <path>` installs and returns 0;
+    """`python -m evermatter install-skill --target <path>` installs and returns 0;
     a second run refuses (1) without --force, then succeeds (0) with it."""
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     target = tmp_path / "evermatter"
     assert main(["install-skill", "--target", str(target)]) == 0

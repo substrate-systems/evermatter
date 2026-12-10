@@ -203,7 +203,9 @@ jobs:
           fi
           # The protected executor image is a target of the root Dockerfile, so a tag cut before the executor
           # service existed has no such target and no image to publish.
-          if git cat-file -e "$source_commit:src/exomem/cloud_executor_service.py" 2>/dev/null; then
+          # A recovery run for a tag cut before the package rename finds the file under src/exomem.
+          if git cat-file -e "$source_commit:src/evermatter/cloud_executor_service.py" 2>/dev/null \
+              || git cat-file -e "$source_commit:src/exomem/cloud_executor_service.py" 2>/dev/null; then
             image_list+=("protected-executor $image_base-protected-executor:$version -")
           fi
           # The release verifier image is built from its own Dockerfile, so a tag cut before it existed has none to publish.
@@ -427,7 +429,7 @@ jobs:
               primary = tomllib.load(fh)["project"]["name"]
           [wheel] = glob.glob(f"dist/{primary}-*.whl")
           sys.path.insert(0, wheel)
-          from exomem.tool_surface import contract, sha256
+          from evermatter.tool_surface import contract, sha256
 
           payload = contract()
           assert payload["tool_count"] > 0
@@ -489,7 +491,7 @@ jobs:
             infra/scripts
             scripts/release_notes_asset.py
             scripts/user_notes.py
-            src/exomem/release_notes_format.py
+            src/evermatter/release_notes_format.py
 
       - name: Find the releases that lack their notes file
         id: scan
@@ -721,7 +723,7 @@ jobs:
             infra/scripts
             scripts/image-licences
             scripts/user_notes.py
-            src/exomem/release_notes_format.py
+            src/evermatter/release_notes_format.py
 
       - name: Install distribution filename parser
         run: python3 -m pip install packaging
@@ -781,7 +783,7 @@ jobs:
         run: |
           # The generator applies the note shape rule: markdown-it-py reads the Markdown and PyYAML the front matter, at the exact versions pinned in pyproject.toml and uv.lock.
           python3 -m pip install --disable-pip-version-check "$(grep -o -m1 'markdown-it-py==[0-9.]*' pyproject.toml)" "pyyaml==$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'pyyaml'))")"
-          python3 .release-tools/scripts/user_notes.py generate --version "$VERSION" --output src/exomem/user_release_notes.json
+          python3 .release-tools/scripts/user_notes.py generate --version "$VERSION" --output src/evermatter/user_release_notes.json
 
       # The FFmpeg and PyAV stage rarely changes between releases, so each release keeps
       # its BuildKit cache as a run artifact for the next one. Only a run of this workflow
@@ -1266,14 +1268,14 @@ jobs:
           BUNDLE: ${{ steps.lean-attestation.outputs.bundle-path }}
           DIGEST: ${{ steps.lean-build.outputs.digest }}
           SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
-        run: cp "$BUNDLE" "image-evidence/exomem-image-lean-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+        run: cp "$BUNDLE" "image-evidence/evermatter-image-lean-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
 
       - name: Keep original lean image evidence for recovery
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).lean.publish && env.DRY_RUN != 'true' && steps.lean-attestation.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-image-evidence-lean-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image-evidence/exomem-image-lean-*.sigstore.json
+          path: image-evidence/evermatter-image-lean-*.sigstore.json
           if-no-files-found: error
           retention-days: 30
 
@@ -1301,14 +1303,14 @@ jobs:
           BUNDLE: ${{ steps.ml-attestation.outputs.bundle-path }}
           DIGEST: ${{ steps.ml-build.outputs.digest }}
           SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
-        run: cp "$BUNDLE" "image-evidence/exomem-image-ml-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+        run: cp "$BUNDLE" "image-evidence/evermatter-image-ml-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
 
       - name: Keep original ml image evidence for recovery
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).ml.publish && env.DRY_RUN != 'true' && steps.ml-attestation.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-image-evidence-ml-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image-evidence/exomem-image-ml-*.sigstore.json
+          path: image-evidence/evermatter-image-ml-*.sigstore.json
           if-no-files-found: error
           retention-days: 30
 
@@ -1336,14 +1338,14 @@ jobs:
           BUNDLE: ${{ steps.cuda-attestation.outputs.bundle-path }}
           DIGEST: ${{ steps.cuda-build.outputs.digest }}
           SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
-        run: cp "$BUNDLE" "image-evidence/exomem-image-cuda-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+        run: cp "$BUNDLE" "image-evidence/evermatter-image-cuda-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
 
       - name: Keep original cuda image evidence for recovery
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cuda.publish && env.DRY_RUN != 'true' && steps.cuda-attestation.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-image-evidence-cuda-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image-evidence/exomem-image-cuda-*.sigstore.json
+          path: image-evidence/evermatter-image-cuda-*.sigstore.json
           if-no-files-found: error
           retention-days: 30
 
@@ -1372,14 +1374,14 @@ jobs:
           BUNDLE: ${{ steps.cloud-attestation.outputs.bundle-path }}
           DIGEST: ${{ steps.cloud-build.outputs.digest }}
           SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
-        run: cp "$BUNDLE" "image-evidence/exomem-image-cloud-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+        run: cp "$BUNDLE" "image-evidence/evermatter-image-cloud-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
 
       - name: Keep original cloud image evidence for recovery
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cloud.publish && env.DRY_RUN != 'true' && steps.cloud-attestation.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-image-evidence-cloud-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image-evidence/exomem-image-cloud-*.sigstore.json
+          path: image-evidence/evermatter-image-cloud-*.sigstore.json
           if-no-files-found: error
           retention-days: 30
 
@@ -1410,14 +1412,14 @@ jobs:
           BUNDLE: ${{ steps.cellctl-attestation.outputs.bundle-path }}
           DIGEST: ${{ steps.cellctl-build.outputs.digest }}
           SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
-        run: cp "$BUNDLE" "image-evidence/exomem-image-cellctl-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+        run: cp "$BUNDLE" "image-evidence/evermatter-image-cellctl-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
 
       - name: Keep original cellctl image evidence for recovery
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cellctl.publish && env.DRY_RUN != 'true' && steps.cellctl-attestation.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-image-evidence-cellctl-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image-evidence/exomem-image-cellctl-*.sigstore.json
+          path: image-evidence/evermatter-image-cellctl-*.sigstore.json
           if-no-files-found: error
           retention-days: 30
 
@@ -1447,14 +1449,14 @@ jobs:
           BUNDLE: ${{ steps.key-custodian-attestation.outputs.bundle-path }}
           DIGEST: ${{ steps.key-custodian-build.outputs.digest }}
           SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
-        run: cp "$BUNDLE" "image-evidence/exomem-image-key-custodian-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+        run: cp "$BUNDLE" "image-evidence/evermatter-image-key-custodian-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
 
       - name: Keep original key custodian image evidence for recovery
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).key-custodian.publish && env.DRY_RUN != 'true' && steps.key-custodian-attestation.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-image-evidence-key-custodian-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image-evidence/exomem-image-key-custodian-*.sigstore.json
+          path: image-evidence/evermatter-image-key-custodian-*.sigstore.json
           if-no-files-found: error
           retention-days: 30
 
@@ -1486,14 +1488,14 @@ jobs:
           BUNDLE: ${{ steps.protected-executor-attestation.outputs.bundle-path }}
           DIGEST: ${{ steps.protected-executor-build.outputs.digest }}
           SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
-        run: cp "$BUNDLE" "image-evidence/exomem-image-protected-executor-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+        run: cp "$BUNDLE" "image-evidence/evermatter-image-protected-executor-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
 
       - name: Keep original protected executor image evidence for recovery
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).protected-executor.publish && env.DRY_RUN != 'true' && steps.protected-executor-attestation.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-image-evidence-protected-executor-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image-evidence/exomem-image-protected-executor-*.sigstore.json
+          path: image-evidence/evermatter-image-protected-executor-*.sigstore.json
           if-no-files-found: error
           retention-days: 30
 
@@ -1525,14 +1527,14 @@ jobs:
           BUNDLE: ${{ steps.release-verifier-attestation.outputs.bundle-path }}
           DIGEST: ${{ steps.release-verifier-build.outputs.digest }}
           SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
-        run: cp "$BUNDLE" "image-evidence/exomem-image-release-verifier-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+        run: cp "$BUNDLE" "image-evidence/evermatter-image-release-verifier-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
 
       - name: Keep original release verifier image evidence for recovery
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).release-verifier.publish && env.DRY_RUN != 'true' && steps.release-verifier-attestation.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-image-evidence-release-verifier-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image-evidence/exomem-image-release-verifier-*.sigstore.json
+          path: image-evidence/evermatter-image-release-verifier-*.sigstore.json
           if-no-files-found: error
           retention-days: 30
 

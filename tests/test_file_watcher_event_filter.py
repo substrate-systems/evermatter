@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import file_watcher
+from evermatter import file_watcher
 
 _WAIT_SECONDS = 10.0
 

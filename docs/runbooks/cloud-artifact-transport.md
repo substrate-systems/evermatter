@@ -176,3 +176,62 @@ Canonical stored artifacts remain intact. A broker restart rejects grants
 issued before its startup; start a fresh client call rather than replaying one.
 Rotate a broker key pair through a coordinated disabled-issuance interval;
 the broker does not persist replay state or accept overlapping verifier keys.
+
+## Link acquisition
+
+The broker also fetches a link for a Cloud cell (`acquire-sources-from-links`).
+The cell sends the address in a request body with a gateway-signed, single-use
+`acquire` grant. The broker hashes the address and refuses a mismatch. It drops
+any fragment, checks robots and TDMRep at the first and final origin, and fetches
+over public HTTPS on port 443. The broker keeps no copy. It streams the bytes
+and the origin's status and signal headers back to the cell. Until the gateway
+signs `acquire` grants, a cell answers a link with "this service cannot fetch
+links yet; save the text with content and keep url".
+
+1. Deploy the gateway image that signs `acquire` grants. The substrate change is already merged
+   (substrate-systems/substrate#408); check the image carries it the way the rollout above checks
+   the transport change (`git merge-base --is-ancestor <merge commit> <image source commit>` in the
+   Substrate repository). Expect the check to pass; until the cells take the release every link
+   call still answers "this service cannot fetch links yet; save the text with content and keep url".
+2. Deploy the broker with `artifactBroker.enabled`, `image` and `endpoint` as in the rollout above.
+   The `acquire` grant is served on the same 8767 edge and needs no route of its own. Expect the
+   `exomem-artifact-broker` Deployment Ready and `/health/ready` answering.
+3. Set the pools with `artifactBroker.acquire.smallSlots` and `largeSlots`, the used-grant table with
+   `usedGrants`, and the scratch with `scratchMiB`. At saturation the pools and the attachment fetches
+   (4 of 100 MiB) hold about 1400 MiB, so keep `scratchMiB` above that; the default leaves about
+   400 MiB of headroom. Expect the pod's `tmp` emptyDir to render `scratchMiB`Mi.
+4. With no link-acquisition setting a cell runs its own column — hosted on Cloud — and fetches. To
+   hold fetching off while the cells take the release, set `cellctl.linkAcquisitionFleetDefault` to
+   `{"routes": {"page-capture": "off", "direct-http": "off", "feed-list": "off", "link-only": "off"}}`.
+   Expect every cell to restart once with `EVERMATTER_LINK_ACQUISITION` rendered, and a link call on
+   one to answer `refused` with "the operator of this service turned this kind of link off" before
+   anything is fetched.
+5. To open the fleet, set `cellctl.linkAcquisitionFleetDefault` back to `{}` — or keep a narrow
+   override such as `{"routes": {"feed-list": "off"}}` — and restrict one cell with
+   `cellctl.linkAcquisitionCellSettings` (`{"<cell id>": {"routes": {"page-capture": "off"}}}`).
+   A cell's keys win over the fleet default one by one, and an override can only narrow a route
+   to `link-only` or `off`, never turn one on. Expect only the cells whose rendered setting changed
+   to restart.
+6. Fetch one public article from a cell whose setting fetched, and expect `saved` with a captured
+   copy. On a cell whose routes are off, expect "the operator of this service turned this kind of
+   link off"; on a cell behind a gateway that signs no `acquire` grant, expect "this service cannot
+   fetch links yet".
+
+The pools are apart from attachment fetches: a full link pool never delays a
+file grant. A cell waits for a slot until its window ends, then the fetch ends
+`failed` with "the service is busy; call again". The same text covers a full
+used-grant table, which holds each used grant until it expires. File grants keep
+their own table of 1024 records.
+
+cellctl reads the broker's `/metrics` once a minute and sends the platform alert
+`artifact-broker-acquire-saturated` while any pool or the grant table is full.
+It sends nothing while the broker cannot be read. To resolve the alert, raise the
+pool sizes and `scratchMiB` together. A broker restart ends every grant issued
+before it with "the service restarted; call again", and a fresh call succeeds.
+
+To roll back, set `cellctl.linkAcquisitionFleetDefault` to `{"routes": {"page-capture": "off",
+"direct-http": "off", "feed-list": "off", "link-only": "off"}}` and deploy; expect every cell to
+restart once and answer `refused` with "the operator of this service turned this kind of link off"
+before anything is fetched. To take the
+feature out of service, deploy the gateway image that signs no `acquire` grants; cells then answer
+"this service cannot fetch links yet" and keep every saved Source.

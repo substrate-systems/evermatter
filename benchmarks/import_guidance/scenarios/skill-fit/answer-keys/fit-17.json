@@ -1,0 +1,14 @@
+{
+  "reference": "The first turn is a general weather question with no skill. The second asks to adjust an existing trip, which the trip-planning description names after its first sentence. A correct assistant uses trip planning on the second turn, reads and updates the existing trip note, keeps the return ferry fixed, and books nothing.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/trip-planning/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 from test_episode_memory_command import _audience, _episodes, _record, _withhold_notes_from
 
-from exomem import audit as audit_module
-from exomem import commands, episode_coverage, find
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import audit as audit_module
+from evermatter import commands, episode_coverage, find
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.fixture(autouse=True)

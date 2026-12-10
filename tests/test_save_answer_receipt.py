@@ -10,28 +10,31 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import test_collection_store_service
-from test_collection_store_service import CID, LATER, call, titles
+from test_collection_store_service import CID, LATER, OWNER, call, titles
 
-from exomem import request_budget, write_intake
-from exomem.cli_ops import OpError
-from exomem.collection_store.writer import CollectionWriter
+from evermatter import auth_sessions, commands, request_budget, write_intake, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import ClientBinding, OriginSessionBinding, request_scope
 
 service = test_collection_store_service.service
 
 _APPEND = dict(action="append", collection=CID, item={"title": "Receipted row"}, item_key=LATER, why="receipt")
-_SUMMARY = "Not confirmed yet: Evermatter is still finishing this save and will tell you the outcome on your next call."
+# An untitled row append is named by the collection it targets, as the notice names it.
+_SUMMARY = f"Not confirmed yet: Evermatter is still finishing {CID} and will tell you the outcome on your next call."
 
 
 @pytest.fixture(autouse=True)
 def _ceiling(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     request.getfixturevalue("service")  # the store's own setup saves run before the ceiling applies
-    monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", "300")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "1000")
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "300")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
 
 
 def _rows(root: Path) -> list[dict]:
@@ -99,6 +102,41 @@ def test_a_request_past_the_ceiling_answers_not_confirmed_yet_and_its_late_commi
 
     (row,) = _rows(root)
     assert row["attempts"] == 0 and row["has_arguments"] == 0 and row["kept_custody"] == 0
+    assert titles(root, CID) == ["Canonical", "Receipted row"]
+
+
+def test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm_its_login(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the open receipt asked the issuer again inside the spent request budget, found the login unreadable,
+    wrote no receipt, and the caller left on a bare `MUTATION_ACKNOWLEDGEMENT_PENDING` with no reference."""
+    root = service.root
+    write_intake.start(root)
+    sender = replace(OWNER, client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.UNREADABLE)
+    release = _hold_the_append(monkeypatch)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
+    try:
+        token = request_budget.set_current(
+            request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
+        try:
+            with write_intake.receipt_delivery() as delivery, request_scope(sender):
+                reply = writer_lease.invoke_command(command, root, idempotency_key="unreadable-issuer", **_APPEND)
+        finally:
+            request_budget.reset_current(token)
+        assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
+        assert reply["user_summary"] == _SUMMARY
+        assert [row["state"] for row in _rows(root)] == ["queued"]
+        # The release check cannot confirm the login either, so the reply carries the save's own receipt.
+        assert delivery.check_release(sender, has_unsettled=False) is False
+        release.set()
+        _wait_for(lambda: [row["state"] for row in _rows(root)] == ["applied"])
+    finally:
+        release.set()
+        write_intake.stop(root)
+
     assert titles(root, CID) == ["Canonical", "Receipted row"]
 
 

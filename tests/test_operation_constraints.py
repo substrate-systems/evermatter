@@ -9,9 +9,9 @@ import typing
 import pytest
 from jsonschema import Draft202012Validator
 
-from exomem import operation_entries as entries
-from exomem.command_surface import ArgumentRules, Command, resolve_invocation
-from exomem.operation_schema import operation_schema
+from evermatter import operation_entries as entries
+from evermatter.command_surface import ArgumentRules, Command, resolve_invocation
+from evermatter.operation_schema import operation_schema
 
 
 @pytest.fixture
@@ -106,8 +106,12 @@ def test_wrong_missing_or_malformed_constraint_never_resolves_to_read(family, ch
 def test_opposite_effect_call_names_the_write_rendering(family):
     wire = {"operation": {"kind": "run", "dry_run": False, "request": {"mode": "apply"}}}
 
-    with pytest.raises(ValueError, match="send it to synthetic_write"):
+    with pytest.raises(ValueError) as refusal:
         resolve_invocation("synthetic_read", wire, [family])
+    assert str(refusal.value) == (
+        'run with dry_run=false and with request.mode="apply" is a write operation: '
+        'send it to synthetic_write, or leave out dry_run and set request.mode="check" here instead.'
+    )
     assert resolve_invocation("synthetic_write", wire, [family])[1] == {
         "action": "run",
         "dry_run": False,

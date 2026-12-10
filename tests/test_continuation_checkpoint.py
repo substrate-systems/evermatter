@@ -22,10 +22,10 @@ from benchmark_capabilities import (
     require_resumable_directory_cursor,
 )
 
-import exomem
-from exomem._hooks import exomem_continuation_checkpoint as checkpoint
+import evermatter
+from evermatter._hooks import exomem_continuation_checkpoint as checkpoint
 
-HOOKS = Path(exomem.__file__).parent / "_hooks"
+HOOKS = Path(evermatter.__file__).parent / "_hooks"
 CHECKPOINT_SCRIPT = HOOKS / "exomem_continuation_checkpoint.py"
 
 PINNED_ADAPTER_FIXTURES = {
@@ -237,8 +237,8 @@ def test_lifecycle_matrix_is_closed_and_alias_conflicts_are_rejected() -> None:
 
 def test_client_home_resolution_and_collision_resistant_session_paths(tmp_path: Path) -> None:
     shared = tmp_path / "shared"
-    assert checkpoint.resolve_home("claude", {"EXOMEM_HOOK_HOME": str(shared)}) == shared
-    assert checkpoint.resolve_home("codex", {"EXOMEM_HOOK_HOME": str(shared)}) == shared
+    assert checkpoint.resolve_home("claude", {"EVERMATTER_HOOK_HOME": str(shared)}) == shared
+    assert checkpoint.resolve_home("codex", {"EVERMATTER_HOOK_HOME": str(shared)}) == shared
     assert (
         checkpoint.resolve_home("claude", {"CLAUDE_CONFIG_DIR": str(tmp_path / "c")})
         == tmp_path / "c"
@@ -998,12 +998,12 @@ def test_both_adapters_call_the_same_shared_core_functions(
     write_result = checkpoint.dispatch_event(
         client,
         {"hook_event_name": "PreCompact", "session_id": "s", "trigger": "manual"},
-        environ={"EXOMEM_HOOK_HOME": str(tmp_path)},
+        environ={"EVERMATTER_HOOK_HOME": str(tmp_path)},
     )
     start_result = checkpoint.dispatch_event(
         client,
         {"hook_event_name": "SessionStart", "session_id": "s", "source": "resume"},
-        environ={"EXOMEM_HOOK_HOME": str(tmp_path)},
+        environ={"EVERMATTER_HOOK_HOME": str(tmp_path)},
     )
 
     assert write_result is None
@@ -1066,7 +1066,7 @@ def test_shared_core_rejects_unknown_event_contract_before_state_access(
     output = checkpoint.dispatch_event(
         "codex",
         {"hook_event_name": "PreCompact", "session_id": "ignored"},
-        environ={"EXOMEM_HOOK_HOME": str(tmp_path)},
+        environ={"EVERMATTER_HOOK_HOME": str(tmp_path)},
     )
 
     assert output is None
@@ -1121,7 +1121,7 @@ def test_shared_core_rejects_malformed_v1_normalized_event_before_state_access(
     output = checkpoint.dispatch_event(
         "codex",
         {"hook_event_name": "PreCompact", "session_id": "ignored"},
-        environ={"EXOMEM_HOOK_HOME": str(tmp_path)},
+        environ={"EVERMATTER_HOOK_HOME": str(tmp_path)},
     )
 
     assert output is None
@@ -1151,7 +1151,7 @@ def test_subprocess_unknown_event_soft_fails_without_output_or_state(tmp_path: P
         input=json.dumps({"hook_event_name": "SessionEnd", "session_id": "s"}),
         capture_output=True,
         text=True,
-        env={**os.environ, "EXOMEM_HOOK_HOME": str(home)},
+        env={**os.environ, "EVERMATTER_HOOK_HOME": str(home)},
         timeout=5,
     )
 
@@ -1271,7 +1271,7 @@ def test_git_probe_uses_bounded_environment_without_arbitrary_secret(
 ) -> None:
     repo = tmp_path / "repo"
     _init_repo(repo)
-    monkeypatch.setenv("EXOMEM_ARBITRARY_SECRET", "must-not-reach-git")
+    monkeypatch.setenv("EVERMATTER_ARBITRARY_SECRET", "must-not-reach-git")
     real_run = subprocess.run
     observed: list[dict[str, str] | None] = []
 
@@ -1284,7 +1284,7 @@ def test_git_probe_uses_bounded_environment_without_arbitrary_secret(
     checkpoint.profile_workspace(str(repo))
 
     assert observed and all(env is not None for env in observed)
-    assert all("EXOMEM_ARBITRARY_SECRET" not in env for env in observed if env is not None)
+    assert all("EVERMATTER_ARBITRARY_SECRET" not in env for env in observed if env is not None)
     assert all(env.get("GIT_OPTIONAL_LOCKS") == "0" for env in observed if env is not None)
 
 
@@ -1936,7 +1936,7 @@ def test_os_advisory_lock_times_out_and_releases_when_owner_is_killed(tmp_path: 
     code = (
         "import sys,time; "
         "from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "x=c.advisory_lock(Path(sys.argv[1]), timeout=1); x.__enter__(); "
         "print('locked', flush=True); time.sleep(60)"
     )
@@ -2136,7 +2136,7 @@ def test_fifo_transcript_fails_soft_without_blocking(tmp_path: Path) -> None:
     os.mkfifo(fifo)
     code = (
         "import json,sys; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "print(json.dumps(c.profile_transcript(sys.argv[1],Path(sys.argv[2]))))"
     )
 
@@ -2165,7 +2165,7 @@ def test_fifo_state_file_rolls_back_without_corrupting_previous(tmp_path: Path) 
     os.mkfifo(state / "current.json")
     code = (
         "import json,sys; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "e={'client':'codex','event':'SessionStart','session_id':'fifo-state',"
         "'turn_id':None,'trigger':None,'source':'resume','cwd':None,"
         "'transcript_path':None,'model':None}; "
@@ -2198,7 +2198,7 @@ def test_fifo_artifact_and_metadata_log_fail_soft_without_blocking(tmp_path: Pat
     os.mkfifo(root / "events.log")
     code = (
         "import json,sys; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "a=c.collect_artifacts(Path(sys.argv[1]),dirty_paths=set()); "
         "ok=False; "
         "\ntry: c._metadata_log(Path(sys.argv[2]),'codex','PreCompact','empty',1)"
@@ -2302,7 +2302,7 @@ def test_metadata_log_rotation_serializes_concurrent_process_writers(tmp_path: P
     log.chmod(0o600)
     code = (
         "import sys; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "c.METADATA_LOG_LOCK_SECONDS = 30.0; "
         "[(c._metadata_log(Path(sys.argv[1]),'codex','SessionStart','empty',i)) "
         "for i in range(20)]"
@@ -2360,8 +2360,8 @@ def test_hook_subprocess_writes_silently_then_reinjects_bounded_context(tmp_path
     transcript.write_text("sensitive conversation body", encoding="utf-8")
     env = {
         **os.environ,
-        "EXOMEM_HOOK_HOME": str(home),
-        "EXOMEM_VAULT_PATH": str(tmp_path / "must-not-be-used"),
+        "EVERMATTER_HOOK_HOME": str(home),
+        "EVERMATTER_VAULT_PATH": str(tmp_path / "must-not-be-used"),
     }
     write_payload = {
         "hookEventName": "PreCompact",
@@ -2407,7 +2407,7 @@ def test_hook_subprocess_writes_silently_then_reinjects_bounded_context(tmp_path
 
 def test_claude_session_end_is_silent_and_disable_preserves_existing_state(tmp_path: Path) -> None:
     home = tmp_path / "home"
-    env = {**os.environ, "EXOMEM_HOOK_HOME": str(home)}
+    env = {**os.environ, "EVERMATTER_HOOK_HOME": str(home)}
     base = subprocess.run(
         [sys.executable, str(CHECKPOINT_SCRIPT), "--client", "claude"],
         input=json.dumps({"hook_event_name": "SessionEnd", "session_id": "ending"}),
@@ -2429,7 +2429,7 @@ def test_claude_session_end_is_silent_and_disable_preserves_existing_state(tmp_p
         ),
         capture_output=True,
         text=True,
-        env={**env, "EXOMEM_CONTINUATION_DISABLE": "1"},
+        env={**env, "EVERMATTER_CONTINUATION_DISABLE": "1"},
         timeout=5,
     )
 
@@ -2441,8 +2441,8 @@ def test_claude_session_end_is_silent_and_disable_preserves_existing_state(tmp_p
 def _subprocess_env(home: Path) -> dict[str, str]:
     return {
         **os.environ,
-        "EXOMEM_HOOK_HOME": str(home),
-        "EXOMEM_VAULT_PATH": "",
+        "EVERMATTER_HOOK_HOME": str(home),
+        "EVERMATTER_VAULT_PATH": "",
         "OPENAI_API_KEY": "",
         "ANTHROPIC_API_KEY": "",
     }
@@ -2576,7 +2576,7 @@ def test_start_subprocess_is_silent_for_missing_corrupt_oversized_disabled_and_f
     (state / "current.json").write_bytes(b"{" + b"x" * (checkpoint.MAX_CHECKPOINT_BYTES + 1))
     assert run("codex", "valid") == ""
     assert run("claude", "valid") == ""
-    assert run("codex", "valid", extra_env={"EXOMEM_CONTINUATION_DISABLE": "true"}) == ""
+    assert run("codex", "valid", extra_env={"EVERMATTER_CONTINUATION_DISABLE": "true"}) == ""
 
 
 def test_missing_session_start_is_read_only_and_creates_no_state_root(tmp_path: Path) -> None:
@@ -2585,7 +2585,7 @@ def test_missing_session_start_is_read_only_and_creates_no_state_root(tmp_path: 
     result = checkpoint.dispatch_event(
         "codex",
         {"hook_event_name": "SessionStart", "session_id": "missing", "source": "resume"},
-        environ={"EXOMEM_HOOK_HOME": str(home)},
+        environ={"EVERMATTER_HOOK_HOME": str(home)},
     )
 
     assert result is None
@@ -2677,7 +2677,7 @@ def test_true_multiprocess_older_observation_cannot_replace_newer(tmp_path: Path
     home = tmp_path / "home"
     code = (
         "import json,sys; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "e={'client':'codex','event':'PreCompact','session_id':'ordered','turn_id':None,"
         "'trigger':sys.argv[2],'source':None,'cwd':None,'transcript_path':None,'model':None}; "
         "print(json.dumps(c.write_checkpoint(e,Path(sys.argv[1]),observed_at_ns=int(sys.argv[3]))))"
@@ -2707,7 +2707,7 @@ def test_killed_temporary_writer_is_cleaned_by_next_delivery(tmp_path: Path) -> 
     home = tmp_path / "home"
     code = (
         "import sys,time; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "e={'client':'codex','event':'PreCompact','session_id':'killed','turn_id':None,"
         "'trigger':'auto','source':None,'cwd':None,'transcript_path':None,'model':None}; "
         "h=Path(sys.argv[1]); v=c.build_checkpoint(e,h,observed_at_ns=100); "
@@ -2744,7 +2744,7 @@ def test_true_kill_after_rotation_then_same_id_retry_restores_reinjection(
     first = checkpoint.write_checkpoint(event, home, observed_at_ns=100)
     code = (
         "import sys,time; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "h=Path(sys.argv[1]); x=c._session_lock(h,'codex',sys.argv[2],create=False); "
         "s=x.__enter__(); c._replace_at(s,'current.json','previous.json'); "
         "print('rotated',flush=True); time.sleep(60)"
@@ -2805,7 +2805,7 @@ def test_kill_at_each_storage_stage_preserves_recoverable_state(
         checkpoint.write_checkpoint(event, home, observed_at_ns=100)
     code = (
         "import sys,time; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "h=Path(sys.argv[1]); stage=sys.argv[2]; "
         "e={'client':'codex','event':'PreCompact','session_id':'kill-stage','turn_id':None,"
         "'trigger':'auto','source':None,'cwd':None,'transcript_path':None,'model':None}; "
@@ -2891,7 +2891,7 @@ def test_prune_skips_multiprocess_writer_then_removes_after_release(
     lock_path = checkpoint.session_state_dir(home, "codex", "busy") / ".lock"
     code = (
         "import sys,time; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "x=c.advisory_lock(Path(sys.argv[1]),timeout=1); x.__enter__(); "
         "print('locked',flush=True); time.sleep(60)"
     )
@@ -3070,7 +3070,7 @@ def test_prune_respects_total_budget_when_root_lock_is_held(tmp_path: Path) -> N
     lock_path = root / ".root.lock"
     code = (
         "import sys,time; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "lock=c.advisory_lock(Path(sys.argv[1]),timeout=1); lock.__enter__(); "
         "print('locked',flush=True); time.sleep(60)"
     )
@@ -3258,7 +3258,7 @@ def test_portable_catalog_cursor_progress_survives_fresh_processes(
         [
             "import json,sys,time",
             "from pathlib import Path",
-            "from exomem._hooks import exomem_continuation_checkpoint as c",
+            "from evermatter._hooks import exomem_continuation_checkpoint as c",
             "with c._open_secure_directory(Path(sys.argv[1]),create=False) as root:",
             "  with c._advisory_lock_at(root,'.root.lock') as lock:",
             "    cursor=c._read_prune_sequence(lock,offset=17)",
@@ -3436,7 +3436,7 @@ def test_true_kill_around_portable_catalog_publication_is_recoverable(
         [
             "import json,sys,time",
             "from pathlib import Path",
-            "from exomem._hooks import exomem_continuation_checkpoint as c",
+            "from evermatter._hooks import exomem_continuation_checkpoint as c",
             "stage=sys.argv[4]",
             "real=c._register_prune_catalog_entry",
             "def stop(root,lock,name):",
@@ -3490,7 +3490,7 @@ def test_true_kill_before_catalog_publish_resumes_one_bounded_catalog(
         [
             "import json,sys,time",
             "from pathlib import Path",
-            "from exomem._hooks import exomem_continuation_checkpoint as c",
+            "from evermatter._hooks import exomem_continuation_checkpoint as c",
             "real=c._replace_at",
             "def stop(root,source,destination):",
             "    if source==c._PRUNE_CATALOG_TEMP and destination==c._PRUNE_CATALOG_NAME:",
@@ -3932,7 +3932,7 @@ def test_true_kill_between_session_directory_creation_and_manifest_is_prunable(
     session = "abandoned-create"
     code = (
         "import sys,time; from pathlib import Path; "
-        "from exomem._hooks import exomem_continuation_checkpoint as c; "
+        "from evermatter._hooks import exomem_continuation_checkpoint as c; "
         "h=Path(sys.argv[1]); real=c._ensure_session_manifest; "
         "c._ensure_session_manifest=lambda *args,**kwargs: "
         "(print('created',flush=True),time.sleep(60)); "
@@ -3980,7 +3980,7 @@ def test_true_kill_after_pending_temp_fsync_is_cleaned_boundedly(
         [
             "import sys,time",
             "from pathlib import Path",
-            "from exomem._hooks import exomem_continuation_checkpoint as c",
+            "from evermatter._hooks import exomem_continuation_checkpoint as c",
             "h=Path(sys.argv[1])",
             "real=c._replace_at",
             "def stop(d,s,t):",
@@ -4046,7 +4046,7 @@ def test_true_kill_after_pending_publish_before_directory_is_pruned(
         [
             "import sys,time",
             "from pathlib import Path",
-            "from exomem._hooks import exomem_continuation_checkpoint as c",
+            "from evermatter._hooks import exomem_continuation_checkpoint as c",
             "h=Path(sys.argv[1])",
             "state=c.session_state_dir(h,'codex',sys.argv[2])",
             "real=c._open_secure_child_directory",
@@ -4101,7 +4101,7 @@ def test_true_kill_after_session_manifest_publish_cleans_redundant_pending(
         [
             "import json,sys,time",
             "from pathlib import Path",
-            "from exomem._hooks import exomem_continuation_checkpoint as c",
+            "from evermatter._hooks import exomem_continuation_checkpoint as c",
             "real=c._unlink_at",
             "def stop(d,n):",
             "    if n.startswith('.pending-') and n.endswith('.json'):",
@@ -4284,7 +4284,7 @@ def test_a_placement_conflict_skips_the_event_and_logs_both_variables(monkeypatc
     reached: list[object] = []
     monkeypatch.setattr(checkpoint, "_dispatch_core", lambda *args, **kwargs: reached.append(args))
     payload = {"hook_event_name": "PreCompact", "session_id": "s", "trigger": "manual"}
-    environ = {"EXOMEM_HOOK_HOME": str(tmp_path), "EXOMEM_PROMINENCE": "balanced"}
+    environ = {"EVERMATTER_HOOK_HOME": str(tmp_path), "EVERMATTER_PROMINENCE": "balanced"}
 
     checkpoint.dispatch_event("claude", payload, environ=environ)
     assert len(reached) == 1  # without a conflict the event reaches the checkpoint writer
@@ -4292,12 +4292,12 @@ def test_a_placement_conflict_skips_the_event_and_logs_both_variables(monkeypatc
     checkpoint.dispatch_event(
         "claude",
         payload,
-        environ={**environ, "EXOMEM_VAULT_PATH": "/vault-a", "EVERMATTER_VAULT_PATH": "/vault-b"},
+        environ={**environ, "EVERMATTER_VAULT_PATH": "/vault-a", "EXOMEM_VAULT_PATH": "/vault-b"},
     )
 
     assert len(reached) == 1
     log = (tmp_path / "exomem-capture-nudge.log").read_text("utf-8")
-    assert "EVERMATTER_VAULT_PATH and EXOMEM_VAULT_PATH" in log
+    assert "EXOMEM_VAULT_PATH and EVERMATTER_VAULT_PATH" in log
 
 
 def test_a_conflict_in_a_setting_that_picks_no_data_still_writes_the_checkpoint(
@@ -4308,16 +4308,16 @@ def test_a_conflict_in_a_setting_that_picks_no_data_still_writes_the_checkpoint(
     monkeypatch.setattr(checkpoint, "_dispatch_core", lambda *args, **kwargs: reached.append(args))
     payload = {"hook_event_name": "PreCompact", "session_id": "s", "trigger": "manual"}
     environ = {
-        "EXOMEM_HOOK_HOME": str(tmp_path),
-        "EXOMEM_PROMINENCE": "balanced",
-        "EVERMATTER_PROMINENCE": "minimal",
+        "EVERMATTER_HOOK_HOME": str(tmp_path),
+        "EVERMATTER_PROMINENCE": "balanced",
+        "EXOMEM_PROMINENCE": "minimal",
     }
 
     checkpoint.dispatch_event("claude", payload, environ=environ)
 
     assert len(reached) == 1
     log = (tmp_path / "exomem-capture-nudge.log").read_text("utf-8")
-    assert "EVERMATTER_PROMINENCE and EXOMEM_PROMINENCE" in log
+    assert "EXOMEM_PROMINENCE and EVERMATTER_PROMINENCE" in log
     assert "minimal" not in log and "balanced" not in log
 
 
@@ -4328,9 +4328,9 @@ def test_the_hook_home_flag_wins_over_an_inherited_product_prefix_name(
     reached: list[tuple] = []
     monkeypatch.setattr(checkpoint, "_dispatch_core", lambda *args, **kwargs: reached.append(args))
     payload = {"hook_event_name": "PreCompact", "session_id": "s", "trigger": "manual"}
-    monkeypatch.delenv("EXOMEM_HOOK_HOME", raising=False)
-    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "inherited-home"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.delenv("EVERMATTER_HOOK_HOME", raising=False)
+    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path / "inherited-home"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     monkeypatch.setattr(
         sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(payload).encode("utf-8")))
     )

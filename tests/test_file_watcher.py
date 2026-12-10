@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     embeddings,
     epistemic_graph,
@@ -32,9 +32,9 @@ from exomem import (
     semantic_writes,
     state_paths,
 )
-from exomem import find as find_module
-from exomem import reconcile as reconcile_module
-from exomem import vault as vault_module
+from evermatter import find as find_module
+from evermatter import reconcile as reconcile_module
+from evermatter import vault as vault_module
 
 
 def _stub_embeddings(monkeypatch: pytest.MonkeyPatch):
@@ -324,12 +324,12 @@ def test_disabled_graph_event_bars_an_existing_sidecar_before_reenable(
         "stat_signature",
         lambda path: old_signature if Path(path) == a else real_stat_signature(path),
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     watcher._flush()
 
     assert freshness.external_pending(vault) is False
     assert graph.available() is False
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_INDEX")
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_INDEX")
     assert graph.available() is False
 
     watcher._reconcile_once(seed=False)
@@ -534,11 +534,11 @@ def _spy_media_and_text_dispatch(monkeypatch: pytest.MonkeyPatch) -> dict[str, l
         lambda root, rels, **_kwargs: calls["delete"].append((root, list(rels))),
     )
     monkeypatch.setattr(
-        "exomem.vault.on_inbound_files_changed",
+        "evermatter.vault.on_inbound_files_changed",
         lambda root, up, deleted: calls["inbound"].append((root, list(up), list(deleted))),
     )
     monkeypatch.setattr(
-        "exomem.find.on_resolver_files_changed",
+        "evermatter.find.on_resolver_files_changed",
         lambda root, up, deleted: calls["resolver"].append((root, list(up), list(deleted))),
     )
     return calls
@@ -566,7 +566,7 @@ def test_supported_audio_event_reconciles_under_writer_authority(
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     depth = 0
 
@@ -619,7 +619,7 @@ _MEDIA_FOREGROUND_ACQUIRE_SECONDS = 15.0
 def test_background_media_hashing_yields_foreground_guard_then_commits_guarded(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     binary = vault / "Knowledge Base" / "Evidence" / "Audio" / "large.m4a"
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -970,13 +970,13 @@ def test_a_flush_waits_for_a_request_in_flight_and_still_dispatches_the_batch(
 
 
 def test_file_watcher_reads_policy_without_restart(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     w = file_watcher.FileWatcher(vault)
 
     assert w._debounce_seconds() == pytest.approx(2.0)
     assert w._reconcile_interval_seconds() == pytest.approx(900.0)
 
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
 
     assert w._debounce_seconds() == pytest.approx(0.5)
     assert w._reconcile_interval_seconds() == pytest.approx(300.0)
@@ -1005,7 +1005,7 @@ def test_live_import_burst_defers_semantic_indexing(
     w = file_watcher.FileWatcher(vault)
     a = vault / "Knowledge Base" / "Notes" / "burst-a.md"
     b = vault / "Knowledge Base" / "Notes" / "burst-b.md"
-    with caplog.at_level(logging.WARNING, logger="exomem.file_watcher"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.file_watcher"):
         w._record(a, deleted=False)
         w._record(b, deleted=False)
         w._flush()
@@ -1503,7 +1503,7 @@ def test_self_write_publishes_semantic_corpus_delta(vault, monkeypatch: pytest.M
     calls: list[tuple[list[Path], list[str]]] = []
     monkeypatch.setattr(file_watcher.freshness, "event_indexes_enabled", lambda: True)
     monkeypatch.setattr(
-        "exomem.semantic_contract.publish_corpus_files_changed_classified",
+        "evermatter.semantic_contract.publish_corpus_files_changed_classified",
         # `list.append` returns None, i.e. "published, no failure".
         lambda root, *, changed=(), deleted=(), **_kwargs: calls.append(
             (list(changed), [str(path) for path in deleted])
@@ -1524,7 +1524,7 @@ def test_external_batch_publishes_semantic_corpus_delta(
     _stub_embeddings(monkeypatch)
     calls: list[tuple[list[Path], list[str]]] = []
     monkeypatch.setattr(
-        "exomem.semantic_contract.publish_corpus_files_changed_classified",
+        "evermatter.semantic_contract.publish_corpus_files_changed_classified",
         # `list.append` returns None, i.e. "published, no failure".
         lambda root, *, changed=(), deleted=(), **_kwargs: calls.append(
             (list(changed), [str(path) for path in deleted])
@@ -1698,7 +1698,7 @@ def test_unregistered_external_events_still_dispatch(
 
 
 def test_batch_atomic_write_registers_suppression(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem.vault import PlannedWrite, batch_atomic_write
+    from evermatter.vault import PlannedWrite, batch_atomic_write
 
     ups, _dels = _stub_embeddings(monkeypatch)
     file_watcher.clear_self_write_registry()
@@ -1734,11 +1734,11 @@ def _spy_reconcile_fanout(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         "warm": [],
     }
     monkeypatch.setattr(
-        "exomem.vault.on_inbound_files_changed",
+        "evermatter.vault.on_inbound_files_changed",
         lambda root, up, dl: calls["inbound"].append((list(up), list(dl))),
     )
     monkeypatch.setattr(
-        "exomem.find.on_resolver_files_changed",
+        "evermatter.find.on_resolver_files_changed",
         lambda root, up, dl: calls["resolver"].append((list(up), list(dl))),
     )
     monkeypatch.setattr(
@@ -1751,7 +1751,7 @@ def _spy_reconcile_fanout(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         "delete_after_remove",
         lambda root, rels, **_kw: calls["delete"].append(list(rels)),
     )
-    monkeypatch.setattr("exomem.bm25.warm", lambda root, scope: calls["warm"].append(scope))
+    monkeypatch.setattr("evermatter.bm25.warm", lambda root, scope: calls["warm"].append(scope))
     return calls
 
 
@@ -1809,7 +1809,7 @@ def test_reconcile_waits_for_a_request_in_flight_and_dispatches_the_same_delta(
 def test_quiet_reconcile_defers_embedding_and_skips_bm25_warm(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     file_watcher.clear_self_write_registry()
     calls = _spy_reconcile_fanout(monkeypatch)
     w = file_watcher.FileWatcher(vault)
@@ -2055,7 +2055,7 @@ def test_periodic_media_reconcile_runs_under_writer_authority(
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     depth = 0
 
@@ -2105,7 +2105,7 @@ def test_periodic_media_reconcile_yields_mutation_boundary_between_artifacts(
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     depth = 0
     guard_entries = 0
@@ -2177,7 +2177,7 @@ def test_reconcile_reembeds_missed_kb_file(vault, monkeypatch: pytest.MonkeyPatc
     through the real index_sync seam (stubbed embedder, as in _stub_embeddings)."""
     file_watcher.clear_self_write_registry()
     ups, dels = _stub_embeddings(monkeypatch)
-    monkeypatch.setattr("exomem.bm25.warm", lambda root, scope: None)
+    monkeypatch.setattr("evermatter.bm25.warm", lambda root, scope: None)
     w = file_watcher.FileWatcher(vault)
     w._reconcile_once(seed=True)
 
@@ -2204,7 +2204,7 @@ def test_a_cold_semantic_corpus_does_not_delay_the_lexical_apply(
     """
     file_watcher.clear_self_write_registry()
     _stub_embeddings(monkeypatch)
-    monkeypatch.setattr("exomem.bm25.warm", lambda root, scope: None)
+    monkeypatch.setattr("evermatter.bm25.warm", lambda root, scope: None)
     watcher = file_watcher.FileWatcher(vault)
     watcher._reconcile_once(seed=True)
     lexstore.ensure_fresh(vault)
@@ -2240,7 +2240,7 @@ def test_reconcile_drift_evicts_resolver_without_checkpoint_leapfrog(
     cached resolver instead of stamping it at an unprovable newer checkpoint."""
     file_watcher.clear_self_write_registry()
     _stub_embeddings(monkeypatch)  # keep torch out; lexstore/resolver run for real
-    monkeypatch.setattr("exomem.bm25.warm", lambda root, scope: None)
+    monkeypatch.setattr("evermatter.bm25.warm", lambda root, scope: None)
     w = file_watcher.FileWatcher(vault)
     w._reconcile_once(seed=True)
 
@@ -2281,11 +2281,11 @@ def test_reconcile_dispatch_suppresses_registered_self_write(
     inbound: list = []
     resolver: list = []
     monkeypatch.setattr(
-        "exomem.vault.on_inbound_files_changed",
+        "evermatter.vault.on_inbound_files_changed",
         lambda root, up, dl: inbound.append((list(up), list(dl))),
     )
     monkeypatch.setattr(
-        "exomem.find.on_resolver_files_changed",
+        "evermatter.find.on_resolver_files_changed",
         lambda root, up, dl: resolver.append((list(up), list(dl))),
     )
 
@@ -2477,7 +2477,7 @@ def test_startup_over_an_unacknowledged_checkpoint_still_rebuilds(
     checkpoint written behind it is exactly the digest-mismatch class: the
     graph has not been built up to the handoff that checkpoint records.
     """
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     watcher = file_watcher.FileWatcher(vault)
     watcher._reconcile_once(seed=True)
@@ -2534,7 +2534,7 @@ def test_durable_coherence_classifies_each_incoherence_class(vault: Path) -> Non
     changes no startup OUTCOME — its job is to reach that verdict without the
     O(corpus) source-bytes proof, and only these four classes may do so.
     """
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     watcher = file_watcher.FileWatcher(vault)
     watcher._reconcile_once(seed=True)
@@ -2599,7 +2599,7 @@ def test_access_policy_blip_does_not_withdraw_graph_availability(
     and barrier-free — reported live, and misattributed to a stale retained
     owner-leaf connection. It is the access loader, not the connection.
     """
-    from exomem import access
+    from evermatter import access
 
     config = vault / "Knowledge Base" / "_access.yaml"
     config.write_text("excluded:\n  - Private\n", encoding="utf-8")
@@ -2680,7 +2680,7 @@ def test_incoherent_startup_short_circuits_before_the_source_proof(
 def test_startup_finishes_with_a_stably_damaged_graph(
     vault: Path, damage: str,
 ) -> None:
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     rel = "Knowledge Base/Notes/graph-recovery.md"
     page = vault / rel
@@ -2780,7 +2780,7 @@ def test_stopping_startup_graph_rebuild_retains_debt_and_releases_owner(
     vault: Path, monkeypatch: pytest.MonkeyPatch, stop_at: str
 ) -> None:
     """Shutdown stops private row work without publishing or losing recovery."""
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     for i in range(3):
         path = vault / "Knowledge Base" / "Notes" / f"cancel-{i}.md"
@@ -2842,8 +2842,8 @@ def test_startup_boundary_retries_observe_owned_stop(vault, monkeypatch, retry_p
     """A held mutation boundary must not spend another retry budget after stop."""
     from types import SimpleNamespace
 
-    from exomem import foreground_priority
-    from exomem.cli_ops import OpError
+    from evermatter import foreground_priority
+    from evermatter.cli_ops import OpError
 
     watcher = file_watcher.FileWatcher(vault)
     sleeps = []
@@ -2877,7 +2877,7 @@ def test_startup_waits_for_the_actual_writer_after_its_old_admission_budget(
     """A slow governed publication must not turn valid queued work into corruption."""
     import threading
 
-    from exomem import foreground_priority
+    from evermatter import foreground_priority
 
     graph = epistemic_graph.EpistemicGraphIndex(vault)
     graph.rebuild_all()

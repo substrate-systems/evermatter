@@ -187,7 +187,7 @@ The descriptions SHALL also disclose that:
 - in tenant-locked mode, losing every unlock method, the recovery code and any contact code while the cell is locked loses the vault;
 - in tenant-locked mode, anyone with a code and access to the tenant's email can sign in as the tenant and read the vault;
 - anyone with access to the tenant's email alone, when the tenant has set up no passkey and no authenticator app, can sign in as the tenant and read the vault while the cell is unlocked;
-- in tenant-locked mode, the operator, and anyone who holds a control-database backup, holds an unlock password's wrap and check hash and could guess the password offline, while anyone else guesses online within a daily failure budget;
+- in tenant-locked mode, the operator, and anyone who holds a control-database backup, holds an unlock password's wrap and check public key and could guess the password offline, while anyone else guesses online within a daily failure budget;
 - in tenant-locked mode, a holder of an owner session can keep password unlock paused day after day, while passkeys and codes still unlock;
 - in tenant-locked mode, the operator serves the unlock page and issues the node agent's identity, so a deliberate operator could force a lock and capture the key at the next unlock;
 - in tenant-locked mode, anyone who holds an owner session can read the cell while it is unlocked, and so can the operator, because the cell takes the owner's identity from the gateway;

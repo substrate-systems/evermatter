@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, semantic_language_registry, semantic_units
-from exomem.governance.principal import library_scope
+from evermatter import commands, semantic_language_registry, semantic_units
+from evermatter.governance.principal import library_scope
 
 FINNISH = {
     "schema_version": 1,
@@ -100,7 +100,7 @@ def test_every_shipped_label_names_its_own_kind_so_no_page_parses_differently() 
 
 
 def semantic_blocks_kind(label: str) -> str | None:
-    from exomem import semantic_blocks
+    from evermatter import semantic_blocks
 
     return semantic_blocks.normalize_block_type(label)
 
@@ -210,8 +210,8 @@ def test_a_label_that_cannot_be_a_heading_is_refused(
 
 @library_scope()
 def test_a_finnish_heading_is_a_claim_in_a_search_hit(vault: Path) -> None:
-    from exomem import find as find_module
-    from exomem import freshness, lexstore
+    from evermatter import find as find_module
+    from evermatter import freshness, lexstore
 
     page = vault / "Knowledge Base" / "Notes" / "julkaisu.md"
     page.parent.mkdir(parents=True, exist_ok=True)
@@ -249,8 +249,8 @@ def test_a_labelled_unit_keeps_its_address_through_read_validate_and_update(
     vault: Path, proposal: dict, heading: str, kind: str,
 ) -> None:
     """A unit found through a vault label can be edited with either public address form."""
-    from exomem import find as find_module
-    from exomem import freshness, lexstore
+    from evermatter import find as find_module
+    from evermatter import freshness, lexstore
 
     page = vault / "Knowledge Base" / "Notes" / "Insights" / "julkaisu.md"
     path = page.relative_to(vault).as_posix()
@@ -315,7 +315,7 @@ def test_a_labelled_unit_keeps_its_address_through_read_validate_and_update(
 @library_scope()
 def test_a_label_change_updates_unit_ids_without_rebuilding_neutral_rows(vault: Path) -> None:
     """A new label must not need a parent reparse or lexical rebuild to become addressable."""
-    from exomem import freshness, lexstore, semantic_index
+    from evermatter import freshness, lexstore, semantic_index
 
     path = "Knowledge Base/Notes/Insights/label-change.md"
     (vault / path).write_text(
@@ -482,7 +482,7 @@ NOTES_AS_CLAIM = {
 def _pages_with_a_notes_heading(vault: Path, *, kinds: dict, indexed: bool) -> str:
     """Two pages with a `## Huomiot` heading, two compact observations under one of them, and a
     saved registry with `kinds`; the registry's hash."""
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     notes = vault / "Knowledge Base" / "Notes"
     notes.mkdir(parents=True, exist_ok=True)
@@ -567,7 +567,7 @@ def test_the_count_sentence_is_an_upper_bound_on_the_units_a_label_save_makes(
 ) -> None:
     """A nested heading folds into its outer unit, and a scoped kind names no heading outside
     its scope, so the store counts more headings than become units."""
-    from exomem import freshness, lexstore, memory_schema
+    from evermatter import freshness, lexstore, memory_schema
 
     notes = vault / "Knowledge Base" / "Notes"
     notes.mkdir(parents=True, exist_ok=True)

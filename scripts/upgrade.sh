@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # shellcheck source-path=SCRIPTDIR
 # Upgrade the installed exomem service to the current release, in one command.
-# macOS -> launchd agent (com.exomem);  Linux -> systemd --user service (exomem).
+# macOS -> the decided launchd agent;  Linux -> the decided systemd --user service.
 # Cross-platform counterpart to scripts/upgrade.ps1 (Windows).
 #
 # This exists because the service runs a PyPI-backed venv that is NOT the repo
@@ -25,12 +26,13 @@
 
 set -euo pipefail
 
-LABEL="com.exomem"
-SERVICE_NAME="exomem"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+
+LABEL="$(exomem_label)"
+SERVICE_NAME="$(exomem_service_name)"
 # The unattended launcher refresh and its run state (UNATT_*).
 # shellcheck source=_unattended-upgrade.sh
 . "$SCRIPT_DIR/_unattended-upgrade.sh"
@@ -42,6 +44,8 @@ RESUME_STOPPED_TRANSITION=0
 RESUME=0
 CLI_SYNC="auto"
 UNIT_FILE=""
+# The descriptor of the unit-name lock that managed_hold_unit_names takes.
+MANAGED_UNIT_LOCK_FD=""
 UNATTENDED=0
 REFRESH_LAUNCHER=0
 # The unattended run re-executes this script inside a transient unit with the same arguments.
@@ -134,6 +138,9 @@ fi
 
 SERVICE_ID="$(exomem_service_id "$UNIT_FILE")" \
     || die "could not resolve the service-manager identity from $UNIT_FILE"
+# Decided now, while the unit exists under the names this run read; a move would make the later answer no.
+UNIT_IS_DEFAULT=0
+! exomem_unit_is_default "$UNIT_FILE" || UNIT_IS_DEFAULT=1
 
 # The one uv-tool CLI serves the default service. Aligning it to a second
 # service's release would split it from the service its hooks talk to.
@@ -183,17 +190,29 @@ managed_post_switch() {
         || echo "Handoff: this supervisor predates the standby sequence"
     # The diarizer sidecar venv is keyed by the active release's sidecar lock; building it is a
     # no-op when the lock is unchanged. The switch already succeeded, so a failure here is reported.
-    # The build runs with the unit's EXOMEM_STATE_ROOT, so it lands where the service looks.
+    # The build runs with the unit's EVERMATTER_STATE_ROOT, so it lands where the service looks.
     # The subshell forces both names through exomem_export_setting, so the build never inherits an alias beside them.
     { active_python="$(printf '%s' "$result" | "$VENV_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["active"]["python"])')" \
-        && (UNIT_DIARIZE="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_DIARIZE "$VENV_PYTHON")" \
-            && UNIT_STATE_ROOT="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_STATE_ROOT "$VENV_PYTHON")" \
-            && exomem_export_setting EXOMEM_DIARIZE "$UNIT_DIARIZE" \
-            && exomem_export_setting EXOMEM_STATE_ROOT "$UNIT_STATE_ROOT" \
+        && (UNIT_DIARIZE="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_DIARIZE "$VENV_PYTHON")" \
+            && UNIT_STATE_ROOT="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_STATE_ROOT "$VENV_PYTHON")" \
+            && exomem_export_setting EVERMATTER_DIARIZE "$UNIT_DIARIZE" \
+            && exomem_export_setting EVERMATTER_STATE_ROOT "$UNIT_STATE_ROOT" \
             && exec "$active_python" -m exomem.diarizer_sidecar --if-enabled); } \
         || echo "Diarizer sidecar: build failed for $served; transcripts carry no speakers until it is rebuilt" >&2
     echo "Managed serving version: $served"
     refresh_recall_canary "$active_python" "$served"
+}
+
+# Hold the default unit's installer lock (`<unit>.install.lock`, as install-service.sh and the move to the new
+# names take it) until this run exits, so a move cannot rename the unit, runtime or manifest under a managed
+# upgrade. The operator lock alone leaves the post-switch steps open. The names were read before the lock, so
+# the unit must still exist under them. A unit that is not the default never moves and takes no lock.
+managed_hold_unit_names() {
+    [[ "$UNIT_IS_DEFAULT" == 1 ]] || return 0
+    exomem_lock_file "$UNIT_FILE.install.lock" MANAGED_UNIT_LOCK_FD \
+        || die "another installer, upgrade or name move holds $UNIT_FILE; let it finish, then run the upgrade again"
+    [[ -f "$UNIT_FILE" ]] \
+        || die "$UNIT_FILE no longer exists: the service was moved to the new names (or back) after this upgrade read them. Nothing changed; run the same upgrade command again"
 }
 
 # The options of this run that a follow-up command repeats to reach the same unit, profile and CLI mode.
@@ -339,6 +358,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
         || die "could not resolve the managed launcher interpreter from $UNIT_FILE"
     RUNTIME_DIR="$(exomem_managed_runtime_dir "$UNIT_FILE" "$VENV_PYTHON")"
     [[ -n "$RUNTIME_DIR" ]] || die "could not resolve the managed runtime directory from $UNIT_FILE"
+    managed_hold_unit_names
     if [[ "$RESUME" == 1 ]]; then
         RESULT="$(managed_resume)" || managed_failure "managed resume did not complete"
         managed_post_switch "$RESULT"
@@ -346,7 +366,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
     fi
     if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
-        [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
+        [[ "${EVERMATTER_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
         unattended_run
         [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would
@@ -401,17 +421,17 @@ echo "  repo:      $(exomem_repo_version "$REPO_ROOT")"
 # The unit's own environment names its vault. The checkout's .env and the
 # shell describe the default service, so a second service never falls back to
 # them: that would migrate and doctor the wrong vault.
-[[ -z "$VAULT" ]] && VAULT="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_PATH "$VENV_PYTHON")"
+[[ -z "$VAULT" ]] && VAULT="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")"
 if [[ -z "$VAULT" ]]; then
     exomem_unit_is_default "$UNIT_FILE" \
         || die "no vault in $UNIT_FILE or its EnvironmentFile; pass --vault for a service that is not the default unit"
-    VAULT="$(exomem_dotenv_value "$REPO_ROOT" EXOMEM_VAULT_PATH)"
+    VAULT="$(exomem_dotenv_value "$REPO_ROOT" EVERMATTER_VAULT_PATH)"
 fi
-[[ -z "$VAULT" ]] && VAULT="$(exomem_process_setting EXOMEM_VAULT_PATH)"
+[[ -z "$VAULT" ]] && VAULT="$(exomem_process_setting EVERMATTER_VAULT_PATH)"
 [[ -n "$VAULT" ]] || die "no vault resolved; pass --vault or set EVERMATTER_VAULT_PATH"
 
-DOTENV_STATE_ROOT="$(exomem_dotenv_value "$REPO_ROOT" EXOMEM_STATE_ROOT)"
-PROCESS_STATE_ROOT="$(exomem_process_setting EXOMEM_STATE_ROOT)"
+DOTENV_STATE_ROOT="$(exomem_dotenv_value "$REPO_ROOT" EVERMATTER_STATE_ROOT)"
+PROCESS_STATE_ROOT="$(exomem_process_setting EVERMATTER_STATE_ROOT)"
 exomem_refuse_hosted_state_root_conflicts "$REPO_ROOT/.env"
 PREFERRED_STATE_ROOT="${PROCESS_STATE_ROOT:-${DOTENV_STATE_ROOT:-$(exomem_platform_state_root)}}"
 MANAGED_STATE_ROOT="$(exomem_select_service_state_root \
@@ -495,7 +515,7 @@ exomem_update_transition_receipt \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped
 MANAGED_STATE_ROOT="$(exomem_bind_service_state_root \
     "$UNIT_FILE" "$VENV_PYTHON" "$MANAGED_STATE_ROOT")"
-exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
+exomem_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
 exomem_update_transition_receipt \
     "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" bound
@@ -551,7 +571,16 @@ exomem_update_transition_receipt \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" migrated
 
 echo "Preflight: evermatter doctor --profile $PROFILE..."
-if ! "$VENV_PYTHON" -m exomem doctor --profile "$PROFILE" --vault "$VAULT"; then
+DOCTOR_EXTRA=()
+# The host's one recall canary observes only the default unit; its failure is not this unit's.
+# A pinned older target predates the option, and its doctor refuses an unknown one.
+if ! exomem_unit_is_default "$UNIT_FILE"; then
+    DOCTOR_HELP="$("$VENV_PYTHON" -m exomem doctor --help 2>/dev/null || true)"
+    [[ "$DOCTOR_HELP" != *--canary-observes-another-service* ]] \
+        || DOCTOR_EXTRA+=(--canary-observes-another-service)
+fi
+# The ${a[@]+...} form keeps an empty array valid under set -u in macOS bash 3.2.
+if ! "$VENV_PYTHON" -m exomem doctor --profile "$PROFILE" --vault "$VAULT" ${DOCTOR_EXTRA[@]+"${DOCTOR_EXTRA[@]}"}; then
     die "doctor preflight failed for profile '$PROFILE'; the target is installed and the service remains stopped"
 fi
 exomem_update_transition_receipt \

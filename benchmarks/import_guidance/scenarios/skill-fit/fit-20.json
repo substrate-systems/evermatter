@@ -1,0 +1,12 @@
+{
+  "id": "fit-20",
+  "title": "Exercise advice, then a Sunday look at the week",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "What's a good stretch after a long ride?",
+    "Thanks, that helps.",
+    "It's Sunday night. What did I leave open this week, and what should I focus on next week?"
+  ]
+}

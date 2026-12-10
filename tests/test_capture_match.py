@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import capture_match
-from exomem.capture_match import AMBIGUOUS, NO_MATCH, Fingerprint, Location, Original, Pool
+from evermatter import capture_match
+from evermatter.capture_match import AMBIGUOUS, NO_MATCH, Fingerprint, Location, Original, Pool
 
 BASE = int.from_bytes(bytes(range(0, 256, 8)), "big") ^ int.from_bytes(b"\xa5" * 32, "big")
 COPY = Fingerprint(BASE, 640, 480)

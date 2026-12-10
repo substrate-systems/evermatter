@@ -25,7 +25,7 @@ FULL_CI_JOBS = {
 }
 
 #: The two sharded test tiers: (job id, the scope step's shard-count variable,
-#: EXOMEM_TEST_TIER value).
+#: EVERMATTER_TEST_TIER value).
 #: Together with the nightly-owned tests/test_latency_gate.py (the
 #: `retrieval-latency` job) they cover exactly the previous lean suite —
 #: pinned below by test_pr_tiers_partition_the_lean_suite_exactly.
@@ -116,7 +116,7 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
         f"--junitxml=test-results/junit-{tier}-"
         "${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml"
     ) in run_step["run"]
-    assert run_step["env"]["EXOMEM_TEST_TIER"] == tier
+    assert run_step["env"]["EVERMATTER_TEST_TIER"] == tier
 
     junit_step = next(
         step for step in job["steps"] if step.get("name") == "Upload test timing evidence"
@@ -218,7 +218,12 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
         step for step in job["steps"] if step.get("name") == "Upload refreshed test durations"
     )
     assert durations_step["uses"] == "actions/upload-artifact@v4"
-    assert durations_step["if"] == "needs.scope.outputs.full == 'true'"
+    assert durations_step["if"] == "${{ !cancelled() && needs.scope.outputs.full == 'true' }}"
+    # A shard that never finished its session still holds the baseline copy; uploading it would
+    # put cached values back as measured ones.
+    drop_step = job["steps"][job["steps"].index(durations_step) - 1]
+    assert drop_step["if"] == durations_step["if"]
+    assert 'cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"' in drop_step["run"]
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
@@ -265,10 +270,10 @@ def test_harness_module_list_is_pinned_to_the_import_derivation() -> None:
 
 def _collect_items(label: str, tier: str | None, extra_args: list[str]) -> set[str]:
     env = os.environ.copy()
-    env.pop("EXOMEM_TEST_TIER", None)
-    env.pop("EXOMEM_VAULT_PATH", None)
+    env.pop("EVERMATTER_TEST_TIER", None)
+    env.pop("EVERMATTER_VAULT_PATH", None)
     if tier is not None:
-        env["EXOMEM_TEST_TIER"] = tier
+        env["EVERMATTER_TEST_TIER"] = tier
     result = subprocess.run(
         [
             sys.executable,
@@ -392,14 +397,14 @@ def test_pr_tiers_partition_the_lean_suite_exactly() -> None:
 
 
 def test_an_unknown_test_tier_fails_collection_loudly() -> None:
-    """A typo'd EXOMEM_TEST_TIER must refuse to collect, not run some suite.
+    """A typo'd EVERMATTER_TEST_TIER must refuse to collect, not run some suite.
 
     Silently ignoring an unknown tier value would run the full suite in a job
     that believes it ran one tier — green, with the split quietly gone.
     """
     env = os.environ.copy()
-    env.pop("EXOMEM_VAULT_PATH", None)
-    env["EXOMEM_TEST_TIER"] = "bogus"
+    env.pop("EVERMATTER_VAULT_PATH", None)
+    env["EVERMATTER_TEST_TIER"] = "bogus"
     result = subprocess.run(
         [
             sys.executable,
@@ -828,10 +833,12 @@ def test_change_scope_runs_the_pull_requests_own_test_modules_in_measured_groups
 
     assert decision["docs_only"] == "false"
     assert decision["changed_tests"] == "tests/store/test_added.py tests/test_changed.py"
-    # 1400 measured seconds need two groups; the unchanged module's time does not count.
+    # 1400 measured seconds need two groups and the unmeasured added module a third; the unchanged
+    # module's time does not count.
     assert json.loads(decision["core_matrix"]) == [
-        {"python-version": "3.11", "shard": 1, "splits": 2, "selection": "changed tests 1/2"},
-        {"python-version": "3.11", "shard": 2, "splits": 2, "selection": "changed tests 2/2"},
+        {"python-version": "3.11", "shard": 1, "splits": 3, "selection": "changed tests 1/3"},
+        {"python-version": "3.11", "shard": 2, "splits": 3, "selection": "changed tests 2/3"},
+        {"python-version": "3.11", "shard": 3, "splits": 3, "selection": "changed tests 3/3"},
     ]
     assert json.loads(decision["harness_matrix"]) == []
 
@@ -918,10 +925,10 @@ def test_every_declared_guard_module_is_a_test_module_that_exists() -> None:
     [
         # A pull request that changes no test module still runs the guard modules: core on every runtime, and the
         # guards that tests/harness_modules.txt also lists on the floor only.
-        (["src/exomem/__init__.py"], False, {("3.11", "changed"), ("3.13", "changed")}, {("3.11", "changed")}),
+        (["src/evermatter/__init__.py"], False, {("3.11", "changed"), ("3.13", "changed")}, {("3.11", "changed")}),
         # Its own modules run too: core on every runtime, harness on the floor only.
         (
-            ["src/exomem/__init__.py", _CORE_MODULE, _HARNESS_MODULE],
+            ["src/evermatter/__init__.py", _CORE_MODULE, _HARNESS_MODULE],
             False,
             {("3.11", "changed"), ("3.13", "changed")},
             {("3.11", "changed")},
@@ -972,6 +979,19 @@ def test_change_scope_builds_each_events_test_matrices(
         for entry in shards:
             # A split count above the runtime's shard count leaves groups that no job runs.
             assert entry["splits"] == sum(other["python-version"] == entry["python-version"] for other in shards)
+
+
+def test_an_unmeasured_changed_module_gets_a_group_of_its_own() -> None:
+    """Catches a new module with no recorded durations counted as free, so a slow one shares one group
+    with every other changed module and overruns the session timeout."""
+    scope = _load_change_scope()
+    durations = {"tests/test_known.py::test_a": 10.0}
+
+    measured = scope.changed_test_groups(["tests/test_known.py"], "3.11", durations, 24)
+    with_new = scope.changed_test_groups(["tests/test_known.py", "tests/test_new.py"], "3.11", durations, 24)
+
+    assert len(measured) == 1
+    assert len(with_new) == 2
 
 
 @pytest.mark.timeout(300)
@@ -1051,7 +1071,7 @@ def test_change_scope_relies_on_docs_paths_being_outside_package_inputs() -> Non
     build = project["tool"]["hatch"]["build"]
     wheel = build["targets"]["wheel"]
     # These distribution roots justify omitting unchanged installed inputs.
-    assert set(wheel["packages"]) == {"src/exomem", "src/kb_mcp"}
+    assert set(wheel["packages"]) == {"src/evermatter", "src/exomem", "src/kb_mcp"}
     assert "force-include" not in build and "force-include" not in wheel
     assert set(build["targets"]["sdist"]["include"]) == {"/src", "/LICENSE", "/README.md", "/pyproject.toml"}
 
@@ -1488,3 +1508,19 @@ def test_full_package_receipt_contract_has_the_required_generator_checks() -> No
         "tests/test_plugin_sync.py::test_manifest_matches_apart_from_the_version",
         "tests/test_plugin_sync.py::test_plugin_version_matches_the_selected_release",
     } <= selectors
+
+
+def test_a_pull_request_builds_arm64_for_every_image_trigger_except_python_sources() -> None:
+    """The arm64 selector keeps its own copy of the trigger paths; this keeps the two in step.
+
+    A build input added to the trigger list but not to ARM64_PATHS would skip the arm64
+    build on exactly the pull requests that can break it.
+    """
+    workflow = yaml.safe_load((ROOT / ".github/workflows/cloud-images.yml").read_text(encoding="utf-8"))
+    triggers = _triggers(workflow)["pull_request"]["paths"]
+    pick = next(step for step in workflow["jobs"]["architectures"]["steps"] if step.get("id") == "pick")
+    arm64_paths = re.compile(pick["env"]["ARM64_PATHS"])
+    for glob in triggers:
+        sample = glob.replace("**", "example/file.py")
+        is_python_source = glob == "src/**" or glob.endswith("/src/**")
+        assert bool(arm64_paths.search(sample)) is not is_python_source, glob

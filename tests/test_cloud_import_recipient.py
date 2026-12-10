@@ -17,13 +17,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from starlette.applications import Starlette
 from test_cloud_upload_bridge import CELL_ID, LOGIN_A, TOKEN, _cell_with_keys, _run, _sign
 
-from exomem import cloud_import_job, cloud_origin
-from exomem.cloud_import_registration import (
+from evermatter import cloud_import_job, cloud_origin
+from evermatter.cloud_import_registration import (
     REGISTRATION_PATH,
     protected_import_registration_route,
     registration_request,
 )
-from exomem.cloud_import_reply import (
+from evermatter.cloud_import_reply import (
     REPLY_AUDIENCE,
     ImportReplyRegistration,
     ServingImportRegistration,
@@ -138,8 +138,8 @@ EXECUTOR = "https://executor.example.test"
 NAMESPACE = f"synthetic-{CELL_ID}"
 
 
-def _cell_namespace(cell_id: str) -> str:
-    return f"synthetic-{cell_id}"
+def _cell_namespaces(cell_id: str) -> tuple[str, ...]:
+    return (f"synthetic-{cell_id}",)
 
 
 @dataclass(frozen=True)
@@ -190,7 +190,7 @@ def _token() -> str:
 
 def _route_app(api: httpx.AsyncClient, store, *, concurrency: int = 2) -> Starlette:
     return Starlette(routes=[protected_import_registration_route(
-        api=api, audience=EXECUTOR + REGISTRATION_PATH, cell_namespace=_cell_namespace, store=store,
+        api=api, audience=EXECUTOR + REGISTRATION_PATH, cell_namespaces=_cell_namespaces, store=store,
         concurrency=concurrency, observe=lambda _outcome, _seconds: None,
     )])
 
