@@ -378,6 +378,16 @@ def _same_object(left: StableIdentity, right: StableIdentity) -> bool:
     return (left.device, left.inode, left.kind) == (right.device, right.inode, right.kind)
 
 
+def _handle_version(descriptor: int, identity: StableIdentity, *, size: int | None = None) -> FileVersion:
+    assert GetFileInformationByHandleEx is not None
+    info = FILE_BASIC_INFO()
+    if not GetFileInformationByHandleEx(_native(descriptor), FILE_BASIC_INFO_CLASS, byref(info), sizeof(info)):
+        raise OSError("FileBasicInfo is unavailable")
+    # ChangeTime detects ordinary writes and metadata changes to the opened entry.
+    return FileVersion(identity, os.fstat(descriptor).st_size if size is None else size,
+                       _unix_ns(info.LastWriteTime), _unix_ns(info.ChangeTime))
+
+
 def _unicode(name: str) -> tuple[UNICODE_STRING, object]:
     buffer = create_unicode_buffer(name)
     value = UNICODE_STRING(
@@ -622,16 +632,7 @@ class WindowsHeldFile(HeldFile):
 
     def version(self) -> FileVersion:
         self.check()
-        return self._version(self.identity)
-
-    def _version(self, identity: StableIdentity, *, size: int | None = None) -> FileVersion:
-        assert GetFileInformationByHandleEx is not None
-        info = FILE_BASIC_INFO()
-        if not GetFileInformationByHandleEx(_native(self.descriptor), FILE_BASIC_INFO_CLASS, byref(info), sizeof(info)):
-            raise OSError("FileBasicInfo is unavailable")
-        # ChangeTime detects ordinary writes; a hostile host can explicitly alter these timestamps.
-        return FileVersion(identity, os.fstat(self.descriptor).st_size if size is None else size,
-                           _unix_ns(info.LastWriteTime), _unix_ns(info.ChangeTime))
+        return _handle_version(self.descriptor, self.identity)
 
     def retirement_state(self) -> HeldResult[FileRetirementState]:
         try:
@@ -648,7 +649,8 @@ class WindowsHeldFile(HeldFile):
             if info.Directory:
                 raise OSError(errno.ESTALE, "held allocation is not a file")
             identity = StableIdentity(current.device, current.inode, current.kind, int(info.NumberOfLinks))
-            return HeldResult(value=FileRetirementState(self._version(identity, size=int(info.EndOfFile)), bool(info.DeletePending)))
+            version = _handle_version(self.descriptor, identity, size=int(info.EndOfFile))
+            return HeldResult(value=FileRetirementState(version, bool(info.DeletePending)))
         except OSError as error:
             return HeldResult(error=_error(error))
 
@@ -1193,6 +1195,13 @@ class WindowsHeldFilesystem(HeldFilesystem):
                 finally:
                     os.close(descriptor)
             return HeldResult(value=tuple(records))
+        except OSError as error:
+            return HeldResult(error=_error(error))
+
+    def directory_version(self, parent: HeldDirectory) -> HeldResult[FileVersion]:
+        try:
+            checked = self._check_directory(parent)
+            return HeldResult(value=_handle_version(checked.descriptor, checked.identity, size=0))
         except OSError as error:
             return HeldResult(error=_error(error))
 

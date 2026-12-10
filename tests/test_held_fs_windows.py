@@ -88,6 +88,7 @@ def test_windows_probe_and_relative_leaf_round_trip(tmp_path: Path) -> None:
 
     with held_fs.acquire(tmp_path).require() as filesystem:
         with filesystem.parent("parent", create=True).require() as parent:
+            empty = filesystem.directory_version(parent).require()
             with filesystem.file(
                 parent, "one.txt", access="write", create=True, exclusive=True
             ).require() as one:
@@ -95,6 +96,10 @@ def test_windows_probe_and_relative_leaf_round_trip(tmp_path: Path) -> None:
             with filesystem.file(parent, "one.txt", access="mutate").require() as one:
                 assert filesystem.read(one).require() == b"one"
                 assert filesystem.rename(one, parent, "two.txt").ok
+            changed = filesystem.directory_version(parent).require()
+            assert changed.identity == empty.identity
+            assert changed != empty
+            assert filesystem.directory_version(parent).require() == changed
             with filesystem.file(parent, "two.txt", access="mutate").require() as two:
                 assert filesystem.link(two, parent, "three.txt").ok
             with filesystem.file(parent, "three.txt", access="mutate").require() as three:
