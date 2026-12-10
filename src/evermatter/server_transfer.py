@@ -1277,6 +1277,9 @@ def _saved_answer(body: Mapping[str, Any]) -> dict:
     receipt = diagnostics.get("receipt")
     kept = ({field: receipt[field] for field in _SAVED_FIELDS if receipt.get(field)}
             if isinstance(receipt, Mapping) else {"receipt": receipt} if receipt == "pending" else {})
+    if isinstance(receipt, Mapping) and receipt.get("state") == "already_stored":
+        # Only a reuse is told apart: its page is an earlier save's. The sender reads these flat fields alone.
+        kept["state"] = receipt["state"]
     return {"outcome": body.get("outcome"), "diagnostics": {"status": diagnostics.get("status"), **kept}}
 
 
@@ -1777,14 +1780,31 @@ def _arrival_key(ticket_key: str) -> str:
 
 def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, *, ticket_key: str) -> dict:
     """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
+    from . import client_artifacts, held_uploads
+
     key, remember = _arrival_key(ticket_key), _remembering(vault_root, name)
     if save["command"] == "preserve_artifacts":
         row = _save_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
     else:
         row = _save_source_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
+    refusal = row.get("save")
+    if refusal is not None and refusal.get("state") in ("failed", "unknown") and row.get("file"):
+        if (found := upload_handoff.reused_save(vault_root, name)) is not None:
+            # The save found the file already saved and spent the hold; only its reply was lost.
+            row, refusal = {**found, "lane": held["lane"]}, None
+        elif refusal["state"] == "failed" and held_uploads.live(vault_root, row["file"]["download_url"]) is None:
+            # A save that wrote nothing leaves its hold; a spent hold means the file went where no reply says.
+            refusal = {**refusal, "state": "unknown"}
+    if refusal is None and client_artifacts.reused_copy(row):
+        # An earlier save keeps these exact bytes and this one wrote nothing: the answer names the earlier page by
+        # its own title, and says that what this save brought was not added.
+        title = _page_title(vault_root, row.get("page"))
+        brought = "title and details" if save["arguments"].get("title") else "details"
+        return {"outcome": upload_handoff.outcome_sentence(
+                    f"Already saved{' as ' + title if title else ''}; this save's {brought} were not added."),
+                "diagnostics": {"receipt": row, "status": name}}
     # The sentence the agent repeats names the save by the title the call gave it, never a path or ref.
     label = save["arguments"].get("title") or row.get("title") or held["file"]["file_name"]
-    refusal = row.get("save")
     if refusal is not None and refusal.get("state") == "committed":
         # The save committed; only its receipt could not be read, so `uploads.status` names it later.
         return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
@@ -1812,6 +1832,20 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
                 "diagnostics": {"save": refusal, "status": name, **extra}}
     return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
             "diagnostics": {"receipt": row, "status": name}}
+
+
+def _page_title(vault_root: Path, page: object) -> str | None:
+    """The display title of the page at `page` when the caller may read it, else None."""
+    from . import duplicates, vault
+
+    if not isinstance(page, str):
+        return None
+    try:
+        if duplicates.withheld(vault_root, page):
+            return None
+        return vault.display_title_from_bytes(reserved_paths.read_generic_bytes(vault_root, page).data, page)
+    except Exception:  # noqa: BLE001 - a busy or unreadable page leaves the answer without its title, never fails the send
+        return None
 
 
 def _handoff_unavailable() -> JSONResponse:

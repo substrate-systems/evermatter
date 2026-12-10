@@ -1149,10 +1149,16 @@ def _unless_written(result: dict) -> dict:
     reused = False
     for row in result.get("files") or ():
         if row.get("outcome") == "stored":
-            if row.get("state") != "already_stored" or row.get("family_added") or (row.get("archive") or {}).get("restored"):
+            if not reused_copy(row):
                 return result
             reused = True
     return as_reused(result) if reused else result
+
+
+def reused_copy(row: Mapping[str, object]) -> bool:
+    """Whether a file row found its exact bytes already saved and wrote nothing: no family added, no member restored."""
+    return (row.get("state") == "already_stored" and not row.get("family_added")
+            and not (row.get("archive") or {}).get("restored"))
 
 
 def _call_sensitivity(vault_root: Path, reports: Sequence[Mapping[str, object]]) -> dict[str, object]:

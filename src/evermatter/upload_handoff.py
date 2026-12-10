@@ -407,26 +407,13 @@ _REDEEMING = "redeeming"
 _READ_AGAIN = "The save's outcome is not readable yet: read this status again shortly."
 
 
-def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
-    """The fields an ended upload's status reads as now; it writes nothing.
+def _replayed(record: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, bool, bool]:
+    """What the arrival save's own replay records prove: its stored result, whether an attempt committed, and
+    whether an attempt is unreadable or unsettled.
 
-    An arrival save whose answer was withheld or unknown is settled from its own replay record: a
-    committed result reads `saved` with its receipt, a refused one with the hold still there reads
-    `held` with the redeem step, and anything else stays `unknown`. A held file whose hold window
-    passed with no save of it reads `failed`, because every save of a hold marks its status.
+    The stored result is the canonical wrapper of a save that committed, or of one that found its file already
+    saved: that save wrote nothing, so its result settles and never commits, and its row names the earlier page.
     """
-    state = record.get("state")
-    hold_ended = float(record.get("hold_expires") or 0) and float(record["hold_expires"]) <= _now()
-    if state == "held" and hold_ended:
-        return {"state": "failed", "code": "HELD_UPLOAD_EXPIRED",
-                "reason": "the held file expired before a save kept it; send it again"}
-    if state == _REDEEMING:
-        # A save claimed the hold; its outcome is not on the record yet, so it is never read as failed.
-        return ({"state": "unknown", "next": _READ_AGAIN} if hold_ended else
-                {"next": "A save of the held file is running: read this status again shortly."})
-    pending = state == "saved" and record.get("receipt") == "pending"
-    if state != "unknown" and not pending:
-        return {}
     from . import mutation_terminal
     from .writer_lease import get_manager
 
@@ -437,25 +424,80 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
         for identity in reversed(replay):
             key, digest = str(identity.get("key") or ""), str(identity.get("digest") or "")
             terminal = store.completed_terminal(key, digest)
-            if mutation_terminal.is_canonical_terminal(terminal) and terminal.get("state") == "committed":
-                leaf = terminal["leaf_result"]
-                rows = leaf.get("files") if isinstance(leaf, Mapping) else None
-                receipt = dict(rows[0]) if isinstance(rows, list) and rows and isinstance(rows[0], Mapping) else {}
-                receipt.pop("file_id", None)
-                return {"state": "saved", "receipt": receipt or "pending"}
+            if mutation_terminal.is_canonical_terminal(terminal) and (
+                    terminal.get("state") == "committed"
+                    or mutation_terminal.is_reused_capture(terminal["leaf_result"])):
+                return terminal, committed, uncertain
             earlier = store.earlier_attempt_committed(key, digest)
             committed = committed or earlier is True
             uncertain = uncertain or earlier is None
-    except Exception:  # noqa: BLE001 - an unreadable replay store leaves the status unknown, never failed
+    except Exception:  # noqa: BLE001 - an unreadable replay store proves nothing, so the status stays unknown, never failed
         uncertain = True
+    return None, committed, uncertain
+
+
+def _first_row(terminal: Mapping[str, Any]) -> dict:
+    """The first file row of a stored result, without the held file's id, or {} when it names none."""
+    leaf = terminal["leaf_result"]
+    rows = leaf.get("files") if isinstance(leaf, Mapping) else None
+    receipt = dict(rows[0]) if isinstance(rows, list) and rows and isinstance(rows[0], Mapping) else {}
+    receipt.pop("file_id", None)
+    return receipt
+
+
+def reused_save(vault_root: Path, name: str) -> dict | None:
+    """The receipt of status `name`'s arrival save when that save found its file already saved, else None.
+
+    That save wrote nothing and spent its hold, so a send whose reply was withheld names the page that keeps the
+    file. The receipt comes from the save's own replay record, never from a lookup by the file's bytes.
+    """
+    from . import mutation_terminal
+
+    try:
+        record = json.loads((private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{name}.json")
+                            .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    terminal = _replayed(record)[0] if isinstance(record, dict) else None
+    if terminal is None or not mutation_terminal.is_reused_capture(terminal["leaf_result"]):
+        return None
+    return _first_row(terminal) or None
+
+
+def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
+    """The fields an ended upload's status reads as now; it writes nothing.
+
+    An arrival save whose answer was withheld or unknown is settled from its own replay record: a
+    committed result, or one that found the file already saved, reads `saved` with its receipt. A save
+    that committed nothing reads `held` with the redeem step only while its hold is still there. A held
+    file whose hold window passed with no save of it reads `failed`, because every save of a hold marks
+    its status. Anything else stays `unknown`.
+    """
+    state = record.get("state")
+    hold_ended = float(record.get("hold_expires") or 0) and float(record["hold_expires"]) <= _now()
+    if state == _REDEEMING:
+        # A save claimed the hold; its outcome is not on the record yet, so it is never read as failed.
+        return ({"state": "unknown", "next": _READ_AGAIN} if hold_ended else
+                {"next": "A save of the held file is running: read this status again shortly."})
+    pending = state == "saved" and record.get("receipt") == "pending"
+    if state not in ("held", "unknown") and not pending:
+        return {}
+    # A save that found its file already saved spent the hold, so the replay is read before the hold.
+    terminal, committed, uncertain = _replayed(record)
+    if terminal is not None:
+        return {"state": "saved", "receipt": _first_row(terminal) or "pending"}
     if committed or pending:
         return {"state": "saved", "receipt": "pending"}
-    if replay and not uncertain:
+    if state == "held" and hold_ended:
+        return {"state": "failed", "code": "HELD_UPLOAD_EXPIRED",
+                "reason": "the held file expired before a save kept it; send it again"}
+    if state == "held" or (record.get("replay") and not uncertain):
         # No attempt committed: the file is held when its hold is still there, and the save can run again.
         handle = held_uploads.live(vault_root, (record.get("file") or {}).get("download_url"))
         if handle is not None:
-            return {"state": "held", "file": handle["file"], "hold_until": handle["expires_at"],
-                    "next": redeem_step(handle["lane"])}
+            return {} if state == "held" else {
+                "state": "held", "file": handle["file"], "hold_until": handle["expires_at"],
+                "next": redeem_step(handle["lane"])}
     return {"state": "unknown", "next": _READ_AGAIN}
 
 

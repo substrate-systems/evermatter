@@ -323,6 +323,38 @@ def test_the_served_line_saves_a_small_file(
 
 
 @needs_shell
+def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """Defect: a second `save_source` of bytes that an earlier Source keeps reuses that Source's page and writes
+    nothing, yet its line printed "Saved" with the second title, which no page carries. The line names the kept page
+    by its own title and says that the second save's title and details were not added."""
+    from evermatter import lexstore
+
+    payload = b"board pack bytes \x00\xff\n"
+    file = tmp_path / "board-pack.bin"
+    file.write_bytes(payload)
+    upload = {"source_kind": "session", "upload": {"path": str(file)}}
+
+    with _listening(upload_env[-1]) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        first = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack", **upload})
+        first_rc, first_output = _run_line(first["send"]["shell"], tmp_path)
+        # The digest catalogue catches up off the request path; a rebuild stands for that wait.
+        lexstore.get_store(upload_env[0]).rebuild_atomic()
+        second = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack draft", **upload})
+        rc, output = _run_line(second["send"]["shell"], tmp_path)
+
+    assert first_rc == 0, first_output
+    kept_page = json.loads(first_output.splitlines()[1].removeprefix("diagnostics: "))["page"]
+    assert rc == 0, output
+    sentence, diagnostics = output.splitlines()
+    assert sentence == "Already saved as Board pack; this save's title and details were not added.", output
+    named = json.loads(diagnostics.removeprefix("diagnostics: "))
+    assert named["page"] == kept_page and named["state"] == "already_stored", named
+    assert _status(upload_env, second["diagnostics"]["status"])["state"] == "saved"
+    assert not [page for page in upload_env[0].rglob("*.md") if "Board pack draft" in page.read_text("utf-8")]
+
+
+@needs_shell
 @pytest.mark.parametrize("shell", SHELLS)
 def test_the_served_line_sends_a_file_over_the_one_request_cap_in_parts(upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
     _lower_caps(monkeypatch, one=64 * 1024, part=48 * 1024)

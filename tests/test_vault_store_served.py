@@ -4941,21 +4941,22 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
 
 
 @pytest.mark.parametrize(
-    ("fault", "outcome", "state"),
+    "fault",
     [
-        # The store would not release the reply of a leaf that wrote nothing: a definite not-saved, bytes held.
-        (runtime.TerminalReadUnavailable("terminal_read_not_taken"), "Not saved:", "held"),
-        # A fault while reading the reply leaves the outcome unknown, so the send recovers by digest.
-        (RuntimeError("terminal filter fault"), "Whether it was saved is not known yet.", None),
+        # The store would not release the reply of a leaf that wrote nothing.
+        runtime.TerminalReadUnavailable("terminal_read_not_taken"),
+        # A fault while reading the reply leaves the save's outcome unknown to the send.
+        RuntimeError("terminal filter fault"),
     ],
     ids=["reply-not-released", "reply-read-fault"],
 )
-def test_a_source_save_whose_withheld_reply_cannot_recover_by_digest_names_no_other_page(
-        stored, upload_env, monkeypatch, fault, outcome, state):  # noqa: F811
-    """A second Source capture of the same bytes reuses the first capture's page and writes nothing, so a digest
-    lookup for its withheld reply would hand back the first capture's page as this save's receipt. Whatever the
-    withheld answer is, it names no page as this save's, and the status is the second save's own; the held file's
-    next save reaches the reused page's own answer."""
+def test_a_reused_source_capture_whose_reply_is_withheld_answers_already_saved_with_the_kept_page(
+        stored, upload_env, monkeypatch, fault):  # noqa: F811
+    """Defect: a second Source capture of the same bytes reuses the first capture's page, writes nothing and spends
+    its hold. With its reply withheld, the send answered that the file was held and named a redeem that could only
+    fail, and the status read held, then failed; after a read fault it read unknown for good. The save's own replay
+    record names the page that keeps the file, so the send answers already saved with that page by its own title,
+    and the status reads saved with it."""
     from evermatter import schema as schema_module
     from evermatter import upload_handoff
     from exomem.governance import principal
@@ -4987,15 +4988,17 @@ def test_a_source_save_whose_withheld_reply_cannot_recover_by_digest_names_no_ot
             status = upload_handoff.read_status(root, second["diagnostics"]["status"])
 
     assert arrived_first.status_code == 201, arrived_first.text
-    first_page = arrived_first.json()["diagnostics"]["page"]
-    assert arrived.status_code == 202, arrived.text
-    body = arrived.json()
-    assert body["outcome"].startswith(outcome), body
-    if state is not None:
-        assert status["state"] == state, status
-    assert first_page not in json.dumps(body), body
-    assert first_page not in json.dumps(status), status
-    assert status["state"] != "failed", status
+    kept = arrived_first.json()["diagnostics"]
+    assert arrived.status_code == 201, arrived.text
+    assert arrived.json() == {
+        "outcome": "Already saved as First kept recording; this save's title and details were not added.",
+        "diagnostics": {"status": second["diagnostics"]["status"], "page": kept["page"], "ref": kept["ref"],
+                        "state": "already_stored"},
+    }, arrived.json()
+    assert status["state"] == "saved", status
+    assert status["receipt"]["page"] == kept["page"], status
+    # A spent hold has nothing to redeem: the status names neither the held file nor a save step.
+    assert "file" not in status and "next" not in status, status
 
 
 def test_a_plain_upload_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811
