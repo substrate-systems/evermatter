@@ -507,7 +507,8 @@ def test_a_save_that_was_not_confirmed_is_named_apart_and_leaves_once_settled_as
     write_intake_settle.settle(vault, ref, "landed")
 
     assert _counts(first) == "1 save not confirmed; see review."
-    assert 'Not confirmed: "Field notes". It may have landed. Read its target to check' in first
+    # The row carries no read-first mark, as an earlier release left it, so its line puts the read first.
+    assert 'Not confirmed: "Field notes". It may have landed. "Field notes" may have changed after this save' in first
     assert _notice_for(vault, sender) is None
 
 
@@ -846,11 +847,12 @@ def test_a_save_with_no_title_is_named_by_its_notes_file_name(
     assert "Knowledge Base" not in named
 
 
-def test_a_queued_save_whose_outcome_is_not_known_offers_no_settle_and_its_dismissal_says_so(
+def test_a_queued_save_whose_outcome_is_not_known_names_the_read_first_and_its_dismissal_says_so(
     vault: Path, managers, drainer, signed_logins, monkeypatch,
 ) -> None:
-    """Defect: the line for an outcome-unknown queued save said that the person settles it in review, and a queued
-    save takes no settlement, so the agent could not follow it; the dismissal also said the save did not save."""
+    """Defect: the line for an outcome-unknown queued save said that the person settles it in review, which the agent
+    could not follow; the dismissal also said the save did not save. An edit that an earlier release left unmarked
+    may have been overtaken, so its line puts the read first (OpenSpec settle-unknown-save-outcomes, task 5.3)."""
     monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     sender = _login("login-a")
     _, holder = managers
@@ -863,12 +865,9 @@ def test_a_queued_save_whose_outcome_is_not_known_offers_no_settle_and_its_dismi
     named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not confirmed"))
     with request_scope(sender):
         prepared = write_intake_settle.prepare(vault, failed["ref"], "dismiss", None, "the save landed")
-        with pytest.raises(OpError) as settle_refused:
-            write_intake_settle.prepare(vault, failed["ref"], "settle", "landed", "the save landed")
 
-    assert "settle" not in named
-    assert write_intake_settle.UNCONFIRMED_NEXT_STEP in named
-    assert settle_refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert "do not send it again on your own" in named and "settle it as superseded" in named
+    assert "settle it in review" not in named
     assert "whose outcome is not known" in prepared["for_the_person"]
     assert "did not save" not in prepared["for_the_person"]
 
@@ -931,7 +930,9 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     said = {line.split('"')[1]: line for line in notice if line.startswith(("Not saved", "Not confirmed"))}
     assert "Correct it and send it again" in said["Refused note"]
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
-    assert "send it again" not in said["Unconfirmed note"] and "check whether it did" in said["Unconfirmed note"]
+    # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
+    assert "do not send it again on your own" in said["Unconfirmed note"]
+    assert "Correct it" not in said["Unconfirmed note"]
     assert not any(word in line for line in said.values() for word in ("SCHEMA_ENUM", "remember", refused, unconfirmed))
     for ref in (refused, unconfirmed):
         assert ref in notice[-1]
@@ -1219,3 +1220,100 @@ def test_a_sign_in_that_may_not_read_stored_details_neither_reads_nor_prepares_a
         write_intake_settle.prepare(vault, ref, "dismiss", None, "the person no longer wants it")
 
     assert read_refused.value.code == prepare_refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+
+
+# --- OpenSpec settle-unknown-save-outcomes, task 5.1: a committed identical save closes a not-confirmed row.
+
+_AN_OBSERVATION = {**test_write_intake._ADD_TO_THE_FLAG_PAGE, "path": _OTHER_PAGE, "content": "Vacuum per table"}
+
+
+def _queue_a_save_whose_answer_is_lost(vault: Path, holder, monkeypatch, command, call, sender) -> str:
+    """Queue `call` behind a held replay whose request ends outcome unknown and writes nothing; its reference."""
+    real = write_intake.invoke_in_background
+
+    def lost(principal, descriptor, invoked, *args, **kwargs):
+        # The held save ahead is an observation too: only `call` loses its answer.
+        if invoked.name == command.name and all(kwargs.get(key) == value for key, value in call.items()):
+            raise OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer",
+                          details={"status": "unknown", "committed": None})
+        return real(principal, descriptor, invoked, *args, **kwargs)
+
+    first, paused = test_write_intake._queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    monkeypatch.setattr(write_intake, "invoke_in_background", lost)
+    try:
+        queued = test_write_intake._send(command, vault, call, principal=sender)
+    finally:
+        paused.set()
+    test_write_intake._wait_for_state(vault, first, "applied")
+    ref = queued["queued_write"]["ref"]
+    test_write_intake._failed_and_drained(vault, ref)
+    _wait_for_recorded_call(vault)
+    monkeypatch.setattr(write_intake, "invoke_in_background", real)
+    return ref
+
+
+def _not_confirmed(vault: Path, who) -> list[str]:
+    notice = _notice_for(vault, who) or ""
+    return [line for line in notice.splitlines() if line.startswith("Not confirmed")]
+
+
+def test_a_not_confirmed_observation_sent_again_lands_leaves_the_notice_and_names_a_possible_second_copy_once(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the resent observation landed, yet its not-confirmed line stayed, and nobody learned that the note
+    might now hold it twice."""
+    sender = _login("login-a")
+    _, holder = managers
+    observe = test_write_intake._command("observe_memory")
+    _queue_a_save_whose_answer_is_lost(vault, holder, monkeypatch, observe, _AN_OBSERVATION, sender)
+    assert len(_not_confirmed(vault, sender)) == 1
+
+    reply = test_write_intake._send(observe, vault, _AN_OBSERVATION, principal=sender)
+
+    assert reply["user_summary"].count(write_intake_settle.SECOND_COPY[0]) == 1, reply
+    assert _not_confirmed(vault, sender) == []
+
+
+def test_a_kept_not_confirmed_observation_sent_again_closes_the_same_way(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a kept save closed only from the `kept` state, so a kept save whose outcome was unknown stayed named
+    after its identical call landed."""
+    sender = _login("login-a")
+    observe = test_write_intake._command("observe_memory")
+    lost = OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer",
+                   details={"status": "uncertain", "committed": None})
+    with request_scope(sender):
+        ref = kept.keep_exit(vault, observe, dict(_AN_OBSERVATION), lost).kept["ref"]
+    _end_every_grace(vault)
+    assert len(_not_confirmed(vault, sender)) == 1
+
+    reply = test_write_intake._send(observe, vault, _AN_OBSERVATION, principal=sender)
+
+    assert reply["user_summary"].count(write_intake_settle.SECOND_COPY[0]) == 1, reply
+    assert _not_confirmed(vault, sender) == []
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        # A kept row of the same call closes as its resend's landing, as a kept refusal does.
+        assert conn.execute("SELECT state FROM intake WHERE id = ?",
+                            (ref.removeprefix(write_intake.REF_PREFIX),)).fetchone() == ("applied",)
+
+
+def test_an_identical_records_edit_closes_its_not_confirmed_row_with_no_second_copy_sentence(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect if an edit carried the sentence: an edit cannot write twice, so the warning would only mislead."""
+    sender = _login("login-a")
+    _, holder = managers
+    record = test_write_intake._command("record_memory")
+    collection = test_write_intake._ledger_declaring_a_status(vault)
+    guards, _row_id = test_write_intake._record_a_draft_entry(vault, collection)
+    edit = test_write_intake._status_call(collection, "update", "published", **guards)
+    _queue_a_save_whose_answer_is_lost(vault, holder, monkeypatch, record, edit, sender)
+    assert len(_not_confirmed(vault, sender)) == 1
+
+    reply = test_write_intake._send(record, vault, edit, principal=sender)
+
+    assert write_intake_settle.SECOND_COPY[0] not in json.dumps(reply), reply
+    rows = test_write_intake._send(record, vault, {"action": "query", "collection": collection})["rows"]
+    assert [row["status"] for row in rows] == ["published"]
+    assert _not_confirmed(vault, sender) == []

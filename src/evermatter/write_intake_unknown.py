@@ -272,7 +272,7 @@ def sweep_unclassified(vault_root: Path) -> int:
     Each row is classified from its stored call, every update read-first from now (decision 3). A queued row that holds
     its arguments also takes its call digest and target key, and one target check: a match ends it applied, inferred.
     A step stops at `STEP_ROWS` rows or `STEP_ARGUMENT_BYTES` of stored arguments, and takes at least one row. Returns
-    the rows classified. Never raises.
+    the rows it ended, as the sweep counts the saves it settled; a mark alone settles nothing. Never raises.
     """
     from . import write_intake, write_intake_kept
 
@@ -298,14 +298,14 @@ def sweep_unclassified(vault_root: Path) -> int:
     except Exception:  # noqa: BLE001 - the next pass reads them again
         log.warning("the unclassified-save step could not read its rows", exc_info=True)
         return 0
-    classified = 0
+    ended = 0
     for row in rows:
         try:
-            classified += _classify_swept(vault_root, row)
+            ended += _classify_swept(vault_root, row)
         except Exception:  # noqa: BLE001 - one row's failure leaves it for the next pass
             log.warning("an earlier-release unknown save could not be classified: intake %s", row["id"],
                         exc_info=True)
-    return classified
+    return ended
 
 
 def _unclassified_sql() -> str:
@@ -315,6 +315,7 @@ def _unclassified_sql() -> str:
 
 
 def _classify_swept(vault_root: Path, row: sqlite3.Row) -> bool:
+    """Classify one unmarked row, or end it applied when its target holds what it sent; whether it ended."""
     from . import write_intake, write_intake_kept
 
     leaf = stored_leaf(row["command"], row["arguments"], row["argument_form"], row["surface"])
@@ -338,7 +339,7 @@ def _classify_swept(vault_root: Path, row: sqlite3.Row) -> bool:
             if target is not None:
                 write_intake_kept.record_failure_target(conn, row["id"], row["generation"], target)
     write_intake._note_failed(vault_root)  # noqa: SLF001 - the reply's block reads the row again
-    return True
+    return False
 
 
 def _end_inferred(vault_root: Path, intake_id: str, generation: int) -> bool:

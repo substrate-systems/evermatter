@@ -3213,7 +3213,30 @@ class Admission:
                 if row["state"] in (APPLIED, FAILED) else None
         if not owned:
             # Another sign-in's save is the newest of the origin: its state answers, never its receipt (decision 4).
-            return self._earlier_answer(row, payload, now, claims_read)
+            answer = self._earlier_answer(row, payload, now, claims_read)
+            # Where it lets the call run, the caller's own live receipt still answers: a legacy repeat can leave
+            # another login's refused row above the caller's own landed save, which must not run twice.
+            return answer if answer is not None else self._own_answer(now, claims_read)
+        return self._owned_answer(row, payload, now, observed_open, claims_read, position=position)
+
+    def _own_answer(self, now: float, claims_read: bool) -> dict[str, Any] | _QueueAgain | _Held | None:
+        """The caller's own newest live receipt of the origin under its login or a verified older alias, if any."""
+        with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
+            sequence = write_intake_access.latest_scoped_retry_sequence(conn, self.principal, self.origin, now)
+            row = None if sequence is None else conn.execute(
+                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
+            scopes = self.receipt_scopes
+            if not write_intake_access.exact_lookup_matches(conn, row, self.principal, scopes):
+                return None
+            exact = write_intake_access.row_matches(row, scopes)
+            position = _position(conn, row["seq"], scopes) if exact and row["state"] in _OPEN_STATES else None
+            payload = conn.execute("SELECT outcome, error FROM intake WHERE seq = ?", (row["seq"],)).fetchone() \
+                if row["state"] in (APPLIED, FAILED) else None
+        return self._owned_answer(row, payload, now, None, claims_read, position=position)
+
+    def _owned_answer(self, row: sqlite3.Row, payload: sqlite3.Row | None, now: float, observed_open: str | None,
+                      claims_read: bool, *, position: int | None) -> dict[str, Any] | _QueueAgain | _Held | None:
+        """Answer a call from a retained row of its own login."""
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=position)
         if row["finished_at"] is None or (
@@ -3595,18 +3618,18 @@ class Admission:
         return self._source_receipt(winner, accepted=inserted)
 
     def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
-                     hold_head: bool = False, verified: bool) -> dict[str, Any]:
+                     hold_head: bool = False, verified: bool, passed_claim: str | None = None) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
         # the insert count keeps a later save behind it in the same gap.
         self.drainer.begin_insert()
         try:
             try:
                 receipt, inserted = self._insert(reason, create=False, settles_through=settles_through,
-                                                 hold_head=hold_head, verified=verified)
+                                                 hold_head=hold_head, verified=verified, passed_claim=passed_claim)
             except FileNotFoundError:
                 # The first acceptance on this vault creates the store.
                 receipt, inserted = self._insert(reason, create=True, settles_through=settles_through,
-                                                 hold_head=hold_head, verified=verified)
+                                                 hold_head=hold_head, verified=verified, passed_claim=passed_claim)
             if inserted is not None:
                 self.drainer.note_accepted(
                     self.origin, inserted, legacy_alias=write_intake_access.may_need_alias(self.principal),
@@ -3623,6 +3646,11 @@ class Admission:
                 raise
             except Exception as error:  # noqa: BLE001 - the retained claim rules out inline fallback
                 raise _scoped_retry_unavailable() from error
+            if retained is None and passed_claim is None:
+                # The retained row answered no claim: its save ended unresolved, or another sign-in's login ended
+                # before it ran (OpenSpec settle-unknown-save-outcomes, decisions 1 and 4). Queue past it, once.
+                return self._accept_once(reason=reason, started=started, settles_through=settles_through,
+                                         hold_head=hold_head, verified=verified, passed_claim=receipt.id)
             if retained is None:
                 raise _scoped_retry_unavailable()
             return retained
@@ -3632,11 +3660,11 @@ class Admission:
 
     def _insert(
         self, reason: str, *, create: bool, settles_through: ReplayOrigin | None = None, hold_head: bool = False,
-        verified: bool,
+        verified: bool, passed_claim: str | None = None,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         intake_id = uuid.uuid4().hex
         try:
-            return self._insert_held(intake_id, reason, create, settles_through, hold_head, verified)
+            return self._insert_held(intake_id, reason, create, settles_through, hold_head, verified, passed_claim)
         except BaseException:
             with _RUNNING_RECEIPTS_LOCK:
                 _RUNNING_RECEIPTS.discard(intake_id)
@@ -3644,7 +3672,7 @@ class Admission:
 
     def _insert_held(
         self, intake_id: str, reason: str, create: bool, settles_through: ReplayOrigin | None, hold_head: bool,
-        verified: bool,
+        verified: bool, passed_claim: str | None = None,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         from . import write_intake_capacity
 
@@ -3664,7 +3692,7 @@ class Admission:
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
             claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(settles_through),
-                                       title=_stored_title(self.arguments, self.command))
+                                       title=_stored_title(self.arguments, self.command), passed_claim=passed_claim)
             if claimed is not None:
                 try:
                     # Read a competing terminal's payload only through the
@@ -3738,8 +3766,12 @@ class Admission:
 
     def _insert_row(
         self, conn: sqlite3.Connection, intake_id: str, now: float, reason: str, *, encoded: str, title: str | None,
+        passed_claim: str | None = None,
     ) -> int | None:
-        """Insert the row, or return the sequence of a retained retry claim without inserting."""
+        """Insert the row, or return the sequence of a retained retry claim without inserting.
+
+        `passed_claim` names a retained row that its answer read as no claim; it alone does not stop the insert.
+        """
         # Only the create path runs the schema, so an existing store from before the marker gains it here.
         _add_declaration_marker(conn)
         _add_retry_indexes(conn)
@@ -3747,7 +3779,8 @@ class Admission:
             claimed = write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
         except (OSError, sqlite3.Error) as error:
             raise _scoped_retry_unavailable() from error
-        if claimed is not None:
+        if claimed is not None and (passed_claim is None or conn.execute(
+                "SELECT id FROM intake WHERE seq = ?", (claimed,)).fetchone()[0] != passed_claim):
             return claimed
         if not write_intake_access.indexed(conn):
             if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:

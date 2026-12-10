@@ -284,7 +284,8 @@ def _unknown_records_edit(vault: Path, who, *, versioned: bool) -> tuple[str, di
 
     collection = _ledger_declaring_a_status(vault)
     guards, _row_id = _record_a_draft_entry(vault, collection)
-    target = guards if versioned else {"item_key": guards["item_key"]}
+    # An edit by key alone names the row's key in `item_id` and sends no version guard.
+    target = guards if versioned else {"item_id": guards["item_key"]}
     call = _status_call(collection, "update", "published", **target)
     unknown = OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer",
                       details={"status": "uncertain", "committed": None})
@@ -330,7 +331,8 @@ def _queued_unknown_edit(vault: Path, holder, monkeypatch, who) -> str:
 
 _PAGE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
 _EDIT = {"path": _PAGE, "why": "a source corrected the threshold",
-         "operation": {"kind": "replace_string", "old_string": "autovacuum", "new_string": "auto-vacuum"}}
+         "operation": {"kind": "replace_string", "old_string": "lose index-scan performance",
+                       "new_string": "lose index-scan speed"}}
 
 
 @pytest.mark.parametrize("held", ["queued", "kept"])
