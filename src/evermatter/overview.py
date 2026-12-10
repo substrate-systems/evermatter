@@ -264,7 +264,7 @@ def _file_kept_by_rules(root: Path, rel: str, include_hidden: bool) -> bool:
     return access.access_tier(root, rel) != access.TIER_EXCLUDED
 
 
-def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, omission_visibility):
+def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, omission_visibility, path_concealed):
     """Prune one directory at a time using the same rules for counts and root presence."""
     for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
         dirnames.sort()
@@ -303,12 +303,14 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
             if not _file_kept_by_rules(root, child_rel, include_hidden):
-                if (not unsafe_name and (include_hidden or not fn.startswith("."))
+                if ((include_hidden or not fn.startswith("."))
                         and reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME"
-                        and not access.refuse_if_excluded(root, child_rel)
-                        and omission_visibility(child_rel)[0]
-                        and _file_measurement(Path(dirpath) / fn, stored_entries.get(fn)) is not None):
-                    unsafe_name = True
+                        and not access.refuse_if_excluded(root, child_rel)):
+                    withheld = release_keep is not None and path_concealed(child_rel, False)
+                    report = not withheld and not unsafe_name and omission_visibility(child_rel)[0]
+                    if (withheld or report) and _file_measurement(Path(dirpath) / fn, stored_entries.get(fn)) is not None:
+                        pruned += int(withheld)
+                        unsafe_name |= report
                 continue
             # … and neither do withheld pages, so they cannot reach a count, a
             # sample, a size ranking or a junk list. Pruned silently: a
@@ -467,6 +469,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     from .governance import egress as _egress
 
     omission_visibility = _egress.browse_omission_visibility(root)
+    path_concealed = _egress.browse_path_concealment(root)
     unreadable_release = False
 
     def note_unavailable(path: str) -> None:
@@ -493,7 +496,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
 
     skipped = None if restricted_store_read else skipped_dirs
     for dirpath, rp, root_rp, dirnames, filenames, kept_files, stored_entries, source, pruned, unsafe_name in _overview_walk(
-        root, scan, rel, include_hidden, release_keep, skipped, omission_visibility,
+        root, scan, rel, include_hidden, release_keep, skipped, omission_visibility, path_concealed,
     ):
         depth = 0 if not rp else rp.count("/") + 1
         max_depth_seen = max(max_depth_seen, depth)
@@ -587,6 +590,13 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             pst.ml_rec += st.ml_rec
             pst.pruned_rec += st.pruned_rec
 
+    # The walk visits parents first. An empty child of a withheld folder must also disappear from totals.
+    absent: set[str] = set()
+    if release_keep is not None or restricted_store_read:
+        for rp, st in dirstats.items():
+            if rp and not st.files_rec and (restricted_store_read or st.pruned_rec or rp.rpartition("/")[0] in absent):
+                absent.add(rp)
+
     # select shown folders: depth cap rolls deeper folders into ancestors,
     # breadth cap keeps the busiest children with an explicit omitted count
     shown: dict[str, int] = {}
@@ -598,7 +608,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             # Use the same visible children for the tree and its omitted count.
             children = [child for child in children if dirstats[child].files_rec > 0]
         if st.depth >= max_depth:
-            shown[rp] = len(children)
+            shown[rp] = sum(child not in absent for child in children) if absent else len(children)
             return
         ranked = sorted(children, key=lambda c: (-dirstats[c].files_rec, c))
         keep = ranked[:BREADTH_CAP]
@@ -670,10 +680,6 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     # withheld files is not a folder the caller can see, so it is neither
     # counted nor measured for depth. (Nothing is pruned for a caller who may
     # see everything, so these are the unfiltered totals for them.)
-    absent = {
-        rp for rp, st in dirstats.items()
-        if rp and st.files_rec == 0 and (restricted_store_read or st.pruned_rec > 0)
-    }
     if absent:
         max_depth_seen = max(
             (st.depth for rp, st in dirstats.items() if rp not in absent), default=0

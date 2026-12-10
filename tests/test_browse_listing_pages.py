@@ -193,6 +193,40 @@ def test_an_external_caller_cannot_distinguish_a_concealed_folder_from_a_missing
     assert str(missing.value).startswith("NOT_FOUND:")
 
 
+@pytest.mark.parametrize("selector", [
+    pytest.param('paths: ["Notes/Inventory/Screened", "Notes/Inventory/Screened/**"]', id="folder-scope"),
+    pytest.param('paths: ["Notes/Inventory/Screened/**"]', id="descendant-scope"),
+])
+def test_parent_overview_counts_an_authorised_empty_folder_and_hides_a_withheld_tree(
+    vault: Path, selector: str,
+) -> None:
+    scope = "Knowledge Base/Notes/Inventory"
+    parent = vault / scope
+    (parent / "Open").mkdir(parents=True)
+    (parent / "readable.md").write_text("Available note.\n", encoding="utf-8")
+    screened = parent / "Screened"
+    (screened / "Empty").mkdir(parents=True)
+    (screened / "Nested").mkdir()
+    (screened / "Nested" / "a／b.md").write_text("Withheld note.\n", encoding="utf-8")
+    _govern_browse(vault, "external", selector)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        present = commands.op_browse_memory(vault, path=scope)
+        depth_capped = commands.op_browse_memory(vault, path=scope, max_depth=0)
+        (screened / "Nested" / "a／b.md").unlink()
+        (screened / "Nested").rmdir()
+        (screened / "Empty").rmdir()
+        screened.rmdir()
+        missing = commands.op_browse_memory(vault, path=scope)
+        missing_depth_capped = commands.op_browse_memory(vault, path=scope, max_depth=0)
+
+    assert missing["totals"]["dirs"] == 1
+    assert missing["totals"]["max_depth_seen"] == 1
+    assert missing_depth_capped["tree"][0]["children_omitted"] == 1
+    assert present == missing
+    assert depth_capped == missing_depth_capped
+
+
 def test_an_anonymous_omission_is_reported_on_its_own_page(vault: Path) -> None:
     from evermatter.governance.principal import library_scope
 
