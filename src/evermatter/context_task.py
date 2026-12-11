@@ -1466,7 +1466,7 @@ def _checked_prefix(result: dict[str, Any], passed: set[int]) -> dict[str, Any]:
     claimed = (result.get("cited_recording") or {}).get("outcome") in ("attached", "brought_in")
     if claimed and not any(item.get("recording_passage") for item in served):
         # The deadline dropped the passage's carrier, so the report must not claim a passage that is not served.
-        # The displaced and evicted leads stay named: the brought-in page keeps its place without the passage.
+        # The report keeps naming the displaced and evicted leads, so a dropped carrier's cost stays visible.
         result["cited_recording"] = {**result["cited_recording"], "outcome": "left_out"}
     result["state"] = "partial"
     _add_missing(result, "budget")

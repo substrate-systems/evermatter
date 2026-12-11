@@ -46,7 +46,7 @@ Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible
 
 #### Scenario: A brought-in page loses its passage
 
-- **WHEN** a citing page joined the leads, and its passage is then left out for room, time or a failed read
+- **WHEN** a citing page joined the leads, and the room or the projection's deadline then leaves its passage out
 - **THEN** the page keeps its place, the outcome is `left_out`, and `cited_recording.displaced` still names the displaced lead
 
 #### Scenario: No page cites the recording

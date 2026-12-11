@@ -81,7 +81,7 @@ No word list, vocabulary constant or special case decides anything in this step.
 
 `working_set.task_candidates` finds the recall leads, and `context_task.compile_context` serves them. The context catalogue keeps Evidence pages out of the leads (`vault.in_append_only_tree`), and this change keeps that rule. The recall policy admits Evidence pages (`recall_policy.is_recall_candidate`), so a recording's segments are rows of the resident recall matrix.
 
-The dense reading (`_resident_vector_paths`) scores every row of that matrix with one product, then masks the scores to the catalogue's allowed pages. It now keeps the unmasked scores and the threshold for the request. The step encodes nothing and scores no row a second time.
+The dense reading (`_resident_vector_paths`) scores every row of that matrix with one product, then masks the scores to the catalogue's allowed pages. It now keeps the unmasked scores and the threshold for the request. The step encodes nothing. It scores a second time only the rows of the citing pages, to choose among them.
 
 The step runs in `task_candidates` after fusion, where the leads are cut to the lead limit (`MAX_CANDIDATES`). It reads the turn's dense reading, or the focus's when the turn is empty. It runs whenever that reading produced scores. Its stale rows are already left out, so a `lane_failed` state that a stale page elsewhere caused does not stop the step. A restricted caller gets no dense reading, so the step does not run for it.
 
@@ -139,7 +139,7 @@ The egress serves task connections only to a caller with full source access, and
 The task-context block carries `cited_recording.outcome` whenever the step ran, and the compact reply moves it to `diagnostics` with every other block field. A caller without full source access gets no dense reading, so its block has no `cited_recording` field. The outcomes:
 
 - `attached`: the passage rides a lead that discovery found, or the method item that replaced it.
-- `brought_in`: the citing page joined the leads with the passage. `cited_recording.displaced` names the lead that it displaced, if any. The page keeps its place when its passage is later left out, because its cited recording matched the turn and its `sources` lead to that recording. The outcome is then `left_out`, and `displaced` and `evicted` stay in the report.
+- `brought_in`: the citing page joined the leads with the passage. `cited_recording.displaced` names the lead that it displaced, if any. The page keeps its place when the room or the projection's deadline later leaves its passage out, because its cited recording matched the turn and its `sources` lead to that recording. The outcome is then `left_out`, and `displaced` stays in the report. A failed read gives `read_failed` instead. At the final guard, a page and its passage stay or drop together (D11).
 - `left_out`: the step chose a recording, and no served item carries its passage. The turn slice serves every citing page, the window holds no timed line, the room cannot hold the cut matched line, or the deadline stopped the carrier's projection. The block reports `budget` when room or time was short.
 - `none_qualified`: no admitted recording cleared the threshold within the lead limit.
 - `not_cited`: recordings qualified, and no allowed compiled page lists one by path.
