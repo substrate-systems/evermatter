@@ -151,6 +151,36 @@ def test_an_outside_body_edit_with_an_intact_relations_block_is_imported(
     assert not rows(stored, "SELECT path FROM store_held")
 
 
+def test_an_import_between_a_projection_and_its_record_leaves_the_projection_unheld(
+    stored, writer, projecting, importing, related_pages, monkeypatch,
+):
+    """An importer that holds a projection with a relations block as a person's edit when the file
+    watcher's import reads it after the projector published it and before the projector recorded it,
+    so that no later revision of the page reaches its file again."""
+    source, _target = related_pages
+    grown = source + b"\n- [finding] The tide turned early. ^early\n"
+    commit(writer, **put(ALPHA, grown))
+    record = projector.Projector._record_projected
+    watched = []
+
+    def import_before_the_record(self, page, *rest):
+        if page.path == ALPHA and not watched:
+            watched.append(importing.import_paths([ALPHA]))
+        return record(self, page, *rest)
+
+    monkeypatch.setattr(projector.Projector, "_record_projected", import_before_the_record)
+    assert projecting.run_pass().projected == 1
+    assert (watched[0].held, rows(stored, "SELECT path FROM store_held")) == ([], [])
+    watch = grown + b"\n- [decision] Keep the evening watch. ^watch\n"
+    commit(writer, **put(ALPHA, watch))
+
+    assert projecting.run_pass().projected == 1
+
+    projected = (stored / ALPHA).read_bytes()
+    assert projected != watch and relationship_files.strip_block(projected) == watch
+    assert not rows(stored, "SELECT path FROM store_held")
+
+
 def test_an_outside_edit_in_a_variant_folder_gets_one_name_advice_item(
     stored, writer, projecting, importing, monkeypatch
 ):

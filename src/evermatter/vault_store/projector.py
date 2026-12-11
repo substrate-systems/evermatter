@@ -37,6 +37,7 @@ from sqlite3 import Connection
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .. import held_fs, mutation_lock, reserved_paths, vault
+from ..cli_ops import OpError
 from ..collection_store import preview, runtime
 from . import mode, ownership, read, relationship_files, relationships, write
 
@@ -238,9 +239,10 @@ class Facts:
     def own_hashes(self) -> frozenset[str]:
         """The hashes of a file that Evermatter put at this path and that a person did not change.
 
-        With no manifest row, no queued intent, no queued move away and nothing stored, Evermatter's
-        life at this path has ended: a file with bytes of that life is a person's restore, so none
-        are Evermatter's.
+        Each is a page without its relations block, as the audit trail records it; a file with a
+        block takes a read of its bytes (``is_own_projection``). With no manifest row, no queued
+        intent, no queued move away and nothing stored, Evermatter's life at this path has ended: a
+        file with bytes of that life is a person's restore, so none are Evermatter's.
         """
         if (
             self.manifest is None
@@ -416,7 +418,6 @@ class Projector:
 
     def run_pass(self) -> PassReport:
         """Project every intent that is queued now and not held, oldest first, and report it."""
-        from ..cli_ops import OpError
         from ..writer_lease import TRANSIENT_WRITER_CODES
 
         report = PassReport()
@@ -560,6 +561,13 @@ class Projector:
             body, artifact, obsolete = self._prepare_relationship_projection(page, intent, staged)
             projected = hashlib.sha256(body).hexdigest() if body is not None else None
             verdict = _judge_write(facts, None if disk is None else disk.sha256, projected=projected)
+            if verdict is Judgement.HOLD_EDIT:
+                # Only a file about to be held is read whole: it may be Evermatter's own projection.
+                disk = observe(filesystem, intent.path, keep_body=True)
+                verdict = _judge_write(
+                    facts, None if disk is None else disk.sha256, projected=projected,
+                    own_projection=disk is not None and is_own_projection(self._root, facts, disk.body),
+                )
             self._apply_write(filesystem, facts, disk, verdict, report, body, artifact, obsolete)
 
     def _prepare_relationship_projection(
@@ -614,7 +622,7 @@ class Projector:
                 body=None,
             )
         elif verdict is Judgement.HOLD_EDIT:
-            self._hold_edit(filesystem, report, facts, store_revision=page.revision)
+            self._hold_edit(filesystem, report, facts, store_revision=page.revision, kept=disk)
         elif verdict is Judgement.IN_PLACE:
             assert disk is not None
             # A retry after a refused flush or install finds the file in place. It cannot know which
@@ -1016,12 +1024,15 @@ class Projector:
         facts: Facts,
         *,
         store_revision: int | None,
+        kept: OnDisk | None = None,
     ) -> None:
         """Keep a person's file and its bytes: it is neither the projection nor Evermatter's own.
 
-        A file above ``HELD_BODY_LIMIT`` is held by its hash alone; its bytes stay in the file.
+        ``kept`` is a read of the file that already holds its bytes, which the hold reuses. A file
+        above ``HELD_BODY_LIMIT`` is held by its hash alone; its bytes stay in the file.
         """
-        kept = observe(filesystem, facts.path, keep_body=True)
+        if kept is None or kept.body is None:
+            kept = observe(filesystem, facts.path, keep_body=True)
         if kept is None:
             raise Deferred("the file vanished while it was being held")
         self._hold(
@@ -1225,9 +1236,15 @@ class Judgement(enum.Enum):
     HOLD_DELETE = enum.auto()
 
 
-def _judge_write(facts: Facts, sha256: str | None, *, projected: str | None = None) -> Judgement:
+def _judge_write(
+    facts: Facts, sha256: str | None, *, projected: str | None = None, own_projection: bool = False,
+) -> Judgement:
     """Whether the file with ``sha256`` at a path (None: no file) may be left, replaced or
-    written, or is a person's, held."""
+    written, or is a person's, held.
+
+    ``own_projection`` says that a read of the file's bytes found Evermatter's own projection with a
+    relations block (``is_own_projection``), which its hash alone cannot show.
+    """
     page, manifest = facts.page, facts.manifest
     assert page is not None
     if sha256 is None:
@@ -1240,9 +1257,41 @@ def _judge_write(facts: Facts, sha256: str | None, *, projected: str | None = No
         return Judgement.PUBLISH
     if sha256 == (projected or page.sha256):
         return Judgement.IN_PLACE
-    if sha256 != page.sha256 and sha256 not in facts.own_hashes:
+    if sha256 != page.sha256 and sha256 not in facts.own_hashes and not own_projection:
         return Judgement.HOLD_EDIT
     return Judgement.PUBLISH
+
+
+def is_own_projection(vault_root: Path, facts: Facts, body: bytes | None) -> bool:
+    """Whether ``body`` at a stored page's path is Evermatter's projection with a relations block.
+
+    It is when its managed relations block verifies against its own digest, and the page without
+    the block is the stored page or one that the audit trail shows Evermatter wrote at this path
+    at or after the manifest's revision. With no manifest row, the page must be one of the path's
+    current life (``Facts.own_hashes``). A block that does not verify is a person's edit.
+    """
+    if body is None or facts.stored_sha256 is None or not ownership.is_markdown(facts.path):
+        return False
+    # The audit trail, and so ``own_hashes``, names each page without its block: a projection with
+    # a block whose manifest record a busy step or a racing import delayed matches none of them.
+    try:
+        page = relationship_files.strip_block(body)
+    except OpError:
+        return False
+    if len(page) == len(body):
+        return False  # no block: the file's own hash was the whole test
+    sha256 = hashlib.sha256(page).hexdigest()
+    if sha256 == facts.stored_sha256 or sha256 in facts.own_hashes:
+        return True
+    if facts.manifest is None:
+        return False
+    # The manifest's own revision counts here, unlike in ``own_hashes``: a relationship change
+    # reprojects that revision's bytes with a new block, and a later page write moves the store on.
+    with read.snapshot(vault_root) as view:
+        return view.connection.execute(
+            "SELECT 1 FROM store_audit WHERE path = ? AND revision >= ? AND sha256 = ? LIMIT 1",
+            (facts.path, facts.manifest.revision, sha256),
+        ).fetchone() is not None
 
 
 class Removal(enum.Enum):
@@ -1684,7 +1733,6 @@ def _publish(
 
         def publish():
             from .. import media_capacity
-            from ..cli_ops import OpError
 
             capacity = (nullcontext() if allocation_root is None else
                         media_capacity.upload_room(allocation_root, device=parent.identity.device))

@@ -37,7 +37,7 @@ from test_vault_store_migration import (  # noqa: F401
 from evermatter import held_fs, lexstore, reserved_paths, server_runtime
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.vault_store import mode, projector, read, write
+from evermatter.vault_store import mode, projector, read, relationship_files, relationships, write
 
 #: The folder-flush trials name each folder through /proc/self/fd, which only Linux has.
 posix_only_spy = pytest.mark.skipif(
@@ -50,6 +50,19 @@ MOVE_FROM = f"{NOTES}/Drifter.md"
 MOVE_TO = f"{NOTES}/Archive/Drifter.md"
 EDITED = b"---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nAn edit that only the store holds.\n"
 PERSON = b"A person edited this page in an outside editor.\n"
+TIDE = b"# Alpha\n\n- [rule] Check the tide. ^tide\n"
+LAMP = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
+GROWN = TIDE + b"\n- [finding] The tide turned early. ^early\n"
+WATCH = GROWN + b"\n- [decision] Keep the evening watch. ^watch\n"
+#: Alpha's tide rule supports Beta's lamp rule: each page's projection then carries a relations block.
+TIDE_SUPPORTS_LAMP = relationships.Change(
+    actor="owner",
+    identities=(
+        relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+        relationships.UnitIdentity("lamp-id", BETA, "lamp"),
+    ),
+    added=(relationships.Relationship("tide-link", "tide-id", "supports", "lamp-id"),),
+)
 
 
 @pytest.fixture
@@ -673,6 +686,110 @@ def test_a_file_that_exomem_removed_before_a_kill_is_written_again_not_held(
 
     assert (report.held, report.projected) == (0, 1)
     assert (stored / NEW).read_bytes() == second
+
+
+def busy_once(monkeypatch, step):
+    """Make the projector's ``step`` meet a busy store thread on its first call, as a contended boundary does."""
+    original = getattr(projector.Projector, step)
+    calls = []
+
+    def contended(self, *args, **kwargs):
+        calls.append(step)
+        if len(calls) == 1:
+            raise projector.BoundaryBusy("another holder has the vault's mutation boundary")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(projector.Projector, step, contended)
+
+
+@pytest.mark.parametrize("busy_step", ["_project_relation_file", "_record_projected"])
+def test_a_projection_with_a_relations_block_that_a_busy_step_left_unrecorded_takes_the_next_revision(
+    stored, writer, projecting, monkeypatch, busy_step
+):
+    """A projector that holds its own projection as a person's edit when a busy store thread kept a
+    pass from recording a page that it had published with a relations block, and a newer revision
+    committed before the retry: no later revision of the page reaches its file again."""
+    commit(writer, puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)))
+    assert not projecting.run_pass().deferred
+    commit(writer, **put(ALPHA, GROWN), relationship_change=TIDE_SUPPORTS_LAMP)
+    busy_once(monkeypatch, busy_step)
+    assert projecting.run_pass().busy
+    published = (stored / ALPHA).read_bytes()
+    assert published != GROWN and relationship_files.strip_block(published) == GROWN
+    commit(writer, **put(ALPHA, WATCH))
+
+    projecting.run_pass()
+
+    # The page only: the relations file that the busy step left unrecorded keeps its own judgement.
+    assert rows(stored, "SELECT path FROM store_held WHERE path = ?", ALPHA) == []
+    projected = (stored / ALPHA).read_bytes()
+    assert projected != WATCH and relationship_files.strip_block(projected) == WATCH
+    assert rows(stored, "SELECT sha256 FROM store_manifest WHERE path = ?", ALPHA) == [
+        (hashlib.sha256(projected).hexdigest(),)
+    ]
+
+
+def test_a_relationship_change_whose_projection_went_unrecorded_takes_the_next_page_write(
+    stored, writer, projecting, monkeypatch
+):
+    """A projector that knows only the page revisions after the manifest's, so that a block that a
+    relationship change put on the recorded revision's bytes, left unrecorded by a busy store
+    thread, is held as a person's edit once the page is written again."""
+    commit(
+        writer,
+        puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)),
+        relationship_change=TIDE_SUPPORTS_LAMP,
+    )
+    assert not projecting.run_pass().deferred
+    recorded = (stored / ALPHA).read_bytes()
+    commit(writer, relationship_change=relationships.Change(
+        actor="owner",
+        added=(relationships.Relationship("lamp-link", "lamp-id", "supports", "tide-id"),),
+    ))
+    busy_once(monkeypatch, "_project_relation_file")
+    assert projecting.run_pass().busy
+    published = (stored / ALPHA).read_bytes()
+    assert published != recorded and relationship_files.strip_block(published) == TIDE
+    commit(writer, **put(ALPHA, GROWN))
+
+    report = projecting.run_pass()
+
+    assert (report.held, rows(stored, "SELECT path FROM store_held")) == (0, [])
+    assert relationship_files.strip_block((stored / ALPHA).read_bytes()) == GROWN
+
+
+@pytest.mark.parametrize("edit", ["a person's body", "an earlier revision", "an edited block"])
+def test_a_persons_file_that_carries_a_verifying_relations_block_is_still_held(
+    stored, writer, projecting, edit
+):
+    """A projector that takes any file with a relations block for its own, so that the store's next
+    revision replaces a person's edit or restore of the page, or a hand edit of its block."""
+    commit(
+        writer,
+        puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)),
+        relationship_change=TIDE_SUPPORTS_LAMP,
+    )
+    assert not projecting.run_pass().deferred
+    first = (stored / ALPHA).read_bytes()
+    commit(writer, **put(ALPHA, GROWN))
+    assert not projecting.run_pass().deferred
+    block = (stored / ALPHA).read_bytes()[len(GROWN):]
+    edited = {
+        "a person's body": PERSON + block,
+        # The page's first revision, restored from a backup: before the manifest's, so a person's.
+        "an earlier revision": first,
+        "an edited block": GROWN + block.replace(b"Outgoing", b"Hand-written"),
+    }[edit]
+    assert edited != GROWN + block
+    (stored / ALPHA).write_bytes(edited)
+    commit(writer, **put(ALPHA, WATCH))
+
+    assert projecting.run_pass().held == 1
+
+    assert (stored / ALPHA).read_bytes() == edited
+    assert rows(stored, "SELECT path, kind, sha256 FROM store_held") == [
+        (ALPHA, "edit", hashlib.sha256(edited).hexdigest())
+    ]
 
 
 def test_a_file_above_the_hold_limit_is_held_by_its_hash_without_a_copy_of_its_bytes(
