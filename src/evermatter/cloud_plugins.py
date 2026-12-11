@@ -16,6 +16,7 @@ import jsonschema
 import yaml
 
 from . import package_skills, workflow_skills
+from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
 
@@ -65,9 +66,6 @@ _CLAUDE_DIRECTORY_NAMES = frozenset(("LICENSE", ".gitignore"))
 # letter or digit.
 _CLAUDE_DESCRIPTION_MAX = 500
 _CLAUDE_PLUGIN_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
-# The Agent Skills format caps a skill's description at 1024 characters, and claude.ai
-# refuses an upload past it. The core skill's description carries the recall triggers.
-_SKILL_DESCRIPTION_MAX = 1024
 # An installer prefix immediately naming the package unpinned (`uvx evermatter`,
 # `pip install evermatter`) or a floating tag resolves a mutable source at run time;
 # the reviewer's "untrusted or mutable" finding covers both. Only the pinned
@@ -202,14 +200,19 @@ def _validate_claude_manifest(manifest: dict) -> None:
 
 
 def _validate_skill_descriptions(skills: Path) -> None:
-    """Refuse a skill whose parsed description claude.ai's upload would reject."""
+    """Refuse a skill whose parsed description claude.ai's upload would reject.
+
+    The Agent Skills format caps a description at `DESCRIPTION_MAX_CHARS`, and claude.ai refuses an
+    upload past it; the core skill's description carries the recall triggers.
+    """
     for path in sorted(skills.glob("*/SKILL.md")):
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-        description = yaml.safe_load(text[4 : text.index("\n---\n", 4)])["description"]
-        if len(description) > _SKILL_DESCRIPTION_MAX:
+        _, front, _ = workflow_skills._frontmatter_parts(text, path)  # noqa: SLF001 - the one front-matter splitter
+        description = yaml.safe_load(front)["description"]
+        if len(description) > DESCRIPTION_MAX_CHARS:
             raise ValueError(
                 f"Skill {path.parent.name} description has {len(description)} "
-                f"characters; claude.ai admits at most {_SKILL_DESCRIPTION_MAX}"
+                f"characters; claude.ai admits at most {DESCRIPTION_MAX_CHARS}"
             )
 
 
