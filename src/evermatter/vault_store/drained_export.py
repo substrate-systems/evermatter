@@ -79,9 +79,10 @@ def prepare(vault_root: Path, scratch: Path, *, operator: bool = False) -> Drain
         return drained, export_member.stage(root, scratch)
 
     drained, member = admission.store_mode_route(root, "vault export", hold, operator=operator)
-    # After the hand-back, which publishes the snapshot's own head: that is no change, another host's publication is.
-    export_member.confirm(root, member)
     write_proof(member.path, drained.proof)
+    # After the hand-back, which publishes the snapshot's own head: that is no change, another host's publication
+    # is. After the proof, so that the restore check reads the member as the archive carries it.
+    export_member.confirm(root, member)
     replica_member = replica.replica_path(Path()).as_posix()
     return Drained(drained.proof, {**drained.replaced, replica_member: member.path}, drained.dropped)
 

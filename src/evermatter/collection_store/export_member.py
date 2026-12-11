@@ -8,7 +8,8 @@ The copy can hold rows that the live store lacks: another host's acknowledged wr
 or rows newer than a restored state root. The export reads the copy's head from its ``store_meta`` before the
 snapshot and refuses unless the live store holds that head. It reads the head again afterwards, because another
 host may have published in between. A store-mode export's hand-back publishes the snapshot's own head, which
-is no change.
+is no change. Last, the member passes the check that a restore runs on it, so no export reports an archive
+that a restore refuses.
 """
 
 from __future__ import annotations
@@ -20,16 +21,32 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import authority, chain, connection, replica, schema, snapshot
+from . import authority, chain, connection, replica, schema, snapshot, takeover
 
 #: The live store holds fewer rows than the vault's copy, or another store's rows.
 BEHIND_COPY = "COLLECTION_STORE_BEHIND_COPY"
+#: The live store records a divergence, which a restore refuses (the importer's own code).
+DIVERGED = takeover.DIVERGED
+#: A restore's check refuses the member for its structure (the code that snapshot validation uses).
+SNAPSHOT_INVALID = "COLLECTION_SNAPSHOT_INVALID"
 #: The vault's copy is there but cannot be read, so its head is unknown.
 COPY_UNREADABLE = "COLLECTION_STORE_COPY_UNREADABLE"
 #: The vault's copy moved past the snapshot while the export took it (the code that every export uses for a source that moved).
 SOURCE_CHANGED = "SOURCE_CHANGED_DURING_EXPORT"
 #: A cooperative bound on the snapshot, which costs a publication's work (one pass over the collection rows).
 SNAPSHOT_SECONDS = 300.0
+
+#: A remedy for each cause: which cause holds is a fact about the person's hosts that this host cannot see.
+BEHIND_COPY_REASON = (
+    "this host's collection store lacks rows that the vault's collection copy holds, and an export from it would "
+    "drop them. If another host wrote them, export on the host that holds the writer lease: its store holds them. "
+    "If this host's state came from a backup older than the copy, start Evermatter on this host, which takes the "
+    "copy's rows in or reports a divergence that adopt-local resolves, then export again.")
+DIVERGED_REASON = (
+    "this host's collection store records a divergence from the vault's collection copy, so a restore of this "
+    "export would refuse the store. Resolve it with adopt-local, which continues from this host's store past the "
+    "other copy: preview it with `inspect_memory` operation `maintenance.adopt_local`, apply it with "
+    "`manage_memory`, then export again.")
 
 
 class MemberRefused(connection.CollectionStoreError):
@@ -66,16 +83,12 @@ def routes_live_store(vault_root: Path) -> bool:
 
 def copy_head(vault_root: Path) -> Head | None:
     """The head of the vault's copy, or None when the vault holds no copy; a copy that cannot be read refuses."""
-    path = replica.replica_path(Path(vault_root).resolve())
-    if not os.path.lexists(path):
+    root = Path(vault_root).resolve()
+    # lexists, not is_file: anything at the copy's path that is not a readable copy may be one still arriving.
+    if not os.path.lexists(replica.replica_path(root)):
         return None
     try:
-        # store_meta is a generic key and value table at every schema, so a copy of an older schema reads too.
-        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True,
-                                     timeout=connection.BUSY_TIMEOUT_MS / 1000)) as reader:
-            found = dict(reader.execute(
-                "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?)",
-                (schema.META_STORE_ID, schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH)))
+        found = replica.read_copy_meta(root, (schema.META_STORE_ID, schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH))
         return Head(found[schema.META_STORE_ID], int(found[schema.META_COMMIT_SEQ]),
                     found.get(schema.META_STORE_HEAD_HASH))
     except (sqlite3.Error, OSError, KeyError, ValueError) as error:
@@ -109,11 +122,7 @@ def stage(vault_root: Path, directory: Path, *, seconds: float = SNAPSHOT_SECOND
         with closing(connection.open_reader(connection.store_path(root))) as reader:
             reader.execute("BEGIN")
             if not _holds(reader, before):
-                raise MemberRefused(
-                    BEHIND_COPY,
-                    "this host's collection store is behind the vault's collection copy, which holds rows that the "
-                    "store lacks (another host wrote them, or the state came from an older backup). Start the "
-                    "service on the host that holds the writer lease, wait until it publishes, then export again.")
+                raise MemberRefused(BEHIND_COPY, BEHIND_COPY_REASON)
     try:
         # cleanup=False: the caller owns the scratch, and the proof is written into the file after this returns.
         with snapshot.staged_collection_snapshot(
@@ -127,14 +136,43 @@ def stage(vault_root: Path, directory: Path, *, seconds: float = SNAPSHOT_SECOND
 
 
 def confirm(vault_root: Path, staged: Staged) -> None:
-    """Refuse unless the vault's copy is still the snapshot's head or one of its ancestors."""
+    """Refuse unless the vault's copy is still the snapshot's head or one of its ancestors, and a restore accepts the member.
+
+    Call it on the member as the archive carries it, after any proof is written into it.
+    """
     after = copy_head(vault_root)
     if after is None:
-        if staged.copy is None:
-            return
-        raise MemberRefused(SOURCE_CHANGED, "the vault's collection copy disappeared during the export")
-    with closing(sqlite3.connect(f"{staged.path.as_uri()}?mode=ro", uri=True)) as reader:
-        if not _holds(reader, after):
-            raise MemberRefused(
-                SOURCE_CHANGED, "another host published the vault's collection copy past the export's snapshot. "
-                "Start the service on the host that holds the writer lease, then export again.")
+        if staged.copy is not None:
+            raise MemberRefused(SOURCE_CHANGED, "the vault's collection copy disappeared during the export")
+    else:
+        with closing(sqlite3.connect(f"{staged.path.as_uri()}?mode=ro", uri=True)) as reader:
+            if not _holds(reader, after):
+                raise MemberRefused(
+                    SOURCE_CHANGED, "another host published the vault's collection copy past the export's snapshot. "
+                    "Export on the host that holds the writer lease: its store holds the newer rows.")
+    _require_restorable(vault_root, staged)
+
+
+def _require_restorable(vault_root: Path, staged: Staged) -> None:
+    """Refuse with the importer's own code unless the importer's own check accepts the member.
+
+    The check is ``vault_portability.checked_collection_replica``, which ``prepare_restore`` and the operator's
+    file-mode export run too, so no second rule here can drift from what a restore accepts.
+    """
+    # Imported here, as in owner.adopt_replica_preview: vault_portability reaches this package when it loads.
+    from .. import structured_collections as collections
+    from .. import vault_portability
+
+    root = Path(vault_root).resolve()
+    try:
+        with vault_portability.checked_collection_replica(root, source_path=staged.path):
+            pass
+    except connection.CollectionStoreError as error:
+        if error.code == takeover.DIVERGED:
+            raise MemberRefused(DIVERGED, DIVERGED_REASON) from error
+        raise MemberRefused(error.code, f"a restore would refuse this host's collection store: {error.reason}") from error
+    except vault_portability.PortabilityError as error:
+        raise MemberRefused(SNAPSHOT_INVALID, f"a restore would refuse this host's collection store: {error.reason}") from error
+    except (chain.StoreChainError, collections.CollectionError, sqlite3.Error, ValueError) as error:
+        raise MemberRefused(
+            SNAPSHOT_INVALID, f"a restore would refuse this host's collection store ({type(error).__name__})") from error

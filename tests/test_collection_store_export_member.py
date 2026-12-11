@@ -18,6 +18,7 @@ import pytest
 from test_collection_store_s1_gate import (  # noqa: F401  (the vault fixtures)
     LATER,
     _lease_environment,
+    _preserved,
     _published,
     _replica_meta,
     ab,
@@ -27,7 +28,7 @@ from test_collection_store_s1_gate import (  # noqa: F401  (the vault fixtures)
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import migrate_apply, vault  # noqa: F401
 
-from evermatter import vault_portability
+from evermatter import commands, vault_portability
 from evermatter.collection_store import (
     admission,
     connection,
@@ -37,6 +38,7 @@ from evermatter.collection_store import (
     schema,
     snapshot,
 )
+from evermatter.governance.principal import library_scope
 
 MEMBER = replica.replica_path(Path()).as_posix()
 
@@ -269,3 +271,31 @@ def test_a_store_mode_refusal_inside_the_hold_hands_the_vault_back(vault, tmp_pa
     assert refused.value.code == export_member.BEHIND_COPY
 
     assert export(vault, tmp_path).archive_path.exists()
+
+
+def test_an_export_of_a_diverged_store_refuses_until_adopt_local_resolves_it(c_vault, tmp_path, monkeypatch):
+    """Defect: an export of a store that records a divergence reports a complete archive, which a restore then
+    refuses with a code that names nothing to change. Before 10.11 the export's process decided the outcome,
+    so the case runs in the service's process and in one that serves no vault, as a Cloud export Job does."""
+    monkeypatch.setattr(runtime, "WATCH_SECONDS", 0.05)
+    _lease_environment(c_vault, monkeypatch)
+    _published(c_vault)
+    path = replica.replica_path(c_vault.root)
+    path.write_bytes(path.read_bytes() + b"\0")  # a copy that this host did not publish lands over its own
+    _preserved(c_vault)
+
+    with pytest.MonkeyPatch.context() as no_service:
+        no_service.setattr(runtime, "_SERVING", {})
+        assert refusal(c_vault.root, tmp_path).code == export_member.DIVERGED
+    refused = refusal(c_vault.root, tmp_path)
+    assert refused.code == export_member.DIVERGED
+    assert "maintenance.adopt_local" in refused.reason
+
+    with library_scope():
+        preview = commands.op_maintain_memory(c_vault.root, mode="collections-store-adopt-local")
+        applied = commands.op_maintain_memory(c_vault.root, mode="collections-store-adopt-local", apply=True,
+                                              plan_id=preview["plan_id"], why="the other copy is stale")
+    assert applied["status"] == "adopted", applied.get("reason")
+    result = export(c_vault.root, tmp_path)
+    assert vault_portability.prepare_restore(
+        result.archive_path, tmp_path / "staged", context=context("restore-member", "restore-staging")).staging_root

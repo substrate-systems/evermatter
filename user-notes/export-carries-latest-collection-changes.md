@@ -1,4 +1,4 @@
 ---
 title: Exports carry your latest collection changes
 ---
-Exporting your vault now includes every collection change you have saved, and when another computer holds newer changes it tells you to open Evermatter there first.
+Exporting your vault now includes every collection change you have saved, and it stops instead of making a copy that cannot be restored.

@@ -40,7 +40,7 @@ Before it enumerates a store-mode vault, every export SHALL project the store's 
 
 ### Requirement: Portability operations use an explicit quiescence boundary
 
-Source snapshot export SHALL require explicit operator authority, stopped routing, no active mutations, and stopped background writers. Export SHALL carry a snapshot of the live collection store and SHALL NOT publish the replica; it SHALL refuse when the replica holds rows that the live store lacks. Restore SHALL validate into a new unserved staging root and SHALL NOT overlay an active destination. The existing destination mutation owner SHALL govern protected publication and recovery.
+Source snapshot export SHALL require explicit operator authority, stopped routing, no active mutations, and stopped background writers. Export SHALL carry a snapshot of the live collection store, SHALL NOT publish the replica, and SHALL refuse a snapshot that lacks the replica's rows or that restore refuses. Restore SHALL validate into a new unserved staging root and SHALL NOT overlay an active destination. The existing destination mutation owner SHALL govern protected publication and recovery.
 
 #### Scenario: Source reaches export quiescence
 
@@ -63,7 +63,7 @@ Source snapshot export SHALL require explicit operator authority, stopped routin
 #### Scenario: The live store is behind the replica
 
 - **WHEN** the replica's head, read before the snapshot, is not the live store's head or one of its ancestors in the same lineage, because another host wrote it or the state root is older
-- **THEN** export refuses with `COLLECTION_STORE_BEHIND_COPY`, which names starting the service on the host that holds the writer lease
+- **THEN** export refuses with `COLLECTION_STORE_BEHIND_COPY`, which names an export on the host that holds the writer lease, and a start of the service on this host when its state came from an older backup
 - **AND** it publishes no archive
 
 #### Scenario: Another host publishes the replica during the export
@@ -71,6 +71,12 @@ Source snapshot export SHALL require explicit operator authority, stopped routin
 - **WHEN** the replica's head, read again after the snapshot, is not the snapshot's head or one of its ancestors
 - **THEN** export refuses with `SOURCE_CHANGED_DURING_EXPORT`
 - **AND** a store-mode export whose own hand-back published the snapshot's head does not refuse
+
+#### Scenario: The live store records a divergence
+
+- **WHEN** the live collection store records an unresolved divergence from the replica, in the service's process or in a process that serves no vault
+- **THEN** export refuses with `COLLECTION_STORE_DIVERGED`, which names adopt-local
+- **AND** it publishes no archive
 
 #### Scenario: No live store routes the vault's collections on this host
 
