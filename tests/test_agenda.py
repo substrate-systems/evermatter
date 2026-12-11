@@ -8,7 +8,7 @@ from test_collection_store_writer import manifest_path as plan_path
 from test_collection_store_writer import manifest_text as plan_text
 
 from evermatter import agenda, page_ids, time_zone_setting
-from evermatter.collection_store import connection
+from evermatter.collection_store import connection, date_index
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import (
     RequestPrincipal,
@@ -105,6 +105,24 @@ def test_each_row_lands_in_the_first_part_whose_rule_it_meets(vault):
     assert block["closed_left_out"] == 1
 
 
+def test_an_end_with_no_start_is_a_due_date_the_week_before_on_its_day_and_after_it(vault):
+    """A deadline read as an ended window would stay hidden until it passed, then ask whether it happened."""
+    root, writer = vault
+    plan(writer, 1, "File the return", window_end="2026-12-18")
+    plan(writer, 2, "Pay the deposit", window_end="2026-12-11")
+    plan(writer, 3, "Return the form", window_end="2026-12-09")
+    plan(writer, 4, "Await the signature", status="waiting", window_end="2026-12-09")
+    plan(writer, 5, "Book the venue", window_end="2027-01-10")
+
+    block = agenda.prepare(root, 40000)
+
+    assert titles(block, "next_days") == ["File the return"]
+    assert titles(block, "today") == ["Pay the deposit"]
+    assert titles(block, "overdue") == ["Return the form"] and block["overdue"][0]["id"]
+    assert titles(block, "waiting") == ["Await the signature"]
+    assert block["counts"]["ended_open"] == 0 and "Book the venue" not in str(block)
+
+
 def test_a_start_with_no_end_is_on_its_day_and_never_ended(vault):
     """Ending a start-only item on its start day would ask the owner, every day after, whether it happened."""
     root, writer = vault
@@ -137,14 +155,24 @@ def test_a_row_id_is_the_one_the_edit_tools_take(vault):
     assert agenda.prepare(root, 40000)["today"][0]["id"] == page_ids.part_id(key(1), version)
 
 
-def test_a_collection_still_building_is_named_and_never_read_as_empty(vault):
+def test_a_collection_still_building_is_named_with_its_cause_and_never_read_as_empty(vault):
     """A collection that is warming reported as having no dates would tell the owner nothing is booked."""
     root, writer = vault
-    writer.handle.connection.execute("UPDATE item_date_state SET ready=0 WHERE collection_id=?", (VISITS,))
+    writer.handle.connection.execute("UPDATE item_date_state SET ready=0, cause=? WHERE collection_id=?",
+                                     (date_index.DECLARATION, VISITS))
     writer.handle.connection.commit()
     block = agenda.prepare(root, 40000)
-    assert block["unchecked"]["warming"] == ["Visits"]
-    assert "Visits" in agenda.counts_line(block)
+    assert block["unchecked"]["warming"] == ["Visits (indexing its dates after its date fields changed)"]
+    assert "Visits (indexing its dates after its date fields changed)" in agenda.counts_line(block)
+
+
+def test_a_dated_collection_with_no_index_state_is_named_as_warming(vault):
+    """A restored or imported store holds no state row until seeding runs; reading it as ready would show no dates."""
+    root, writer = vault
+    writer.handle.connection.execute("DELETE FROM item_date_state WHERE collection_id=?", (VISITS,))
+    writer.handle.connection.commit()
+    block = agenda.prepare(root, 40000)
+    assert block["unchecked"]["warming"] == ["Visits (indexing its dates after an upgrade or restore)"]
 
 
 def test_a_status_the_registry_does_not_know_is_in_no_list_and_is_named(vault):
@@ -262,6 +290,8 @@ def test_the_hook_renders_the_served_agenda_inside_its_own_ceiling(vault):
     assert '- agenda:' in text and "1 today, 1 waiting" in text
     assert '"Paint the fence" in "Work"' in text and '"Wait for the permit"' in text
     assert hook._AGENDA_SHARE == agenda.RESERVE_SHARE
+    # The hook runs without the package, so it keeps its own copy of the part names; a renamed part would vanish.
+    assert hook._AGENDA_PARTS == agenda.PARTS and hook._AGENDA_ENDED == agenda.ENDED
     narrow, *_ = hook._format_map_with_slice(packet, 200, "")
     assert len(hook._format_agenda_block(block, 50)) <= 50 and "- agenda" in narrow
 
@@ -284,3 +314,19 @@ def test_the_hook_renders_the_agenda_when_the_packet_abstained():
     text = hook._format_working_set_block(packet, 2000)
 
     assert "1 today" in text and '"Paint the fence" in "Work"' in text
+
+
+def test_the_hook_carries_the_agenda_on_an_empty_turn_and_counts_it_against_each_ceiling():
+    """An empty turn that drops the agenda hides the day; one rendered beside a full map must not overrun the ceiling."""
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+
+    block = {"available": True, "counts": {"today": 1}, "today": [{"title": "Paint the fence", "in": "Work"}]}
+    items = [{"title": f"Page {number}", "ref": f"exomem://memory/{number}", "description": "x" * 80}
+             for number in range(40)]
+    packet = {"map": {"generation": "map", "ref": "exomem://map", "items": items}, "agenda": block}
+
+    session, *_ = hook._format_session_context(packet, 1200, "")
+    layout, *_ = hook._format_map_with_slice(packet, 1200, "")
+
+    assert '"Paint the fence" in "Work"' in session and len(session) <= 1200
+    assert '"Paint the fence" in "Work"' in layout and len(layout) <= 1200

@@ -2097,6 +2097,7 @@ class StoreServer:
         self._lease_refused = {}  # maintenance step -> the lease refusal last logged for it
         self._backfill_last = ""  # the collection the last batch advanced; the next one follows it
         self._references_seeded = None  # the writer handle whose reference build states were last seeded
+        self._dates_seeded = None  # the writer handle whose date index build states were last seeded
         self._folds_checked = None  # the writer handle whose collections were last checked for an unbuilt folded key
         self._fold_refused = {}  # collection id -> when its refused folded build is retried
         self.pending_create = None  # the marker entries a served create left pending, until it finishes
@@ -4238,15 +4239,19 @@ class StoreServer:
         if self.runtime is None or self._idle_released():
             return IMPORT_IDLE_SECONDS
         summary = capability.records_summary_enabled(self.root)
-        if self._references_seeded is not self.runtime._handle:
+        # Each index keeps its own mark: a reference seeding skipped while the summary slice is off must still run
+        # once the slice is back within the same writer handle.
+        references_due = summary and self._references_seeded is not self.runtime._handle
+        dates_due = self._dates_seeded is not self.runtime._handle
+        if references_due or dates_due:
             # A restored or assembled store may hold declarations with no build state; once per
             # writer handle, seed them so the reference index and the date index warm and build like any
             # other. A plain read finds them first, so a store with nothing to seed takes no checkout.
             try:
                 handle = self.runtime._handle
                 with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
-                    unseeded = summary and reference_index.unseeded(reader)
-                    dates_unseeded = date_index.unseeded(reader)
+                    unseeded = references_due and reference_index.unseeded(reader)
+                    dates_unseeded = dates_due and date_index.unseeded(reader)
                 if unseeded or dates_unseeded:
                     with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                         if unseeded:
@@ -4254,7 +4259,10 @@ class StoreServer:
                         if dates_unseeded:
                             _mutate(self.root, writer.seed_dates, _holder_kind="background")
                         handle = writer.handle
-                self._references_seeded = handle
+                if references_due:
+                    self._references_seeded = handle
+                if dates_due:
+                    self._dates_seeded = handle
             except Exception:  # noqa: BLE001 - a store that cannot seed now is retried next tick
                 logger.warning("reference index seeding could not run; retrying later", exc_info=True)
                 return IMPORT_RETRY_SECONDS

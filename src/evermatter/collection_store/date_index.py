@@ -23,11 +23,17 @@ from . import typed_storage
 #: The row families the index holds. They name the two native row profiles, a fixed protocol and not vocabulary.
 PLANNING = "planning"
 RECORDS = "records"
-#: Why a collection's index is warming, for the agenda to say so: a store upgraded to this schema, a changed
-#: `dated` declaration, or a rebuild asked for.
+#: Why a collection's index is warming, for the agenda to say so: a store upgraded to this schema or assembled
+#: without the create path, or a changed `dated` declaration. These are this module's own closed tokens.
 UPGRADE = "upgrade"
 DECLARATION = "declaration"
-REBUILD = "rebuild"
+_CAUSE_TEXT = {UPGRADE: "indexing its dates after an upgrade or restore",
+               DECLARATION: "indexing its dates after its date fields changed"}
+
+
+def cause_text(cause: str) -> str:
+    """The plain words the agenda gives for a warming cause."""
+    return _CAUSE_TEXT.get(cause, _CAUSE_TEXT[UPGRADE])
 
 
 def effective(manifest) -> collections.DatedDeclaration | None:
@@ -201,14 +207,6 @@ def _warm(conn, collection_id: str, cause: str) -> None:
         (collection_id, cause))
 
 
-def rebuild(conn, collection_id: str) -> None:
-    """Reset the collection's index to warming so the backfill rebuilds it from items."""
-    if not _present(conn):
-        return
-    conn.execute("DELETE FROM item_dates WHERE collection_id=?", (collection_id,))
-    _warm(conn, collection_id, REBUILD)
-
-
 def backfill(conn, manifest, *, limit: int = 128) -> bool:
     """Advance one warming collection's index by up to ``limit`` rows past ``built_through``.
 
@@ -254,16 +252,32 @@ def due(conn) -> tuple[str, ...]:
         "SELECT collection_id FROM item_date_state WHERE ready=0 ORDER BY collection_id").fetchall())
 
 
+#: Whether a manifest needs the index, by its hash. A manifest's text never changes under its hash, so the agenda,
+#: which asks on every recall, parses a collection that declares no dates once and not each time.
+_NEEDS_INDEX: dict[str, bool] = {}
+_NEEDS_INDEX_HELD = 4096
+
+
 def unseeded(conn) -> list[str]:
     """The collections that need an index and hold no state row; a plain read, so an idle store takes no lease."""
     if not _present(conn):
         return []
     found = []
-    for cid, text in conn.execute(
-            "SELECT m.collection_id, m.manifest_text FROM collection_manifests m "
-            "JOIN collections c ON c.collection_id=m.collection_id "
-            "AND c.manifest_version=m.manifest_version").fetchall():
-        if _needs_index(text) and _state(conn, cid) is None:
+    for cid, digest in conn.execute(
+            "SELECT m.collection_id, m.manifest_hash FROM collection_manifests m "
+            "JOIN collections c ON c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
+            "WHERE NOT EXISTS(SELECT 1 FROM item_date_state s WHERE s.collection_id=m.collection_id) "
+            "ORDER BY m.collection_id").fetchall():
+        needs = _NEEDS_INDEX.get(digest)
+        if needs is None:
+            (text,) = conn.execute(
+                "SELECT m.manifest_text FROM collection_manifests m JOIN collections c ON "
+                "c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
+                "WHERE m.collection_id=?", (cid,)).fetchone()
+            if len(_NEEDS_INDEX) >= _NEEDS_INDEX_HELD:
+                _NEEDS_INDEX.clear()
+            needs = _NEEDS_INDEX[digest] = _needs_index(text)
+        if needs:
             found.append(cid)
     return found
 
@@ -292,10 +306,3 @@ def seed_missing(conn) -> None:
         conn.execute(
             "INSERT OR IGNORE INTO item_date_state(collection_id, built_through, ready, cause) VALUES(?,0,0,?)",
             (cid, UPGRADE))
-
-
-def warming(conn) -> dict[str, str]:
-    """The collections whose index is not ready, each with the cause the agenda names."""
-    if not _present(conn):
-        return {}
-    return dict(conn.execute("SELECT collection_id, cause FROM item_date_state WHERE ready=0").fetchall())

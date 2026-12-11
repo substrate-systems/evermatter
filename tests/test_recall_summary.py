@@ -614,10 +614,22 @@ def test_limits_do_not_call_a_plan_unread_when_the_agenda_read_it():
     assert any("only the dated and waiting items of Campsite bookings" in limit and "query_plan_items" in limit
                for limit in covered["limits"])
 
-    # A tight budget drops the list of names but not the reading: the counts alone still cover every plan.
-    floor = {"turn_slice": {"items": [lead]}, "agenda": {"counts": {"today": 1}}}
+    # A tight budget turns the list of names into its count, and the count still covers every plan.
+    floor = {"turn_slice": {"items": [lead]}, "agenda": {"counts": {"today": 1}, "plans": 1}}
     recall_summary.attach(floor)
     assert any("only the dated and waiting items" in limit for limit in floor["limits"])
+
+
+def test_limits_call_a_plan_unread_when_the_agenda_read_no_plan():
+    """An agenda whose only plan is still indexing its dates read no plan, so limits must not say it showed that plan."""
+    lead = {"kind": "collection", "collection_profile": "planning", "title": "Campsite bookings", "ref": "c1",
+            "collection_read_tool": "query_plan_items"}
+    warming = {"turn_slice": {"items": [lead]},
+               "agenda": {"available": True, "counts": {"today": 0},
+                          "unchecked": {"warming": ["Campsite bookings (indexing its dates after an upgrade or restore)"]}}}
+    recall_summary.attach(warming)
+    assert any("Planning items were not read for Campsite bookings" in limit for limit in warming["limits"])
+    assert not any("only the dated and waiting items" in limit for limit in warming["limits"])
 
 
 def test_expand_round_trips_scalar_and_none_blocks():

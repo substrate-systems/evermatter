@@ -136,12 +136,27 @@ _ON_TODAY = (f"(({_STARTS_BY_TODAY} AND {_FINISHES_FROM_TODAY}) OR {_STARTS_TODA
              f"OR {_between('due', 'due_kind', '0', '1')})")
 _IN_NEXT_DAYS = (f"({_between('starts', 'starts_kind', '1', '8')} OR {_between('due', 'due_kind', '1', '8')})")
 _OVERDUE = _before("due", "due_kind", "0")
-_ENDED = f"(finishes IS NOT NULL AND {_before('finishes', 'finishes_kind', '0')})"
+# Only a window with a start has ended; a plan item's end with no start is a deadline (below).
+_ENDED = f"(starts IS NOT NULL AND finishes IS NOT NULL AND {_before('finishes', 'finishes_kind', '0')})"
+# A plan item's end with no start is a due date: today on its day, overdue after it, next days in the week before.
+_DEADLINE = "starts IS NULL AND finishes IS NOT NULL"
+_DEADLINE_TODAY = f"({_DEADLINE} AND {_between('finishes', 'finishes_kind', '0', '1')})"
+_DEADLINE_PAST = f"({_DEADLINE} AND {_before('finishes', 'finishes_kind', '0')})"
+_DEADLINE_NEXT = f"({_DEADLINE} AND {_between('finishes', 'finishes_kind', '1', '8')})"
 
 _COLUMNS = "row_id,collection_id,status,starts,starts_kind,finishes,finishes_kind,due,due_kind"
-_PLAN_PART = (f"CASE WHEN {_ON_TODAY} THEN 1 WHEN status IN (SELECT value FROM json_each(:awaits)) THEN 2 "
-              f"WHEN {_OVERDUE} THEN 3 WHEN {_IN_NEXT_DAYS} THEN 4 WHEN {_ENDED} THEN 5 END")
+_PLAN_PART = (f"CASE WHEN {_ON_TODAY} OR {_DEADLINE_TODAY} THEN 1 "
+              "WHEN status IN (SELECT value FROM json_each(:awaits)) THEN 2 "
+              f"WHEN {_OVERDUE} OR {_DEADLINE_PAST} THEN 3 WHEN {_IN_NEXT_DAYS} OR {_DEADLINE_NEXT} THEN 4 "
+              f"WHEN {_ENDED} THEN 5 END")
 _RECORDS_PART = f"CASE WHEN {_ON_TODAY} THEN 1 WHEN {_IN_NEXT_DAYS} THEN 4 END"
+# A Records row can be listed only when it starts, finishes or is due from today on. One range seek per role and
+# kind on its own index keeps past rows out of the read; an OR of the six ranges makes SQLite visit every row of
+# the collection. `row_id IN` removes a row that two ranges find.
+_RECORDS_UPCOMING = "row_id IN (" + " UNION ALL ".join(
+    f"SELECT row_id FROM item_dates WHERE family='records' AND collection_id=:cid AND {role}_kind='{kind}' "
+    f"AND {role}>=:{bound}0"
+    for role in ("finishes", "starts", "due") for kind, bound in (("date", "d"), ("datetime", "t"))) + ")"
 _PART_NAMES = {1: "today", 2: "waiting", 3: "overdue", 4: "next_days", 5: ENDED}
 # A date and a datetime of one day sort together as text; ties fall to the row.
 _ORDER = "COALESCE(starts,due,finishes),row_id"
@@ -196,9 +211,11 @@ def read(session, vault_root: Path, day: _Day) -> Reading:
     with closing(session.connection.execute(
             "SELECT collection_id,ready,cause FROM item_date_state ORDER BY collection_id")) as cursor:
         states = cursor.fetchall()
+    # A collection that needs the index and has no state row yet, as after an import, is warming too, never empty.
+    states += [(collection_id, 0, date_index.UPGRADE) for collection_id in date_index.unseeded(session.connection)]
     plans: dict[str, Any] = {}
     records: dict[str, Any] = {}
-    for collection_id, ready, _cause in states:
+    for collection_id, ready, cause in states:
         try:
             lookup = session.admit_lookup(collection_id, visit_rows=False)
         except QueryError as error:
@@ -212,7 +229,7 @@ def read(session, vault_root: Path, day: _Day) -> Reading:
         if not lookup.uniform:
             reading.unavailable.append(title)
         elif not ready:
-            reading.warming.append(title)
+            reading.warming.append(f"{title} ({date_index.cause_text(cause)})")
         elif date_index.family(lookup.manifest) == date_index.PLANNING:
             plans[collection_id] = lookup
             reading.plans.append(title)
@@ -224,7 +241,9 @@ def read(session, vault_root: Path, day: _Day) -> Reading:
         _read_plans(session, PlanningValues(vault_root), plans, reading)
     for collection_id, (lookup, declaration) in records.items():
         _read_records(session, collection_id, lookup, declaration, reading)
-    reading.rows.sort(key=lambda row: (row.part, row.dates[0][0] or row.dates[2][0] or "", row.row_id))
+    # The order `_ORDER` reads in: the start, else the due date, else the end.
+    reading.rows.sort(key=lambda row: (row.part, row.dates[0][0] or row.dates[2][0] or row.dates[1][0] or "",
+                                       row.row_id))
     live = [row for row in reading.rows if row.part != 5][:MAX_ROWS]
     reading.rows = live + [row for row in reading.rows if row.part == 5][:ENDED_TITLES]
     _titles(session, reading)
@@ -264,24 +283,28 @@ def _read_plans(session, values, plans: dict[str, Any], reading: Reading) -> Non
             f"SELECT part,{_COLUMNS} FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS} {base}) "
             f"WHERE part=5 ORDER BY {_ORDER} LIMIT {ENDED_TITLES}", shared)) as cursor:
         reading.rows += [_row(found) for found in cursor.fetchall()]
-    # The status classes the registry could not give: every value it knows is read above or closed.
-    known = json.dumps(list(values.status_values()))
-    with closing(conn.execute(
-            "SELECT COALESCE(status,''),COUNT(*) FROM item_dates WHERE family='planning' AND collection_id IN "
-            "(SELECT value FROM json_each(:ids)) AND (status IS NULL OR status NOT IN "
-            "(SELECT value FROM json_each(:known))) GROUP BY status ORDER BY status LIMIT 8",
-            {"ids": ids, "known": known})) as cursor:
-        reading.statuses += [name or "(none)" for name, _ in cursor.fetchall()]
+    # The status classes the registry could not give: every value it knows is read above or closed. Each step of
+    # the walk seeks the next distinct status on the status index, so settled rows are never visited one by one.
+    known = set(values.status_values())
+    unknown: set[str] = set()
+    for collection_id in plans:
+        with closing(conn.execute(
+                "WITH RECURSIVE seen(status) AS (SELECT MIN(status) FROM item_dates WHERE family='planning' "
+                "AND collection_id=:cid UNION ALL SELECT (SELECT MIN(status) FROM item_dates WHERE "
+                "family='planning' AND collection_id=:cid AND status>seen.status) FROM seen "
+                "WHERE seen.status IS NOT NULL) "
+                "SELECT status FROM seen WHERE status IS NOT NULL UNION ALL SELECT '' WHERE EXISTS("
+                "SELECT 1 FROM item_dates WHERE family='planning' AND collection_id=:cid AND status IS NULL)",
+                {"cid": collection_id})) as cursor:
+            unknown.update(name for (name,) in cursor.fetchall() if name not in known)
+    reading.statuses += [name or "(none)" for name in sorted(unknown)[:8]]
 
 
 def _read_records(session, collection_id: str, lookup, declaration, reading: Reading) -> None:
     conn = session.connection
     closed = json.dumps(list(declaration.closed_states))
     shared = _bind(reading.day, cid=collection_id, closed=closed)
-    # A row ends, or is due, from today on; the leading index range keeps history out of the read.
-    base = (f"FROM item_dates WHERE family='records' AND collection_id=:cid AND "
-            f"({_from('finishes', 'finishes_kind', '0')} OR {_from('starts', 'starts_kind', '0')} "
-            f"OR {_from('due', 'due_kind', '0')})")
+    base = f"FROM item_dates WHERE {_RECORDS_UPCOMING}"
     shut = "COALESCE(status IN (SELECT value FROM json_each(:closed)),0)"
     with closing(conn.execute(
             f"SELECT part,closed,COUNT(*) FROM (SELECT {_RECORDS_PART} AS part,{shut} AS closed {base}) "
@@ -306,29 +329,40 @@ def _row(found: Sequence[Any]) -> _Row:
 
 
 def _titles(session, reading: Reading) -> None:
-    """Fill each kept row's title and id from its stored row, under the collection's own field plan."""
+    """Fill each kept row's title and id from its stored row, under the collection's own field plan.
+
+    One statement per collection reads the kept rows' keys and versions. Each label value is decoded by the
+    session's own `lookup_values`, the one read that applies the field plan, so that read stays per row; the rows
+    are at most `MAX_ROWS` and `ENDED_TITLES`.
+    """
     day = reading.day
+    by_collection: dict[str, list[_Row]] = {}
     for row in reading.rows:
-        lookup = session.admit_lookup(row.collection_id, visit_rows=False)
+        by_collection.setdefault(row.collection_id, []).append(row)
+    for collection_id, rows in by_collection.items():
+        lookup = session.admit_lookup(collection_id, visit_rows=False)
         manifest = lookup.manifest
         profile = date_index.effective(manifest)
-        stored = session.connection.execute(
-            "SELECT item_key,row_version,payload_hash,natural_key FROM items WHERE row_id=?", (row.row_id,)).fetchone()
-        if stored is None:
-            continue
-        raw_key, version, payload, natural = stored
         names = [profile.label] if profile.label else list(manifest.schema.natural_key)
         names = [name for name in names if name in manifest.schema.fields and lookup.plan.admits_path(name)]
-        values = session.lookup_values(row.collection_id, row.row_id, tuple(names)) if names else {}
-        parts = [str(values[name]) for name in names if values.get(name) is not None]
-        row.title = " · ".join(parts) or (natural if profile.label is None and natural else "")
-        key = typed_rows.decode_item_key(lookup.layout, raw_key)
-        row.id = page_ids.part_id(key, tokens.item_version(row.collection_id, raw_key, version, payload))
-        row.label = manifest.title
-        (starts, starts_kind), (finishes, finishes_kind), (due, due_kind) = row.dates
-        row.starts = day.local(starts, starts_kind)
-        row.ends = day.local(finishes, finishes_kind) if finishes != starts else None
-        row.due = day.local(due, due_kind)
+        with closing(session.connection.execute(
+                "SELECT row_id,item_key,row_version,payload_hash,natural_key FROM items WHERE row_id IN "
+                "(SELECT value FROM json_each(?))", (json.dumps([row.row_id for row in rows]),))) as cursor:
+            stored = {found[0]: found[1:] for found in cursor.fetchall()}
+        for row in rows:
+            if row.row_id not in stored:
+                continue
+            raw_key, version, payload, natural = stored[row.row_id]
+            values = session.lookup_values(collection_id, row.row_id, tuple(names)) if names else {}
+            parts = [str(values[name]) for name in names if values.get(name) is not None]
+            row.title = " · ".join(parts) or (natural if profile.label is None and natural else "")
+            key = typed_rows.decode_item_key(lookup.layout, raw_key)
+            row.id = page_ids.part_id(key, tokens.item_version(collection_id, raw_key, version, payload))
+            row.label = manifest.title
+            (starts, starts_kind), (finishes, finishes_kind), (due, due_kind) = row.dates
+            row.starts = day.local(starts, starts_kind)
+            row.ends = day.local(finishes, finishes_kind) if finishes != starts else None
+            row.due = day.local(due, due_kind)
     session.charge_visits(len(reading.rows))
     # The titles of the ended-but-open rows ride the block as a list; they are not rows of it.
     reading.ended = [row.title for row in reading.rows if row.part == 5 and row.title]
@@ -397,9 +431,10 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         if shown["day"]:
             block["day"] = reading.day.label()
         block["counts"] = {part: count for part, count in reading.counts.items() if count or shown["zeros"]}
-        if reading.plans and shown["names"]:
-            # Dropped first when room is short: `recall_summary` then reads a block with counts as having read them all.
-            block["plans"] = sorted(reading.plans)
+        if reading.plans:
+            # When room is short the names become their count, which `recall_summary` reads as every plan read; an
+            # absent key means the reading covered no plan.
+            block["plans"] = sorted(reading.plans) if shown["names"] else len(reading.plans)
         if reading.closed:
             block["closed_left_out"] = reading.closed
         for part in PARTS:

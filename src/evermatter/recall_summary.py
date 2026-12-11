@@ -269,13 +269,16 @@ def _collections_listed(packet: Mapping[str, Any]) -> bool:
 def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
     """The titles of the plan collections the agenda block read, which `limits` must not call unread.
 
-    None means every plan: a block that read the store but had no room for the list of names still read them all.
+    None means every plan: the block gives their count in place of the names when it has no room for them. A block
+    with no `plans` read no plan, such as one whose only plan is still indexing its dates.
     """
     block = packet.get("agenda")
     if not isinstance(block, Mapping) or block.get("available", True) is False or "counts" not in block:
         return set()
     plans = block.get("plans")
-    return {str(name) for name in plans} if isinstance(plans, list) else None
+    if isinstance(plans, list):
+        return {str(name) for name in plans}
+    return None if isinstance(plans, int) and not isinstance(plans, bool) and plans > 0 else set()
 
 
 def _limits(packet: Mapping[str, Any]) -> list[str]:

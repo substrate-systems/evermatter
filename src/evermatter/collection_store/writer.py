@@ -2344,14 +2344,6 @@ class CollectionWriter:
                                     manifest.collection_id)
             self._precommit(manifest)
 
-    def rebuild_dates(self, collection) -> None:
-        """Reset the collection's date index to warming for test and repair rebuilds."""
-        with self._mutation():
-            _, manifest, _ = self._collection(collection)
-            date_index.rebuild(index_migrations.AccountedWriter(self.connection, self._execute),
-                               manifest.collection_id)
-            self._precommit(manifest)
-
     def backfill_query_indexes(self, collection, *, limit=128) -> bool:
         """One projection batch alone; True when it publishes the projection."""
         return self.backfill_derived(collection, limit=limit, rollup=False)[0]
