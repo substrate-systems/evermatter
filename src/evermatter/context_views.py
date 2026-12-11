@@ -74,7 +74,7 @@ from . import (
 )
 from .activation_result import AMBIGUOUS, INDEX_WARMING, UNRESOLVED, WITHHELD
 from .context_catalogue import KIND_ANCHOR, KIND_COLLECTION, KIND_THREAD
-from .governance import egress
+from .governance import egress, workspace_authority
 from .governance import principal as principal_module
 from .vocabulary import registry
 from .working_set_resolve import AnchorFacts, ResolvedAnchor, anchor_ref, anchor_visible
@@ -315,7 +315,9 @@ class CallerView:
         visible = egress.restricted_release_filter(root, principal=principal, purpose=declared)
         if visible is not None:
             visible = plan_row_release.PagesWithPlanRows(visible, plan_row_release.PlanRowRelease(root, who))
-        binding = _digest(json.dumps([who.audience_id, who.authorization_session_id, declared]))
+        # A workspace member's actor and context join the binding, so its pages, briefs and served entries are its own.
+        binding = _digest(json.dumps([who.audience_id, who.authorization_session_id, declared,
+                                      *workspace_authority.key(who)]))
         # The project registry is a vault file like any other: a restricted caller reads it only at full release.
         projects_admitted = project_keys.registry_admitted(
             root, unrestricted=visible is None, principal=principal, purpose=declared,

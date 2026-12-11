@@ -78,6 +78,13 @@ def needs_claims() -> WorkspaceAccessUnavailable:
         "to 1 on its cell to serve them.")
 
 
+def policy_open() -> WorkspaceAccessUnavailable:
+    return WorkspaceAccessUnavailable(
+        "WORKSPACE_POLICY_NOT_CLOSED",
+        "This workspace has several members, but its policy is no longer default-closed, so it serves no content. "
+        "Restore its residual scope and default_deny on every scope.")
+
+
 def unreadable() -> WorkspaceAccessUnavailable:
     return WorkspaceAccessUnavailable(
         "WORKSPACE_MEMBERSHIP_UNREADABLE", "This workspace's membership cannot be read, so it serves no content.")

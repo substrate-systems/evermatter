@@ -16,7 +16,7 @@ from .. import activation_manifest, find_corpus, reserved_paths, state_migration
 from .. import structured_collections as collections
 from ..cli_ops import target_unavailable
 from ..kbdir import managed_join
-from . import companions, membership, policy
+from . import companions, membership, policy, workspace_authority
 from .decisions import Decision, decide
 from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal
 
@@ -294,7 +294,8 @@ def _read_snapshot(
 
 
 def _principal_identity(who: RequestPrincipal, current: Snapshot | None) -> tuple:
-    return (who.client_binding, who.origin_session, who.administrative_ingress,
+    # The workspace authority's parts go before the revision, which callers read as the last element.
+    return (who.client_binding, who.origin_session, who.administrative_ingress, *workspace_authority.identity(who),
             current.revision if current is not None else None)
 
 
@@ -305,7 +306,8 @@ def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | 
 def release_view(root: Path, who: RequestPrincipal) -> tuple[tuple, bool]:
     """Read the connector revision and access decision from one host snapshot."""
     current = snapshot(root)
-    return _principal_identity(who, current), current is None or not current.denied_scopes(who)
+    unrestricted = not workspace_authority.restricted(who) and (current is None or not current.denied_scopes(who))
+    return _principal_identity(who, current), unrestricted
 
 
 def ceiling_identity(root: Path, who: RequestPrincipal) -> tuple[str, ...] | None:
@@ -339,6 +341,10 @@ def admission_identity(root: Path, who: RequestPrincipal, compiled: policy.Polic
 
 
 def unrestricted(root: Path, who: RequestPrincipal) -> bool:
+    # A workspace member, or the owner of a workspace with other members, has no connector ceiling to arm, yet
+    # must never take a whole-corpus shortcut: other members' private memory stays hidden from it.
+    if workspace_authority.restricted(who):
+        return False
     try:
         current = snapshot(root)
         return current is None or not current.denied_scopes(who)

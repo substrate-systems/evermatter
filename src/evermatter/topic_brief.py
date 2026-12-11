@@ -50,7 +50,7 @@ from . import (
     working_set_currency,
 )
 from .context_views import INDEX_WARMING, READY, UNAVAILABLE
-from .governance import connector_boundary, egress, principal, trusted_views
+from .governance import connector_boundary, egress, principal, trusted_views, workspace_authority
 from .graph_released import governed_reads
 from .vocabulary import registry as vocabulary_registry
 
@@ -880,7 +880,8 @@ def _view_key(root: Path, caller: context_views.CallerView) -> str:
     clients that see alike share one. A login's own grants reach the diff only through the view filter.
     """
     who = principal.effective_principal()
-    return _digest([who.audience_id, caller.purpose, connector_boundary.ceiling_identity(root, who)])
+    return _digest([who.audience_id, caller.purpose, connector_boundary.ceiling_identity(root, who),
+                    *workspace_authority.key(who)])
 
 
 def _changed_since(

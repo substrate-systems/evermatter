@@ -24,6 +24,8 @@ def record(who: principal.RequestPrincipal) -> dict[str, Any]:
         "session": session,
         "client_binding": asdict(who.client_binding) if who.client_binding is not None else None,
         "origin_session": asdict(who.origin_session) if who.origin_session is not None else None,
+        # A member's work resumes as that member, so the membership fence and its keys see the actor.
+        **({"workspace_member": asdict(who.workspace_member)} if who.workspace_member is not None else {}),
     }
 
 
@@ -43,4 +45,5 @@ def restore(bound: Mapping[str, Any]) -> principal.RequestPrincipal:
         client_binding=principal.ClientBinding(**client) if client is not None else None,
         origin_session=principal.OriginSessionBinding(**origin) if origin is not None else None,
         administrative_ingress=False,
+        workspace_member=principal.WorkspaceMember(**member) if (member := bound.get("workspace_member")) else None,
     )

@@ -485,7 +485,7 @@ def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
     """
     from .. import cloud_origin
     from ..cloud_cell import issuer_family
-    from . import workspace_members
+    from . import policy, workspace_members
 
     owner = cloud_owner_principal(cell_id, surface=surface)
     if owner.audience_id != OWNER_AUDIENCE:
@@ -500,6 +500,9 @@ def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
     if applied is not None and request_origin is not None and request_origin.origin.tenant_id != applied.tenant:
         return most_restrictive_principal(surface=surface)
     member = request_origin.member if request_origin is not None else None
+    if applied is not None and len(applied.members) > 1 and not policy.load(root).default_closed:
+        # A policy opened after the members joined would let each of them take the empty-policy shortcuts.
+        raise workspace_members.policy_open()
     if member is None:
         if applied is not None and len(applied.members) > 1:
             raise workspace_members.needs_claims()

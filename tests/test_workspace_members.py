@@ -31,9 +31,10 @@ from test_governed_workspace_claims import (  # noqa: F401 - the fixtures that t
     gateway_key,
 )
 
-from evermatter import cloud_origin, command_surface, upload_tokens, writer_lease
+from evermatter import cloud_origin, command_surface, state_paths, upload_tokens, writer_lease
 from evermatter.governance import policy, workspace_members
 from evermatter.governance import principal as principal_module
+from evermatter.state_record_file import write_atomic
 
 ROOT = Path(__file__).resolve().parents[1]
 TENANT = "6f1c1b7e-2a4b-4c55-9d8e-0a1b2c3d4e5f"
@@ -489,6 +490,15 @@ def test_a_workspace_with_one_member_serves_the_bare_bearer_as_before(unswitched
 # ---------------------------------------------------------------- two members do not share a retry identity
 
 
+def _hold(vault, number, members, monkeypatch):
+    """The cell serves `vault` and holds this revision, as if the gateway had delivered it, for a test that binds its principal itself."""
+    monkeypatch.setattr(workspace_members, "_SERVING_ROOT", vault)
+    state_paths.ensure_vault_state_dir(vault)
+    revision = workspace_members.Revision(TENANT, CELL_ID, number, str(uuid.uuid4()),
+                                          {entry["actor"]: entry["role"] for entry in members})
+    write_atomic(workspace_members.record_path(vault), revision.stored())
+
+
 def _member_principal(actor, context=CONTEXT):
     return replace(
         principal_module.owner_principal(surface="mcp"),
@@ -516,6 +526,7 @@ def test_the_same_command_from_two_members_or_two_contexts_through_one_client_wr
     monkeypatch.setattr(command_surface, "mcp_idempotency_key", lambda: "same-key-from-one-client" if explicit else None)
     monkeypatch.setattr(command_surface, "_request_dependencies", lambda: None)
     bound = command_surface.bind_vault(leaf, vault, command=command)
+    _hold(vault, 5, SHARED, monkeypatch)  # the membership fence at commit admits both senders
 
     def send(actor, context):
         with principal_module.request_scope(_member_principal(actor, context)):

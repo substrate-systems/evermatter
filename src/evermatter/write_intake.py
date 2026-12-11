@@ -44,7 +44,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, get_args
@@ -62,6 +62,7 @@ from . import (
     write_intake_access,
 )
 from .cli_ops import OpError
+from .governance import workspace_authority
 from .governance.principal import RequestPrincipal
 
 if TYPE_CHECKING:
@@ -666,6 +667,8 @@ def principal_record(principal: RequestPrincipal | None) -> dict[str, Any] | Non
             if origin is not None
             else None
         ),
+        # The replay acts for the same member, so the membership fence and the member's keys see its actor.
+        **({"workspace_member": asdict(member)} if (member := principal.workspace_member) is not None else {}),
     }
 
 
@@ -694,6 +697,10 @@ def restore_principal(record: Mapping[str, Any]) -> Any:
                 session_id=origin["session_id"], generation=origin["generation"], audience=origin["audience"]
             )
             if isinstance(origin, Mapping)
+            else None
+        ),
+        workspace_member=(
+            principal_module.WorkspaceMember(**member) if isinstance(member := record.get("workspace_member"), Mapping)
             else None
         ),
     )
@@ -2220,6 +2227,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
                           "Send the save again through a current tool.")
         principal = stack.enter_context(replay_scope(claim.principal))
+        # A member whom a revision removed after the save was queued gets that refusal, with nothing written.
+        workspace_authority.require_member(principal)
         login = login_state(principal)
         if login is auth_sessions.OriginLogin.UNREADABLE:
             return (QUEUED, LOGIN_UNREADABLE)

@@ -1598,10 +1598,13 @@ def thread_mac(
 
 
 def _audience() -> str:
+    """The caller's audience, and a workspace member's actor and context, so no two of them share a key or a thread."""
     try:
+        from .governance import workspace_authority
         from .governance.principal import effective_principal
 
-        return str(effective_principal().audience_id or "")
+        who = effective_principal()
+        return "\0".join((str(who.audience_id or ""), *workspace_authority.key(who)))
     except Exception:  # noqa: BLE001 - an unknown audience shares nobody's keys
         return "\0unresolved"
 

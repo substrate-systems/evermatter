@@ -5791,11 +5791,13 @@ def _effective_idempotency_key(
     implicit_idempotency_scope: str | None = None,
     intake_replay: bool = False,
 ) -> tuple[str | None, float | None, Any]:
+    from .command_surface import member_retry_scope
     from .governance.principal import effective_principal
 
     identity = canonical_mutation_identity(mutation_subject)
     namespace = f"cell:{manager.config.vault_id}" if manager.config.vault_id else identity
-    binding = effective_principal().client_binding
+    principal = effective_principal()
+    binding = principal.client_binding
     if binding is not None:
         # Verified clients cannot share owner terminals. This versioned namespace
         # leaves old terminals unadopted; reauthentication keeps successful retries.
@@ -5803,6 +5805,9 @@ def _effective_idempotency_key(
             [binding.issuer, binding.client_id], separators=(",", ":"),
         ).encode()).hexdigest()
         namespace = f"{namespace}\0client:v1:{client}"
+    if (member := member_retry_scope(principal)) is not None:
+        # Every caller's receipts, not only the MCP door's, belong to one member in one work context.
+        namespace = f"{namespace}\0{member}"
     if idempotency_key:
         # The retired drainer used this exact wire shape in the public explicit namespace.
         if not intake_replay and re.fullmatch(r"intake:[0-9a-f]{32}(?::[1-9][0-9]*)?", idempotency_key):
@@ -7148,6 +7153,8 @@ class LeaseManager:
         belongs to a write already under way.
         """
         from . import write_intake
+        from .governance import workspace_authority
+        from .governance.principal import effective_principal
 
         if write_intake.queues_busy_refusal() and not request_budget.commit_may_start():
             raise mutation_lock.preparation_spent_busy()
@@ -7165,6 +7172,8 @@ class LeaseManager:
             # A save under the answer budget waits for its first take of the boundary no longer than W.
             acquire_seconds=save_answer.acquire_seconds(),
         ) as mutation:
+            # The membership fence: a revision applied while this write waited decides, under the same boundary.
+            workspace_authority.require_member(effective_principal())
             request_budget.note_commit_started()
             save_answer.note_started()
             yield mutation
