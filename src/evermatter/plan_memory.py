@@ -13,6 +13,7 @@ from . import (
     collection_refs,
     operation_entries,
     planning,
+    record_formats,
     record_governance,
     records,
     request_budget,
@@ -334,11 +335,12 @@ def _with_window_fields(
     """An add or update that sets a window field on a plan lacking one: add the missing of `window_start` and `window_end`, then write.
 
     The addition is the ordinary guarded `revise`, so its audit event is `plan_revise` and a store collection
-    takes it through its own writer. It carries no check of its own: it runs only for a write that reached this
-    point, the same write that would be refused if it were not valid, at every capture setting. A bad date or
-    another undeclared field is judged first, so that write adds nothing. The fields commit before the row, as
-    `new_fields` does for Records, so a row refused later (a stale guard) leaves the optional pair declared. A manifest that cannot be edited in place refuses the write, naming
-    both fields.
+    takes it through its own writer. It carries no check of its own, at every capture setting: it runs only for a
+    write whose item the plan would take once the fields are declared. The item is judged first, under the revised
+    manifest parsed in memory (`planning.require_valid_item`), so a bad date, another undeclared field or any other
+    value the write refuses adds nothing. The fields commit before the row, as `new_fields` does for Records, so a
+    row refused later (a stale guard, or another item it names) leaves the optional pair declared. A manifest that
+    cannot be edited in place refuses the write, naming both fields.
     """
     supplied = values.get("item") if action == "add" else values.get("changes") if action == "update" else None
     if not isinstance(supplied, Mapping) or all(supplied.get(name) is None for name in planning.WINDOW_FIELDS):
@@ -350,17 +352,19 @@ def _with_window_fields(
         return values, ()
     planning.require_valid_window(supplied)
     try:
-        revised_text = automatic_collection.with_added_fields(
-            text, dict.fromkeys(added, planning.WINDOW_FIELD_TYPE)
-        )
-    except CollectionError as unable:
+        revised_text, revised_manifest = _window_declared(vault_root, manifest, text, added)
+    except _LayoutRefused as unable:
         raise CollectionError(
             "INVALID_PLAN",
             "this plan declares no "
             + " and no ".join(added)
             + ", and its fields are not written one per line, so Planning cannot add them; revise the manifest to "
             + f"add {' and '.join(planning.WINDOW_FIELDS)} as date fields",
-        ) from unable
+        ) from unable.__cause__
+    planning.require_valid_item(
+        vault_root, revised_manifest, action, supplied,
+        stored=_stored_item(vault_root, manifest, values) if action == "update" else None, body=values.get("body"),
+    )
     guards = plan_memory(vault_root, "validate", collection=values["collection"], manifest_text=revised_text)[
         "lifecycle_guards"
     ]
@@ -373,6 +377,40 @@ def _with_window_fields(
     if values.get("expected_container_hash") == guards["expected_container_hash"]:
         values = {**values, "expected_container_hash": revised["after_container_hash"]}
     return values, added
+
+
+class _LayoutRefused(Exception):
+    """The manifest's fields are not written one per line, so the window fields cannot be added in place."""
+
+
+def _window_declared(
+    vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: tuple[str, ...]
+) -> tuple[str, structured_collections.CollectionManifest]:
+    """The plan's manifest text and manifest once ``added`` are declared, parsed in memory; nothing is written."""
+    try:
+        revised = automatic_collection.with_added_fields(text, dict.fromkeys(added, planning.WINDOW_FIELD_TYPE))
+    except CollectionError as unable:
+        raise _LayoutRefused() from unable
+    return revised, structured_collections.parse_manifest_bytes(vault_root, manifest.path, revised.encode("utf-8"))
+
+
+def _stored_item(
+    vault_root: Path, manifest: structured_collections.CollectionManifest, values: Mapping[str, Any]
+) -> Mapping[str, Any] | None:
+    """The item an update names: as its store holds it at the update's guards, or as its file holds it; else None."""
+    from .collection_store import preview
+
+    named = {name: values.get(name) for name in ("collection", "plan_id", "expected_item_version",
+                                                 "expected_container_hash")}
+    if not all(type(value) is str for value in named.values()):
+        return None
+    selected, found = preview.dispatch(vault_root, "planning", "edited_values", named)
+    if selected:
+        return found
+    snapshot = record_formats.load_adapter(
+        vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root)).read()
+    matches = [record for record in snapshot.records if record.identity.key == named["plan_id"]]
+    return dict(matches[0].values) if len(matches) == 1 and not matches[0].ambiguous else None
 
 
 def _write(vault_root: Path, action: str, values: Mapping[str, Any], *, _prepare=None, request_id=None, history_binding=None, _validate_inputs=None) -> dict[str, Any]:
@@ -496,8 +534,10 @@ def value_refusal(
         if writer is None:
             return None
         planning.require_planning_profile(manifest, action)
-        if planning.window_fields_to_add(manifest.schema, values):
-            return None  # the write adds the window fields itself, so their absence is no refusal
+        if added := planning.window_fields_to_add(manifest.schema, values):
+            # The write declares the window fields before its row, so its values are judged under that manifest;
+            # the writer's own check below would read the two fields as undeclared.
+            return _windowed_refusal(root, writer, manifest, action, values, arguments, added)
         call = dict(arguments)
         del call["action"]
         call.pop("item_id", None)
@@ -534,6 +574,33 @@ def value_refusal(
         else collection_refs.RESEND_WITH_A_DECLARED_VALUE
     )
     return OpError(code, _public_error_message(refusal, code), remediation)
+
+
+def _windowed_refusal(
+    root: Path, writer, manifest: structured_collections.CollectionManifest, action: str,
+    values: Mapping[str, Any], arguments: Mapping[str, Any], added: tuple[str, ...],
+) -> CollectionError | None:
+    """The refusal that a save which adds the window fields gets from its own values, or None where it is not certain.
+
+    The replay runs `_with_window_fields`, which judges the item under the manifest with the fields declared and
+    then declares them, so the same judgement here keeps a save from queueing only to be refused. An item named by
+    `item_id`, an undeclared field the write cannot add or a manifest that cannot take the fields in place is the
+    replay's to decide.
+    """
+    if arguments.get("item_id") is not None or any(
+            name not in manifest.schema.fields and name not in planning.WINDOW_FIELDS for name in values):
+        return None
+    try:
+        planning.require_valid_window(values)
+        _, text = writer.manifest_text(manifest.collection_id)
+        _, revised = _window_declared(root, manifest, text, added)
+        stored = _edited_item(writer, manifest, arguments) if action == "update" else None
+        planning.require_valid_item(root, revised, action, values, stored=stored)
+    except _LayoutRefused:
+        return None
+    except CollectionError as refused:
+        return refused
+    return None
 
 
 def _edited_item(

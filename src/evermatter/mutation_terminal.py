@@ -2631,6 +2631,15 @@ def _user_summary(
     return _lead(head, names) + _capture_clauses(result, head, verb)
 
 
+def _plan_fields_added(leaf: Any) -> list[str]:
+    """The window fields that a plan write declared on its plan, as its receipt names them."""
+    from . import planning
+
+    if not valid_planning_receipt(leaf) or not isinstance(leaf.get("added_fields"), list):
+        return []
+    return [name for name in planning.WINDOW_FIELDS if name in leaf["added_fields"]]
+
+
 def _capture_clauses(result: Mapping[str, Any], head: str, verb: OutcomeVerb | None) -> str:
     """What a fresh Source save stored, said after the files it names; a reuse stored nothing, so it says nothing.
 
@@ -2815,6 +2824,9 @@ def project_terminal(
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+        if added := _plan_fields_added(leaf):
+            # The person hears of the schema change that the write made to their plan, not only the agent.
+            compact["user_summary"] += f". Added {' and '.join(added)} to this plan"
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"

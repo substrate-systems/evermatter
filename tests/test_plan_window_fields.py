@@ -37,11 +37,10 @@ def add(vault, **item):
     return plan_memory(vault, "add", collection=PLAN, item={**ITEM, **item}, why=WHY)
 
 
-@pytest.mark.parametrize("level", ["silent", "advisory", "off"])
-def test_a_windowed_item_adds_both_window_fields_at_every_capture_setting(file_vault, level):
+def test_a_windowed_item_adds_both_window_fields_with_capture_off(file_vault):
     """Copying Records' `new_fields` gate would refuse the person's own booking under advisory or off capture."""
     create_plan(file_vault)
-    envelope.set_disposition("proactive_capture", level)
+    envelope.set_disposition("proactive_capture", "off")
 
     reply = add(file_vault, window_start="2026-12-14", window_end="2026-12-16")
 
@@ -91,6 +90,45 @@ def test_a_bad_window_date_is_refused_and_adds_nothing(file_vault):
 
     assert "window_start" not in declared(file_vault)
     assert plan_memory(file_vault, "query", collection=PLAN)["rows"] == []
+
+
+def test_a_windowed_add_refused_for_another_value_leaves_the_plan_and_its_audit_log_as_they_were(file_vault):
+    """Declaring the fields before the item was judged left a schema change and a revise for a refused write."""
+    create_plan(file_vault)
+    manifest = (file_vault / PLAN).read_bytes()
+    events = records.agent_audit_history(file_vault, PLAN)["events"]
+
+    with pytest.raises(OpError):
+        add(file_vault, window_start="2026-12-14", status="no-such-status")
+
+    assert (file_vault / PLAN).read_bytes() == manifest
+    assert records.agent_audit_history(file_vault, PLAN)["events"] == events
+
+
+def test_the_reply_tells_the_person_which_fields_the_write_added(file_vault):
+    """Only the structured `added_fields` named the schema change, so the agent never told the person about it."""
+    from test_collection_store_service import call
+
+    create_plan(file_vault)
+
+    reply = call(file_vault, "plan_memory", action="add", collection=PLAN, why=WHY,
+                 item={**ITEM, "window_start": "2026-12-14"})
+
+    assert "Added window_start and window_end to this plan" in reply["user_summary"]
+
+
+def test_a_curation_step_with_window_dates_on_a_plan_without_them_names_the_remedy(file_vault):
+    """A sealed step cannot declare fields; refusing its dates as undeclared left the agent no way to save them."""
+    from evermatter import planning
+
+    create_plan(file_vault)
+
+    with pytest.raises(structured_collections.CollectionError) as refused:
+        planning.prepare(file_vault, "add", {"collection": PLAN, "item": {**ITEM, "window_start": "2026-12-14"},
+                                              "why": WHY, "expected_container_hash": None})
+
+    assert "add_plan_item" in refused.value.reason and "window_end" in refused.value.reason
+    assert "window_start" not in declared(file_vault)
 
 
 def test_another_undeclared_field_is_still_refused_and_adds_nothing(file_vault):

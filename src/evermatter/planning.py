@@ -116,6 +116,46 @@ def require_valid_window(supplied: Mapping[str, Any]) -> None:
     )
 
 
+def require_valid_item(
+    vault_root: Path,
+    manifest: collections.CollectionManifest,
+    action: str,
+    supplied: Mapping[str, Any],
+    *,
+    stored: Mapping[str, Any] | None = None,
+    body: str | None = None,
+) -> None:
+    """Raise the refusal that an add or an update gives its item's own values under ``manifest``.
+
+    It runs those writes' checks in their order, short of the guards and the plan's other items: an add's whole
+    item, or an update's item as ``stored`` holds it with the changes applied. Without ``stored``, an update's
+    changes are judged field by field (`supplied_value_refusal`). `plan_memory` runs it under the manifest that the
+    window fields will give the plan, before it declares them, so a write that would be refused changes nothing.
+    """
+    if body is not None:
+        _validate_public_text(body, "body")
+    supplied, _ = coerce_supplied(manifest, supplied)
+    if action == "add":
+        values = normalize_item(supplied, vault_root=vault_root, validate_motivation=motivation_is_governed(manifest))
+        _validate_declared_text(manifest, values)
+        records.validate_new_row(manifest, values, body=body)
+        return
+    changed, deleted = _normalize_changes(manifest, supplied)
+    refusal = None
+    if stored is None:
+        refusal = supplied_value_refusal(vault_root, manifest, supplied)
+    else:
+        final = {name: value for name, value in stored.items() if name not in deleted}
+        final.update(changed)
+        _require_same_area_side(stored, final)
+        normalize_item(final, vault_root=vault_root, stored=stored, apply_defaults=False,
+                       validate_motivation=motivation_is_governed(manifest))
+        _validate_declared_text(manifest, final)
+        refusal = records.supplied_value_refusal(manifest, changed)
+    if refusal is not None:
+        raise refusal
+
+
 @dataclass(frozen=True, slots=True)
 class _PlanningEnvelope:
     payload: Mapping[str, Any]
@@ -676,6 +716,18 @@ def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate
     def stop(value):
         raise _NativePrepared(value)
 
+    supplied = args.get("item") if action == "add" else args.get("changes") if action == "update" else None
+    if isinstance(supplied, Mapping) and any(supplied.get(name) is not None for name in WINDOW_FIELDS):
+        # A sealed step binds the plan's container hash and manifest, so declaring the fields here or at apply
+        # would break its own seal: the step names the remedy instead of refusing the dates as undeclared.
+        manifest, _ = plan_memory._current_manifest(vault_root, args.get("collection"), action)  # noqa: SLF001
+        if added := window_fields_to_add(manifest.schema, supplied):
+            raise CollectionError(
+                "INVALID_PLAN",
+                "this plan declares no " + " and no ".join(added) + ", and a curation step cannot add fields to a "
+                "plan; save this item with add_plan_item or edit_plan_item, which add them, or revise the plan to "
+                f"declare {' and '.join(WINDOW_FIELDS)} as date fields first",
+            )
     with vocabulary_gate.preparation_context(vault_root):
         try:
             plan_memory._write(vault_root, action, args, _prepare=stop, _validate_inputs=_validate_inputs)  # noqa: SLF001
