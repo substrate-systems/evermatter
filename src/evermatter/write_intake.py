@@ -2196,7 +2196,9 @@ def _incomplete_save(
     left_out = f"{lost} of {total} rows {'was' if lost == 1 else 'were'} not saved"
     if result.get("committed") is True:
         return {**outcome, "code": INCOMPLETE_SAVE, "message": left_out,
-                "remediation": "Fix the rows that `unapplied` names, using each row's outcome, and send only those again.",
+                # A row left out can be one that was refused or one that was never tried, which needs only a resend.
+                "remediation": ("Send again only the rows that `unapplied` names, first fixing any that its row "
+                                "outcome refused."),
                 "committed": True, "unapplied": unapplied}
     return {**outcome, "code": INCOMPLETE_SAVE, "message": f"nothing was saved; {left_out}",
             "remediation": "Fix the rejected rows that `unapplied` names, using each row's outcome, and send the save again.",
@@ -5605,8 +5607,8 @@ def read(
             summary = "Saved: the queued save was applied. Its follow-up failed."
         elif view["state"] == FAILED and row["error_code"] == INCOMPLETE_SAVE and progress is None and details:
             error = view.get("error") or {}
-            summary = (f"Partly saved: {error.get('message')}. Fix the rows that the refusal below names and send "
-                       "only those again." if error.get("committed") is True else
+            summary = (f"Partly saved: {error.get('message')}. Send again only the rows that the refusal below "
+                       "names, first fixing any it refused." if error.get("committed") is True else
                        "Nothing was saved. Fix the rejected rows that the refusal below names and send the save again.")
         elif view["state"] == FAILED and not details:
             summary = "The queued save failed. Its details are unavailable under the current access policy."

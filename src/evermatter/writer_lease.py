@@ -1847,6 +1847,22 @@ def _lost_result_error(result: Any) -> _PostCommitOutcomeUncertain:
     return _PostCommitOutcomeUncertain() if unapplied is None else _PartialResultLost(unapplied)
 
 
+def parts_unapplied(
+    unapplied: dict[str, Any], *, code: str, message: str, remediation: str, fate: str, **details: Any
+) -> OpError:
+    """The failure of a leaf that committed and knows which parts it did not apply, in its own words.
+
+    It is a `_PartialResultLost`, so no reader takes the call for a saved one and its claim records no saved state.
+    Its own `code` keeps it out of the same-identity retry that the acknowledgement code asks for: the outcome is
+    known, and `details` adds the leaf's next call, such as a `retry_call` that sends only the parts left out.
+    """
+    error = _PartialResultLost(unapplied)
+    error.code, error.message, error.remediation = code, message, remediation
+    error.args = (f"{code}: {message}",)
+    error.details = {**error.details, "fate": fate, **details}
+    return error
+
+
 @contextmanager
 def parts_unconfirmed() -> Iterator[None]:
     """Run a leaf that can commit some of its parts and not others, such as a batch that skips rejected rows.
@@ -11172,7 +11188,8 @@ def _worker_write_reply(
     def unavailable_reason(failure):
         return failure.reason if isinstance(failure, TerminalReadUnavailable) else None
 
-    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id, nothing_to_keep=False):
+    def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id, nothing_to_keep=False,
+                 unapplied=None):
         reason = (
             failure.reason
             if isinstance(failure, TerminalReadUnavailable)
@@ -11192,6 +11209,10 @@ def _worker_write_reply(
             details["diagnostics"] = {"terminal_fallback": fallback}
         if committed is True:
             reply = {**details, "committed": True}
+            if unapplied is not None:
+                # Counts and positions only, so no page text: the intake fails the save as incomplete with its input
+                # instead of settling it applied, which would drop the parts that the commit left out.
+                reply["unapplied"] = unapplied
             try:
                 server.manager.idempotency.record_terminal_withheld(canonical_request_id, reason)
             except (OSError, sqlite3.Error, RuntimeError) as error:
@@ -11251,7 +11272,8 @@ def _worker_write_reply(
             if committed is False and not isinstance(failure, TerminalReadUnavailable):
                 # A filter fault fails each retry the same way. Use the store-thread behavior.
                 raise
-            return withheld(failure, committed=committed)
+            left_out = leaf_error.details.get("unapplied") if isinstance(leaf_error, OpError) else None
+            return withheld(failure, committed=committed, unapplied=unapplied_projection(left_out))
         raise
     deferred = terminal.advice if isinstance(terminal, _WorkerTerminal) else None
     #: The stored outcome with this save's advice in it, once the worker has built it.
