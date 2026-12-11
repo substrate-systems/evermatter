@@ -38,6 +38,7 @@ from test_upload_sessions import _listening
 from test_write_intake import _Hold, managers  # noqa: F401 - managers is a fixture
 
 from evermatter import (
+    client_artifacts,
     commands,
     held_uploads,
     public_tools,
@@ -1243,6 +1244,20 @@ def test_a_refusal_that_reports_its_save_committed_answers_saved(upload_env, sou
     assert sent.status_code == 201, sent.text
     assert sent.json()["outcome"] == "Saved Held recording."
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
+
+
+def _busy(files: list[object]) -> OpError:
+    with pytest.raises(OpError) as raised, client_artifacts.batch_refusal(files):
+        raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
+                      details={"status": "retryable", "committed": False})
+    return raised.value
+
+
+def test_a_store_busy_refusal_of_one_file_stays_a_refusal_that_kept_nothing() -> None:
+    """Defect: reading `committed: null` for a one-file arrival save made a busy store answer "not known yet" and
+    lose the retry; among several files an earlier one may have landed, so only that case stays `null`."""
+    assert _busy([object()]).details["committed"] is False
+    assert _busy([object(), object()]).details["committed"] is None
 
 
 def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(

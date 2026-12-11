@@ -979,16 +979,19 @@ def _refused_before_commit(error: OpError, *, body_started: bool) -> bool:
     )
 
 
-def store_busy_refusal(error: OpError) -> OpError:
+def store_busy_refusal(error: OpError, *, several: bool = True) -> OpError:
     """Add a file capture's resend answer to a collection-store busy refusal, keeping its own remedy.
 
-    It claims nothing about what was saved: the store's `committed: false` covers its one refused
-    call, not the files that the capture committed before it, so the refusal carries `committed: null`.
+    Among several files it claims nothing about what was saved: the store's `committed: false` covers its one
+    refused call, not the files that the capture committed before it, so the refusal carries `committed: null`.
+    A capture of one file has no earlier file, so the store's own `committed: false` stays: the arrival save reads
+    it as a refusal that kept nothing and retries it, where `null` would make it "not known yet".
     """
     if error.code != "COLLECTION_STORE_BUSY":
         return error
     resend = "Send the same files again; a file already kept comes back `already_stored`."
-    return OpError(error.code, f"{error.message} — {resend}", details={**error.details, "committed": None},
+    details = {**error.details, "committed": None} if several else dict(error.details)
+    return OpError(error.code, f"{error.message} — {resend}", details=details,
                    remediation=" ".join(part for part in (error.remediation, resend) if part))
 
 
@@ -1005,7 +1008,7 @@ def batch_refusal(files: object) -> Iterator[None]:
         try:
             yield
         except OpError as error:
-            raise store_busy_refusal(error) from error
+            raise store_busy_refusal(error, several=several) from error
 
 
 #: The three terminal states one preserved file can end in. `outcome` mirrors
