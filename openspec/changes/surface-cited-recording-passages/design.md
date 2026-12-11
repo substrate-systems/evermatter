@@ -28,7 +28,7 @@ The step does not widen `transcript_passages.is_source`. That predicate has eigh
 
 A listed page qualifies only when its vector-lane rank is at most the call's `limit`. A vector-mode search with the same `limit` would return it. Presence among the lane's wider candidates is not enough, because that pool holds at least fifty pages.
 
-The step reads a note's `sources` field with the frontmatter link reading of `_cites_source`, and matches the links with `transcript_passages.cites_path`. Links in the note's body do not count, because the `sources` field is where a note names its evidence. Only path-form links match: the vault path or the path under the managed root, with or without `.md`. The vault's link resolver could also match a bare file name. That resolver may need a build that reads every page, and it can be warming in a managed service, so the step does not use it.
+The step reads a note's `sources` field with `epistemic_graph._frontmatter_links` alone, through a helper that `_cites_source` now shares for its front-matter half. `_cites_source` also reads body wikilinks for the lift; the step does not. It matches the links with `transcript_passages.cites_path`. Links in the note's body do not count, because the `sources` field is where a note names its evidence. Only path-form links match: the vault path or the path under the managed root, with or without `.md`. The vault's link resolver could also match a bare file name. That resolver may need a build that reads every page, and it can be warming in a managed service, so the step does not use it.
 
 The step adds no score, threshold, encoder call, lane candidate or index. It only reorders evidence that a vector-mode search would return. It can still lift a weak vector match that fusion ranked low. The goldens comparison therefore reports how often the step fires, beside what it changes.
 
@@ -46,7 +46,7 @@ The step runs only where the transcript lift may run. Today that is a hybrid sea
 
 `find_parts.passage_in` gets an explicit `whole_lines` argument, off by default. Only `matched_passage`, which serves the ordinary path, turns it on. The projected callers of `passage_in` therefore return exactly what they return today.
 
-With `whole_lines`, the trim reads the text near the match with the timed-line parser (`transcript_passages.timed_lines`, over `semantic_segments.TIMED_LINE_RE`). The matched line is the last timed line that starts at or before the match. For a located vector chunk, the match is the chunk's start. Otherwise it is the query's anchor. The passage then starts at the first timed line inside the grown window, or at the matched line when the window starts inside it. It ends at the last line end inside the window. When the matched line alone passes `MAX_PASSAGE_CHARS`, or no timed line holds the match, the passage keeps today's cut. `offset` and `length` still count stored text.
+With `whole_lines`, the trim reads the text near the match with the timed-line parser (`transcript_passages.timed_lines`, over `semantic_segments.TIMED_LINE_RE`). The matched line is the last timed line that starts at or before the match. For a located vector chunk, the match is the chunk's start. Otherwise it is the query's anchor. When the grown window passes `MAX_PASSAGE_CHARS` and today's cut keeps the query's first match, the match is that place, so the trim never drops what the cut kept. The passage then starts at the first timed line inside the grown window, or at the matched line when the window starts inside it. It ends at the end of the matched line, or at a later line end inside the window, so it always holds the whole matched line, even when that line runs past the window. When the matched line alone passes `MAX_PASSAGE_CHARS`, or no timed line holds the match, the passage keeps today's cut. `offset` and `length` still count stored text.
 
 The media type does not gate the trim. A Sources-tree timed text transcript whose turn match does not verify gets whole lines too. A start in the middle of a line misleads on any timed text.
 
@@ -56,7 +56,7 @@ The rule narrows the context window of "A hit on a long Source is one hit with i
 
 ### D5. Disclosure
 
-The step reads only pages within the vector lane's rank gate, and that lane ranks only pages admitted for the caller. The extra passes the gates of any selected hit: recall policy, indexability, filters and eligibility. Its passage withholds what every media passage withholds today. For an Evidence page, `egress.carrier_spans_for_caller` withholds nothing more from a reader other than the owner. A reader who may not read the recording gets no hit and no passage.
+The step reads only pages within the vector lane's rank gate, and that lane ranks only pages admitted for the caller. The extra passes the gates of any selected hit: recall policy, indexability, filters and eligibility. Its passage is cut by `matched_passage`, as every ordinary hit's passage is, so it leaves out the same `withheld` spans as any hit for that caller: `provenance.withheld_spans`. A reader who may not read the recording gets no hit and no passage.
 
 The step's outcome never depends on a page that the caller may not read. Such a page never reaches the vector lane, so its outcome equals the outcome for a page outside the rank gate.
 

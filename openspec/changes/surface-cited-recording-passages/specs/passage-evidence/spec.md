@@ -17,7 +17,7 @@ This rule covers the ordinary search path, where a hit's passage is cut from the
 
 ### Requirement: A timed recording passage shows the time of its match
 
-On an audio or video hit whose passage keeps whole timed lines, `transcript_match_at` SHALL be the time of the matched line. For a vector match, that line SHALL be the first line of the matched segment. Otherwise it SHALL be the line that holds the query's match.
+On an audio or video hit whose passage keeps whole timed lines, `transcript_match_at` SHALL be the time of the matched line. For a vector match, that line SHALL be the first line of the matched segment, unless the passage bound cuts the window around the query's match. Otherwise it SHALL be the line that holds the query's match.
 
 #### Scenario: The time is on a line of the passage
 
