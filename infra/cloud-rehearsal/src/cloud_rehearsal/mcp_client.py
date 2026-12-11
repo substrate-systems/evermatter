@@ -36,6 +36,7 @@ from mcp.shared.exceptions import McpError
 from .http import Resolver
 from .substrate import MCP_URL, OAUTH_CLIENT_ID, PUBLIC_BASE_URL
 
+# The pinned Substrate ref predates the Evermatter path; these names move when the pin moves.
 SCOPES = "exomem.read exomem.write"
 
 

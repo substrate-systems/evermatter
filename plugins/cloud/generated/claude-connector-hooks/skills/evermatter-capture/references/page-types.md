@@ -27,7 +27,7 @@ Every page carries the first group. The `Set by` column says who writes the valu
 
 | Field | Set by | Meaning |
 |---|---|---|
-| `evermatter_id` | server | Immutable identity (a UUID). Older pages hold it as `exomem_id`, and both are read. Legacy pages gain one only through an explicit id backfill |
+| `evermatter_id` | server | Immutable identity (a UUID). Older pages may hold a legacy identity key, and both are read. Legacy pages gain one only through an explicit id backfill |
 | `type` | you | A registered note type |
 | `title` | server, from your `title` | The display title. The canonical H1 repeats it, and it does not depend on the file name |
 | `status` | you | Lifecycle state, from the statuses registry. See Status below |

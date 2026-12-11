@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from evermatter import context_roles, lexstore, working_set, working_set_currency, working_set_state
-from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 PAGE = "Knowledge Base/Notes/relay-trial.md"
 

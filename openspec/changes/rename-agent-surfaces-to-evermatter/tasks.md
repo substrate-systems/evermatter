@@ -37,6 +37,7 @@
   - The plugin-shaped tool names (`mcp__plugin_evermatter_evermatter__*`) were seen only in `claude mcp list`, because a session against the real HTTP service needs its OAuth setup.
 - [x] 3.9 Run skill activation on real Claude models with "Exomem" and "Evermatter" prompts, old names against new. Done on 2026-11-25 with `claude plugin eval` (Claude Code 2.1.332, claude-sonnet-5-5, one draw, a deterministic Skill-call grader) on 10 prompts, half naming each product: 10 of 10 activated with the old skills and 10 of 10 with the new.
 - [ ] 3.10 Before archiving, refresh the MODIFIED requirement "A folder outside the vault imports through local staging" against the canonical spec: `scale-agent-led-imports` modifies the same requirement, and whichever change archives second replaces the whole block.
+- [x] 3.11 Remove the old name from what people, assistants and reviewers read. Rename the plugin hooks to `evermatter_*`, with the installer superseding the old names and the readers falling back to the old state files. Rewrite the skill text, the MCP error and log text and the CLI help and output to `evermatter` and `EVERMATTER_*`. Accept `X-Evermatter-Authorization-Session` beside the old header, and emit the `evermatter-held:` upload scheme while accepting both. Ask the Cloud for the `evermatter.read` and `evermatter.write` scopes. Keep stored identifiers, state directories and the Python package name for `rename-stored-identifiers-to-evermatter`.
 
 ## 4. Listings
 
