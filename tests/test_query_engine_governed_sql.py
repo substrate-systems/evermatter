@@ -1,0 +1,1064 @@
+"""Governed SQL over copies of the caller's collections (OpenSpec add-governed-sql-queries).
+
+Every case calls the dispatcher that MCP, REST and the CLI share, with the store preview bound, so a
+statement travels the agent's route: argument validation, the store dispatch, the catalogue, discovery,
+admission, the copy and the sandbox. Answers are compared with a reference that Python computes from the
+rows the fixture wrote, never with another SQL engine's answer.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from threading import Event
+
+import pytest
+from test_collection_rollups import manifest
+from test_collection_row_reference_queries import FIELDS, K1, K2, K3
+from test_collection_row_reference_queries import world as world  # noqa: F401
+from test_collection_row_references import (
+    DIARY,
+    NORTH,
+    SITES,
+    SKILLS,
+    YARD,
+    create,
+    diary_text,
+    row,
+    sites_text,
+    skills_text,
+)
+from test_collection_store_service import _coordinator_unreachable
+from test_collection_store_service import service as service  # noqa: F401
+from test_collection_store_writer import CID, manifest_path
+from test_collection_store_writer import store as store  # noqa: F401
+from test_governance_egress import _external, write_rule, write_scope
+
+from evermatter import commands
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import field_admission, ownership, tokens, typed_storage
+from evermatter.collection_store import runtime as store_runtime
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import governed_sql, runtime, sql_copy
+from evermatter.writer_lease import LeaseCoordinatorClient, invoke_command
+
+# The SQL mode refuses on a Python that cannot turn off SQLite's double-quoted strings, so nothing here can run.
+pytestmark = pytest.mark.skipif(not sql_copy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
+OWNER = owner_principal(surface="mcp")
+DIARY_ROWS = {K1: {"title": "day one", "site": "North-Field", "hours": 3, "leave": True},
+              K2: {"title": "day two", "site": "East-Gate", "hours": 6, "leave": False},
+              K3: {"title": "day three", "hours": 1, "leave": True}}
+SITE_ROWS = {NORTH: {"code": "North-Field", "name": "North field"}, YARD: {"code": "south-yard", "name": "South yard"}}
+W1, W2, W3 = (f"00000000-0000-4000-8000-0000000000d{n}" for n in (1, 2, 3))
+HIDDEN = "00000000-0000-4000-8000-0000000000d9"
+WORK_ROWS = {W1: {"id": "w1", "amount": 9007199254740993, "share": 1.0, "site": "North-Field",
+                  "start": "2026-03-01T10:00:00+02:00", "utc_offset": "+02:00"},
+             W2: {"id": "w2", "amount": 3, "share": 0.5, "start": "2026-03-01T09:30:00Z", "utc_offset": "+00:00"},
+             W3: {"id": "w3", "amount": 6, "share": 10**29, "start": "2026-03-02T01:00:00+02:00",
+                  "utc_offset": "+02:00"}}
+
+
+@pytest.fixture(autouse=True)
+def owner():
+    with request_scope(OWNER):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def sql_on(tmp_path, monkeypatch):
+    """The SQL mode is off until the owner turns it on, so every test here turns it on."""
+    config = tmp_path / "sql-on-config.json"
+    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
+
+
+def sql(store, statement, who=OWNER, **query):
+    """One SQL call through the dispatcher every surface shares."""
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with request_scope(who), preview_store(store.root, store.handle):
+        return invoke_command(command, store.root, action="query",
+                              query={"version": 1, "sql": statement, **query})
+
+
+def refused(store, statement, who=OWNER, **query):
+    with pytest.raises(OpError) as error:
+        sql(store, statement, who, **query)
+    return error.value.as_public_dict()
+
+
+def test_a_join_through_a_reference_and_a_window_match_the_python_reference(world):
+    """An inner join on ``site__ref`` and a running total over the joined rows, as the owner reads them."""
+    result = sql(world, 'SELECT d.title, s.name, d.hours, sum(d.hours) OVER (ORDER BY d.title) AS running '
+                        'FROM Diary AS d JOIN Sites AS s ON s.item_key = d.site__ref ORDER BY d.title')
+    by_code = {site["code"]: site for site in SITE_ROWS.values()}
+    joined = sorted((row["title"], by_code[row["site"]]["name"], row["hours"])
+                    for row in DIARY_ROWS.values() if row.get("site") in by_code)
+    running = [sum(hours for _, _, hours in joined[:end + 1]) for end in range(len(joined))]
+    assert result["rows"] == [[*row, total] for row, total in zip(joined, running, strict=True)]
+    assert [column["name"] for column in result["columns"]] == ["title", "name", "hours", "running"]
+    assert [column["type"] for column in result["columns"]] == ["string", "string", "integer", "expression"]
+    diary = next(source for source in result["sources"] if source["ref"] == f"ref:{DIARY}")
+    # day two names a site no row has: the inner join drops it, and the copy counts it.
+    assert diary["unresolved"] == {"site__ref": 1} and not result["has_more"]
+
+
+def test_a_statement_over_a_hidden_collection_refuses_like_one_over_a_missing_collection(world):
+    """A common table expression that reads a collection the caller cannot read, and a direct read of it."""
+    write_scope(world.root, paths="Records/Sites/**")
+    write_rule(world.root, ceiling=0)
+    for template in ("WITH a AS (SELECT * FROM {}) SELECT count(*) FROM a", "SELECT code FROM {}"):
+        hidden = refused(world, template.format("Sites"), _external())
+        missing = refused(world, template.format("Nowhere"), _external())
+        # The candidates rank the caller's own names against the misspelling, so only they may differ.
+        assert ({**hidden, "allowed": []}, hidden["expected"]) == (
+            json.loads(json.dumps({**missing, "allowed": []}).replace("Nowhere", "Sites")), "no such table: Sites")
+        assert not {"code", "name", f"ref:{SITES}"} & set(hidden["allowed"])
+    assert sql(world, "SELECT count(*) FROM Sites")["rows"] == [[2]]
+
+
+def test_the_hidden_collection_was_readable_before_its_rule(world):
+    """The twin above means something only if the other audience reads Sites until the rule hides it."""
+    assert sql(world, "SELECT count(*) FROM Sites", _external())["rows"] == [[2]]
+    write_scope(world.root, paths="Records/Sites/**")
+    write_rule(world.root, ceiling=0)
+    assert refused(world, "SELECT count(*) FROM Sites", _external())["code"] == "QUERY_SQL_INVALID"
+
+
+def test_a_write_is_refused_by_name_and_changes_nothing(world):
+    for statement, construct in (("DELETE FROM Diary", "DELETE"), ("PRAGMA table_info(Diary)", "PRAGMA"),
+                                 ("SELECT load_extension('x')", "load_extension"),
+                                 ("QUERY PLAN SELECT 1", "EXPLAIN")):
+        error = refused(world, statement)
+        assert (error["code"], error["at"]) == ("QUERY_UNSUPPORTED", "sql") and construct in error["expected"], error
+    assert sql(world, "SELECT count(*) FROM Diary")["rows"] == [[3]]
+
+
+def test_pragma_style_cte_names_do_not_grant_access_to_sqlite_pragma_tables(world):
+    statement = "WITH pragma_plan AS (SELECT 1) SELECT count(*) FROM pragma_plan"
+    assert sql(world, statement)["rows"] == [[1]]
+
+    error = refused(world, "SELECT count(*) FROM pragma_compile_options")
+    assert error["code"] == "QUERY_UNSUPPORTED" and "pragma_compile_options" in error["expected"]
+
+
+def test_a_title_that_names_a_table_valued_pragma_is_queryable_only_by_alias(world):
+    text = manifest(fields={"id": "{type: string, required: true}"}, summary=False,
+                    cid=CID, title="pragma_compile_options")
+    world.create_collection("Knowledge Base/Records/Compile Labels/_collection.md", text,
+                            why="create", scaffold=False)
+    world.append_record(CID, item={"id": "ordinary-value"}, item_key=W1, why="record")
+    assert sql(world, f'SELECT id FROM "ref:{CID}"')["rows"] == [["ordinary-value"]]
+
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(world.root, world.handle):
+        result = invoke_command(command, world.root, action="query",
+                                query={"version": 1, "describe": {"relation": f"ref:{CID}"}})
+    assert result["relation"]["names"] == [f"ref:{CID}"]
+
+
+def test_a_title_that_names_a_non_eponymous_module_is_queryable(world):
+    text = manifest(fields={"id": "{type: string, required: true}"}, summary=False, cid=CID, title="RTree")
+    world.create_collection("Knowledge Base/Records/RTree/_collection.md", text, why="create", scaffold=False)
+    world.append_record(CID, item={"id": "tree"}, item_key=W1, why="record")
+    assert sql(world, "SELECT id FROM RTree")["rows"] == [["tree"]]
+
+
+def test_an_unknown_function_is_refused_by_name(world):
+    error = refused(world, "SELECT undefined_function()")
+    assert error["code"] == "QUERY_UNSUPPORTED" and "undefined_function" in error["expected"]
+
+
+def test_a_statement_does_not_return_rows_after_result_encoding_crosses_its_deadline(world, monkeypatch):
+    wire_bytes = governed_sql.wire_bytes
+    deadline_expired = runtime.Deadline.expired
+    encoding_finished = False
+
+    def encode(value):
+        nonlocal encoding_finished
+        size = wire_bytes(value)
+        if isinstance(value, dict) and value.get("rows"):
+            encoding_finished = True
+        return size
+
+    def expired(deadline):
+        return runtime.QueryError("QUERY_TIMEOUT") if encoding_finished else deadline_expired(deadline)
+
+    monkeypatch.setattr(governed_sql, "wire_bytes", encode)
+    monkeypatch.setattr(runtime.Deadline, "expired", expired)
+    error = refused(world, "SELECT 1")
+    assert error["code"] == "QUERY_COST_LIMIT" and "encoding" in error["expected"]
+
+
+def test_an_unrepresentable_field_name_does_not_break_other_columns(world):
+    odd_name = json.dumps("ordinary\x00name")
+    text = manifest(fields={"id": "{type: string, required: true}", odd_name: "{type: string}"},
+                    summary=False, cid=CID, title="Flexible fields")
+    world.create_collection("Knowledge Base/Records/Flexible fields/_collection.md", text,
+                            why="create", scaffold=False)
+    world.append_record(CID, item={"id": "ordinary-value"}, item_key=W1, why="record")
+    assert sql(world, 'SELECT id FROM "Flexible fields"')["rows"] == [["ordinary-value"]]
+
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(world.root, world.handle):
+        result = invoke_command(command, world.root, action="query",
+                                query={"version": 1, "describe": {"relation": "Flexible fields"}})
+    assert [column["name"] for column in result["relation"]["columns"]] == ["item_key", "id"]
+
+
+def test_a_misspelled_column_names_the_close_one(world):
+    error = refused(world, "SELECT huors FROM Diary")
+    assert error["code"] == "QUERY_SQL_INVALID" and "hours" in error["allowed"]
+
+
+def test_a_misspelled_double_quoted_column_is_refused_not_read_as_text(world):
+    """SQLite by default reads an unknown double-quoted name as a string, and this statement would then count 0."""
+    error = refused(world, 'SELECT count(*) FROM Diary WHERE "huors" > 2')
+    assert error["code"] == "QUERY_SQL_INVALID" and "hours" in error["allowed"], error
+
+
+def test_a_python_that_cannot_turn_off_double_quoted_strings_refuses_sql(world, monkeypatch):
+    monkeypatch.setattr(sql_copy, "STRICT_NAMES", False)
+    error = refused(world, "SELECT count(*) FROM Diary")
+    assert error["code"] == "QUERY_UNAVAILABLE" and "Python 3.12" in json.dumps(error), error
+
+
+def test_a_reference_join_reads_what_the_dotted_path_reads(world):
+    """``LEFT JOIN`` on ``site__ref`` and the JSON grammar's ``site.name`` path name the same site for each row."""
+    joined = sql(world, "SELECT d.title, s.name FROM Diary AS d LEFT JOIN Sites AS s ON s.item_key = d.site__ref")
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(world.root, world.handle):
+        dotted = invoke_command(command, world.root, action="query", collection=DIARY,
+                                query={"version": 1, "select": ["title", "site.name"]})
+    assert sorted(map(tuple, joined["rows"])) == sorted(
+        (row["title"], row.get("site.name")) for row in dotted["rows"])
+
+
+def test_a_statement_can_join_one_collection_by_alias_and_title(world):
+    result = sql(world, f'SELECT a.code, b.name FROM "ref:{SITES}" AS a '
+                        'JOIN Sites AS b ON a.item_key = b.item_key ORDER BY a.code')
+    assert result["rows"] == [[row["code"], row["name"]]
+                              for row in sorted(SITE_ROWS.values(), key=lambda row: row["code"])]
+
+
+def test_a_title_query_still_answers_when_an_unrelated_write_follows_its_routing_proof(world, monkeypatch):
+    with preview_store(world.root, world.handle):
+        routing = ownership.current(world.root, conn=world.connection, private=True)
+    world.append_record(DIARY, item={"title": "day four", "hours": 2},
+                        item_key="00000000-0000-4000-8000-0000000000a4", why="record")
+    monkeypatch.setattr(type(world), "collection_proof", lambda _: routing)
+    answer = sql(world, "SELECT name FROM Sites ORDER BY name")
+    assert answer["rows"] == [["North field"], ["South yard"]]
+
+
+def test_a_title_query_uses_the_manifest_revision_in_its_read_snapshot(world, monkeypatch):
+    with preview_store(world.root, world.handle):
+        routing = ownership.current(world.root, conn=world.connection, private=True)
+    guard = world.inspect_collection(SITES)["lifecycle_guards"]
+    world.revise_collection(SITES, manifest_text=sites_text().replace("title: Sites", "title: Trail Sites"),
+                            why="rename", **guard)
+    monkeypatch.setattr(type(world), "collection_proof", lambda _: routing)
+    assert sql(world, 'SELECT name FROM "Trail Sites" ORDER BY name')["rows"] == [["North field"], ["South yard"]]
+    assert refused(world, "SELECT name FROM Sites")["code"] == "QUERY_SQL_INVALID"
+
+
+@pytest.mark.parametrize("name", (f"ref:{SITES}", "Sites"), ids=("alias", "title"))
+def test_qualified_and_literal_names_with_the_same_spelling_find_their_own_relations(world, name):
+    title = f"main.{name}"
+    world.create_collection("Knowledge Base/Records/Qualified Name/_collection.md",
+                            manifest(fields={"id": "{type: string, required: true}"}, summary=False, cid=CID,
+                                     title=title), why="create", scaffold=False)
+    assert sql(world, f'SELECT count(*) FROM main."{name}"')["rows"] == [[len(SITE_ROWS)]]
+    assert sql(world, f'SELECT count(*) FROM main."{name}:text"')["rows"] == [[len(SITE_ROWS)]]
+    assert sql(world, f'SELECT count(*) FROM "{title}"')["rows"] == [[0]]
+
+
+def test_common_table_expressions_and_set_operations_match_the_python_reference(world):
+    result = sql(world, "WITH long AS (SELECT title FROM Diary WHERE hours > 2) "
+                        "SELECT title FROM Diary EXCEPT SELECT title FROM long "
+                        "UNION ALL SELECT name FROM Sites ORDER BY 1")
+    expected = sorted([row["title"] for row in DIARY_ROWS.values() if row["hours"] <= 2]
+                      + [site["name"] for site in SITE_ROWS.values()])
+    assert [row[0] for row in result["rows"]] == expected
+    recursive = sql(world, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 5) "
+                           "SELECT sum(x) FROM n")
+    assert recursive["rows"] == [[15]] and recursive["sources"] == []
+
+
+@pytest.fixture
+def work(world):
+    """A Work collection beside the world's: amounts, instants with their offsets and a reference to Sites."""
+    fields = {"id": "{type: string, required: true}", "amount": "{type: integer}", "share": "{type: number}",
+              "start": "{type: datetime, offset: utc_offset}", "utc_offset": "{type: string}",
+              "site": f"{{type: string, references: {{collection: {SITES}}}}}"}
+    world.create_collection(manifest_path(), manifest(fields=fields, summary=False), why="create", scaffold=False)
+    for key, item in WORK_ROWS.items():
+        world.append_record(CID, item=item, item_key=key, why="record")
+    return world
+
+
+def test_a_row_hidden_from_the_caller_never_reaches_an_expression(work):
+    """A hidden row whose amount overflows ``abs`` would stop the statement if it were copied."""
+    work.append_record(CID, item={"id": "hidden", "amount": -9223372036854775808}, item_key=HIDDEN, why="record")
+    statement = "SELECT count(*) FROM Work WHERE abs(amount) > 0"
+    assert refused(work, statement)["code"] == "QUERY_SQL_INVALID"  # the owner reads the row: integer overflow
+    write_scope(work.root, paths=f"Records/Work/Items/{HIDDEN}.md")
+    write_rule(work.root, ceiling=0)
+    assert sql(work, statement, _external())["rows"] == [[len(WORK_ROWS)]]
+
+
+def test_a_copy_cached_for_one_principal_never_answers_another(work):
+    """The owner's cached copy of Work, then another audience from whom one row is hidden."""
+    first = sql(work, "SELECT id FROM Work ORDER BY id")
+    again = sql(work, "SELECT id FROM Work ORDER BY id")
+    assert [source["cached"] for source in (*first["sources"], *again["sources"])] == [False, True]
+    assert again["rows"] == first["rows"] == [[row["id"]] for row in sorted(WORK_ROWS.values(), key=lambda r: r["id"])]
+    write_scope(work.root, paths=f"Records/Work/Items/{W1}.md")
+    write_rule(work.root, ceiling=0)
+    other = sql(work, "SELECT id FROM Work ORDER BY id", _external())
+    assert other["rows"] == [[row["id"]] for key, row in sorted(WORK_ROWS.items(), key=lambda r: r[1]["id"])
+                             if key != W1]
+    assert sql(work, "SELECT id FROM Work ORDER BY id")["rows"] == first["rows"]
+
+
+def test_a_rule_written_after_a_copy_hides_its_row_from_the_next_statement(work):
+    """A copy cached for this audience must not outlive the rule that withholds one of its rows."""
+    statement = "SELECT id FROM Work ORDER BY id"
+    sql(work, statement, _external())
+    assert sql(work, statement, _external())["sources"][0]["cached"] is True
+    write_scope(work.root, paths=f"Records/Work/Items/{W1}.md")
+    write_rule(work.root, ceiling=0)
+    for _ in range(2):  # mixed release: neither statement may answer from, or leave, a cached copy
+        after = sql(work, statement, _external())
+        assert after["rows"] == [["w2"], ["w3"]] and after["sources"][0]["cached"] is False
+
+
+def test_a_retracted_row_leaves_the_copy(world):
+    statement = "SELECT title FROM Diary ORDER BY title"
+    sql(world, statement)
+    version, payload = world.connection.execute(
+        "SELECT row_version,payload_hash FROM items WHERE collection_id=? AND item_key=?", (DIARY, K2)).fetchone()
+    guard = world.inspect_collection(DIARY)["lifecycle_guards"]["expected_container_hash"]
+    world.retract_record(DIARY, item_key=K2, why="cancelled", expected_container_hash=guard,
+                         expected_item_version=tokens.item_version(DIARY, K2, version, payload))
+    assert sql(world, statement)["rows"] == [["day one"], ["day three"]]
+
+
+def test_a_cached_copy_follows_a_visible_change(world):
+    sql(world, "SELECT code FROM Sites")
+    assert sql(world, "SELECT code FROM Sites")["sources"][0]["cached"] is True
+    world.append_record(SITES, item={"code": "east-gate", "name": "East gate"},
+                        item_key="00000000-0000-4000-8000-0000000000a3", why="record")
+    after = sql(world, "SELECT code FROM Sites ORDER BY code")
+    assert [row[0] for row in after["rows"]] == ["North-Field", "east-gate", "south-yard"]
+    assert after["sources"][0]["cached"] is False
+
+
+def test_cold_and_cached_reads_preserve_fields_named_like_internal_row_ids(store):
+    fields = {name: "{type: string, required: true}" for name in ("id", "r", "rowid", "_rowid_", "oid")}
+    store.create_collection(manifest_path(), manifest(fields=fields, summary=False), why="create", scaffold=False)
+    store.append_record(CID, item={"id": "first", "r": "green", "rowid": "red", "_rowid_": "red-2", "oid": "red-3"},
+                        item_key=W1, why="record")
+    store.append_record(CID, item={"id": "second", "r": "red", "rowid": "green", "_rowid_": "green-2", "oid": "green-3"},
+                        item_key=W2, why="record")
+    statement = "SELECT r, rowid, _rowid_, oid FROM Work ORDER BY id"
+    expected = [["green", "red", "red-2", "red-3"], ["red", "green", "green-2", "green-3"]]
+    cold = sql(store, statement)
+    warm = sql(store, statement)
+    assert cold["rows"] == warm["rows"] == expected
+    assert [cold["sources"][0]["cached"], warm["sources"][0]["cached"]] == [False, True]
+
+
+def test_a_generated_column_name_does_not_displace_a_declared_name(store):
+    fields = {name: "{type: string, required: true}" for name in ("id", "Name", "name", "Name#3")}
+    store.create_collection(manifest_path(), manifest(fields=fields, summary=False), why="create", scaffold=False)
+    store.append_record(CID, item={"id": "first", "Name": "upper", "name": "lower", "Name#3": "declared"},
+                        item_key=W1, why="record")
+    result = sql(store, "SELECT * FROM Work")
+    names = [column["name"] for column in result["columns"]]
+    assert len({name.casefold() for name in names}) == len(names)
+    actual = dict(zip(names, result["rows"][0], strict=True))
+    assert actual["Name#3"] == "declared" and {"lower", "upper"} <= set(actual.values())
+
+
+def test_a_copy_that_times_out_while_syncing_its_cache_leaves_no_reusable_copy(world, monkeypatch):
+    deadline_expired = runtime.Deadline.expired
+    sync = os.fsync
+    synced = False
+
+    def finish_after_deadline(descriptor):
+        nonlocal synced
+        sync(descriptor)
+        synced = True
+
+    def expired(deadline):
+        return runtime.QueryError("QUERY_TIMEOUT") if synced else deadline_expired(deadline)
+
+    statement = "SELECT code FROM Sites ORDER BY code"
+    with monkeypatch.context() as scoped:
+        scoped.setattr(sql_copy.os, "fsync", finish_after_deadline)
+        scoped.setattr(runtime.Deadline, "expired", expired)
+        assert refused(world, statement)["code"] == "QUERY_COST_LIMIT" and synced
+    assert sql(world, statement)["sources"][0]["cached"] is False
+
+
+def test_a_copy_published_over_a_current_one_after_its_check_is_never_read(world, monkeypatch):
+    """A call found its copy current, then another call still at an older basis published its copy at the same
+    path before the first one read it: the statement answered from the older copy, without the newer row."""
+    directory = Path(f"{world.handle.path}.sql-copies")
+    statement = "SELECT code FROM Sites ORDER BY code"
+    sql(world, statement)
+    (slot,) = directory.glob("*.sqlite")
+    older = slot.read_bytes()
+    world.append_record(SITES, item={"code": "east-gate", "name": "East gate"},
+                        item_key="00000000-0000-4000-8000-0000000000a3", why="record")
+    current = sql(world, statement)["rows"]
+    published = []
+    opened = sql_copy.Sandbox.__init__
+
+    def traced(sandbox, *args, **kwargs):
+        opened(sandbox, *args, **kwargs)
+
+        def publish_older(action, *_):
+            # The other call publishes as every call does: a whole file renamed over the slot. The copy's
+            # first attachment compiles before it opens the file, and the sandbox seals its own authorizer later.
+            if action == sqlite3.SQLITE_ATTACH and not published:
+                part = directory / "older.part"
+                part.write_bytes(older)
+                published.append(os.replace(part, slot))
+            return sqlite3.SQLITE_OK
+
+        sandbox.connection.set_authorizer(publish_older)
+
+    monkeypatch.setattr(sql_copy.Sandbox, "__init__", traced)
+    assert sql(world, statement)["rows"] == current and published
+
+
+def test_the_copy_cache_keeps_to_its_byte_bound_by_dropping_the_oldest_copy(world, monkeypatch):
+    directory = Path(f"{world.handle.path}.sql-copies")
+    sql(world, "SELECT code FROM Sites")
+    first = {entry.name: entry.stat().st_size for entry in directory.iterdir()}
+    monkeypatch.setattr(sql_copy, "CACHE_BYTES", sum(first.values()))
+    # A copy that a crash left unpublished counts against the bound like any other file.
+    leftover = directory / "interrupted.part"
+    leftover.write_bytes(b"\0" * sql_copy.CACHE_BYTES)
+    os.utime(leftover, (0, 0))
+    sql(world, "SELECT title FROM Diary")
+    kept = {entry.name: entry.stat().st_size for entry in directory.iterdir()}
+    assert sum(kept.values()) <= sql_copy.CACHE_BYTES and not set(first) & set(kept)
+    assert sql(world, "SELECT code FROM Sites")["sources"][0]["cached"] is False
+
+
+def test_a_reference_whose_target_the_caller_cannot_read_has_no_column(work):
+    """Hiding Sites after a copy of Work's ``site__ref``: the column goes with the target, as if never declared."""
+    assert sql(work, "SELECT count(site__ref) FROM Work", _external())["rows"] == [[1]]
+    write_scope(work.root, paths="Records/Sites/**")
+    write_rule(work.root, ceiling=0)
+    gone = refused(work, "SELECT count(site__ref) FROM Work", _external())
+    assert (gone["code"], gone["expected"]) == ("QUERY_SQL_INVALID", "no such column: site__ref")
+    assert "site__ref" not in gone["allowed"]
+    assert "site__ref" not in [column["name"] for column in sql(work, "SELECT * FROM Work", _external())["columns"]]
+
+
+def test_a_reference_to_a_row_the_caller_cannot_read_reads_like_one_to_no_row(world):
+    """Day one names a site hidden from the other audience, day two a site no row has: both read NULL alike."""
+    statement = "SELECT title, site__ref FROM Diary ORDER BY title"
+    assert sql(world, statement)["rows"] == [["day one", NORTH], ["day three", None], ["day two", None]]
+    write_scope(world.root, paths="Unrelated/**")
+    scope = world.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + f"refs: [{collections.record_ref(SITES, NORTH)}]\n")
+    write_rule(world.root, ceiling=0)
+    hidden = sql(world, statement, _external())
+    assert hidden["rows"] == [["day one", None], ["day three", None], ["day two", None]]
+    assert hidden["sources"][0]["unresolved"] == {"site__ref": 2}
+
+
+def test_a_reference_whose_target_key_is_withheld_has_no_column(store):
+    """Sites whose code is a location: another audience gets no ``site__ref``, as for a reference never declared."""
+    create(store, SITES, sites_text().replace("code: {type: string, required: true}",
+                                              "code: {type: string, required: true, classification: location}"),
+           "Sites")
+    create(store, SKILLS, skills_text(), "Skills")
+    create(store, DIARY, diary_text(FIELDS), "Diary")
+    row(store, SITES, NORTH, {"code": "North-Field", "name": "North field"})
+    row(store, DIARY, K1, {"title": "day one", "site": "North-Field", "hours": 3})
+    assert sql(store, "SELECT site__ref FROM Diary")["rows"] == [[NORTH]]
+    withheld = refused(store, "SELECT site__ref FROM Diary", _external())
+    undeclared = refused(store, "SELECT hours__ref FROM Diary", _external())
+    # The candidates rank the caller's own names against the misspelling, so only they may differ.
+    assert {**withheld, "allowed": []} == json.loads(
+        json.dumps({**undeclared, "allowed": []}).replace("hours__ref", "site__ref"))
+    assert "site__ref" not in withheld["allowed"]
+
+
+@pytest.mark.parametrize(("statement", "construct"), [
+    ("CREATE TABLE copy(a)", "CREATE"),
+    ("ATTACH DATABASE 'other.sqlite' AS other", "ATTACH"),
+    ("SELECT randomblob(8)", "randomblob"),
+    ("BEGIN", "BEGIN"),
+    ("VACUUM", "SELECT"),
+])
+def test_a_statement_that_is_not_a_plain_select_is_refused_by_name(world, statement, construct):
+    error = refused(world, statement)
+    assert (error["code"], error["at"]) == ("QUERY_UNSUPPORTED", "sql") and construct in error["expected"], error
+
+
+def test_runaway_recursion_and_a_cartesian_join_stop_at_the_cost_bound(world):
+    for statement in ("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n",
+                      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) "
+                      "SELECT count(*) FROM n AS a, n AS b, Diary"):
+        error = refused(world, statement)
+        assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql") and "analytics" in error["repair"]
+
+
+def test_a_cost_refusal_under_analytics_names_a_narrower_statement_instead(world, monkeypatch):
+    # The deadline is shortened only to keep the test fast; the fix text depends on the profile, not its bound.
+    monkeypatch.setitem(runtime.PROFILES["analytics"], "timeout_ms", 200)
+    error = refused(world, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n",
+                    execution_profile="analytics")
+    assert error["code"] == "QUERY_COST_LIMIT"
+    assert "Filter in the statement" in error["repair"] and "analytics" not in error["repair"]
+
+
+def test_the_result_stops_at_its_row_cap_and_refuses_one_row_past_its_byte_cap(world):
+    many = sql(world, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1500) "
+                      "SELECT x FROM n")
+    assert (many["returned"], many["has_more"], many["rows"][-1]) == (1000, True, [1000])
+    error = refused(world, "SELECT printf('%.70000c', 'x')")
+    assert error["code"] == "QUERY_RESULT_TOO_LARGE"
+
+
+def test_a_page_cut_by_the_byte_cap_leaves_room_for_its_sources(world):
+    reply = sql(world, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000) "
+                       "SELECT x, printf('%.60c', 'x'), d.title, d.hours, d.leave, s.code, s.name "
+                       "FROM n, Diary AS d JOIN Sites AS s ON s.item_key = d.site__ref")
+    assert reply["has_more"] is True and 0 < reply["returned"] < 1000
+    assert runtime.wire_bytes(reply) <= runtime.MAX_RESULT_BYTES
+
+
+def test_a_column_only_a_join_reads_is_copied_and_one_no_tracer_sees_is_refused(world, monkeypatch):
+    statement = "SELECT a.title FROM Diary AS a JOIN Diary AS b USING (item_key) ORDER BY a.title"
+    assert sql(world, statement)["rows"] == [["day one"], ["day three"], ["day two"]]
+    # The authorizer reports no read of a USING column; with the program scan off too, no tracer sees it.
+    monkeypatch.setattr(governed_sql, "_program_reads", lambda *_args: iter(()))
+    error = refused(world, statement)
+    assert (error["code"], error["at"]) == ("QUERY_UNSUPPORTED", "sql") and "item_key" in error["message"]
+
+
+def test_each_mode_answers_without_running_what_it_does_not_need(world):
+    statement = "SELECT d.title, s.name FROM Diary AS d JOIN Sites AS s ON s.item_key = d.site__ref"
+    composed = sql(world, statement, mode="compose")
+    assert "rows" not in composed and [column["name"] for column in composed["columns"]] == ["title", "name"]
+    assert {source["ref"]: source["columns"] for source in composed["sources"]} == {
+        f"ref:{DIARY}": ["title", "site__ref"], f"ref:{SITES}": ["item_key", "name"]}
+    preview = sql(world, statement, mode="preview")
+    assert preview["visit_charge"] == 5 and preview["cpu_ms"] == "unknown"
+    assert preview["reference_visits"] == "unknown" and "rows" not in preview
+    assert sql(world, statement, mode="dry_run")["admitted"] is True
+    plan = sql(world, statement, mode="explain")["plan"]
+    assert plan and all(set(step) == {"id", "parent", "detail"} for step in plan)
+
+
+def test_execute_keeps_the_statement_labels_when_aliases_repeat(world):
+    statement = "SELECT " + ", ".join(f"{value} AS title" for value in range(8))
+    result = sql(world, statement)
+    assert [column["name"] for column in result["columns"]] == ["title"] * 8
+    assert result["rows"] == [list(range(8))]
+
+
+def test_describe_lists_the_relations_a_page_at_a_time_and_one_relation_with_its_join_keys(world, monkeypatch):
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+
+    def describe(request, **options):
+        with preview_store(world.root, world.handle):
+            return invoke_command(command, world.root, action="query",
+                                  query={"version": 1, "describe": request, **options})
+
+    first = describe({})
+    names = {relation["title"]: relation["names"] for relation in first["relations"]}
+    assert names == {"Diary": [f"ref:{DIARY}"], "Sites": [f"ref:{SITES}"], "Skills": [f"ref:{SKILLS}"]}
+    assert first["dialect"]["name"] == "sqlite" and first["has_more"] is False
+    rows = {relation["ref"]: relation["rows"] for relation in first["relations"]}
+    assert rows == {f"ref:{DIARY}": 3, f"ref:{SITES}": 2, f"ref:{SKILLS}": 1}
+    monkeypatch.setattr(governed_sql, "DESCRIBE_PAGE", 1)
+    one = describe({})
+    assert one["has_more"] is True and "next" not in one
+    rest = describe({"after": one["next_cursor"]})
+    assert [relation["ref"] for relation in rest["relations"]] == [relation["ref"] for relation in first["relations"][1:2]]
+    diary = describe({"relation": "diary"}, execution_profile="analytics")["relation"]
+    assert diary["names"] == [f"ref:{DIARY}", "Diary"]
+    assert {"name": "site__ref", "type": "item_key", "joins": f"ref:{SITES}"} in diary["columns"]
+    error = describe_refused(world, {"relation": "Diarie"})
+    assert error["code"] == "QUERY_VALUE_INVALID" and "Diary" in error["allowed"]
+
+
+def test_describe_lists_the_collections_after_one_whose_count_exceeds_its_budget(world, monkeypatch):
+    monkeypatch.setattr(governed_sql, "ROW_CAP", 2)
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(world.root, world.handle):
+        result = invoke_command(command, world.root, action="query", query={"version": 1, "describe": {}})
+    rows = {relation["ref"]: relation["rows"] for relation in result["relations"]}
+    assert rows == {f"ref:{DIARY}": "unknown", f"ref:{SITES}": 2, f"ref:{SKILLS}": 1}
+    assert not result["has_more"]
+
+
+def test_describe_keeps_the_ref_and_later_collections_when_a_title_exceeds_a_page(store):
+    ids = [f"00000000-0000-4000-8000-{index:012d}" for index in range(1, 4)]
+    oversized = "é" * (runtime.MAX_RESULT_BYTES // 2 + 4096)
+    for path, cid, title in zip(("First", "Large", "Last"), ids, ("First", oversized, "Last"), strict=True):
+        store.create_collection(
+            f"Knowledge Base/Records/{path}/_collection.md",
+            manifest(fields={"id": "{type: string, required: true}"}, summary=False, cid=cid, title=title),
+            why="create", scaffold=False,
+        )
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(store.root, store.handle):
+        first = invoke_command(command, store.root, action="query", query={"version": 1, "describe": {}})
+        assert [relation["ref"] for relation in first["relations"]] == [f"ref:{ids[0]}"]
+        second = invoke_command(command, store.root, action="query", query={
+            "version": 1, "describe": {"after": first["next_cursor"]},
+        })
+
+    assert runtime.wire_bytes(second) <= runtime.MAX_RESULT_BYTES
+    large, last = second["relations"]
+    assert large["ref"] == f"ref:{ids[1]}" and large["names"] == [large["ref"]]
+    assert large["title"] is None and large["title_note"]
+    assert last["ref"] == f"ref:{ids[2]}" and last["title"] == "Last"
+    assert second["has_more"] is False
+
+
+def test_describe_keeps_the_reason_when_an_unavailable_relations_title_is_too_large(store, monkeypatch):
+    from evermatter.collection_store import capability
+
+    large_id = "00000000-0000-4000-8000-000000000001"
+    short_id = "00000000-0000-4000-8000-000000000002"
+    oversized = "é" * (runtime.MAX_RESULT_BYTES // 2 + 4096)
+    for path, cid, title in (("Large", large_id, oversized), ("Short", short_id, "Short")):
+        store.create_collection(
+            f"Knowledge Base/Records/{path}/_collection.md",
+            manifest(fields={"id": "{type: string, required: true}"}, cid=cid, title=title),
+            why="create", scaffold=False,
+        )
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED - {capability.RECORDS_SUMMARY_V1})
+    with preview_store(store.root, store.handle):
+        page = governed_sql.run(store, {"version": 1, "describe": {}}, production=True)
+
+    assert runtime.wire_bytes(page) <= runtime.MAX_RESULT_BYTES
+    large, short = page["unavailable_relations"]
+    assert large["ref"] == f"ref:{large_id}" and large["title"] is None
+    assert short["ref"] == f"ref:{short_id}" and short["title"] == "Short"
+    assert large["reason"] == short["reason"] and capability.RECORDS_SUMMARY_V1 in short["reason"]
+    assert page["has_more"] is False
+
+
+def describe_refused(store, request):
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with pytest.raises(OpError) as error, preview_store(store.root, store.handle):
+        invoke_command(command, store.root, action="query", query={"version": 1, "describe": request})
+    return error.value.as_public_dict()
+
+
+def test_sql_stays_off_until_the_owner_sets_it_and_leaves_the_json_grammar(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-config.json"))
+    error = refused(world, "SELECT 1")
+    assert error["code"] == "QUERY_UNAVAILABLE"
+    assert '{"collections": {"sql_queries": true}}' in error["repair"]
+    command = next(command for command in commands.COMMANDS if command.name == "schema_memory")
+    with preview_store(world.root, world.handle):
+        chapter = invoke_command(command, world.root, operation="inspect", subject="query-engine", name="sql")
+    assert chapter["setting"]["on"] is False
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(world.root, world.handle):
+        rows = invoke_command(command, world.root, action="query", collection=DIARY,
+                              query={"version": 1, "select": ["title"]})["rows"]
+    assert len(rows) == 3
+
+
+def test_a_statement_beside_a_collection_or_shaping_argument_is_refused_before_it_runs(world):
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    for extra in ({"collection": DIARY}, {"limit": 5}):
+        with pytest.raises(OpError) as error, preview_store(world.root, world.handle):
+            invoke_command(command, world.root, action="query", query={"version": 1, "sql": "SELECT 1"}, **extra)
+        found = error.value.as_public_dict()
+        assert found["code"] == "QUERY_ARGUMENT_CONFLICT" and next(iter(extra)) in found["repair"]
+    with pytest.raises(OpError) as error, preview_store(world.root, world.handle):
+        invoke_command(command, world.root, action="query",
+                       query={"version": 1, "sql": "SELECT 1", "select": ["title"]})
+    assert error.value.as_public_dict()["code"] == "QUERY_ARGUMENT_CONFLICT"
+
+
+def test_values_sqlite_cannot_hold_exactly_read_null_and_are_counted(work):
+    """2^53+1 stays an exact integer, 1.0 stays a real, and a 30-digit number reads NULL and is counted."""
+    result = sql(work, "SELECT id, amount, share, typeof(share) FROM Work ORDER BY id")
+    assert result["rows"] == [["w1", 9007199254740993, 1.0, "real"], ["w2", 3, 0.5, "real"], ["w3", 6, None, "null"]]
+    work_source = result["sources"][0]
+    assert work_source["inexact"] == {"id": 0, "amount": 0, "share": 1}
+
+
+def test_instants_order_by_their_moment_and_day_by_their_local_date(work):
+    """10:00 at +02:00 comes before 09:30 UTC; 01:00 at +02:00 on 2 March is 1 March in UTC and 2 March locally."""
+    result = sql(work, "SELECT id, start, start__day FROM Work ORDER BY start")
+    assert result["rows"] == [["w1", "2026-03-01T08:00:00.000000Z", "2026-03-01"],
+                              ["w2", "2026-03-01T09:30:00.000000Z", "2026-03-01"],
+                              ["w3", "2026-03-01T23:00:00.000000Z", "2026-03-02"]]
+    exact = sql(work, 'SELECT start FROM "Work:text" WHERE item_key = ?'.replace("?", f"'{W1}'"))
+    assert exact["rows"] == [["2026-03-01T10:00:00+02:00"]]
+
+
+@pytest.mark.parametrize("encoding", [typed_storage.TYPED_V1, typed_storage.TYPED_V2])
+def test_a_migrated_collection_reads_what_its_row_files_read(work, encoding):
+    """Each encoding decodes its own way; the copy of each holds the values the json-v1 rows hold."""
+    statement = "SELECT id, amount, share, start, start__day FROM Work ORDER BY start"
+    before = sql(work, statement)
+    assert typed_storage.collection_encoding(work.connection, CID) == typed_storage.JSON_V1
+    while typed_storage.collection_encoding(work.connection, CID) != encoding:
+        assert work.migrate_typed_encoding(CID, limit=500, encoding=encoding) != "failed"
+    after = sql(work, statement)
+    assert (after["rows"], after["sources"][0]["inexact"]) == (before["rows"], before["sources"][0]["inexact"])
+
+
+def test_two_collections_with_one_title_answer_only_to_their_aliases(world):
+    """A second collection titled Sites: the title names neither, and each alias names its own rows."""
+    other = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    text = sites_text().replace(SITES, other)
+    world.create_collection("Knowledge Base/Records/Sites Two/_collection.md", text, why="declare", scaffold=False)
+    error = refused(world, "SELECT count(*) FROM Sites")
+    assert error["code"] == "QUERY_SQL_INVALID"
+    both = sql(world, f'SELECT (SELECT count(*) FROM "ref:{SITES}"), (SELECT count(*) FROM "ref:{other}")')
+    assert both["rows"] == [[2, 0]]
+
+
+def test_a_title_that_sql_text_cannot_hold_leaves_its_alias_and_every_other_relation_answering(world):
+    """SQL text cannot hold a NUL, so a title with one names no relation, and creating it must not fail a call."""
+    notes = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    world.create_collection("Knowledge Base/Records/Notes/_collection.md",
+                            manifest(fields={"id": "{type: string, required: true}"}, summary=False, cid=notes,
+                                     title='"Bad\\0Title"'), why="create", scaffold=False)
+    assert sql(world, f'SELECT count(*) FROM "ref:{notes}"')["rows"] == [[0]]
+    assert sql(world, "SELECT count(*) FROM Diary")["rows"] == [[3]]
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(world.root, world.handle):
+        page = invoke_command(command, world.root, action="query", query={"version": 1, "describe": {}})
+    listed = next(relation for relation in page["relations"] if relation["ref"] == f"ref:{notes}")
+    assert listed["names"] == [f"ref:{notes}"], listed
+
+
+def test_a_link_array_unnests_with_json_each_and_a_withheld_page_reads_like_no_link(world):
+    """Each link that ``json_each`` unnests is the link the JSON grammar returns; a page another audience cannot
+    read leaves that audience's rows as if the link were never written."""
+    notes = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    fields = {"id": "{type: string, required: true}", "related": "{type: array, items: {type: link}}",
+              "page": "{type: link}"}
+    world.create_collection("Knowledge Base/Records/Notes/_collection.md",
+                            manifest(fields=fields, summary=False, cid=notes, title="Notes"), why="create",
+                            scaffold=False)
+    for page in ("Private/Secret Plan", "Notes/Open Page"):
+        target = world.root / f"Knowledge Base/{page}.md"
+        target.parent.mkdir(parents=True)
+        target.write_text(f"# {page.rsplit('/', 1)[-1]}\n")
+    world.append_record(notes, item={"id": "both", "related": ["[[Private/Secret Plan]]", "[[Notes/Open Page]]"],
+                                     "page": "[[Private/Secret Plan]]"}, item_key=W1, why="record")
+    world.append_record(notes, item={"id": "open", "related": ["[[Notes/Open Page]]"], "page": "[[Notes/Open Page]]"},
+                        item_key=W2, why="record")
+    statement = ("SELECT n.id, j.value FROM Notes AS n, json_each(n.related) AS j ORDER BY n.id, j.key")
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+
+    def both_routes(who):
+        unnested = sql(world, statement, who)["rows"]
+        pages = sql(world, "SELECT id, page FROM Notes ORDER BY id", who)["rows"]
+        with request_scope(who), preview_store(world.root, world.handle):
+            typed = invoke_command(command, world.root, action="query", collection=notes,
+                                   query={"version": 1, "select": ["id", "related", "page"]})["rows"]
+        assert unnested == [[row["id"], link] for row in sorted(typed, key=lambda row: row["id"])
+                            for link in row.get("related", [])]
+        assert pages == [[row["id"], row.get("page")] for row in sorted(typed, key=lambda row: row["id"])]
+        return unnested, pages
+
+    owner_rows, owner_pages = both_routes(OWNER)
+    assert len(owner_rows) == 3 and owner_pages[0][1] is not None
+    write_scope(world.root, paths="Private/**")
+    write_rule(world.root, ceiling=0)
+    other_rows, other_pages = both_routes(_external())
+    assert len(other_rows) == 2 and other_pages[0] == ["both", None]
+    assert "Secret" not in json.dumps(sql(world, statement, _external()))
+
+
+def test_a_link_nested_in_an_object_reads_like_a_top_level_link_in_members_and_text(world):
+    """A member column and the :text relation showed a link one level down as stored: JSON-quoted, and also for
+    an audience that cannot read its page, where a top-level link reads absent."""
+    notes = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    fields = {"id": "{type: string, required: true}",
+              "meta": "{type: object, properties: {n: {type: integer}, page: {type: link}}}"}
+    world.create_collection("Knowledge Base/Records/Notes/_collection.md",
+                            manifest(fields=fields, summary=False, cid=notes, title="Notes"), why="create",
+                            scaffold=False)
+    for page in ("Private/Secret Plan", "Notes/Open Page"):
+        target = world.root / f"Knowledge Base/{page}.md"
+        target.parent.mkdir(parents=True)
+        target.write_text(f"# {page.rsplit('/', 1)[-1]}\n")
+    world.append_record(notes, item={"id": "both", "meta": {"n": 1, "page": "[[Private/Secret Plan]]"}},
+                        item_key=W1, why="record")
+    world.append_record(notes, item={"id": "open", "meta": {"n": 2, "page": "[[Notes/Open Page]]"}},
+                        item_key=W2, why="record")
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with preview_store(world.root, world.handle):
+        typed = invoke_command(command, world.root, action="query", collection=notes,
+                               query={"version": 1, "select": ["id", "meta"]})["rows"]
+    owner = sql(world, "SELECT id, meta FROM Notes ORDER BY id")["rows"]
+    assert [[key, json.loads(meta)] for key, meta in owner] == [[row["id"], row["meta"]]
+                                                                for row in sorted(typed, key=lambda row: row["id"])]
+    write_scope(world.root, paths="Private/**")
+    write_rule(world.root, ceiling=0)
+    members = sql(world, 'SELECT id, "meta.n", "meta.page" FROM Notes ORDER BY id', _external())["rows"]
+    assert members == [["both", 1, None], ["open", 2, "[[Notes/Open Page]]"]]
+    assert "Secret" not in json.dumps(sql(world, 'SELECT * FROM "Notes:text"', _external()))
+
+
+def test_a_withheld_field_and_member_are_absent_columns_for_the_recipient(store):
+    """A location field, the field that depends on it and a location member are no columns for a recipient
+    without a release; the released member of the same object is its own column."""
+    from test_collection_field_admission import GUEST
+    from test_collection_field_admission import create as create_located
+
+    create_located(store)
+    owner_columns = [column["name"] for column in sql(store, "SELECT * FROM Work")["columns"]]
+    assert {"place", "label", "mixed"} <= set(owner_columns)
+    guest_columns = [column["name"] for column in sql(store, "SELECT * FROM Work", GUEST)["columns"]]
+    assert not {"place", "label", "mixed", "mixed.private"} & set(guest_columns)
+    assert "mixed.metric" in guest_columns
+    assert sql(store, 'SELECT "mixed.metric" FROM Work ORDER BY 1', GUEST)["rows"] == [[1], [2]]
+    for name in ("place", "label"):
+        error = refused(store, f"SELECT {name} FROM Work", GUEST)
+        assert (error["code"], error["expected"]) == ("QUERY_SQL_INVALID", f"no such column: {name}")
+    text = sql(store, 'SELECT * FROM "Work:text"', GUEST)
+    assert "invented-place" not in json.dumps(text) and "private" not in json.dumps(text)
+
+
+@pytest.mark.query_deadline
+def test_a_call_costs_the_relations_it_names_not_every_collection_in_the_vault(store):
+    """Under the shipped interactive budget, each call the first of its kind: a statement that names no relation,
+    one that names one, and describe's pages, which list every relation once in ref order. A call that decided
+    every collection ran past the budget at this count."""
+    cids = [f"00000000-0000-4000-8000-{index:012d}" for index in range(150)]
+    for index, cid in enumerate(cids):
+        store.create_collection(f"Knowledge Base/Records/Many {index}/_collection.md",
+                                manifest(fields={"id": "{type: string, required: true}"}, summary=False, cid=cid,
+                                         title=f"Many {index}"), why="create", scaffold=False)
+    store.append_record(cids[7], item={"id": "seven"}, item_key=W1, why="record")
+    assert sql(store, "SELECT 1")["rows"] == [[1]]
+    assert sql(store, 'SELECT id FROM "Many 7"')["rows"] == [["seven"]]
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    listed, request = [], {}
+    while request is not None:
+        with preview_store(store.root, store.handle):
+            page = invoke_command(command, store.root, action="query", query={"version": 1, "describe": request})
+        listed += [relation["ref"] for relation in page["relations"]]
+        request = {"after": page["next_cursor"]} if page["has_more"] else None
+    assert listed == [f"ref:{cid}" for cid in sorted(cids)]
+
+
+def test_collections_hidden_after_a_full_describe_page_read_as_the_end_of_the_list(store, monkeypatch):
+    """A page holding exactly as many relations as a page holds, with only hidden collections after it, must say
+    has_more: false, as for a vault without them; anything else tells the reader that hidden collections exist."""
+    readable = [f"11111111-1111-4111-8111-{index:012d}" for index in range(2)]
+    hidden = [f"ffffffff-ffff-4fff-8fff-{index:012d}" for index in range(3)]
+    for prefix, cids in (("Open", readable), ("Hidden", hidden)):
+        for index, cid in enumerate(cids):
+            store.create_collection(f"Knowledge Base/Records/{prefix} {index}/_collection.md",
+                                    manifest(fields={"id": "{type: string, required: true}"}, summary=False,
+                                             cid=cid, title=f"{prefix} {index}"), why="create", scaffold=False)
+    write_scope(store.root, paths="Records/Hidden */**")
+    write_rule(store.root, ceiling=0)
+    monkeypatch.setattr(governed_sql, "DESCRIBE_PAGE", 2)
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with request_scope(_external()), preview_store(store.root, store.handle):
+        page = invoke_command(command, store.root, action="query", query={"version": 1, "describe": {}})
+    assert [relation["ref"] for relation in page["relations"]] == [f"ref:{cid}" for cid in readable]
+    assert page["has_more"] is False and "next_cursor" not in page
+
+
+@pytest.mark.query_deadline
+def test_a_reader_who_cannot_read_most_collections_still_pages_through_describe(store, monkeypatch):
+    """Collections the reader cannot read sort first and each costs CPU to decide; together they pass the
+    interactive budget. Each page ends on its share of the budget, even with nothing listed yet, and no reply
+    names a hidden collection, so the reader reaches its own relations instead of a time-limit refusal."""
+    import time
+
+    hidden = [f"00000000-0000-4000-8000-{index:012d}" for index in range(60)]
+    readable = [f"ffffffff-ffff-4fff-8fff-{index:012d}" for index in range(2)]
+    for index, cid in enumerate(hidden):
+        store.create_collection(f"Knowledge Base/Records/Hidden {index}/_collection.md",
+                                manifest(fields={"id": "{type: string, required: true}"}, summary=False, cid=cid,
+                                         title=f"Hidden {index}"), why="create", scaffold=False)
+    for index, cid in enumerate(readable):
+        store.create_collection(f"Knowledge Base/Records/Open {index}/_collection.md",
+                                manifest(fields={"id": "{type: string, required: true}"}, summary=False, cid=cid,
+                                         title=f"Open {index}"), why="create", scaffold=False)
+    write_scope(store.root, paths="Records/Hidden */**")
+    write_rule(store.root, ceiling=0)
+    build = governed_sql.Catalogue.build
+
+    def costly(self, cid):
+        # Deciding a collection costs this much thread CPU, which the deadline measures; 60 pass the budget.
+        spent = time.thread_time()
+        while time.thread_time() - spent < 0.005:
+            pass
+        return build(self, cid)
+
+    monkeypatch.setattr(governed_sql.Catalogue, "build", costly)
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    listed, pages, request = [], [], {}
+    while request is not None:
+        with request_scope(_external()), preview_store(store.root, store.handle):
+            page = invoke_command(command, store.root, action="query", query={"version": 1, "describe": request})
+        pages.append(page)
+        listed += [relation["ref"] for relation in page["relations"]]
+        request = {"after": page["next_cursor"]} if page["has_more"] else None
+    assert listed == [f"ref:{cid}" for cid in readable] and len(pages) > 1
+    assert not any(cid in json.dumps(page) for page in pages for cid in hidden)
+    with request_scope(OWNER), preview_store(store.root, store.handle), \
+            pytest.raises(OpError) as refused:
+        invoke_command(command, store.root, action="query",
+                       query={"version": 1, "describe": {"after": pages[0]["next_cursor"]}})
+    assert "QUERY_CURSOR_INVALID" in str(refused.value)
+
+
+def test_a_field_an_import_mapping_classifies_becomes_an_absent_column_for_a_reader_who_read_it(store):
+    """A recipient reads ``alias``; the owner's import then maps a location into it. The next statement sees
+    no such column, as for a field never declared, and ``SELECT *`` leaves it out."""
+    from copy import deepcopy
+
+    from test_collection_field_admission import GUEST
+    from test_collection_store_importer import MAPPING, WORKOUT_FIELDS, ndjson, run, setup, start
+
+    fields = WORKOUT_FIELDS + ("    place: {type: object, classification: location, properties: {label: {type: string}}}\n"
+                               "    alias: {type: string}\n")
+    setup(store, ndjson([{"id": "one", "kind": "invented", "duration_s": 10, "metrics": {"calories": 7, "distance_m": 1},
+                          "start": "2026-03-01T00:00:00+00:00", "place": {"label": "invented-place"}}]), fields=fields)
+    assert sql(store, "SELECT alias FROM Workouts", GUEST)["rows"] == []
+    mapping = deepcopy(MAPPING)
+    mapping["fields"].update(place="place", alias="place.label")
+    mapping["coverage"]["place"] = {"classification": "location", "subtree": True}
+    start(store, OWNER, mapping=mapping)
+    run(store)
+    error = refused(store, "SELECT alias FROM Workouts", GUEST)
+    assert (error["code"], error["expected"]) == ("QUERY_SQL_INVALID", "no such column: alias")
+    every = sql(store, "SELECT * FROM Workouts", GUEST)
+    assert every["rows"] and not {"alias", "place"} & {column["name"] for column in every["columns"]}
+    assert "invented-place" not in json.dumps(every)
+
+
+def test_a_timeout_names_the_step_that_ran_out_and_a_fix_the_request_accepts(world, monkeypatch):
+    """Resolving a statement's relations and listing them each run out of time before any copy starts."""
+    monkeypatch.setattr(runtime.Deadline, "expired", lambda _self: runtime.QueryError("QUERY_TIMEOUT"))
+    statement = refused(world, "SELECT title FROM Diary")
+    assert statement["code"] == "QUERY_COST_LIMIT" and statement["expected"].startswith("resolving the relations")
+    assert "execution_profile analytics" in statement["repair"]
+    listing = describe_refused(world, {})
+    assert (listing["code"], listing["at"]) == ("QUERY_COST_LIMIT", "describe")
+    assert listing["expected"].startswith("listing the relations") and "execution_profile" not in listing["repair"]
+
+
+def test_a_row_only_read_copies_no_stored_values(world, monkeypatch):
+    insert = sql_copy.Sandbox.insert
+    copied = []
+
+    def observe(sandbox, name, columns, rows):
+        copied.extend(value for row in rows for value in row)
+        insert(sandbox, name, columns, rows)
+
+    monkeypatch.setattr(sql_copy.Sandbox, "insert", observe)
+    assert sql(world, "SELECT count(*) FROM Diary")["rows"] == [[len(DIARY_ROWS)]]
+    assert copied == [None] * len(DIARY_ROWS)
+    copied.clear()
+    assert sql(world, 'SELECT count(*) FROM "Diary:text"')["rows"] == [[len(DIARY_ROWS)]]
+    assert copied == [None] * len(DIARY_ROWS)
+
+
+def test_a_row_only_natural_join_does_not_create_a_join_key(world, monkeypatch):
+    plan_for = field_admission.resolve
+
+    def without_keys(operation, stored, *args, **kwargs):
+        return replace(plan_for(operation, stored, *args, **kwargs), item_key_withheld=True)
+
+    monkeypatch.setattr(field_admission, "resolve", without_keys)
+    # Diary and Sites have no common field once the shared key is withheld.
+    statement = "SELECT count(*) FROM Diary NATURAL JOIN Sites"
+    assert sql(world, statement)["rows"] == [[len(DIARY_ROWS) * len(SITE_ROWS)]]
+
+
+def test_a_row_only_natural_join_with_a_cte_uses_only_declared_names(world):
+    statement = f'WITH one("ref:{DIARY}:rows") AS (VALUES (1)) SELECT count(*) FROM Diary NATURAL JOIN one'
+    assert sql(world, statement)["rows"] == [[len(DIARY_ROWS)]]
+
+
+def test_a_preview_charges_nothing_for_a_count_a_cached_copy_answers(world):
+    """``count(*)`` reads no column; the copy fills one, and the preview prices that copy, cached or not."""
+    first = sql(world, "SELECT count(*) FROM Sites")
+    assert first["rows"] == [[2]] and sql(world, "SELECT count(*) FROM Sites")["sources"][0]["cached"] is True
+    assert sql(world, "SELECT count(*) FROM Sites", mode="preview")["visit_charge"] == 0
+
+
+def test_query_records_sends_a_statement_without_a_collection_to_the_query_route(tmp_path, monkeypatch):
+    """A statement read as a request for the collection inventory, or refused for its missing collection."""
+    from test_command_surface_typed_refusals import _serve
+
+    _, call = _serve(tmp_path, monkeypatch)
+    answer = call("query_records", {"options": {"query": {"version": 1, "sql": "SELECT 1"}}})
+    # This vault keeps its collections in files: the query route refuses, naming the read that still works.
+    assert answer["error"]["code"] == "QUERY_UNAVAILABLE" and "filters" in answer["error"]["message"], answer
+
+
+def test_query_records_with_sql_refuses_an_exact_title_selector(tmp_path, monkeypatch):
+    from test_command_surface_typed_refusals import _serve
+
+    _, call = _serve(tmp_path, monkeypatch)
+    answer = call("query_records", {"title": "Example", "options": {"query": {"version": 1, "sql": "SELECT 1"}}})
+    assert answer["error"]["code"] == "QUERY_ARGUMENT_CONFLICT"
+    assert "Remove title" in answer["error"]["message"]
+
+
+def test_a_statement_without_a_collection_reaches_the_served_store(service):
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    answer = invoke_command(command, service.root, action="query",
+                            query={"version": 1, "sql": "SELECT title FROM Work"})
+    assert answer["rows"] == [["Canonical"]]
+
+
+def test_disabled_sql_refuses_while_the_store_thread_is_busy(service, tmp_path, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-config.json"))
+    entered, release = Event(), Event()
+
+    def occupy_store():
+        entered.set()
+        assert release.wait(10)
+
+    server = store_runtime._server(service.root)
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        occupied = pool.submit(server.call, occupy_store)
+        try:
+            assert entered.wait(5)
+            with pytest.raises(OpError) as refusal:
+                invoke_command(command, service.root, action="query", query={"version": 1, "sql": "SELECT 1"})
+            assert refusal.value.code == "QUERY_UNAVAILABLE"
+            assert '{"collections": {"sql_queries": true}}' in refusal.value.as_public_dict()["repair"]
+        finally:
+            release.set()
+            occupied.result(timeout=10)
+
+
+def test_disabled_sql_refuses_when_the_coordinator_is_unavailable(service, tmp_path, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-config.json"))
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with monkeypatch.context() as outage:
+        outage.setattr(LeaseCoordinatorClient, "status", _coordinator_unreachable)
+        with pytest.raises(OpError) as refusal:
+            invoke_command(command, service.root, action="query", query={"version": 1, "describe": {}})
+    assert refusal.value.code == "QUERY_UNAVAILABLE"
+    assert '{"collections": {"sql_queries": true}}' in refusal.value.as_public_dict()["repair"]
