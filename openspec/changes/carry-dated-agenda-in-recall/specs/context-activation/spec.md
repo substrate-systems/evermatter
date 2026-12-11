@@ -68,11 +68,11 @@ empty list.
 - **THEN** the agenda says so plainly, still names what it could not check, and invents nothing
 
 ### Requirement: The agenda takes reserved, bounded room
-The agenda's room SHALL be reserved before the packet body, capped at a quarter of `limit_chars` measured in
-serialized JSON characters, and it SHALL hold at most 12 rows. Rows SHALL be kept in the order today, waiting,
+The agenda's room SHALL be reserved before the packet body, capped at a quarter of `limit_chars` in serialized
+JSON, and it SHALL hold at most 12 rows. Rows SHALL be kept in the order today, waiting,
 overdue, next days, so next days is cut first. The block SHALL say how many rows were cut and in which
 collections. When room is short, each list of names SHALL collapse to a count. Only the counts and what went
-unchecked MAY exceed the cap, so the block never vanishes.
+unchecked MAY exceed the cap, so the block never vanishes for lack of room.
 
 #### Scenario: A full map still leaves the agenda its room
 - **WHEN** the turn's map would fill the whole reply

@@ -9,7 +9,7 @@ recently active work. See proposal.md for the gap.
 ## Goals / Non-Goals
 
 Goals:
-- Carry the owner's dated commitments on every recall, bounded and honest about what it could not check.
+- Carry the owner's dated commitments on every recall of a store vault, bounded and honest about what it could not check.
 - Keep commitment dates as user data: a declaration, never field names or status keys in code.
 - Keep recall cheap: a few store statements over the index per recall, with no projection load and no decoding
   beyond the rows served.
