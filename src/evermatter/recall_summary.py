@@ -416,21 +416,6 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
     return any(_block_unchanged(packet.get(name)) for name in _BLOCK_NAMES)
 
 
-def attached_empty_turn(packet: Mapping[str, Any]) -> bool:
-    """Whether an attached packet answered an empty turn, for a door that recomposes `limits` after the leaf.
-
-    The leaf knew the turn; a later reader infers it from what the leaf wrote. A known project's goals served with no
-    selection on a non-empty turn always carry the unread-topics limit, so a served block without it was an empty turn.
-    """
-    if packet.get("user_summary") == _ABSTAINED["empty_turn"]:
-        return True
-    profiles = packet.get("domain_profiles")
-    served_unselected = (
-        isinstance(profiles, Mapping) and profiles.get("state") == "ready" and profiles.get("selection") == "none"
-    )
-    return served_unselected and _LIMIT_PROFILES_UNREAD not in (packet.get("limits") or ())
-
-
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     """Set `user_summary` and `limits` on the final packet, on every door."""
     limits = _limits(packet, empty_turn=empty_turn)

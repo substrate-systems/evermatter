@@ -731,10 +731,10 @@ def test_final_size_includes_a_late_collection_store_notice(stance_vault, monkey
 
     original = preview.note_withheld_pages
 
-    def unavailable_notice(command, packet, root):
+    def unavailable_notice(command, packet, root, **request):
         with monkeypatch.context() as terminal:
             terminal.setattr(preview, "pages_unavailable", lambda _root: True)
-            return original(command, packet, root)
+            return original(command, packet, root, **request)
 
     monkeypatch.setattr(preview, "note_withheld_pages", unavailable_notice)
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
@@ -753,10 +753,10 @@ def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, m
 
     original = preview.note_withheld_pages
 
-    def unavailable_notice(command, packet, root):
+    def unavailable_notice(command, packet, root, **request):
         with monkeypatch.context() as terminal:
             terminal.setattr(preview, "pages_unavailable", lambda _root: True)
-            return original(command, packet, root)
+            return original(command, packet, root, **request)
 
     monkeypatch.setattr(preview, "note_withheld_pages", unavailable_notice)
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")

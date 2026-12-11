@@ -38,7 +38,6 @@ from evermatter import (
     domain_profiles,
     project_binding,
     project_keys,
-    recall_summary,
     repository_identity,
     unit_corrections,
     vocabulary_topics,
@@ -625,12 +624,3 @@ def test_a_vault_without_profile_pages_answers_a_turn_with_no_goals_not_a_failur
     assert packet["domain_profiles"]["state"] == "empty"
     assert not any("topic profiles" in limit for limit in packet.get("limits") or ())
 
-
-def test_a_door_that_recomposes_the_reply_keeps_an_empty_turn_free_of_the_unread_topics_limit() -> None:
-    served_unselected = {"state": "ready", "selection": "none", "profiles": [{"domain": "cooking"}]}
-
-    empty_turn = {"domain_profiles": served_unselected, "limits": [], "user_summary": "Memory found goals."}
-    read_turn = {**empty_turn, "limits": [recall_summary._LIMIT_PROFILES_UNREAD]}
-
-    assert recall_summary.attached_empty_turn(empty_turn)
-    assert not recall_summary.attached_empty_turn(read_turn)
