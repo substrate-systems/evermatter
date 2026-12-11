@@ -1,6 +1,6 @@
 """Prominence level — one knob that governs how much Evermatter speaks up.
 
-Where `mode` answers "how much of this machine may exomem use?", prominence answers
+Where `mode` answers "how much of this machine may Evermatter use?", prominence answers
 the orthogonal question: **"how much should Evermatter participate in a conversation?"**
 The two are deliberately separate. A laptop on battery can still want maximal recall;
 a workstation can still want Evermatter to stay out of the way.
@@ -165,7 +165,7 @@ _CONFIG_KEY = "prominence"
 #: save what the task establishes. Agents read the server's policy text as
 #: background; the same request changed what they did only when it arrived as the
 #: user's instruction. So it lives in the user's instruction file, never in a server,
-#: bootstrap or hook channel. `exomem setup` offers it for Claude Code and Codex
+#: bootstrap or hook channel. `evermatter setup` offers it for Claude Code and Codex
 #: (`client_config.place_learning_instruction`), the hosted-client guides show it as
 #: paste-in text, and `tests/test_prominence.py` fails when a guide's copy differs.
 LEARNING_INSTRUCTION = (
@@ -947,7 +947,7 @@ def hook_cadence(surface: str | None) -> dict | None:
     The saved preference lives on the SERVER, per identity. The capture and
     retrieve nudges are standalone copies deployed into a hook directory on the
     CLIENT machine, and they resolve from `EVERMATTER_PROMINENCE` and that machine's
-    exomem configuration file only — they cannot import this package, and on a
+    Evermatter configuration file only — they cannot import this package, and on a
     remote client there is no credential with which to ask the service. So a user
     who saves `off` through the agent is told never to write unasked while the
     Stop hook on their own machine keeps injecting the capture reminder.
@@ -1010,7 +1010,7 @@ def custom_instructions_route() -> str:
     """The setting route for a surface that serves no preference control.
 
     A connector-only client has neither `configure_memory` nor a machine to type
-    `exomem prominence` on, so naming either is naming a route that user cannot
+    `evermatter prominence` on, so naming either is naming a route that user cannot
     take. The copy-paste level blocks in `docs/prominence.md` are what is left,
     and they are the route that surface was always meant to be given.
 

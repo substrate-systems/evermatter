@@ -13,7 +13,7 @@ from starlette.testclient import TestClient
 from evermatter import auth_sessions, local_ingress, server, server_auth, upload_tokens
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import principal
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example.test"
 SIGNING_ROOT = "temporary-connector-private-signing-root"
@@ -32,7 +32,7 @@ async def authenticated_owner(authority, monkeypatch):
     bearer, record, refresh = await authority.issue_offline(
         client_id="configured-client", scopes=["exomem:read", "exomem:write", "offline_access"], identity=IDENTITY,
     )
-    token = await ExomemSessionOAuthProxy.load_access_token(
+    token = await EvermatterSessionOAuthProxy.load_access_token(
         SimpleNamespace(_session_authority=authority), bearer,
     )
     monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)

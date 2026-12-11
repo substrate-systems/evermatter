@@ -204,17 +204,17 @@ async def test_pointing_at_a_row_makes_it_the_one_enter_acts_on(make_app):
 async def test_the_app_picks_its_palette_from_what_the_terminal_can_show(make_app):
     from _fake import FakeBackend
 
-    from evermatter.tui.app import ExomemTuiApp
+    from evermatter.tui.app import EvermatterTuiApp
     from evermatter.tui.theme import GLYPHS_UNICODE, TEXT
 
-    exact = ExomemTuiApp(
+    exact = EvermatterTuiApp(
         FakeBackend(), glyphs=GLYPHS_UNICODE, color=True, truecolor=True
     )
     async with exact.run_test(size=(80, 24)) as pilot:
         await _settle(exact, pilot)
         assert exact.skin.text == TEXT
 
-    safe = ExomemTuiApp(
+    safe = EvermatterTuiApp(
         FakeBackend(), glyphs=GLYPHS_UNICODE, color=True, truecolor=False
     )
     async with safe.run_test(size=(80, 24)) as pilot:
@@ -225,10 +225,10 @@ async def test_the_app_picks_its_palette_from_what_the_terminal_can_show(make_ap
 async def test_mouse_capture_can_be_released_for_native_selection(make_app):
     from _fake import FakeBackend
 
-    from evermatter.tui.app import ExomemTuiApp
+    from evermatter.tui.app import EvermatterTuiApp
     from evermatter.tui.theme import GLYPHS_UNICODE
 
-    app = ExomemTuiApp(FakeBackend(), glyphs=GLYPHS_UNICODE, mouse=False)
+    app = EvermatterTuiApp(FakeBackend(), glyphs=GLYPHS_UNICODE, mouse=False)
     async with app.run_test(size=(80, 24)) as pilot:
         await _settle(app, pilot)
         assert app.mouse is False

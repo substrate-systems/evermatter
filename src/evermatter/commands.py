@@ -7715,7 +7715,7 @@ def op_activate_context(
     # match the shipped hook's REST/CLI door timeouts against a managed
     # server, where a request that gives up mid-stage costs nothing real: the
     # background watcher keeps converging and the NEXT request succeeds. An
-    # unmanaged process (a bare offline `exomem` invocation, no watcher, no
+    # unmanaged process (a bare offline `evermatter` invocation, no watcher, no
     # background convergence) has no such follow-up — cutting it off at 6s
     # would just turn a legitimately slower one-off cold walk into a hard
     # failure with nothing left to retry against. Unmanaged activation keeps

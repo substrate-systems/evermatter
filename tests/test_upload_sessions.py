@@ -691,7 +691,7 @@ if kind == "standby":
 mcp = server.build_server(require_auth=False)
 if kind != "stdio":
     mcp.http_app()  # what an HTTP listener serves; a stdio server never builds it
-activation = mcp._exomem_local_runtime_activation
+activation = mcp._evermatter_local_runtime_activation
 activation.start()  # what liveness or the fallback timer does; a standby defers it
 if activation._thread is not None:
     activation._thread.join(120)

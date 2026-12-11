@@ -3865,7 +3865,7 @@ class MediaWorker:
 
         Sidecar-LESS images (pre-feature files) are skipped on purpose: `find()` can't
         surface a CLIP match without a `<image>.md` sidecar, so indexing them here would be
-        wasted work. The deliberate `exomem backfill-media` pass writes their sidecars
+        wasted work. The deliberate `evermatter backfill-media` pass writes their sidecars
         (+ OCR + CLIP) — this incremental scan only tops up already-sidecar'd images.
         """
         kb = managed_root(self._vault_root)

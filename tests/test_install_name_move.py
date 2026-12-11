@@ -148,7 +148,7 @@ def test_linux_move_and_undo_restore_the_original_layout(linux_env: dict[str, Pa
         [
             "bash",
             "-c",
-            '. "$1"; exomem_installer_name',
+            '. "$1"; evermatter_installer_name',
             "bash",
             str(ROOT / "scripts" / "_service-common.sh"),
         ],
@@ -587,8 +587,8 @@ function Get-Service {{
     $status = @{{ SERVICE_RUNNING = "Running"; SERVICE_STOPPED = "Stopped" }}[$raw]
     return [pscustomobject]@{{ Name = $Name; Status = $status }}
 }}
-function Wait-ExomemNssmServiceState {{ param([string]$Name, [string]$Target, [int]$TimeoutSec = 30) return ((Get-ExomemServiceStatus -Name $Name) -eq $Target) }}
-function Get-ExomemServiceParameterValues {{ param([string]$ServiceName) return @{{
+function Wait-EvermatterNssmServiceState {{ param([string]$Name, [string]$Target, [int]$TimeoutSec = 30) return ((Get-EvermatterServiceStatus -Name $Name) -eq $Target) }}
+function Get-EvermatterServiceParameterValues {{ param([string]$ServiceName) return @{{
     Entries=@{{
         AppEnvironmentExtra=@{{Value=[string[]]@("EVERMATTER_LOG_DIR={programdata / "exomem"}\\logs","OTHER=1"); Kind="MultiString"}}
         AppStdout=@{{Value="{programdata / "exomem"}\\logs\\service.log"; Kind="ExpandString"}}
@@ -603,7 +603,7 @@ function Get-ExomemServiceParameterValues {{ param([string]$ServiceName) return 
         }}
     }}
 }} }}
-function Set-ExomemServiceParameterValues {{ param([string]$ServiceName, [hashtable]$Node)
+function Set-EvermatterServiceParameterValues {{ param([string]$ServiceName, [hashtable]$Node)
     $lines = @()
     foreach ($entry in $Node["Entries"].GetEnumerator()) {{
         $lines += "entry $($entry.Key)=$($entry.Value.Value -join ';') kind $($entry.Value.Kind)"
@@ -626,10 +626,10 @@ function New-FakeRegistryKey {{ param([hashtable]$Values, [hashtable]$Subkeys)
 }}
 $fakeAppExit = New-FakeRegistryKey -Values @{{ "0"=@{{Value="restart"; Kind="String"}} }} -Subkeys @{{}}
 $fakeParameters = New-FakeRegistryKey -Values @{{ Application=@{{Value="python.exe"; Kind="String"}} }} -Subkeys @{{ AppExit=$fakeAppExit }}
-$registryNode = Get-ExomemRegistryKeyNode -Key $fakeParameters
+$registryNode = Get-EvermatterRegistryKeyNode -Key $fakeParameters
 if ($registryNode["Subkeys"]["AppExit"]["Entries"]["0"].Kind -ne "String") {{ throw "registry subkey copy lost its value kind" }}
-$script:ExomemInstallNameMoveSettleMs = 1
-$code = Invoke-ExomemInstallNameMove -NssmPath "{nssm}" -Root "{programdata}"
+$script:EvermatterInstallNameMoveSettleMs = 1
+$code = Invoke-EvermatterInstallNameMove -NssmPath "{nssm}" -Root "{programdata}"
 exit $code
 '''
 
@@ -691,7 +691,7 @@ def test_windows_move_undo_and_rollback(tmp_path: Path) -> None:
     undo_runner = tmp_path / "undo.ps1"
     undo_runner.write_text(
         runner.read_text(encoding="utf-8").replace(
-            "Invoke-ExomemInstallNameMove -NssmPath", "Invoke-ExomemInstallNameMove -Undo -NssmPath"
+            "Invoke-EvermatterInstallNameMove -NssmPath", "Invoke-EvermatterInstallNameMove -Undo -NssmPath"
         ),
         encoding="utf-8",
     )
@@ -742,7 +742,7 @@ def test_windows_move_undo_and_rollback(tmp_path: Path) -> None:
     never_moved = tmp_path / "undo-unmoved.ps1"
     never_moved.write_text(
         fail_runner.read_text(encoding="utf-8").replace(
-            "Invoke-ExomemInstallNameMove -NssmPath", "Invoke-ExomemInstallNameMove -Undo -NssmPath"
+            "Invoke-EvermatterInstallNameMove -NssmPath", "Invoke-EvermatterInstallNameMove -Undo -NssmPath"
         ),
         encoding="utf-8",
     )
@@ -783,7 +783,7 @@ def test_windows_torn_move_refuses_in_both_directions(tmp_path: Path) -> None:
     undo_script = case / "undo.ps1"
     undo_script.write_text(
         script.read_text(encoding="utf-8").replace(
-            "Invoke-ExomemInstallNameMove -NssmPath", "Invoke-ExomemInstallNameMove -Undo -NssmPath"
+            "Invoke-EvermatterInstallNameMove -NssmPath", "Invoke-EvermatterInstallNameMove -Undo -NssmPath"
         ),
         encoding="utf-8",
     )

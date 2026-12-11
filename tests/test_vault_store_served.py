@@ -4355,7 +4355,7 @@ STARTS_AND_WAITS = """
 import asyncio, sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from evermatter.server import ExomemFastMCP
+from evermatter.server import EvermatterFastMCP
 
 started = Path(sys.argv[1])
 
@@ -4367,7 +4367,7 @@ async def lifespan(_server):
     yield
     started.with_suffix(".torn-down").touch()
 
-ExomemFastMCP("startup", lifespan=lifespan).run(
+EvermatterFastMCP("startup", lifespan=lifespan).run(
     transport="http", host="127.0.0.1", port=0, show_banner=False
 )
 """
@@ -4411,7 +4411,7 @@ starting, raised = marks.with_suffix(".starting"), marks.with_suffix(".raised")
 blocked = startup in ("masked", "all blocked")
 if blocked:  # the main thread blocks SIGTERM, as an embedding caller can, and so every later thread
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-from evermatter.server import ExomemFastMCP
+from evermatter.server import EvermatterFastMCP
 
 def mark(word):
     with marks.open("a", encoding="utf-8") as out:
@@ -4463,7 +4463,7 @@ async def lifespan(_server):
 earlier = {"handler": lambda _signum, _frame: mark("handler"), "replacing": replacing,
            "ignore": signal.SIG_IGN, "default": signal.SIG_DFL}[action]
 signal.signal(signal.SIGTERM, earlier)
-ExomemFastMCP("earlier", lifespan=lifespan).run(
+EvermatterFastMCP("earlier", lifespan=lifespan).run(
     transport="http", host="127.0.0.1", port=port, show_banner=False
 )
 mark("returned")
@@ -4559,7 +4559,7 @@ ENDS_WITHOUT_UVICORNS_SHUTDOWN = """
 import asyncio, sys
 from contextlib import asynccontextmanager
 import uvicorn
-from evermatter.server import ExomemFastMCP
+from evermatter.server import EvermatterFastMCP
 
 ending, teardown, marks = sys.argv[1], sys.argv[2], []
 tearing = asyncio.Event()
@@ -4588,7 +4588,7 @@ async def main():
         await serve(server)
 
     uvicorn.Server.main_loop = main_loop
-    runner = asyncio.create_task(ExomemFastMCP("embedded", lifespan=lifespan).run_http_async(
+    runner = asyncio.create_task(EvermatterFastMCP("embedded", lifespan=lifespan).run_http_async(
         transport="http", host="127.0.0.1", port=0, show_banner=False))
     if ending.startswith("the caller cancels"):
         await serving.wait()

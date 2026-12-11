@@ -316,7 +316,7 @@ def _takes_another_key(schema: Any) -> bool:
     return not isinstance(schema, dict) or schema.get("additionalProperties", True) is not False
 
 
-class ExomemFastMCP(FastMCP):
+class EvermatterFastMCP(FastMCP):
     """FastMCP with stateless POST plus authenticated GET/SSE compatibility.
 
     FastMCP normally omits GET from a stateless Streamable HTTP route because
@@ -393,7 +393,7 @@ class ExomemFastMCP(FastMCP):
                 mcp_path=str(carrier_path).rstrip("/") or "/",
             )
         )
-        traffic = getattr(self, "_exomem_cell_traffic", None)
+        traffic = getattr(self, "_evermatter_cell_traffic", None)
         if traffic is not None:
             # A Cloud cell counts each request to its MCP path (automate-cloud-releases D4).
             from .cell_traffic import CountMcpRequests
@@ -402,7 +402,7 @@ class ExomemFastMCP(FastMCP):
                 0, ASGIMiddleware(CountMcpRequests, traffic=traffic, path=str(carrier_path).rstrip("/") or "/")
             )
         kwargs["middleware"] = middleware
-        activation = getattr(self, "_exomem_local_runtime_activation", None)
+        activation = getattr(self, "_evermatter_local_runtime_activation", None)
         if activation is not None:
             activation.enable_http()
         app = super().http_app(*args, stateless_http=stateless_http, **kwargs)
@@ -557,7 +557,7 @@ class ExomemFastMCP(FastMCP):
                         # stdio has no `/health` route: the open pipe is its
                         # liveness. Activate now, not on the lifespan fallback
                         # timer, whose burst lands inside client queries.
-                        activation = getattr(self, "_exomem_local_runtime_activation", None)
+                        activation = getattr(self, "_evermatter_local_runtime_activation", None)
                         if activation is not None:
                             activation.start()
                         await self._mcp_server.run(
@@ -577,7 +577,7 @@ def _publishing_tool_input_schemas(inner):
     """Wrap a FastMCP lifespan so the advertised schemas are published before it serves."""
 
     @asynccontextmanager
-    async def lifespan(server: ExomemFastMCP):
+    async def lifespan(server: EvermatterFastMCP):
         async with (inner(server) if inner is not None else nullcontext({})) as state:
             try:
                 await server.publish_tool_input_schemas()
@@ -1268,7 +1268,7 @@ def build_server(
 
         health_listener = HealthListener(host=http_host, port=health_port)
         lifespan = health_listener.lifespan(lifespan)
-    mcp = ExomemFastMCP(
+    mcp = EvermatterFastMCP(
         client_config.SERVER_NAME,
         instructions=SERVER_INSTRUCTIONS,
         # The source offer: a client sees the running release and the source repository in the
@@ -1284,7 +1284,7 @@ def build_server(
     # `mcp__evermatter__*` tool names; an install that holds the old key `exomem` keeps its
     # own key, whatever this name says. The human-facing title in the initialize handshake is
     # the product name. FastMCP 4.0.3 forwards no `title` kwarg, so set it on the low-level
-    # server the same way `_exomem_cell_traffic` is attached below.
+    # server the same way `_evermatter_cell_traffic` is attached below.
     mcp._mcp_server.title = "Evermatter"
     # The SDK stamps this identity on every tool result; a flat query page leaves room for it.
     record_page.reserve_result_stamp(mcp._mcp_server.server_info_stamp)
@@ -1300,7 +1300,7 @@ def build_server(
         # `/download` for exact originals. A configured gateway proof key also
         # enables the proof-bound import recipient lookup.
         readiness = register_health_routes(mcp, on_liveness=runtime_activation.start, cell_traffic=traffic)
-        mcp._exomem_cell_traffic = traffic
+        mcp._evermatter_cell_traffic = traffic
         if health_listener is not None:
             health_listener.serve(readiness, traffic.history)
         upload_bridge = cloud_origin.upload_enabled()
@@ -1322,7 +1322,7 @@ def build_server(
         )
     if standby:
         service_standby.start_warm(runtime.vault_root)
-    mcp._exomem_local_runtime_activation = runtime_activation
+    mcp._evermatter_local_runtime_activation = runtime_activation
     if cloud:
         expose_tier2 = not os.environ.get("EVERMATTER_DISABLE_TIER2")
     else:
@@ -1482,7 +1482,7 @@ def build_server(
 
     # Keep the runtime (and the workers it holds) reachable for exactly as long
     # as the composed server object can serve requests.
-    mcp._exomem_server_runtime = runtime
+    mcp._evermatter_server_runtime = runtime
     return mcp
 
 

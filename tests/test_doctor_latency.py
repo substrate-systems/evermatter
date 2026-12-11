@@ -1,4 +1,4 @@
-"""`exomem doctor` `latency`: the watch's figures read from the ledger on disk."""
+"""`evermatter doctor` `latency`: the watch's figures read from the ledger on disk."""
 
 from __future__ import annotations
 

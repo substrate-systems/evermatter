@@ -1,14 +1,14 @@
-# One-command exomem install for Windows. The macOS/Linux twin is scripts/install.sh.
+# One-command Evermatter install for Windows. The macOS/Linux twin is scripts/install.sh.
 #
 #   irm https://raw.githubusercontent.com/substrate-systems/evermatter/main/scripts/install.ps1 | iex
 #
-# Installs uv if missing, installs the exomem package from PyPI, then runs the
+# Installs uv if missing, installs the evermatter package from PyPI, then runs the
 # setup wizard (vault, MCP registration, skills, hooks).
 #
 # Run as a file to pass options through to the wizard:
 #   pwsh -File scripts/install.ps1 -Vault "C:\Users\<user>\Obsidian" -Yes
 #
-# Deliberately NOT a service install. This gets you a working local exomem in
+# Deliberately NOT a service install. This gets you a working local Evermatter in
 # Claude Code and Codex; scripts/install-service.ps1 is the always-on/remote path.
 
 [CmdletBinding()]
@@ -43,7 +43,7 @@ Add-LocalBinToPath
 if (Test-Command "uv") {
     Write-Step "uv is already installed."
 } else {
-    Write-Step "Installing uv (the Python package manager exomem ships with)..."
+    Write-Step "Installing uv (the Python package manager Evermatter ships with)..."
     try {
         Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression
     } catch {
@@ -57,13 +57,13 @@ if (Test-Command "uv") {
     if (-not (Test-Command "uv")) {
         Write-Host ""
         Write-Host "uv installed but is not on PATH yet." -ForegroundColor Yellow
-        Write-Host "Open a NEW terminal, then run:  uv tool install evermatter; exomem setup"
+        Write-Host "Open a NEW terminal, then run:  uv tool install evermatter; evermatter setup"
         exit 0
     }
     Write-Ok "uv installed."
 }
 
-# --- 2. exomem ------------------------------------------------------------------
+# --- 2. Evermatter ------------------------------------------------------------------
 # The package is published as `evermatter`; installs made before the rename
 # carry the same releases under `exomem`. An existing uv tool upgrades under its
 # own name, because installing the other name beside it would collide on the
@@ -91,10 +91,10 @@ if ($LASTEXITCODE -ne 0) {
 Add-LocalBinToPath
 Write-Ok "Evermatter installed."
 
-if (-not (Test-Command "exomem")) {
+if (-not (Test-Command "evermatter")) {
     Write-Host ""
-    Write-Warn "exomem is installed but not yet on PATH in this session."
-    Write-Host "Open a NEW terminal window, then run:  exomem setup"
+    Write-Warn "Evermatter is installed but not yet on PATH in this session."
+    Write-Host "Open a NEW terminal window, then run:  evermatter setup"
     exit 0
 }
 
@@ -109,13 +109,13 @@ if ($Lean)  { $setupArgs += "--lean" }
 
 Write-Step "Running the setup wizard..."
 Write-Host ""
-& exomem @setupArgs
+& evermatter @setupArgs
 $setupExit = $LASTEXITCODE
 
 if ($setupExit -ne 0) {
     Write-Host ""
     Write-Warn "Setup did not complete (exit $setupExit)."
-    Write-Host "Re-run it any time with:  exomem setup"
-    Write-Host "Headless form:            exomem setup --yes --vault `"C:\path\to\your\vault`""
+    Write-Host "Re-run it any time with:  evermatter setup"
+    Write-Host "Headless form:            evermatter setup --yes --vault `"C:\path\to\your\vault`""
 }
 exit $setupExit

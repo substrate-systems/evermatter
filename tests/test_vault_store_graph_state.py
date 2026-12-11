@@ -73,7 +73,7 @@ def test_doctor_reports_the_stores_graph_revision_not_file_modes_generation(stor
 
 def test_doctor_and_status_report_a_store_mode_vault_from_the_store_not_file_modes_queue(stored):
     """Defect: file mode's deferred queue stays after migration and nothing drains it, so doctor warns of a
-    backlog for good with a remedy (`exomem index`) that the CLI fence refuses, its lexical check counts the
+    backlog for good with a remedy (`evermatter index`) that the CLI fence refuses, its lexical check counts the
     frozen sidecar's pages, and `status` reports a queue that never runs."""
     deferred_index.add_full(stored, [f"Knowledge Base/deferred/{i}.md" for i in range(40)])
     with read.snapshot(stored) as view:
@@ -95,7 +95,7 @@ def test_doctor_and_status_report_a_store_mode_vault_from_the_store_not_file_mod
 def test_status_and_doctor_report_a_store_that_cannot_be_read_as_unknown_not_a_crash(
     stored, monkeypatch, capsys, damage
 ):
-    """Defect: `exomem status --vault` raised on a store-mode vault whose store cannot be read, where it
+    """Defect: `evermatter status --vault` raised on a store-mode vault whose store cannot be read, where it
     reported the mode as unknown, and the doctor's store checks raised with it."""
     error = (
         sqlite3.DatabaseError("file is not a database")

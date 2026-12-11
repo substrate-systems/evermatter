@@ -188,7 +188,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
             os.environ.pop(name, None)
 
 
-#: Commands that must keep working where exomem cannot serve a vault. A user
+#: Commands that must keep working where Evermatter cannot serve a vault. A user
 #: on an unsupported platform has to be able to ask what is wrong and get an
 #: answer, so diagnosis and identification stay reachable; everything else
 #: touches a vault and would otherwise fail per-operation, deep in a write,
@@ -199,7 +199,7 @@ _PLATFORM_INDEPENDENT_COMMANDS = frozenset({"doctor", "install-info"})
 def _unsupported_platform_refusal(raw: list[str]) -> str | None:
     """One clear refusal for a host with no held-filesystem backend, or None."""
     # A bare invocation prints usage, and a bare flag identifies or explains.
-    # Neither touches a vault, and a user who cannot run exomem still needs to
+    # Neither touches a vault, and a user who cannot run Evermatter still needs to
     # be able to read what it would have done.
     if not raw or raw[0] in _PLATFORM_INDEPENDENT_COMMANDS or raw[0].startswith("-"):
         return None
@@ -256,8 +256,8 @@ def _dispatch_main(raw: list[str]) -> int:
     unread_layout = _bind_vault_flag(raw)
     if raw and raw[0] in _COMMANDS:
         return _run_command(raw[0], raw[1:], unread_layout=unread_layout)
-    # Registry-driven product operations (reads + writes): `exomem ask_memory "..."`,
-    # `exomem remember ...`, etc. Product commands take precedence over old
+    # Registry-driven product operations (reads + writes): `evermatter ask_memory "..."`,
+    # `evermatter remember ...`, etc. Product commands take precedence over old
     # short aliases when a name overlaps.
     if raw and not raw[0].startswith("-") and raw[0] in _core_op_names():
         return _core_op_main(raw)
@@ -1466,7 +1466,7 @@ def _tui_stdio_is_tty() -> bool:
 
 
 def _tui_main(argv: list[str]) -> int:
-    """`exomem tui` — the interactive terminal UI over the product commands.
+    """`evermatter tui` — the interactive terminal UI over the product commands.
 
     Guards run before any TUI import so a piped invocation or a lean install
     fails in milliseconds with one actionable line, never a traceback.
@@ -6165,7 +6165,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-media-collect": _cell_media_collect_main,
     "cell-original-offer": _cell_original_offer_main,
     # A thin alias over the registry command, so there is exactly one leaf; the long form
-    # `exomem activate_context` keeps working.
+    # `evermatter activate_context` keeps working.
     "activate": _activate_main,
     "faces": _faces_main,
 }

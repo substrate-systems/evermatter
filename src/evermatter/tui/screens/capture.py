@@ -33,7 +33,7 @@ from ..widgets import (
     RecoveryPanel,
     receipt,
 )
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 PROMISE = "Your raw words are preserved as-is; nothing is rewritten."
 
@@ -64,7 +64,7 @@ def first_observation(content: str) -> tuple[str, str] | None:
     return match.group(1).strip(), match.group(2).strip()
 
 
-class CaptureScreen(ExomemScreen):
+class CaptureScreen(EvermatterScreen):
     SCREEN_TITLE = "Capture"
 
     FOOTER_KEYS = (
@@ -75,7 +75,7 @@ class CaptureScreen(ExomemScreen):
     )
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         Binding("escape", "guarded_back", "back", show=False, priority=True),
         Binding("ctrl+s", "save", "save", priority=True),
         Binding("tab", "cycle_kind", "kind", show=False, priority=True),

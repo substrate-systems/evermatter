@@ -1,4 +1,4 @@
-"""What `exomem status` and `exomem doctor` say about a vault's layout.
+"""What `evermatter status` and `evermatter doctor` say about a vault's layout.
 
 `report` reads the layout through `layout.inspect` and turns every outcome into a result that
 leads with a short sentence: a resolved layout, a layout that the record and folders cannot yet

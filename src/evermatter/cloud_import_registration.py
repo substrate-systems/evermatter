@@ -51,7 +51,7 @@ REGISTRATION_PATH = "/internal/v1/import-recipient/register"
 # The closed facts of the platform's own serving template: cellctl renders them and admission pins the account.
 SERVING_SERVICE_ACCOUNT = "exomem-import-serving"
 SERVING_POD_NAME = "cell-0"
-SERVING_CONTAINER = "exomem"
+SERVING_CONTAINER = "exomem"  # the running StatefulSet's container name: a stored cluster object, renamed only with the cell
 SERVING_MOUNT_PATH = "/data"
 SERVING_MOUNT_READ_ONLY = False
 _AUDIENCE = "exomem-import-recipient-registration"

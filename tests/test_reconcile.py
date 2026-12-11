@@ -1125,7 +1125,7 @@ def test_reconcile_via_maintain_memory_heals_out_of_band_count_drift(vault: Path
 def test_an_ordinary_write_commits_between_two_holds_of_a_cli_reconcile(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`exomem maintain --reconcile` holds the boundary per phase, not for its whole run.
+    """`evermatter maintain --reconcile` holds the boundary per phase, not for its whole run.
 
     The run pauses in its lexical refresh, which holds no boundary: the indexes phase before it
     has committed and the orphans phase after it has not run. A foreground write through the

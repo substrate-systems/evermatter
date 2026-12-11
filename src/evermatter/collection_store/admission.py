@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import mmap
 import os
 import secrets
@@ -250,9 +251,16 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                     if runtime._admitted_token != token:
                         published = _publish_current_epoch(session, writer, token)
                         if published.status != "published":
-                            return {**result, "status": "pending", "reason": published.reason or published.status}
+                            # The marker routes the collection: only this epoch's publication is pending.
+                            return {**result, "status": "pending", "reason": published.reason or published.status,
+                                    "routed": True}
                     session.require(token)
                     return result
+                if replay is None and (held := replica.standing_hold(session.root, writer.connection)) is not None:
+                    # A create finishes only once the replica carries it, so an intent committed now would keep
+                    # the store the create's until the owner deletes the kept entries.
+                    raise CollectionStoreError(replica.HELD_CODE, f"the collection was not created because replica {held}, "
+                                                                  "then send the create again")
                 with manager._report_lock:
                     try:
                         if replay is not None:
@@ -344,12 +352,13 @@ def _replay_create(writer, request_id, receipt):
             "receipt": dict(receipt), "head": {"commit_seq": head[0], "head_hash": head[1]}}
 
 
-def resume_local(session, manager, *, fence_client, on_admit=None):
+def resume_local(session, manager, *, fence_client, on_admit=None, publication_seconds=None):
+    """Finish the pending intent; ``publication_seconds`` bounds its replica copy, by default PUBLICATION_SECONDS."""
     session.verify_custody()
     _ProducerSession.bind(session, manager)
     _bind_fence_client(session, fence_client)
     with manager.consistency_guard(session.root, operation="collection_store_resume"):
-        return _resume_locked(session, fence_client, on_admit=on_admit)
+        return _resume_locked(session, fence_client, on_admit=on_admit, publication_seconds=publication_seconds)
 
 
 def _bind_fence_client(session, fence_client):
@@ -738,7 +747,7 @@ def _apply_step(session, manager, fence_client, step, *, why, preview_id, acknow
 
 
 def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skipped=False):
-    """The one owner route behind `exomem collections adopt-local` and its maintain_memory mode (A3).
+    """The one owner route behind `evermatter collections adopt-local` and its maintain_memory mode (A3).
 
     Preview-first: the preview reads without the writer lease and names its step,
     adopt-local or, once this store continues, reconciling preserved foreign evidence
@@ -793,7 +802,7 @@ def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skip
 
 
 def create_route(vault_root, manifest_path, manifest_text, *, why, request_id):
-    """The owner's offline create behind `exomem collections create` (S1.8 enrolment).
+    """The owner's offline create behind `evermatter collections create` (S1.8 enrolment).
 
     It runs with the service stopped, in its own producer session under the configured
     lease and the operator credential, so it may make the coordinator's first store fence
@@ -809,7 +818,7 @@ def create_route(vault_root, manifest_path, manifest_text, *, why, request_id):
 
 
 def migrate_route(vault_root, *, step, deadline=None, create_empty=False):
-    """The owner's route behind `exomem collections migrate` (P1b.3b, design §10 and A11).
+    """The owner's route behind `evermatter collections migrate` (P1b.3b, design §10 and A11).
 
     ``dry-run`` is the read-only preflight. ``prepare`` pre-imports and proves into private
     staging and may run beside the service. ``apply`` runs with the service stopped, in its
@@ -849,7 +858,7 @@ def migrate_route(vault_root, *, step, deadline=None, create_empty=False):
 
 
 def store_mode_route(vault_root, operation, step, *, operator=True):
-    """The offline owner's route behind ``exomem store-mode migrate`` and ``rollback`` (OpenSpec make-vault-store-canonical).
+    """The offline owner's route behind ``evermatter store-mode migrate`` and ``rollback`` (OpenSpec make-vault-store-canonical).
 
     It runs ``step(session, token, writer)`` as the owner's offline step: with the service stopped, in its own
     producer session under the configured lease and the operator credential, inside the mutation boundary, with
@@ -880,7 +889,7 @@ def store_mode_route(vault_root, operation, step, *, operator=True):
 
 
 def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, abandon=False):
-    """The owner's route behind `exomem collections export` and its maintain_memory mode (P1b.4).
+    """The owner's route behind `evermatter collections export` and its maintain_memory mode (P1b.4).
 
     Without ``plan_id`` it previews, read-only and without the lease. Applying runs only
     offline: with the service stopped, in its own producer session under the
@@ -1181,6 +1190,14 @@ def _migrate_schema(session, token):
     return None
 
 
+def create_waits(seconds):
+    """What a request hears while a pending create keeps the store, given ``runtime.create_retry``'s seconds."""
+    if seconds is None:
+        # The serving store thread resumes it now or at its next tick, so the same request succeeds shortly.
+        return "a collection create is still publishing; retry shortly"
+    return f"a new collection is still being set up; the service retries it in {math.ceil(seconds)} s"
+
+
 def _routed_store(session, stack):
     """The marker this takeover serves, with the coordinator's store fence bound to it.
 
@@ -1204,12 +1221,19 @@ def _routed_store(session, stack):
             reader.execute("BEGIN")
             intent = authority.pending_create(reader)
             if intent is not None:
-                from .runtime import served
+                from .runtime import create_retry, served
 
                 if (intent["kind"] == authority.CREATE and served(session.root)
                         and authority.intent_status(session.root, reader, intent) == "pending"):
-                    # The serving store thread resumes it, so the same request succeeds later.
-                    raise connection.busy("a collection create is still publishing; retry shortly")
+                    # The marker routes none of the create's collections yet, so while it waits, reads of the
+                    # routed ones go on and writes refuse.
+                    if (held := replica.standing_hold(session.root, reader)) is not None:
+                        # No retry finishes it before the owner deletes the kept entries.
+                        return pending(replica.HELD_CODE,
+                                       f"a collection create cannot finish while replica {held}")
+                    if (waiting := create_retry(session.root)) is not None:
+                        return pending(takeover.BUSY, create_waits(waiting))
+                    raise connection.busy(create_waits(None))
                 if intent["kind"] == authority.MIGRATE:
                     return pending(takeover.SYNC_PENDING, migration_pending(intent).reason)
                 if intent["kind"] == authority.EXPORT:
@@ -1363,7 +1387,7 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
 
 
 @call_spans.timed("collection_create.resume")
-def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=None):
+def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=None, publication_seconds=None):
     """Finish the one pending intent, a create or a migration, in the A5 order after its store is live.
 
     ``on_admit(conn, intent)`` writes in the transaction that ends the intent, after the marker routes its
@@ -1433,9 +1457,10 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
             _require_create_file_ownership(writer, intent)
         except CollectionStoreError as error:
             return {**recovered, "status": "pending", "reason": error.code}
-        published = _publish_current_epoch(session, writer, token)
+        published = _publish_current_epoch(session, writer, token, seconds=publication_seconds)
         if published.status != "published":
-            return {**recovered, "status": "pending", "reason": published.reason or published.status}
+            return {**recovered, "status": "pending", "reason": published.reason or published.status,
+                    "publication": published.status}
         current = (published.commit_seq, published.head_hash)
         try:
             manager._renew_collection_store(token)
@@ -1464,7 +1489,9 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
             if _upgrade_marker(session, writer, token):
                 published = _publish_current_epoch(session, writer, token)
                 if published.status != "published":
-                    return {**result, "status": "pending", "reason": published.reason or published.status}
+                    # The intent ended above and the marker routes the collection: only this publication is pending.
+                    return {**result, "status": "pending", "reason": published.reason or published.status,
+                            "routed": True}
             return result
         except BaseException:
             with manager._report_lock:
@@ -1482,6 +1509,10 @@ def _creates_sqlite(writer, intent):
         (intent["collection_id"],)).fetchone()
     manifest = collections.parse_manifest_bytes(writer.root, path, text.encode())
     return manifest.storage.strategy == collections.SQLITE_STORAGE
+
+
+#: How long one epoch publication may take to copy the store into the vault replica before it gives up.
+PUBLICATION_SECONDS = 30.0
 
 
 def _publication_authority(session, token):
@@ -1502,12 +1533,12 @@ def publish_current_epoch(session, writer, token):
 
 
 @call_spans.timed("collection_store.publish_epoch")
-def _publish_current_epoch(session, writer, token, *, unchanged=None):
+def _publish_current_epoch(session, writer, token, *, unchanged=None, seconds=None):
     from ..vault_store import marker as vault_marker
     from . import legacy_originals
 
     manager = session.manager
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + (PUBLICATION_SECONDS if seconds is None else seconds)
     check = _publication_authority(session, token)
     if not _publication_custody(session, token):
         return replica.PublicationResult("custody_unverified", reason=session.custody_reason)

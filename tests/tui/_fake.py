@@ -71,7 +71,7 @@ SAMPLE_ATTENTION = {
 
 
 class FakeBackend:
-    """Mirror of `ExomemBackend`'s surface with canned, instant answers."""
+    """Mirror of `EvermatterBackend`'s surface with canned, instant answers."""
 
     def __init__(
         self,

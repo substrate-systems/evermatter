@@ -1,6 +1,6 @@
 """Cheap, non-secret CLI and managed-service install identity.
 
-This module is intentionally dependency-light.  ``exomem --version`` must work
+This module is intentionally dependency-light.  ``evermatter --version`` must work
 in a lean uv-tool environment without importing optional model/media packages,
 and it must be useful when that lean command fronts a separately managed full
 service installation.

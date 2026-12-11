@@ -241,11 +241,11 @@ def cuda_if_performance() -> str:
 
 def bulk_device(explicit: str | None = None) -> str | None:
     """Device to set as ``EVERMATTER_EMBED_DEVICE`` for a one-shot bulk index (the
-    ``exomem index`` CLI), or ``None`` to leave the CPU-default mode policy.
+    ``evermatter index`` CLI), or ``None`` to leave the CPU-default mode policy.
 
     An explicit ``--device`` wins verbatim. Otherwise: GPU when a capable GPU is
     present AND the mode isn't quiet — safe even on a normal-mode box because the
-    ``exomem index`` process is short-lived and frees the CUDA context on exit
+    ``evermatter index`` process is short-lived and frees the CUDA context on exit
     (unlike the long-lived server, which stays CPU to avoid a resident context
     floor). Quiet mode always stays on CPU (don't grab the GPU mid-game). The
     returned value is understood by `select_device` (``"cpu"``/``"cuda"``/``"gpu"``/
