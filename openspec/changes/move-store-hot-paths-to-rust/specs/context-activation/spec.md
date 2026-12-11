@@ -2,7 +2,7 @@
 
 ### Requirement: The native lexical engine serves only admitted ranking
 
-The native lexical engine SHALL serve only a query that ranks over a caller's admitted pages. Activation's restricted callers and find's restricted lexical lane share that ranking. A query that ranks on the catalogue SHALL stay on its current rung, and `EVERMATTER_LEXICAL_BACKEND` SHALL keep its values.
+The native lexical engine SHALL serve only a query that ranks over a caller's admitted pages. Activation's restricted callers and find's restricted lexical lane share that ranking. The Python admitted ranking is the ranking that serves such a query with `EVERMATTER_NATIVE_LEXICAL=off`. A query that ranks on the catalogue SHALL stay on its current rung, and `EVERMATTER_LEXICAL_BACKEND` SHALL keep its values.
 
 #### Scenario: An unrestricted caller's ranking does not change
 
@@ -22,13 +22,13 @@ When the native lexical engine serves the stage, one native call SHALL cover the
 
 ### Requirement: The native lexical stage keeps its time beside busy threads
 
-The bar applies on the harness's store-mode arm with a restricted caller, beside two busy pure-Python threads. There the native stage's p95 SHALL be at most 0.7 times the `python` rung's p95 on the same arm. It SHALL also be at most a quarter of the `activation-live-warm` threshold. Each figure is the median of five repeats. The nightly latency measurements SHALL report both figures against this bar.
+The bar applies on the harness's store-mode arm with a restricted caller, beside two busy pure-Python threads. There the native stage's p95 SHALL be at most 0.7 times the Python admitted ranking's p95 on the same arm. It SHALL also be at most a quarter of the `activation-live-warm` threshold. Each figure is the median of five repeats. The nightly latency measurements SHALL report both figures against this bar.
 
 #### Scenario: Two busy threads leave the native stage within its bar
 
 - **WHEN** the harness runs the store-mode restricted arm beside two busy pure-Python threads at the service's switch interval
-- **AND** runs the arm once with the native engine and once with the `python` rung, five times each
-- **THEN** the native stage's median p95 is at most 0.7 times the `python` rung's median p95
+- **AND** runs the arm once with the native engine and once with the Python admitted ranking, five times each
+- **THEN** the native stage's median p95 is at most 0.7 times the Python admitted ranking's median p95
 - **AND** it is at most a quarter of the `activation-live-warm` threshold
 
 ### Requirement: The native lexical stage ranks over the caller's admitted pages
@@ -40,32 +40,32 @@ The native lexical engine SHALL take its stems from the Python tokenizer and SHA
 - **WHEN** a restricted caller activates a turn whose words occur on a page that the caller cannot see
 - **THEN** the native engine's scores for the caller's admitted pages are the same as when that page does not exist
 
-### Requirement: The native lexical ranking equals the python rung
+### Requirement: The native lexical ranking equals the Python admitted ranking
 
-The native lexical engine's paths, scores, order and tie-breaks SHALL equal the `python` rung's admitted ranking. That ranking is Okapi BM25 over the admitted pages as `rank_bm25.BM25Okapi` 0.2.2 computes it, including the idf floor.
+The native lexical engine's paths, scores, order and tie-breaks SHALL equal the Python admitted ranking. That ranking is Okapi BM25 over the admitted pages as `rank_bm25.BM25Okapi` 0.2.2 computes it, including the idf floor.
 
 #### Scenario: The admitted ranking assertions pass on the native engine
 
 - **WHEN** the exact-ranking and withheld-page assertions of the admitted ranking equivalence tests run against the native engine
-- **THEN** every ranked path, score, order and tie-break equals the `python` rung's admitted ranking
+- **THEN** every ranked path, score, order and tie-break equals the Python admitted ranking
 - **AND** a native control, not a check of Python postings, shows that the native engine served
 
-### Requirement: A native lexical stage that cannot answer leaves the stage to the python rung
+### Requirement: A native lexical stage that cannot answer leaves the stage to the Python admitted ranking
 
-The `python` rung SHALL serve the stage when the native module is missing or the native call fails. It SHALL also serve when the native index holds another catalogue generation than the query's pinned one. The `python` rung ranks the same way, so a fallback SHALL NOT change a ranking. The stage's span SHALL name the engine that served it.
+The Python admitted ranking SHALL serve the stage when the native module is missing or the native call fails. It SHALL also serve when the native index holds another catalogue generation than the query's pinned one. It ranks the same way, so a fallback SHALL NOT change a ranking. The stage's span SHALL name the engine that served it.
 
-#### Scenario: An index behind the catalogue leaves the stage to the python rung
+#### Scenario: An index behind the catalogue leaves the stage to the Python admitted ranking
 
 - **WHEN** a query pins a catalogue generation that the native index does not hold
-- **THEN** the `python` rung serves the stage with the same ranking
-- **AND** the stage's span names the `python` rung as the engine that served
+- **THEN** the Python admitted ranking serves the stage with the same ranking
+- **AND** the stage's span names the Python admitted ranking as the engine that served
 
 ### Requirement: The native lexical index builds off the request path
 
-The native index SHALL apply a page change after the commit of that page's lexical rows. Its first build SHALL read stored stems in bounded batches at background priority, and no request SHALL wait for a whole-vault build. The `python` rung SHALL serve until the build completes.
+The native index SHALL apply a page change after the commit of that page's lexical rows. Its first build SHALL read stored stems in bounded batches at background priority, and no request SHALL wait for a whole-vault build. The Python admitted ranking SHALL serve until the build completes.
 
-#### Scenario: A request during the first build gets the python rung
+#### Scenario: A request during the first build gets the Python admitted ranking
 
 - **WHEN** a restricted caller activates a turn while the native index's first build runs
-- **THEN** the `python` rung serves the stage without waiting for the build
-- **AND** the stage's span names the `python` rung
+- **THEN** the Python admitted ranking serves the stage without waiting for the build
+- **AND** the stage's span names the Python admitted ranking

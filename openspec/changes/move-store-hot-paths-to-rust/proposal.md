@@ -10,25 +10,25 @@ The owner has decided to use Rust where the evidence supports it, spike first. P
 
 ## What Changes
 
-- **Spike 1: attribute the lexical stage, then build natively only what holds its time.** New sub-spans inside the lexical stage split admission, catalogue rows, statistics, postings and scoring. A new store-mode harness arm with a restricted caller runs the ranking that production runs. Only the parts that hold the time move into one GIL-released PyO3 call. The gate compares the stage's contended p95 with today's on the same arm, with a margin and repeats, within the activation bar.
-- **Spike 2: three store shapes with the same turn mix.** Today's store thread, a Python store process and a Rust store process run the same saves, derivation, view ticks and checkpoints. Rust proceeds only if it beats the Python process by a stated margin. The Python process may be the simpler shape that delivers the outcome sooner.
-- **Typed store commands, in two slices.** The first slice (commit, apply derived rows, checkpoint and reserve) serves spike 2. The rest waits for spike 2's verdict and for `keep-saves-off-the-store-thread` to decide its S2. Commands carry keep-saves' validity stamp, and stampless saves keep a whole path. The serving process decides a stale save again at most once.
+- **Spike 1: attribute the lexical stage, then build natively only what holds its time.** New sub-spans inside the lexical stage split admission, catalogue rows, the FTS5 match, statistics, postings and scoring. A new store-mode harness arm with a restricted caller runs the ranking that production runs. Only the parts that hold the time move into one GIL-released PyO3 call. The gate compares the stage's contended p95 with today's on the same arm, with a margin and repeats, within the activation bar.
+- **Spike 2: three store shapes with the same turn mix.** Today's store thread, a Python store process and a Rust store process run the same saves, derivation, view ticks and checkpoints. Both store processes take derivation from the same Python worker process, so they differ only in the writer's language. Rust proceeds only if it beats the Python process by a stated margin. The Python process may be the simpler shape that delivers the outcome sooner.
+- **Typed store commands, in two slices.** The first slice (commit, apply derived rows, checkpoint and reserve) serves spike 2. The rest waits for spike 2's verdict and for `keep-saves-off-the-store-thread` to decide its S2. Commands carry keep-saves' validity stamp, and stampless saves keep a whole path. The serving process decides a stale save again at most once. If keep-saves closes S2, every save takes the whole path.
 - **A Rust store engine, per vault, behind a switch (only if spike 2 picks Rust).** A Rust process serves the typed commands with rusqlite on the existing schema. Python keeps reading beside it on its own connections. An operator chooses the engine per vault. It defaults to Python and rolls back with no data conversion.
 - **Python interim, starting now.** Every warm, maintenance and background thread in the serving process moves out, yields to requests or waits for a quiet gap. A low-priority child takes the read-heavy walks and builds, and the serving process keeps every store write. A contention drill gates the interim. Bounded derivation slices and inventory memoisation ship first, in a separate change.
 - **Native code ships in an optional companion distribution.** The `native` extra carries the native module and the store binary, with musllinux wheels as well as manylinux. The main distribution stays a pure wheel and an sdist that need no Rust toolchain.
 - **Free-threaded CPython is not the lever today.** Several model and media dependencies publish no free-threaded build, and two turn the GIL back on when imported. Design D7 names the check that reopens it, and the interim runs that check now.
 
-Default-off and soft-fail: the native lexical stage and the Rust store engine are off by default. A missing native build or an index that trails the catalogue leaves the work on the `python` rung, which ranks the same way. A store process that keeps failing returns its vault to the Python engine. Status and spans name the engine that served. The change adds no server-side model.
+Default-off and soft-fail: the native lexical stage and the Rust store engine are off by default. A missing native build or an index that trails the catalogue leaves the work on the Python admitted ranking, which ranks the same way. A store process that keeps failing returns its vault to the Python engine. Status and spans name the engine that served. The change adds no server-side model.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `store-engine`: typed store commands with keep-saves' validity stamp, a whole path and bounded retries. It also covers engine parity, durability-settings parity, commit notices and a per-vault engine switch with rollback. It supervises the store process and keeps SQLite out of the serving process's native modules.
+- `store-engine`: typed store commands with keep-saves' validity stamp, a whole path and bounded retries. It also covers engine parity, durability-settings parity, and commit notices that keep the release cache's drop rule. It adds a per-vault engine switch with rollback. It supervises the store process and keeps SQLite out of the serving process's native modules.
 
 ### Modified Capabilities
 
-- `context-activation`: a native lexical stage for admitted ranking that keeps its time beside busy threads. It ranks as the `python` rung does, falls back to that rung, and builds its index off the request path.
+- `context-activation`: a native lexical stage for admitted ranking that keeps its time beside busy threads. It ranks as the Python admitted ranking does, falls back to it, and builds its index off the request path.
 - `resource-governance`: warm and maintenance threads give way to requests under a measured bar. A low-priority child runs the walks and builds of whole-vault passes, and the serving process keeps every store write.
 - `software-release`: a release with native code qualifies every companion wheel, and every image installs the qualified wheels.
 

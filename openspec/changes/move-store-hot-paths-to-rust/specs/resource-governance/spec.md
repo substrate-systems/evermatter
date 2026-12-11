@@ -43,7 +43,7 @@ When the request process uses a pass's product from memory, the child SHALL buil
 
 ### Requirement: Warm and maintenance threads give way to requests
 
-Every thread in the serving process other than request threads and the store thread SHALL take a treatment that the thread inventory names. It SHALL move to the background child, yield to requests between units of work, or start only after a quiet gap in requests. A native thread pool that serves background work SHALL have a bounded thread count. A setting SHALL return each thread to its earlier behaviour.
+Every thread in the serving process other than request threads and the store thread SHALL take a treatment that the thread inventory names. It SHALL move to the background child, yield to requests between units of work, or start after a quiet gap in requests. A waiting thread SHALL start anyway when its maximum wait, its progress floor, passes. A native thread pool that serves background work SHALL have a bounded thread count. A setting SHALL return each thread to its earlier behaviour.
 
 #### Scenario: A yielding thread parks while a request runs
 
@@ -55,9 +55,14 @@ Every thread in the serving process other than request threads and the store thr
 - **WHEN** a waiting warm-up thread is due while requests are in flight
 - **THEN** it starts only after requests have been quiet for its gap
 
+#### Scenario: A waiting thread starts by its maximum wait
+
+- **WHEN** requests arrive without a quiet gap for longer than a waiting thread's maximum wait
+- **THEN** the thread starts when its maximum wait passes
+
 ### Requirement: Requests keep their time beside background work
 
-A contention drill on a scratch vault SHALL run a fixed request mix alone and beside every inventoried thread at work. The mix SHALL hold an activation with a restricted caller, a find and a save acknowledgement. Over the median of five repeats, each request's p95 beside the background work SHALL be at most 1.5 times its p95 alone. Every background job SHALL still finish within its progress floor. The nightly latency measurements SHALL run the drill.
+A contention drill on a scratch vault SHALL run a fixed request mix alone and beside every inventoried thread at work. The mix SHALL hold an activation with a restricted caller, a find and a save acknowledgement. Over the median of five repeats, each request's p95 beside the background work SHALL be at most 1.5 times its p95 alone. Every background job SHALL still finish within its progress floor. The nightly latency measurements SHALL run one repeat of the drill.
 
 #### Scenario: The drill holds requests within the bar
 

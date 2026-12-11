@@ -67,6 +67,16 @@ A save that cannot carry a stamp SHALL run whole. A restricted caller, unmatched
 - **THEN** the store commits nothing for that save
 - **AND** the serving process receives a retryable refusal
 
+### Requirement: A decision under a reservation never waits on the store queue
+
+While it holds a reservation, the serving process SHALL decide the save from reads beside the store. It SHALL send that store no command other than the save's commit until the reservation ends. The reservation's expiry then bounds a decision that overruns.
+
+#### Scenario: A decision under a reservation does not wait on the store queue
+
+- **WHEN** the serving process decides a whole save under a reservation
+- **THEN** it reads the state it needs beside the store
+- **AND** it sends the store no command other than the save's commit until the reservation ends
+
 ### Requirement: Every store engine answers the same commands the same way
 
 Given the same commands in the same order, the Python and Rust engines SHALL produce the same replies, stored rows and refusals. One adapter SHALL serve the command interface over both engines, and one black-box suite SHALL drive both engines through it. While both engines exist, a change to either engine SHALL merge only when the suite passes on both.
@@ -88,13 +98,39 @@ Every engine SHALL open the store with the same journal mode, synchronous level,
 
 ### Requirement: A store process reports every commit to the serving process
 
-A store that runs in its own process SHALL send the serving process a commit notice for every commit. The notice SHALL carry the commit's revision and the paths and collections that it changed. The serving process SHALL run its commit hooks from the notice. It SHALL drop only the kept view decisions of the collections that the notice names.
+A store that runs in its own process SHALL send the serving process a notice for every commit. The notice SHALL carry the commit's revision, its changed paths, and its accounting outcome: collection-free, accounted with the collections that it names, or unaccounted. The writer SHALL report a commit as unaccounted when a statement changes a collection table outside the collections that its command declared. The serving process SHALL run its commit hooks from the notice.
 
-#### Scenario: A commit in the store process updates the serving process's caches
+#### Scenario: A commit in the store process runs the serving process's hooks
 
 - **WHEN** a store process commits a save of one page
 - **THEN** the serving process runs its commit hooks for that page
-- **AND** it keeps the view decisions of every collection that the notice does not name
+
+#### Scenario: A statement outside the declared collections makes the commit unaccounted
+
+- **WHEN** a command declares one collection and one of its statements changes another collection's table
+- **THEN** the commit's notice reports the commit as unaccounted
+
+### Requirement: The serving process drops kept view decisions by the release-cache rule
+
+The serving process SHALL apply the release cache's drop rule to each notice unchanged. A collection-free commit drops nothing. An accounted commit drops the decisions of the collections that it names and every decision with no owning collection. Every other commit drops every kept decision. A store process SHALL announce a commit that drops kept decisions before its `COMMIT`, and SHALL commit only after the serving process acknowledges.
+
+#### Scenario: A commit that names a collection drops its decisions and the unowned ones
+
+- **WHEN** an accounted commit names one collection
+- **THEN** the serving process drops that collection's kept view decisions
+- **AND** it drops every kept decision with no owning collection
+- **AND** it keeps the decisions of every other collection
+
+#### Scenario: An unaccounted commit drops every kept decision
+
+- **WHEN** a notice reports a commit as unaccounted
+- **THEN** the serving process drops every kept view decision
+
+#### Scenario: A read beside the store never pairs a new commit with a stale decision
+
+- **WHEN** a store process is about to commit a change that drops kept decisions
+- **THEN** it waits for the serving process to acknowledge the announcement before its `COMMIT`
+- **AND** a read beside the store that sees the commit decides afresh
 
 ### Requirement: A read beside the store sees every acknowledged commit
 

@@ -22,7 +22,7 @@ The main distribution SHALL ship a pure wheel and an sdist that need no Rust too
 
 - **WHEN** a user installs the release on a platform with no companion wheel
 - **THEN** the main distribution installs from its pure wheel without a Rust toolchain
-- **AND** the service serves the Python store engine and the `python` lexical rung
+- **AND** the service serves the Python store engine and the Python admitted ranking
 - **AND** status reports that the native companion is missing
 
 ### Requirement: Every image runs the qualified companion wheels
