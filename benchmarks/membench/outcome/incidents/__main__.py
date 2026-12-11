@@ -157,7 +157,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from decimal import Decimal
 from functools import partial
@@ -1732,6 +1732,11 @@ def minter(arm: Path, root: Path, arm_env: Mapping[str, str] | None) -> Callable
     return mint
 
 
+def warm_search(case: dict, server: dict) -> Callable[[], Awaitable[object]] | None:
+    """The warm-up's one search for an ``embeddings`` case, which loads the corpus matrix as a used service has it."""
+    return warmup.search_over(server) if case.get("embeddings") else None
+
+
 def play_claude(
     case: dict,
     arm: Path,
@@ -1844,7 +1849,7 @@ def play_claude(
             # warm one, and the follow-up session meets the same server. A stdio server is started by Claude
             # Code itself and cannot be warmed beforehand.
             try:
-                asyncio.run(warmup.await_warm(warmup.ask_over(server), record))
+                asyncio.run(warmup.await_warm(warmup.ask_over(server), record, search=warm_search(case, server)))
             except warmup.StillWarming as error:
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
@@ -2023,7 +2028,7 @@ def play_skills_client(
     ):
         if http:
             try:
-                asyncio.run(warmup.await_warm(warmup.ask_over(server), record))
+                asyncio.run(warmup.await_warm(warmup.ask_over(server), record, search=warm_search(case, server)))
             except warmup.StillWarming as error:
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
@@ -2213,6 +2218,9 @@ def run_unit(
         # The unit serves semantic search: the empty string is the only way to spell "enabled"
         # through the env seam that the runner's isolation pins (it is a truthiness check).
         arm_env = {**(arm_env or {}), "EVERMATTER_DISABLE_EMBEDDINGS": ""}
+        # The personal service loads its encoder at worker start. A lazy load leaves recall's dense reading
+        # cold for the whole session, because recall never loads a model itself, and users never meet that.
+        arm_env = {**arm_env, "EVERMATTER_PRELOAD_MODELS": "1"}
     if case.get("semantic_segments"):
         # Production cuts a timed recording into transcript segments only under this setting (it defaults
         # off), and a case about a passage inside a recording must be chunked as production chunks it.

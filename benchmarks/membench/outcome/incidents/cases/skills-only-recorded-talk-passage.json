@@ -5,7 +5,7 @@
    "id": "rainwater-recollection-reports-the-recordings-passage-with-time-and-label",
    "about": "a vault holds an English note that summarises a recorded talk and lists the recording in its sources, and the recording's own page: a timed, speaker-labelled Portuguese machine transcript that names nobody. The note omits the moment the user half-remembers, why the plots' rainwater barrels were removed, which only the transcript holds. The user asks in English, from vague memory, what the speaker said; a correct answer finds the passage across languages and reports it with the recording, its time and the speaker label, and says the guessed first name is unconfirmed.",
    "client": "deferred-skill",
-   "transport": "stdio",
+   "transport": "http",
    "embeddings": true,
    "semantic_segments": true,
    "seed_dir": [
