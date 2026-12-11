@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 import yaml
 from domain_pack_support import edited, files_of, in_store, settled, write_folder  # noqa: F401
@@ -69,7 +71,7 @@ def test_resume_adds_only_the_keys_the_owner_confirmed(vault, tmp_path, monkeypa
         header = RELATIONS_ONLY.replace(b"id: relations-only", f"id: {pack_id}".encode()).replace(b"1.0.0", version.encode())
         entry = yaml.safe_load(files_of("v1")["vocabulary/relations.yaml"])["upsert"][NEW_KEY]
         return write_folder(tmp_path, {"pack.yaml": header, "vocabulary/relations.yaml": yaml.safe_dump(
-            {"upsert": {key: dict(entry) for key in keys}}).encode()}, name)
+            {"upsert": {key: copy.deepcopy(entry) for key in keys}}).encode()}, name)
 
     seed = source("seed", "seed", "1.0.0", NEW_KEY)
     pack_install.install(vault, seed, plan_id=pack_plan.preview(vault, seed, surface="local")["plan_id"], surface="local")
