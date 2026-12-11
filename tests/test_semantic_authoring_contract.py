@@ -431,7 +431,7 @@ def test_concise_and_expanded_renderers_are_byte_stable_and_complete() -> None:
         "utf-8"
     )
     assert concise.startswith(
-        f"<!-- exomem-semantic-authoring:v{contract.version} " + contract.content_digest + " -->\n"
+        f"<!-- evermatter-semantic-authoring:v{contract.version} " + contract.content_digest + " -->\n"
     )
     for required in (
         "`## Observations`",

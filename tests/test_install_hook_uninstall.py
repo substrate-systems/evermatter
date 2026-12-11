@@ -130,9 +130,9 @@ def test_uninstall_removes_the_scripts_it_deployed_and_only_those(
 
     report = hook_module.uninstall_hook(hook_dir=hook_dir, settings_path=settings)
 
-    assert not (hook_dir / "exomem_capture_nudge.py").exists()
-    assert not (hook_dir / "exomem-retrieve-nudge.sh").exists()
-    assert not (hook_dir / "exomem_continuation_checkpoint.py").exists()
+    assert not (hook_dir / "evermatter_capture_nudge.py").exists()
+    assert not (hook_dir / "evermatter-retrieve-nudge.sh").exists()
+    assert not (hook_dir / "evermatter_continuation_checkpoint.py").exists()
     assert stranger.exists()
     assert all(row["removed"] for row in report["scripts"])
     assert hook_dir.is_dir()
@@ -154,7 +154,7 @@ def test_keep_scripts_unwires_without_deleting_a_synced_hook_tree(
     )
 
     assert report["scripts"] == []
-    assert (hook_dir / "exomem_capture_nudge.py").exists()
+    assert (hook_dir / "evermatter_capture_nudge.py").exists()
     assert _ours(json.loads(settings.read_text(encoding="utf-8"))) == []
 
 
@@ -365,7 +365,7 @@ def test_codex_hooks_json_is_uninstalled_the_same_way(tmp_path: Path) -> None:
 
     assert report["success"] is True
     assert _ours(json.loads(settings.read_text(encoding="utf-8"))) == []
-    assert not (hook_dir / "exomem_capture_nudge.py").exists()
+    assert not (hook_dir / "evermatter_capture_nudge.py").exists()
 
 
 def test_the_cli_uninstalls_and_reports_json(tmp_path: Path) -> None:

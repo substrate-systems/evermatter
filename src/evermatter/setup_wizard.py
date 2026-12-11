@@ -26,7 +26,7 @@ import stat
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from . import adopt as adopt_module
 from . import client_config, install_info, prominence, workflow_skills
@@ -127,10 +127,10 @@ def _ask_yn(input_fn, prompt: str, default: bool) -> bool:
 
 def _server_command(which_fn) -> list[str]:
     """How Claude Code should launch the server, most-durable first: uv in a
-    repo checkout; the `exomem` console script for pip/`uv tool` installs;
-    `uvx exomem` as the transient-install escape hatch.
+    repo checkout; the `evermatter` console script for pip/`uv tool` installs;
+    `uvx evermatter` as the transient-install escape hatch.
 
-    Never `sys.executable -m evermatter` for wheel installs: under `uvx exomem
+    Never `sys.executable -m evermatter` for wheel installs: under `uvx evermatter
     setup`, sys.executable points into uvx's ephemeral cache env, so the
     registered server silently breaks when that cache is pruned.
     """
@@ -141,10 +141,31 @@ def _server_command(which_fn) -> list[str]:
             # Release boundary: the command a client config stores can later resolve an installed release from before the rename; the D5 removal review flips it.
             "run", "python", "-m", "exomem", "--transport", "stdio",
         ]
-    console_script = which_fn("exomem")
+    console_script = which_fn("evermatter")
     if console_script:
         return [console_script, "--transport", "stdio"]
-    return ["uvx", "exomem", "--transport", "stdio"]
+    return ["uvx", "evermatter", "--transport", "stdio"]
+
+
+#: The console-script names setup has registered: `exomem` before the rename, `evermatter` since.
+#: Both ship in every install, so a registration under either launches the same server.
+_LAUNCHER_NAMES = frozenset({"evermatter", "exomem"})
+
+
+def _canonical_launch(command: object, args: object) -> tuple[object, object]:
+    """The launch pair with an old launcher name read as the current one.
+
+    An earlier release registered `exomem` or `uvx exomem`; rerunning setup must still
+    recognise that entry as its own, not ask to replace it.
+    """
+    if not isinstance(command, str) or not isinstance(args, list):
+        return command, args
+    if command == "uvx" and args and args[0] in _LAUNCHER_NAMES:
+        return command, ["evermatter", *args[1:]]
+    path = PurePath(command)
+    if path.stem.lower() in _LAUNCHER_NAMES:
+        return str(path.with_name("evermatter" + path.suffix)), args
+    return command, args
 
 
 def _registration_matches(
@@ -152,7 +173,14 @@ def _registration_matches(
 ) -> bool:
     if route.transport == "http":
         return server.get("url") == route.url and server.get("type", "http") == "http"
-    for key, value in route.as_claude_config().items():
+    desired = route.as_claude_config()
+    if _canonical_launch(server.get("command"), server.get("args")) != _canonical_launch(
+        desired["command"], desired["args"]
+    ):
+        return False
+    for key, value in desired.items():
+        if key in ("command", "args"):
+            continue
         if key == "env":
             held = server.get(key)
             if not isinstance(held, dict) or not _held_env_matches(held, value, inherited):
@@ -232,8 +260,8 @@ def _legacy_stdio_plugins(claude: str, run_fn, run_kwargs: dict) -> list[str]:
             continue
         plugin_id = str(plugin.get("id") or plugin.get("name") or "")
         # Only the plugin that carries the MCP server is checked; it takes the server's name, and a
-        # sibling such as `evermatter-self-hosted@exomem` has no server by design.
-        if plugin_id.partition("@")[0].casefold() not in client_config.SERVER_NAMES:
+        # sibling such as `evermatter-self-hosted` has no server by design.
+        if not client_config.ours_plugin_id(plugin_id):
             continue
         entry = client_config.server_entry(plugin.get("mcpServers"))
         if entry is None:
@@ -938,8 +966,8 @@ def run_setup(
         if route.transport == "stdio" and route.command[0] == "uvx":
             print_fn(
                 "  Note: Evermatter is not durably installed, so the server will be "
-                "registered as `uvx exomem`. For a registration that never "
-                "re-resolves, run `uv tool install exomem` first."
+                "registered as `uvx evermatter`. For a registration that never "
+                "re-resolves, run `uv tool install evermatter` first."
             )
         exported = [name for name in route.env or {} if name != emitted_name(name)]
         if exported:

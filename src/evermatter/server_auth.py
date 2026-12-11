@@ -25,6 +25,7 @@ from key_value.aio.stores.filetree import (
 )
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
+from . import env_compat
 from .auth_sessions import SessionAuthority
 from .governance.principal import remote_owner_binding_state
 from .remote_oauth_storage import ReadThroughMirrorStorage, RemoteOAuthStorage
@@ -402,7 +403,7 @@ def build_oauth(
     ]
     if missing:
         raise RuntimeError(
-            f"Missing required env vars for GitHub OAuth: {', '.join(missing)}. "
+            f"Missing required env vars for GitHub OAuth: {', '.join(env_compat.emitted_name(name) for name in missing)}. "
             "See README.md section Install for setup steps."
         )
 

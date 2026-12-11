@@ -2,7 +2,7 @@
 
 # Observability
 
-Structured logs, metrics, and correlation across exomem's MCP, REST, hosted,
+Structured logs, metrics, and correlation across Evermatter's MCP, REST, hosted,
 and CLI surfaces. Everything here is stdlib-only, default-on, and soft-fails
 independently — a bug in logging or metrics can never break a tool call, an
 HTTP request, or a mutation.
@@ -15,7 +15,7 @@ All under the resolved log directory (`logging_config.resolve_log_dir()`):
 per-platform location for a packaged (wheel) install with no override:
 `%ProgramData%\evermatter\logs` on Windows (`%ProgramData%\exomem\logs` on an
 install that has not moved; machine-wide, since the service commonly runs as
-`LocalSystem` while the `exomem` CLI runs as the logged-in user),
+`LocalSystem` while the `evermatter` CLI runs as the logged-in user),
 `~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/evermatter/logs`
 (falling back to `~/.local/state/evermatter/logs`) on Linux, or the same path under
 `exomem` on a machine set up before the rename, until `evermatter move-state` renames
@@ -528,7 +528,7 @@ write's. Two knobs, neither changed by default:
 - `EVERMATTER_LOG_MAX_MB` (default `5`) and `EVERMATTER_LOG_BACKUPS` (default `5`) size
   the rotation. Raising `EVERMATTER_LOG_MAX_MB` to `50` before reproducing a latency
   incident keeps the whole window in one file.
-- Setting the `exomem.mutation_lock` logger to `WARNING` drops the routine
+- Setting the `evermatter.mutation_lock` logger to `WARNING` drops the routine
   acquisitions while keeping the long-holder warnings, which is the right trade
   when the boundary is not what you are investigating.
 
