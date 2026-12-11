@@ -38,7 +38,7 @@ from . import knowledge_packs as knowledge_packs_module
 from . import overview as overview_module
 from . import personalize as personalize_module
 from .cli_ops import OpError
-from .vault import PathGuardError
+from .vault import PathGuardError, recheck_path_guards
 from .collection_store.connection import CollectionStoreError
 from .env_compat import (
     canonical_settings,
@@ -754,20 +754,13 @@ def run_setup(
     # A store already has a managed layout. Setup refreshes it without an inventory of its pages.
     existing_store = store_mode.store_mode_active(vault_path)
     scan = None
-    saved_packs = None
-    pack_guard = None
     available_packs = knowledge_packs_module.list_builtin_packs()
     try:
         target_layout, is_vault = init_module.layout_for(vault_path)
     except LayoutError:
         target_layout = None
     if existing_store:
-        try:
-            saved_packs, pack_guard = knowledge_packs_module.selected_pack_state_for_write(vault_path)
-        except (OSError, PathGuardError) as error:
-            report("packs", f"[failed: Could not read the saved pack choices. {error}]")
-            return finish()
-        packs = saved_packs["packs"] if not saved_packs["warnings"] else []
+        packs = []
         report("scan", "[skipped: existing store]")
     else:
         try:
@@ -857,9 +850,16 @@ def run_setup(
         report("init", f"[failed: {error.message} {error.remediation}]")
 
     # 3b. packs — product guidance for fresh vaults and suggested routes for existing vaults
-    if saved_packs and saved_packs["warnings"]:
+    try:
+        saved_packs, pack_guard = knowledge_packs_module.selected_pack_state_for_write(vault_path)
+    except (OSError, PathGuardError) as error:
+        report("packs", f"[failed: Could not read the saved pack choices. {error}]")
+        return finish()
+    if saved_packs["warnings"]:
         report("packs", f"[failed: {saved_packs['warnings'][0]}. Repair {saved_packs['path']} and rerun setup.]")
         return finish()
+    if saved_packs["manifest_present"]:
+        packs = saved_packs["packs"]
     try:
         selected_ids = _choose_pack_ids(
             input_fn,
@@ -868,7 +868,13 @@ def run_setup(
             suggested=packs,
             yes=yes,
         )
-        if store_mode.store_mode_active(vault_path):
+        unchanged = (saved_packs["manifest_present"] and list(knowledge_packs_module.normalize_pack_ids(selected_ids))
+                     == saved_packs["selected_pack_ids"])
+        if unchanged:
+            # A rerun records no write, but a choice saved while the prompt was open still wins.
+            recheck_path_guards(vault_path, (pack_guard,))
+            selection = saved_packs
+        elif store_mode.store_mode_active(vault_path):
             # A fresh init may already have activated store mode before setup saves these preferences.
             selection = admission.store_mode_route(
                 vault_path, "setup pack selection",
@@ -878,10 +884,13 @@ def run_setup(
                 operator=False,
             )
         else:
-            selection = knowledge_packs_module.write_selected_packs(vault_path, selected_ids, source="setup")
+            selection = knowledge_packs_module.write_selected_packs(
+                vault_path, selected_ids, source="setup", guard=pack_guard,
+            )
         print_fn(f"    Selected packs: {_format_selected_pack_names(selection)}")
         print_fn("    Pack selection is guidance only; no folders or notes were created.")
-        status = f"[done] {', '.join(selection['selected_pack_ids'])}"
+        action = "[skipped: saved choices already current]" if unchanged else "[done]"
+        status = f"{action} {', '.join(selection['selected_pack_ids'])}"
         if selection.get("lease") == "expires":
             status += f". Writer lease hand-back is unconfirmed ({selection['lease_reason']})."
         report("packs", status)

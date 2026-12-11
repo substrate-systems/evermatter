@@ -537,10 +537,19 @@ def _selection_state(contents: bytes | None, read_error: OSError | None = None) 
             raw = json.loads(contents.decode("utf-8"))
             if not isinstance(raw, dict):
                 raise PackSelectionError("INVALID_PACK_SELECTION", "expected a JSON object")
+            # Every writer since the format's first release stamps the version, so a file without it
+            # is not a legacy form: reading it as version 1 would replace a choice this build cannot read.
+            version = raw.get("schema_version")
+            if type(version) is not int:
+                raise PackSelectionError("INVALID_PACK_SELECTION", "expected an integer schema_version")
+            if version != PACK_SELECTION_SCHEMA_VERSION:
+                raise PackSelectionError(
+                    "UNSUPPORTED_PACK_SELECTION_VERSION",
+                    f"schema_version {version} is not one this build reads "
+                    f"({PACK_SELECTION_SCHEMA_VERSION}). Use the Evermatter release that saved it",
+                )
             stored_ids = raw.get("selected_pack_ids")
-            if stored_ids is not None and (
-                not isinstance(stored_ids, list) or any(not isinstance(item, str) for item in stored_ids)
-            ):
+            if not isinstance(stored_ids, list) or any(not isinstance(item, str) for item in stored_ids):
                 raise PackSelectionError("INVALID_PACK_SELECTION", "expected a list of pack IDs")
             source = str(raw.get("source") or "unknown")
             updated_raw = raw.get("updated")

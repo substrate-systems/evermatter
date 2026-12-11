@@ -6,6 +6,7 @@ print_fn): no test touches the real `~/.claude` or spawns a real `claude`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -25,10 +26,12 @@ from evermatter import (
 from evermatter.__main__ import main
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability
+from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.vault import read_guarded_text
 from evermatter.vault_store import default_migration, mode as store_mode, read
 
 vault_root = default_migration_tests.vault_root
+PACK_MANIFEST = "Knowledge Base/_Packs/selected-packs.json"
 
 
 class Recorder:
@@ -170,6 +173,12 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
     assert store_mode.store_mode_active(vault_root)
     layout.bind(vault_root)
     assert knowledge_packs.selected_pack_state(vault_root)["source"] == "setup"
+    # The manifest is a settings file that stays canonical on disk: the store records its hash, not a page.
+    saved = (vault_root / PACK_MANIFEST).read_bytes()
+    with read.snapshot(vault_root) as view:
+        recorded = view.binary(PACK_MANIFEST)
+    assert recorded is not None and recorded.sha256 == hashlib.sha256(saved).hexdigest()
+    assert read.owned_bytes(vault_root, PACK_MANIFEST) is None
     if opening_state == "fresh":
         policy = "Knowledge Base/_access.yaml"
         assert "Manuals" in (vault_root / policy).read_text(encoding="utf-8")
@@ -183,15 +192,26 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
         assert read_guarded_text(vault_root, marker)[0] == "schema_version: 1\nreview_required: true\n"
 
 
-def test_setup_preserves_a_pack_choice_saved_after_it_shows_the_defaults(vault_root, tmp_path):
-    init.init_vault(vault_root)
-    knowledge_packs.write_selected_packs(vault_root, ["personal-records"])
-    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+@pytest.mark.parametrize("opening_state", ["migrated", "fresh"])
+def test_setup_preserves_a_pack_choice_saved_after_it_shows_the_defaults(
+    vault_root, tmp_path, monkeypatch, opening_state,
+):
+    if opening_state == "fresh":
+        # Setup's own init enters store mode before it shows the pack prompt.
+        monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+        (vault_root / "Manuals").mkdir(parents=True)
+        (vault_root / "Manuals/Guide.md").write_text("# A guide\n", encoding="utf-8")
+    else:
+        init.init_vault(vault_root)
+        knowledge_packs.write_selected_packs(vault_root, ["personal-records"])
+        default_migration.migrate_new_vault(vault_root, why="setup fixture")
     path = vault_root / "Knowledge Base/_Packs/selected-packs.json"
-    newer = b'{"selected_pack_ids":["technical"],"source":"owner"}\n'
+    newer = b'{"schema_version":1,"selected_pack_ids":["technical"],"source":"owner"}\n'
 
     def choose(prompt):
         assert prompt == "Packs: "
+        assert store_mode.store_mode_active(vault_root)
+        path.parent.mkdir(exist_ok=True)
         path.write_bytes(newer)
         return ""
 
@@ -203,6 +223,52 @@ def test_setup_preserves_a_pack_choice_saved_after_it_shows_the_defaults(vault_r
     assert code == 1
     assert "Could not save the selected packs" in output and "Rerun setup" in output
     assert path.read_bytes() == newer
+
+
+def test_an_unchanged_setup_rerun_records_no_pack_write(vault_root, tmp_path):
+    init.init_vault(vault_root)
+    knowledge_packs.write_selected_packs(vault_root, ["technical"], source="owner")
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    before = (vault_root / PACK_MANIFEST).read_bytes()
+    with read.snapshot(vault_root) as view:
+        recorded = view.binary(PACK_MANIFEST)
+
+    code, output = _setup(vault_root, tmp_path / "home", Recorder(), learning_instruction=False,
+                          skip_claude_register=True)
+
+    assert code == 0, output
+    assert "[skipped: saved choices already current] technical" in output
+    assert (vault_root / PACK_MANIFEST).read_bytes() == before
+    with read.snapshot(vault_root) as view:
+        assert view.binary(PACK_MANIFEST) == recorded
+
+
+def test_setup_keeps_a_committed_pack_choice_when_publication_is_held_at_handback(
+    vault_root, tmp_path, monkeypatch,
+):
+    init.init_vault(vault_root)
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    close = writer_lease.LeaseManager.close
+
+    def held_publication(manager, **kwargs):
+        close(manager, **kwargs)
+        raise CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING", "publication did not reach the committed head")
+
+    with monkeypatch.context() as run:
+        run.setattr(writer_lease.LeaseManager, "close", held_publication)
+        code, output = _setup(
+            vault_root, tmp_path / "home", Recorder(), yes=False,
+            input_fn=lambda prompt: "technical" if prompt == "Packs: " else pytest.fail(f"unexpected prompt: {prompt}"),
+            learning_instruction=False, skip_claude_register=True,
+        )
+
+    assert "[done] technical. Writer lease hand-back is unconfirmed (COLLECTION_STORE_FLUSH_PENDING)" in output
+    assert "Could not save the selected packs" not in output
+    saved = (vault_root / PACK_MANIFEST).read_bytes()
+    assert json.loads(saved)["selected_pack_ids"] == ["technical"]
+    with read.snapshot(vault_root) as view:
+        assert view.binary(PACK_MANIFEST).sha256 == hashlib.sha256(saved).hexdigest()
+    assert code == 0, output
 
 
 def test_personalize_cli_reports_the_committed_store_policy_when_handback_is_lost(

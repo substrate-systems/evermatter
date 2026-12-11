@@ -9,7 +9,14 @@ from evermatter import knowledge_packs
 
 
 @pytest.mark.parametrize(
-    "body", [b'{"selected_pack_ids": 5}', b"\xff"], ids=["not-a-list", "invalid-utf8"]
+    "body",
+    [
+        b'{"schema_version": 1, "selected_pack_ids": 5}',
+        b"\xff",
+        b'{"schema_version": 2, "choices": ["technical"]}',
+        b'{"selected_pack_ids": ["technical"]}',
+    ],
+    ids=["not-a-list", "invalid-utf8", "unknown-version", "no-version"],
 )
 def test_invalid_saved_packs_report_the_read_failure(tmp_path: Path, body: bytes) -> None:
     path = tmp_path / "Knowledge Base/_Packs/selected-packs.json"

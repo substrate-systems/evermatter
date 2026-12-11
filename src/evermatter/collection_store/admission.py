@@ -1128,17 +1128,20 @@ def _offline_owner(root, operation, work, *, operator=True, drain_views=True, co
                 raise
             try:
                 close()
-            except OpError as error:
+            # A held publication reaches here as CollectionStoreError (runtime flush), a lost
+            # coordinator answer as OpError; neither undoes what the step already committed.
+            except (OpError, connection.CollectionStoreError) as error:
                 if committed:
                     result = {**result, "lease": "expires", "lease_reason": error.code}
-                elif operation == "migrate" and result.get("status") != "marker_admitted":
-                    # A migrate that admitted nothing has no head to hand off; the report must not hide.
-                    result = {**result, "lease": "expires", "lease_reason": error.code}
-                elif operation != "rollback" or result["status"] != "disabled":
-                    raise
-                else:
+                elif operation == "rollback" and result["status"] == "disabled":
                     # The local disable already committed; a failed handoff must not hide it.
                     result = {**result, "publication": "pending", "reason": error.code}
+                elif (isinstance(error, OpError) and operation == "migrate"
+                      and result.get("status") != "marker_admitted"):
+                    # A migrate that admitted nothing has no head to hand off; the report must not hide.
+                    result = {**result, "lease": "expires", "lease_reason": error.code}
+                else:
+                    raise
         finally:
             # Close finishes its flush before renewal stops and the producer session releases custody.
             manager._stop.set()

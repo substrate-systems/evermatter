@@ -976,18 +976,32 @@ def test_init_force_requires_the_offline_owner_and_commits_missing_store_markers
     assert not (stored / manifest).exists()
 
 
-def test_collections_rollback_disables_summary_with_the_vault_still_in_store_mode(stored, capsys, monkeypatch):
+@pytest.mark.parametrize("publication_held", [False, True])
+def test_collections_rollback_disables_summary_with_the_vault_still_in_store_mode(
+    stored, capsys, monkeypatch, publication_held,
+):
     collections = "SELECT collection_id FROM collections ORDER BY collection_id"
     before_collections = store_rows(stored, collections)
     before_page = read.owned_bytes(stored, read_write.ALPHA)
     assert before_collections and before_page is not None
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    close = writer_lease.LeaseManager.close
+
+    def held_publication(manager, **kwargs):
+        close(manager, **kwargs)
+        raise connection.CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING", "publication is held")
+
     capsys.readouterr()
 
-    assert Context().run(cli._dispatch_main, ["collections", "rollback", "--vault", str(stored)]) == 0
+    with monkeypatch.context() as run:
+        if publication_held:
+            run.setattr(writer_lease.LeaseManager, "close", held_publication)
+        assert Context().run(cli._dispatch_main, ["collections", "rollback", "--vault", str(stored)]) == 0
 
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "disabled" and result["capability"] == capability.RECORDS_SUMMARY_V1
+    if publication_held:
+        assert result["publication"] == "pending" and result["reason"] == "COLLECTION_STORE_FLUSH_PENDING"
     assert capability.records_summary_disabled(stored)
     assert mode.store_mode_active(stored)
     assert read.owned_bytes(stored, read_write.ALPHA) == before_page
