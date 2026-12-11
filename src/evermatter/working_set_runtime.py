@@ -1950,8 +1950,13 @@ def rare_turn_terms(
     visible: Callable[[str], bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
+    held: set[str] | None = None,
 ) -> tuple[tuple[str, ...], int, str]:
-    """Distinctive stems and corpus size over this request's admitted pages."""
+    """Distinctive stems and corpus size over this request's admitted pages.
+
+    A stem no admitted page holds is distinctive too (frequency 0), so a word the vault has never seen is
+    counted. `held`, when given, receives the distinctive stems that at least one admitted page does hold.
+    """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     from . import lexstore
 
@@ -1980,6 +1985,8 @@ def rare_turn_terms(
         status_basis=status_basis,
     )
     rare = tuple(stem for stem in stems if int(frequencies.get(stem, 0)) <= cap)
+    if held is not None:
+        held.update(stem for stem in rare if int(frequencies.get(stem, 0)) > 0)
     return rare, int(corpus_pages), "available"
 
 
@@ -2045,6 +2052,10 @@ def _carry_components(
     # Keep ordinary grouping outside the recognized request. Shared stems in
     # another occurrence cannot merge that route back into the property.
     return tuple(component for members in groups.values() for component in phrase_components(members))
+
+
+def _stem_has_letter(stem: str) -> bool:
+    return any(character.isalpha() for character in stem)
 
 
 def _pair_has_letter(pair: tuple[str, str]) -> bool:
@@ -2156,6 +2167,7 @@ def carry_named_groups(
         if len(stems) < working_set.RETRIEVAL_CARRY_MIN_RARE_TERMS:
             return (), "available"
         # The first catalogue read of the carry opens it: any lock wait and the readiness check land here.
+        held: set[str] = set()
         with find_types.timing_span(timings, "working_set.carry_readiness"):
             rare, corpus_pages, state = rare_turn_terms(
                 vault_root,
@@ -2165,6 +2177,7 @@ def carry_named_groups(
                 status_basis=status_basis,
                 visible=visible,
                 query_context=query_context,
+                held=held,
             )
         if state != "available":
             return (), state
@@ -2251,6 +2264,7 @@ def carry_named_groups(
                 vault_root,
                 turn,
                 rare=rare,
+                held=held,
                 stems=stems,
                 pairs=pairs,
                 corpus_pages=corpus_pages,
@@ -2279,6 +2293,7 @@ def _carry_title_groups(
     turn: str,
     *,
     rare: Sequence[str],
+    held: frozenset[str] | set[str] = frozenset(),
     stems: Sequence[str],
     pairs: Sequence[tuple[str, str]],
     corpus_pages: int,
@@ -2297,17 +2312,19 @@ def _carry_title_groups(
     though "support" is an ordinary word: one distinctive word (`rota`) beside
     an ordinary one, and the page's own title carries both. The ordinary word
     is a name word only because the title says so, so the title is checked
-    here, on the pages the ranked query admits, and nowhere else. A turn whose
-    distinctive word and neighbour do not both sit in some current page's
-    title names nothing, exactly as before; a title made only of ordinary
-    words never qualifies, because at least one word of the pair is distinctive.
-    A complete title qualifies its own occurrence; equal namesakes and titles
-    containing that whole phrase still compete. Runs only when the strict
-    phrase rule found no page.
+    here, on the pages the ranked query admits. A turn whose distinctive word
+    and neighbour do not both sit in some current page's title names no page
+    by title; a title made only of ordinary words never qualifies, because at
+    least one word of the pair is distinctive. A complete title qualifies its
+    own occurrence; equal namesakes and titles containing that whole phrase
+    still compete. Runs only when the strict phrase rule found no page.
 
-    When the turn holds exactly ONE distinctive word and no title is named,
-    the pages that hold it beside another turn word, said within the window,
-    are one last group (`_loose_body_group`).
+    The one other way into this rung is the turn's only distinctive word that
+    some page holds (`held`; a word no page holds, such as a typo or a slang
+    abbreviation, does not count) said beside another turn word: it names the
+    pages that say the two within the pair window in their own text
+    (`_loose_body_group`). That group exists only when nothing else in the
+    turn found a page: no phrase of two distinctive words and no stated title.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
 
@@ -2357,42 +2374,56 @@ def _carry_title_groups(
     groups = _qualified_carry_title_groups(
         turn, stems=stems, titles=titles, occurrences=occurrences, contacts=contacts,
     )
-    # One distinctive word alone floods with every page that mentions it; beside a turn word the page holds
-    # too, it names that page. Last in the chain: a title, or two distinctive words, is better evidence.
-    if not groups and len(rare) == 1:
-        groups = _loose_body_group(vault_root, turn, current, occurrences, contacts)
+    # One distinctive word alone floods with every page that mentions it; beside a turn word the page says too,
+    # it names that page. Last in the chain (a title, or two distinctive words, is better evidence). The gate
+    # counts the words a page holds: an unseen word (a typo, "tmrw") is "rare" by frequency and must not cancel it.
+    lone = [stem for stem in rare if stem in held]
+    if not groups and len(lone) == 1:
+        groups = _loose_body_group(vault_root, turn, lone[0], current, occurrences, contacts)
     return groups
 
 
 def _loose_body_group(
     vault_root: Path,
     turn: str,
+    lone: str,
     current: Sequence[tuple[str, float]],
     occurrences: Sequence[tuple[int, int, int, tuple[str, str]]],
     contacts: dict[str, set[tuple[int, int]]] | None,
 ) -> list[tuple[tuple[str, float], ...]]:
-    """The one group of current pages whose text holds the turn's only distinctive
-    word beside another turn word said within its window.
+    """The one group of current pages whose own text says the turn's only distinctive
+    word (`lone`) within the pair window of another word the turn said beside it.
 
     `current` is the ranked window of `_carry_title_groups`, which the catalogue
-    already cut to pages holding both stems of some loose pair, so no second
-    query runs here; the strict path's own page check (both stems of a pair in
-    the page's title and body) is repeated per page, as it also keeps numeric
-    pairs out. One distinctive word alone is not a name: it floods with every
-    page that mentions it. An ordinary word the turn said beside it, found
-    beside it on the page, makes the page the one the turn was about.
-    The pairs share the distinctive stem, so they are one phrase and one group:
-    one page is a domain, several are a question, as for every other group.
+    already cut to pages holding both stems of some loose pair, anywhere on the
+    page. That is not yet a name: each page's title and body are read with the
+    turn's own window rule (`_pair_occurrences`), one sentence and at most
+    `RETRIEVAL_CARRY_RARE_WINDOW` tokens apart, so a page that holds the two
+    words on unrelated lines is dropped. A pair with a numeric stem never counts:
+    a number in a body is a coincidence unless a complete title states it, which
+    is the numeric rule of `carry_named_groups`. The pairs share the distinctive
+    stem, so they are one phrase and one group: one page is a domain, several
+    are a question, as for every other group.
     """
     from . import find
 
-    letters = tuple(occurrence for occurrence in occurrences if _pair_has_letter(occurrence[3]))
+    words = tuple(
+        occurrence for occurrence in occurrences
+        if lone in occurrence[3] and all(_stem_has_letter(stem) for stem in occurrence[3])
+    )
+    partners = {stem for _sentence, _left, _right, pair in words for stem in pair} - {lone}
     sentences = _positioned_words(turn)
     kept = []
     for path, score in current:
         page = find._CACHE.get(Path(vault_root) / path, Path(vault_root))
-        found = frozenset(content_stems(page.title + " " + page.search_body)) if page else frozenset()
-        supported = tuple(occurrence for occurrence in letters if set(occurrence[3]) <= found)
+        if page is None:
+            continue
+        beside = {
+            pair for _sentence, _left, _right, pair in _pair_occurrences(
+                _positioned_words(page.title + "\n" + page.search_body), (lone,), partners=sorted(partners)
+            )
+        }
+        supported = tuple(occurrence for occurrence in words if occurrence[3] in beside)
         if not supported:
             continue
         kept.append((path, score))
@@ -2548,7 +2579,8 @@ def carry_candidates(
       memory. Narrowing to the stems that are rare in THIS corpus is most
       of the answer, but not all of it — two genuinely distinctive words
       nine tokens apart are still two things a speaker mentioned, not a
-      name. A page qualifies on a PHRASE and on nothing else: both stems
+      name. The ranking query admits a page on a PHRASE and on nothing else
+      (the title and one-word rungs run only when it found none): both stems
       of some pair the turn said within `RETRIEVAL_CARRY_RARE_WINDOW`
       tokens. The ranking still sees the whole turn; only the gate narrows.
     * **The score is kept.** `lexical_evidence` discards it because evidence

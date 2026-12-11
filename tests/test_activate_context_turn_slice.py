@@ -921,14 +921,17 @@ def test_a_slice_the_request_budget_stops_reports_no_conversation_read(vault: Pa
     assert packet["generation"]["conversation"] == "absent"
 
 
-CONSOLE_SALE = f"{KB}/Notes/Research/Marnok console sale - November 2026.md"
-CONSOLE_TASTE = f"{KB}/Notes/Personal/Console taste.md"
+TRAILER_LISTING = f"{KB}/Notes/Research/Marnok trailer listing - April 2031.md"
+GARDEN_TOOLS = f"{KB}/Notes/Personal/Garden tools.md"
+SHED_CHECKLIST = f"{KB}/Notes/Personal/Shed checklist.md"
 BUYER_TURN = "Should I call the prospective buyer of my marnok?"
 
 
 def _single_rare_word_vault(vault: Path) -> None:
-    """A vault large enough to measure rarity, where `buyer` and `prospective` are everyday words and `marnok`
-    is the only distinctive word of `BUYER_TURN`: one note holds it beside `buyer`, another holds it alone."""
+    """A vault large enough to measure rarity, where `buyer`, `prospective` and `call` are everyday words and
+    `marnok` is the only distinctive word of `BUYER_TURN`. Three notes hold it: the listing beside `buyer`, a
+    tools note that holds it alone, and a checklist that holds it on one line and `buyer` and `call` on others.
+    A fourth note holds the number 450 beside `buyer`, and no other note holds a number."""
     seed_ordinary_notes(vault)
     for index in range(6):
         _write(
@@ -936,32 +939,68 @@ def _single_rare_word_vault(vault: Path) -> None:
             "---\ntype: note\nstatus: active\nupdated: 2026-08-02\n---\n\n"
             f"# Viewing {index}\n\n## Summary\n\n- [note] The prospective buyer of the flat asked for a call. ^v-{index}\n",
         )
-    _write(
-        vault, CONSOLE_SALE,
-        "---\ntype: research-note\nstatus: active\nupdated: 2026-11-28\n---\n\n# Marnok console sale - November 2026\n\n"
-        "Possible private sale of the original disc-model console.\n\n## Observations\n\n"
-        "- [contact] Prospective buyer: the neighbour who asked about the marnok, number on request. ^c-buyer\n"
-        "- [decision] The owner confirmed the sale on 28 Nov 2026. ^c-decision\n",
-    )
-    _write(
-        vault, CONSOLE_TASTE,
-        "---\ntype: note\nstatus: active\nupdated: 2026-10-01\n---\n\n# Console taste\n\n## Observations\n\n"
-        "- [position] Prefers single-player story games on the marnok over online shooters. ^t-games\n",
-    )
+    pages = {
+        TRAILER_LISTING: (
+            "research-note", "2031-04-20", "A garden trailer that may be sold.",
+            "- [contact] The prospective buyer asked about the marnok. ^l-1\n",
+        ),
+        GARDEN_TOOLS: (
+            "note", "2031-03-02", "What the garden needs.",
+            "- [position] The marnok is lighter than the old wheelbarrow. ^g-1\n",
+        ),
+        SHED_CHECKLIST: (
+            "note", "2031-03-09", "Things to do in the shed.",
+            "- [item] The marnok hangs on the north wall.\n- [item] Oil the hinges.\n"
+            "- [note] A buyer asked for a call about the ladder. ^s-1\n",
+        ),
+        f"{KB}/Notes/Personal/Ladder listing.md": (
+            "note", "2031-03-11", "A ladder that may be sold.",
+            "- [offer] The buyer offered 450 for it. ^p-1\n",
+        ),
+    }
+    for rel, (kind, updated, lede, lines) in pages.items():
+        title = rel.rsplit("/", 1)[-1].removesuffix(".md")
+        _write(
+            vault, rel,
+            f"---\ntype: {kind}\nstatus: active\nupdated: {updated}\n---\n\n# {title}\n\n{lede}\n\n## Observations\n\n{lines}",
+        )
     _built(vault).close()
     lexstore.ensure_fresh(vault)
 
 
-def test_one_distinctive_word_beside_an_ordinary_turn_word_leads_to_the_page_holding_both(vault: Path) -> None:
-    """The turn names no title and only `marnok` is rare, so no word pair names a page. The note that holds it
-    beside `buyer` is the lead; the note that only mentions it is not."""
+def _slice_refs(vault: Path, turn: str) -> list[str]:
+    return [item["ref"] for item in _activate(vault, turn=turn)["turn_slice"]["items"]]
+
+
+def test_one_distinctive_word_beside_an_ordinary_turn_word_leads_to_the_page_saying_both_together(vault: Path) -> None:
+    """The turn names no title and only `marnok` is rare, so no word pair names a page. The listing says it within
+    a few words of `buyer`; the tools note holds only `marnok`, and the checklist holds `marnok` and `buyer` on lines
+    that are far apart, so neither is a lead."""
     _single_rare_word_vault(vault)
     block = _activate(vault, turn=BUYER_TURN)["turn_slice"]
-    assert [(item["ref"], item["match"]) for item in block["items"]] == [(CONSOLE_SALE, "carried")], block
+    assert [(item["ref"], item["match"]) for item in block["items"]] == [(TRAILER_LISTING, "carried")], block
 
 
 def test_one_distinctive_word_alone_leads_to_no_page(vault: Path) -> None:
     """Every turn word but `marnok` is on no page that holds it, so a page that merely mentions it is no lead."""
     _single_rare_word_vault(vault)
-    block = _activate(vault, turn="Is my marnok still worth keeping?")["turn_slice"]
-    assert block["items"] == [], block
+    assert _slice_refs(vault, "Is my marnok still worth keeping?") == []
+
+
+def test_words_on_unrelated_lines_of_a_page_name_nothing(vault: Path) -> None:
+    """The checklist holds `marnok`, and `call` on another line; a page that holds both anywhere is not a page that says them together."""
+    _single_rare_word_vault(vault)
+    assert _slice_refs(vault, "Should I call about my marnok?") == []
+
+
+def test_a_word_the_vault_has_never_seen_does_not_cancel_the_lone_distinctive_word(vault: Path) -> None:
+    """`tmrw` and `thx` are on no page, so by frequency they are as rare as `marnok`; they are not words a page can say."""
+    _single_rare_word_vault(vault)
+    for turn in ("Should I call the prospective buyer of my marnok tmrw?", "Should I call the prospective buyer of my marnok? thx"):
+        assert _slice_refs(vault, turn) == [TRAILER_LISTING], turn
+
+
+def test_a_lone_number_beside_an_ordinary_word_names_no_page(vault: Path) -> None:
+    """A number in a body is a coincidence unless a complete title states it: the ladder listing says `450` right beside `buyer`."""
+    _single_rare_word_vault(vault)
+    assert _slice_refs(vault, "Did the buyer call about the 450?") == []
