@@ -392,3 +392,14 @@ def test_an_explicit_tag_in_a_part_is_refused():
     error = refused(edited(files_of(), "collections/books.md", "lifecycle: active", "lifecycle: active\nreviewers: !!set {Ada}"))
 
     assert error.code == "PACK_PART_INVALID"
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    pytest.param("lifecycle: active", 'lifecycle: active\n"x: &a [1]\nzz": 1', id="a-key-that-carries-yaml"),
+    pytest.param("lifecycle: active", "lifecycle: active\n1: one", id="a-key-that-is-not-text"),
+    pytest.param("lifecycle: active", 'lifecycle: active\nnote: "a\ufeffb"', id="a-byte-order-mark-in-a-string"),
+])
+def test_what_the_writers_cannot_write_back_as_read_is_refused_at_preview(old, new):
+    error = refused(edited(files_of(), "collections/books.md", old, new))
+
+    assert error.code == "PACK_PART_INVALID" and error.details["part"] == "books"

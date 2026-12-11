@@ -83,7 +83,7 @@ def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: r
 def refused_note(part_id: str, refused: apply.Refused) -> str:
     if refused.needs_new_collection:
         return f"the new version of {part_id} changes its natural key or storage, so this version of the pack needs a new collection ({refused.reason})"
-    return f"the collection refuses the new version of {part_id}: {refused.reason}"
+    return f"the vault refuses the new version of {part_id}: {refused.reason}"
 
 
 def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Any,
@@ -91,8 +91,12 @@ def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed:
     """Give a part that the pack created its new version and record the part as the vault now stores it."""
     bindings = apply.bindings_from_record(root, pack, entry)
     if landed.kind == KIND_SKILL:
-        landed.base_hash = apply.edit_skill(root, landed, part, bindings, expected_hash=before_hash,
-                                            why=f"{why}: take the pack's version of {landed.id}")
+        try:
+            landed.base_hash = apply.edit_skill(root, landed, part, bindings, expected_hash=before_hash,
+                                                why=f"{why}: take the pack's version of {landed.id}")
+        except PackError as error:
+            # The page writer refuses some skill edits that a create accepts. The part is held with the reason; it never strands the call.
+            return apply.Refused(error.code, error.reason)
         landed.skill_base_fields = build.skill_fields(part)
     else:
         refused = apply.revise_collection(root, str(landed.target), part, bindings, step=f"pack:{pack.id}:{landed.id}",

@@ -7,6 +7,8 @@ without bound, so the check reads the loaded value, not the text: it holds for a
 from __future__ import annotations
 
 import datetime
+import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -89,11 +91,44 @@ def require_tree(value: object, *, where: str, code: str = "PACK_PART_INVALID", 
                             f"Write {where} as plain text, lists and mappings.", **detail)
 
 
+# A frontmatter key as the page writer writes it, unquoted. The writer emits a top-level key as written, so a key that holds a colon, a
+# line break or a space can carry YAML of its own. The shape is a format rule, like a slug; it decides nothing about meaning.
+_FIELD_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,63}")
+
+
+def require_writable(value: object, *, where: str, code: str, top_level_keys: bool = False, **detail: Any) -> None:
+    """Refuse what the page and manifest writers could not write back as the text that was read.
+
+    Every mapping key is text; a top-level frontmatter key has the writer's field shape; no string holds an invisible format or
+    control character, such as a byte-order mark, that one YAML reader skips and another does not.
+    """
+    stack: list[object] = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, child in node.items():
+                if not isinstance(key, str):
+                    raise PackError(code, f"{where} has a key that is not text ({key!r}).", f"Write every key in {where} as text.", **detail)
+                stack.extend((key, child))
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+        elif isinstance(node, str) and any(
+                unicodedata.category(character) == "Cf" or (unicodedata.category(character) == "Cc" and not character.isspace())
+                for character in node):
+            raise PackError(code, f"{where} holds an invisible control or format character.", f"Remove it from {where}.", **detail)
+    if top_level_keys and isinstance(value, dict):
+        for key in value:
+            if not _FIELD_KEY.fullmatch(key):
+                raise PackError(code, f"{where} has the key {key!r}, which is not a field name.",
+                                "Use letters, digits, underscores, dots and hyphens in a key, at most 64 characters.", **detail)
+
+
 def load(text: str, *, where: str, code: str, **detail: Any) -> Any:
     """Load pack YAML: gate its events, load it with the vault's loader, and check what came out."""
     refuse_expansion(text, where=where, code=code, **detail)
     loaded = vault.yaml_safe_load(text)
     require_tree(loaded, where=where, code=code, **detail)
+    require_writable(loaded, where=where, code=code, **detail)
     refuse_expanding_strings(loaded, where=where, code=code, **detail)
     return loaded
 
@@ -108,6 +143,7 @@ def frontmatter(text: str, *, strict: bool = False, where: str = "a page", pack:
     front, body, block = vault.parse_frontmatter(text, strict=strict)
     require_tree(front, where=where, **detail)
     if pack:
+        require_writable(front, where=where, code="PACK_PART_INVALID", top_level_keys=True, **detail)
         refuse_expanding_strings(front, where=where, code="PACK_PART_INVALID", **detail)
     return front, body, block
 

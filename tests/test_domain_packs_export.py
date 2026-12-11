@@ -884,3 +884,15 @@ def test_the_owner_name_joined_by_any_character_or_by_none_refuses_the_export(va
     result = export(vault, collections=[])
 
     assert not result["written"] and any(item["kind"] == "owner_name" for item in result["refused"])
+
+
+def test_a_date_a_saved_view_filters_on_is_listed_like_any_other_literal():
+    import datetime
+
+    from evermatter.domain_packs import export_checks
+
+    front = {"views": [{"name": "recent", "date_from": datetime.date(2021, 6, 1), "filters": {"seen_on": datetime.date(2024, 2, 1)}}]}
+
+    found = export_checks.view_literals("books", front)
+
+    assert {item.found for item in found} == {"2021-06-01", "2024-02-01"}

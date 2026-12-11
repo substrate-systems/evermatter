@@ -6,6 +6,7 @@ listed id. The checks read exported text, the identified owner page and publishe
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import re
 from collections.abc import Callable, Iterator, Mapping
@@ -45,6 +46,7 @@ NOT_COVERED = (
     "a folder path inside the vault is found only when it starts with the managed root's name, so a vault without one has none found",
     "a collection part is checked for the relations its link fields use, and for no other vocabulary key",
     "a rule that withholds a part from an audience is not read; only the part's own sensitivity mark is listed",
+    "a name with an invisible character inside it, such as a soft hyphen, is not matched",
     "the owner's one-word name or alias is matched in the case it is registered in, and a name of two words or more in any case",
     "a collection identity is found only in references.collection, and a page link only in a body",
 )
@@ -358,5 +360,5 @@ def _scalars(value: object, where: str) -> Iterator[tuple[str, object]]:
     if isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             yield from _scalars(item, f"{where}[{index}]")
-    elif isinstance(value, (str, int, float)):
+    elif isinstance(value, (str, int, float, datetime.date)):  # a YAML date is a literal that a view filters on as much as a string
         yield where, value
