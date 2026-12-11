@@ -4,7 +4,7 @@
 
 - [ ] 1.1 Validate the `dated` manifest declaration (at least `starts` or `due`, date or datetime roles, `closed_states` checked against declared choices only, no derived collection) and the Planning default from `window_start`; verify refusal of a non-date field and of a derived collection, a deadline-only collection and the default on a plan with a start only.
 - [ ] 1.2 Add the `awaits` status attribute and `status.waiting`, and load an overlay that duplicates a shipped key with a warning; verify a vault `awaits` status, an equal duplicate, a duplicate with other attributes and that no warning makes the overlay unavailable.
-- [ ] 1.3 Add `window_start` and `window_end` together on a permitted Planning write through the manifest revision helper, with the `plan_revise` audit event; verify the added fields, a refused write, an undeclared other field and a manifest the helper cannot edit.
+- [ ] 1.3 Add `window_start` and `window_end` together on a permitted Planning write through the manifest revision helper, with the `plan_revise` audit event; verify the added fields, a refused write, an undeclared other field, a manifest the helper cannot edit and a curation step.
 
 ## 2. Date index
 

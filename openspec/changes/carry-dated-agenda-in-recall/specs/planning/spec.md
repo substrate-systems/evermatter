@@ -51,6 +51,10 @@ fields to add.
 - **WHEN** the plan's `fields` mapping is written in flow style
 - **THEN** the write is refused and the message names `window_start` and `window_end` as the fields to add
 
+#### Scenario: A curation step cannot add the window fields
+- **WHEN** a curation step sets `window_start` on a plan whose schema lacks the window fields
+- **THEN** the step is refused, the plan is unchanged, and the message names the missing fields and `add_plan_item` and `edit_plan_item`
+
 ### Requirement: Planning ships fixed values
 Shipped kinds SHALL be `area`, `outcome`, `initiative`, and `work-item`. Shipped statuses SHALL be `candidate`, `planned`, `active`, `blocked`, `waiting`, `completed`, and `cancelled`; shipped priorities `critical`, `high`, `medium`, `low`, and `none`; shipped commitments `uncommitted`, `considering`, and `committed`; shipped horizons `inbox`, `week`, `month`, `quarter`, `year`, and `multi-year`. A vault MAY add values; a save SHALL NOT change a shipped value.
 
