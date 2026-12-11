@@ -13,7 +13,7 @@ $ErrorActionPreference = "Stop"
 $resolved = Resolve-EvermatterServiceName -ServiceName $ServiceName
 if (-not $resolved) {
     $lookedFor = if ($ServiceName) { $ServiceName } else { $script:EvermatterServiceNames -join ", " }
-    throw "No exomem service is registered (looked for: $lookedFor)."
+    throw "No Evermatter service is registered (looked for: $lookedFor)."
 }
 $ServiceName = $resolved
 
