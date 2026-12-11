@@ -5882,8 +5882,7 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
     ) or (
         # A save carrying `upload` issues a bearer claim or ticket instead of writing; a replayed
         # reply would hand the spent credential to another file's send.
-        # nosemgrep: ep-word-membership -- the closed command names that take an upload declaration.
-        command.name in {"capture_source", "preserve_artifacts"}
+        getattr(command, "takes_upload", False)
         and kwargs.get("upload") is not None
     )
     session_open_admission = (

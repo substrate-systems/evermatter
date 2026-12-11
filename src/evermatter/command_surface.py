@@ -467,6 +467,9 @@ class Command:
     #: and no added link behind it (a page's status can change what the relation barrier judges). A save that writes only fixed fields of its own,
     #: such as a supersession's `status` and `superseded_by`, leaves it unset.
     sets_any_frontmatter_field: bool = False
+    #: A save that takes an `upload` declaration. With one it issues a single-use ticket instead of writing, so the
+    #: writer lease never replays its reply to another call (`writer_lease._replay_route`).
+    takes_upload: bool = False
     #: Resolve read-only handles before writer admission; the leaf revalidates the bound guards.
     prepare_arguments: Callable[..., dict[str, typing.Any]] | None = field(
         default=None, compare=False, hash=False

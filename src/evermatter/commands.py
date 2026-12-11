@@ -10280,10 +10280,12 @@ def op_capture_source(
             projects=projects, tags=tags, why=why_captured, sensitivity=sensitivity, document_form=document_form)
 
     if upload is not None:
-        if files or content is not None or passages is not None or adoption is not None or transcriptions:
+        # A reservation is a model object that the ticket store cannot write; a reserved capture sends its own text.
+        if (files or content is not None or passages is not None or adoption is not None or transcriptions
+                or capture_reservation is not None):
             raise ValueError(
                 "INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `files`, `content`, "
-                "`passages`, `adoption` or `transcriptions`; remove them")
+                "`passages`, `adoption`, `transcriptions` or `capture_reservation`; remove them")
         upload = _upload_declaration(upload)
         # The declared file stands in for `files`, so every check below runs as it will at the arrival save.
         files = (_DECLARED_UPLOAD_FILE,)
@@ -10417,7 +10419,7 @@ def op_capture_source(
             "raw_protection": raw_protection, "expected_sha256": expected_sha256,
             "document_form": document_form, "custody_only": custody_only,
             "sensitivity": sensitivity, "link": link, "correction": correction,
-            "import_identity": import_identity, "capture_reservation": capture_reservation,
+            "import_identity": import_identity,
         }
         return upload_handoff.prepare_upload(
             vault_root, lane="source", expected_sha256=expected_sha256,
@@ -18048,6 +18050,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "first_run_safe": False,
             "mcp_meta": {"openai/fileParams": ("files",),
                          capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("declared_passages", "capture_attempt_commit")},
+            "takes_upload": True,
         },
     ),
     (
@@ -18103,6 +18106,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "actions": ("prove", "save"),
             "first_run_safe": False,
             "mcp_meta": {"openai/fileParams": ("files",)},
+            "takes_upload": True,
         },
     ),
     (
@@ -18616,6 +18620,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 busy_intake=name in _BUSY_INTAKE_COMMANDS,
                 receipted_intake=registered is not None and any(entry.receipted for entry in registered.entries),
                 sets_any_frontmatter_field=bool(meta.get("sets_any_frontmatter_field", False)),
+                takes_upload=bool(meta.get("takes_upload", False)),
                 prepare_arguments=meta.get("prepare_arguments"),
             )
         )

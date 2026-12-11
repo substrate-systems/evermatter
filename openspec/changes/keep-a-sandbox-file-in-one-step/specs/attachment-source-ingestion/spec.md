@@ -70,7 +70,7 @@ A `save_source` or `save_evidence` call carrying `upload` SHALL bypass the impli
 
 ### Requirement: The fields an upload call cannot take as sent
 
-One list SHALL settle every field an `upload` call cannot take as sent: `passages`, `correction`, `import_identity`, `adoption`, `archive` and `transcriptions`. The ticket SHALL carry `correction` and `import_identity` to the save on arrival. The call SHALL refuse `passages`, `adoption`, `archive` and `transcriptions` at issue, and the refusal SHALL name the field.
+One list SHALL settle every field an `upload` call cannot take as sent: `passages`, `correction`, `import_identity`, `adoption`, `archive`, `transcriptions` and the service field `capture_reservation`. The ticket SHALL carry `correction` and `import_identity` to the save on arrival. The call SHALL refuse `passages`, `adoption`, `archive`, `transcriptions` and `capture_reservation` at issue, and the refusal SHALL name the field.
 
 #### Scenario: A carried field rides the ticket
 
