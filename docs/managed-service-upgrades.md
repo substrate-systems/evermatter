@@ -244,7 +244,8 @@ until the next run resets it. A second run is refused while the first is active,
 the first started under the names from before a move.
 
 A managed upgrade holds the default unit's installer lock until it exits, so the move to the
-new names refuses while an upgrade runs. The move also refuses while an unattended run from
+new names refuses while an upgrade runs. An unattended upgrade hands the lock to its transient
+run, which holds it until the run exits. The move also refuses while an unattended run from
 an earlier release is active. After a move, the move resets a failed run unit under the old
 names; that run's journal and report keep its outcome.
 

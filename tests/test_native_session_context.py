@@ -367,6 +367,7 @@ def test_a_compaction_ends_the_pause(
     event = {"hook_event_name": "PreCompact", "session_id": SESSION, "trigger": "auto", "cwd": str(tmp_path),
              "transcript_path": str(tmp_path / "transcript.jsonl")}
     checkpoint = Path(hook.__file__).with_name("evermatter_continuation_checkpoint.py")
+    assert checkpoint.is_file(), checkpoint  # check=False below would otherwise hide a renamed hook
     subprocess.run([sys.executable, str(checkpoint), "--client", "claude"], input=json.dumps(event), text=True,
                    capture_output=True, timeout=60, check=False)
 

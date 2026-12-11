@@ -1158,6 +1158,44 @@ upgrade window. A step that retires the previous key version must wait until eve
 For an urgent re-render, set `cellctl.upgradeWindow.enabled: false` for the rotation's platform upgrade. cellctl then
 re-applies cells one at a time as soon as each is eligible. Set it back to `true` after the retire step.
 
+### Clear an `IDENTITY_CONFLICT`
+
+`IDENTITY_CONFLICT` means that cellctl found a namespace or volume that the cell's row does not account for.
+cellctl stops the cell: the row reads `observed_state = failed` and `ready = false`.
+cellctl does nothing more for that cell until its `generation` is higher than its `observed_generation`.
+These are the causes:
+
+- Both `exo-cell-<cell id>` and `evm-cell-<cell id>` exist.
+- The cell's namespace exists without the label `exomem.io/cloud-cell=<cell id>`, or with another cell's ID.
+- The cell's claim binds a volume that the row, the claim or the storage class does not match.
+
+1. Set `CELL_ID`, then read the row:
+
+   ```bash
+   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT cell_id, observed_state, last_error_code, volume_id, generation, observed_generation FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'"
+   ```
+
+   Expect `last_error_code` to read `IDENTITY_CONFLICT`.
+2. Read the cell's namespaces and their labels, under both names:
+
+   ```bash
+   kubectl get namespace "exo-cell-$CELL_ID" "evm-cell-$CELL_ID" --ignore-not-found --show-labels
+   ```
+
+3. If both namespaces exist, list the claims and pods in each: `kubectl -n "<name>" get persistentvolumeclaim,pods`.
+4. If `exo-cell-$CELL_ID` holds the cell's `cell-data` claim, delete `evm-cell-$CELL_ID`. Delete it only when it holds no claim and no pod.
+5. If `evm-cell-$CELL_ID` holds the claim, stop and escalate. No procedure moves a cell between names.
+6. If a namespace has no label for the cell, or a volume does not match, stop. Find the cell's data first, as step 5 says. Never relabel to clear the code.
+7. After you remove the cause, raise the row's generation so that cellctl looks at the cell again. Only the control database's owner can do this, and it is a production write: run it only with that authority.
+
+   ```sql
+   UPDATE exomem_cloud_cells SET generation = generation + 1 WHERE cell_id = '<cell id>';
+   ```
+
+   The `UPDATE` must report `UPDATE 1`.
+
+Expected result: within a few minutes the row's `last_error_code` is empty and its `observed_state` leaves `failed`.
+
 ## After the backup key conversion
 
 Do this section once, after the upgrade's verify step (the command runs it, or "Manual fallback › Verify").

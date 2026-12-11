@@ -752,7 +752,7 @@ A `stopped` cell converts when it next starts. The temporary copy of the key col
 7. Read its log. Expect `key custodian:` lines, and no line with `not served`, `not read`, `cannot be read` or `sweep failed`.
    `kubectl --namespace exomem-key-custody logs deployment/key-custodian`
 8. Count the cell namespaces.
-   `kubectl get namespaces --output name | grep -c '^namespace/exo-cell-'`
+   `kubectl get namespaces --output name | grep -cE '^namespace/(exo|evm)-cell-'`
 9. Count the cell key Secrets.
    `kubectl get secrets --all-namespaces --field-selector metadata.name=cell-object-store-key --output name | wc -l`
 10. Compare the two counts. Expect them equal. A deleting cell, or a cell that a deletion grant names, has no key.

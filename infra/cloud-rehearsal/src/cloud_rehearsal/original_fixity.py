@@ -70,6 +70,8 @@ DEVIATIONS = (
     "the rehearsal waits on the cell's own passes between the blocks, which the runbook says to do for up to an hour",
 )
 
+# The cell's settings carry EVERMATTER_ names from release 0.206.0 and EXOMEM_ names before it, so the
+# in-cell scripts read either.
 # Runs inside the cell: governed preserves of random bytes with an exponential size distribution.
 SEED = """
 import io, json, os, random, sys
@@ -78,7 +80,7 @@ from evermatter.governance.principal import library_scope
 from evermatter.preserve import preserve_stream
 # The largest drawn original: one request's limit, which every release's preserve accepts.
 MAX_ORIGINAL_BYTES = 100 * 1024 * 1024
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 start, stop, mean, category = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 count, total = 0, 0
 with library_scope():
@@ -98,7 +100,7 @@ NOTES = r"""
 import json, os, sys
 from pathlib import Path
 from evermatter.vault import kb_root
-folder = kb_root(Path(os.environ['EXOMEM_VAULT_PATH'])) / 'Notes' / sys.argv[2]
+folder = kb_root(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))) / 'Notes' / sys.argv[2]
 folder.mkdir(parents=True, exist_ok=True)
 for index in range(int(sys.argv[1])):
     (folder / f'note-{index:05d}.md').write_text(f'# Note {index}\n\nA plain note with no stored original.\n')
@@ -110,7 +112,7 @@ MEASURE = """
 import json, os, sys, time
 from pathlib import Path
 from evermatter import original_fixity as fixity
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 
 def timed(call):
     wall, cpu = time.perf_counter(), time.process_time()
@@ -148,7 +150,7 @@ import hashlib, io, json, os, sys
 from pathlib import Path
 from evermatter.governance.principal import library_scope
 from evermatter.preserve import preserve_stream
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 size = int(sys.argv[1])
 payloads = {'plain': os.urandom(size), 'shared': os.urandom(size), 'pooled': os.urandom(size)}
 filings = {'plain': ('plain-original', 'plain'), 'shared_a': ('shared-a.bin', 'shared'),
@@ -169,7 +171,7 @@ MUTATE = """
 import json, os, stat, sys
 from pathlib import Path
 from evermatter import original_pool
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 mode, relative, digest = sys.argv[1:4]
 if mode == 'delete-file':
     (vault / relative).unlink()
@@ -197,7 +199,7 @@ READ = """
 import hashlib, json, os, sys
 from pathlib import Path
 from evermatter import originals
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 found = {}
 for relative in sys.argv[1:]:
     pooled = originals.pooled(vault, relative)
@@ -220,7 +222,7 @@ ROWS = """
 import json, os, sqlite3, sys
 from pathlib import Path
 from evermatter import original_fixity as fixity
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 connection = sqlite3.connect(f'file:{fixity.table_path(vault)}?mode=ro', uri=True, timeout=5)
 print(json.dumps({relative: [row[0] for row in connection.execute('SELECT state FROM originals WHERE path = ?', (relative,))]
                   for relative in sys.argv[1:]}))
@@ -231,7 +233,7 @@ STATUS = """
 import json, os
 from pathlib import Path
 from evermatter import original_fixity as fixity
-print(json.dumps({'off': fixity.disabled(), 'status': fixity.status(Path(os.environ['EXOMEM_VAULT_PATH']))}))
+print(json.dumps({'off': fixity.disabled(), 'status': fixity.status(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH'])))}))
 """
 
 # Runs inside the cell: whether the cell answers ready, and the `originals` block of the answer cellctl reads.
