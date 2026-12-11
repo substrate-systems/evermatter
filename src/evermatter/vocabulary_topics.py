@@ -656,11 +656,21 @@ def project_carried_topics(root: Path) -> dict[str, tuple[str, ...]]:
     return {item.match: item.topics for item in topic_carriers.load(root).of_kind(topic_carriers.KIND_PROJECT)}
 
 
-def working_subject_topics(root: Path, *, repository: str | None, workspace: str | None) -> tuple[str, ...]:
-    """The topics of the projects a request works on, resolved as a page's projects are: registry `domain:` entries, then carriers.
+@dataclass(frozen=True, slots=True)
+class WorkingSubject:
+    """One project a request works on: its key, its display name, how it was found and its topics."""
 
-    A project works in the request when it lists the request's repository key, or when its registered key equals the
-    request's workspace. A caller that cannot read the project registry gets none.
+    project: str
+    label: str
+    how: str
+    topics: tuple[str, ...]
+
+
+def working_subjects(root: Path, *, repository: str | None, workspace: str | None) -> tuple[WorkingSubject, ...]:
+    """The projects a request works on, each with its topics resolved as a page's projects are.
+
+    A project works in the request when it lists the request's repository key, when its registered key equals the
+    request's workspace, or when it lists the workspace as a folder key. A caller that cannot read the project registry gets none.
     """
     from . import project_keys
 
@@ -670,13 +680,18 @@ def working_subject_topics(root: Path, *, repository: str | None, workspace: str
     if registry_path is None:
         return ()
     bindings = project_keys.load_project_bindings(root, max_bytes=registry.MAX_OVERLAY_BYTES)
-    projects = bindings.working_projects(repository=repository, workspace=workspace)
-    if not projects:
+    found = bindings.working_subjects(repository=repository, workspace=workspace)
+    if not found:
         return ()
     declared, carried = bindings.domains, project_carried_topics(root)  # the registry is read once per request
-    return tuple(dict.fromkeys(
-        topic for project in projects for topic in (*declared.get(project, ()), *carried.get(project, ()))
-    ))
+    return tuple(
+        WorkingSubject(
+            project, bindings.labels.get(project, project), how,
+            tuple(dict.fromkeys((*declared.get(project, ()), *carried.get(project, ())))),
+        )
+        for project, how in found
+    )
+
 
 
 class _Adapter(registry.FixedPackAdapter):
