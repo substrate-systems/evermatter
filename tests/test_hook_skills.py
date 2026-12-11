@@ -12,7 +12,7 @@ import pytest
 from hook_requests import answer_requests
 
 from evermatter import activation_conventions
-from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 MAP = {"generation": "map", "ref": "exomem://map", "reason": "empty", "items": []}
 

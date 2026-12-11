@@ -15,7 +15,7 @@ The rollout owner records the reviewed runtime/broker image digest, compatible
 cellctl image digest, Substrate gateway image digest and platform chart version,
 with the release signatures and completed isolation checks. Use the repository's
 normal signed release process. `artifactBroker.image` must be digest-pinned and
-contain `python -m exomem.artifact_broker`; do not use a tag or an older runtime
+contain `python -m evermatter.artifact_broker`; do not use a tag or an older runtime
 image that lacks the broker entry point.
 
 The dedicated Ed25519 pair is held by the exact BWS entries in
