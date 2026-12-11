@@ -68,6 +68,9 @@ STORE_DIRNAME = "held-uploads"
 HOLD_MAX_COUNT = 16
 #: The files one `upload_files` call takes tickets for.
 UPLOAD_BATCH_MAX = 8
+#: The one list of the fields a save's `upload` call refuses as sent, beside the file inputs it replaces. The public
+#: tools refuse them in `options` and the save commands as their own arguments.
+UPLOAD_EXCLUDED_FIELDS = ("passages", "adoption", "archive", "transcriptions", "capture_reservation")  # nosemgrep: ep-word-set -- closed save argument names.
 
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 _CHUNK = 1024 * 1024

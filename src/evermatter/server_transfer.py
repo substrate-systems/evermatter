@@ -1388,7 +1388,9 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -
         upload_handoff.mark_saved_pending(vault_root, name)
         return None
     elif save.get("state") == "kept":
-        fields = {"state": "kept", "code": save.get("code"), "kept_as": save.get("kept_as")}
+        # The kept row replaced the hold, so its redeem call is the one step that saves the file, as the send said.
+        fields = {"state": "kept", "code": save.get("code"), "kept_as": save.get("kept_as"),
+                  "redeem": save.get("redeem"), "next": "the call in `redeem` saves the kept file"}
     else:
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
         state = "unknown" if save.get("state") == "unknown" else "held"
@@ -2136,9 +2138,12 @@ def _tus_headers(
         headers[upload_sessions.STATE_HEADER] = state
     return headers
 
+#: What a spent session-route ticket's refusal tells the caller, unless a save call issued the ticket.
+_NEW_HANDOFF_REMEDY = "Request a new handoff before trying again"
+
+
 def _tus_refusal(code: str, reason: str, status: int, *, handoff_spent: bool = False, **extra: str) -> JSONResponse:
-    if handoff_spent:
-        reason = f"{reason}. Request a new handoff before trying again"
+    """A session route's refusal; `handoff_spent` marks one whose `reason` already names the spent ticket's remedy."""
     body: dict[str, str | bool] = {
         "outcome": upload_handoff.outcome_sentence(f"Not sent: {reason.rstrip('.')}."),
         "code": code, "reason": reason,
@@ -2391,7 +2396,10 @@ async def _serve_session_create(
             return _tus_refusal(code, upload_handoff.say_ticket(reason, usable=True), status, **headers)
         name = upload_handoff.status_name_of(ticket["source_handoff"]["ticket_sha256"])
         await run_in_threadpool(upload_handoff.end_arrival, vault_root, name, state="refused", code=code, reason=reason)
-        return _tus_refusal(code, reason, status, handoff_spent=True, **headers)
+        # A save-bound ticket came from the save call, so calling it again is its remedy, as on `/upload`.
+        spent = (upload_handoff.say_ticket(reason, usable=False, bound=True) if "save" in ticket
+                 else f"{reason}. {_NEW_HANDOFF_REMEDY}")
+        return _tus_refusal(code, spent, status, handoff_spent=True, **headers)
 
     try:
         if delegated:
@@ -2403,7 +2411,9 @@ async def _serve_session_create(
             except upload_handoff.SourceOriginBusy:
                 return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)
             except upload_handoff.SourceTicketSpent:
-                return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 503, handoff_spent=True)
+                return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE",
+                                    f"{upload_handoff.TICKET_UNUSABLE_REASON}. {_NEW_HANDOFF_REMEDY}", 503,
+                                    handoff_spent=True)
             except ValueError:
                 if not bound_ticket:
                     return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 401)

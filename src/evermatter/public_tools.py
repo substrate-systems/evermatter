@@ -24,7 +24,7 @@ from pydantic_core import PydanticCustomError
 
 from . import prominence
 from .context_refs import parse_ref
-from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
+from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
 from .semantic_authoring import LINK_NAMED_IDENTITIES_GUIDANCE
@@ -869,9 +869,6 @@ class SaveSource(Wire):
     detail: Detail | None = _DETAIL
 
 
-_UPLOAD_EXCLUDED_OPTIONS = ("passages", "adoption", "archive", "transcriptions")  # nosemgrep: ep-word-set -- closed tool option keys.
-
-
 def _asks_for_fetch(wire: Mapping[str, Any]) -> bool:
     """Whether a save_source call is only an address: `url` with no content, files or options to keep.
 
@@ -888,7 +885,7 @@ def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
         for field in ("files", "content"):
             if wire.get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}`.")
-        for field in _UPLOAD_EXCLUDED_OPTIONS:
+        for field in UPLOAD_EXCLUDED_FIELDS:
             if (wire.get("options") or {}).get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}` in `options`.")
     leaf = {
@@ -928,7 +925,7 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
         for field in ("files", "text", "name"):
             if wire.get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}`.")
-        for field in _UPLOAD_EXCLUDED_OPTIONS:
+        for field in UPLOAD_EXCLUDED_FIELDS:
             if (wire.get("options") or {}).get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}` in `options`.")
         leaf = {"scope": wire["scope"], "category": wire["category"], "upload": wire["upload"],

@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import shlex
 import time
@@ -192,7 +193,7 @@ _FINAL_STATES = frozenset({"saved", "kept", "held", "failed", "refused", "unknow
 #: What a waiting save adds to a status record; any later state replaces them.
 _WAITING_FIELDS = ("code", "reason", "retry")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a waiting save.
 #: What a held, kept or uncertain status adds; a saved status drops them, so it names no step and no file left to save.
-_UNSAVED_FIELDS = ("next", "file", "kept_as")  # nosemgrep: ep-word-set -- the status-record fields this module writes before a save.
+_UNSAVED_FIELDS = ("next", "file", "kept_as", "redeem")  # nosemgrep: ep-word-set -- the status-record fields an upload carries until it is saved.
 
 
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
@@ -748,7 +749,7 @@ def _shell_path(path: str) -> str:
     The scrubber rewrites a run of `_ENTROPY_MIN_LEN` token characters that looks random, so an empty
     quoted string splits every such run; the shell joins the pieces back into the same path.
     """
-    from .governance.scrubber import _ENTROPY_MIN_LEN
+    from .governance.scrubber import _ENTROPY_MIN_LEN, TOKEN_CHARACTER
 
     pieces, run = [], 0
     for character in path:
@@ -756,7 +757,7 @@ def _shell_path(path: str) -> str:
             pieces.append("'\\''")
             run = 0
             continue
-        if character.isascii() and (character.isalnum() or character == "+"):
+        if re.fullmatch(TOKEN_CHARACTER, character):
             if run == _ENTROPY_MIN_LEN - 1:
                 pieces.append("''")
                 run = 0

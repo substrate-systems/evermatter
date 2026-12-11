@@ -10194,6 +10194,21 @@ def _upload_declaration(upload: object) -> dict:
     return {"path": path, "filename": filename}
 
 
+def _refuse_upload_extras(sent: Mapping[str, Any], *inputs: str) -> None:
+    """Refuse a save's `upload` call that sends a field it cannot take, naming the first one sent.
+
+    `sent` is the save's own arguments (its `locals()`), so the one list `held_uploads.UPLOAD_EXCLUDED_FIELDS` needs
+    no copy here; a field the save does not take reads as unsent. `inputs` names the save's file inputs that `upload`
+    replaces.
+    """
+    from . import held_uploads
+
+    for field in (*inputs, *held_uploads.UPLOAD_EXCLUDED_FIELDS):
+        # An empty list or tuple is a parameter's default, not a field sent.
+        if sent.get(field) not in (None, (), []):
+            raise ValueError(f"INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `{field}`; remove it")
+
+
 def op_capture_source(
     vault_root: Path,
     source_schema: object,
@@ -10281,11 +10296,7 @@ def op_capture_source(
 
     if upload is not None:
         # A reservation is a model object that the ticket store cannot write; a reserved capture sends its own text.
-        if (files or content is not None or passages is not None or adoption is not None or transcriptions
-                or capture_reservation is not None):
-            raise ValueError(
-                "INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `files`, `content`, "
-                "`passages`, `adoption`, `transcriptions` or `capture_reservation`; remove them")
+        _refuse_upload_extras(locals(), "files", "content")
         upload = _upload_declaration(upload)
         # The declared file stands in for `files`, so every check below runs as it will at the arrival save.
         files = (_DECLARED_UPLOAD_FILE,)
@@ -10989,10 +11000,7 @@ def op_preserve_artifacts(
             "INVALID_PRESERVE: name `files` or `upload` — `files` for a file already in hand, `upload` "
             "for a file still on your disk")
     if upload is not None:
-        if files or adoption is not None or transcriptions or archive is not None:
-            raise ValueError(
-                "INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `files`, `adoption`, "
-                "`archive` or `transcriptions`; remove them")
+        _refuse_upload_extras(locals(), "files")
         declaration = _upload_declaration(upload)
         # The save's own destination checks run at issue, so a refused call never leaves a claim behind.
         preserve_module = _preserve_module()
@@ -17331,7 +17339,7 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     passes this check and keeps the busy refusal after it: `writer_lease.replay_origin` gives it
     no replay identity.
     """
-    if not command.busy_intake or arguments.get("upload") is not None:
+    if not command.busy_intake or (command.takes_upload and arguments.get("upload") is not None):
         # An upload-carrying call issues a bearer credential; it writes nothing to queue.
         return False
     from . import operation_entries

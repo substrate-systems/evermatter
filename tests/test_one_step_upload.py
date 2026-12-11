@@ -288,6 +288,14 @@ def test_an_upload_call_refuses_a_competing_file_input(upload_env, source_schema
             _save_evidence(upload_env, upload={"path": "/data/x.bin"}, files=[{"file_id": "held"}])
 
 
+def test_an_upload_call_names_only_the_field_it_refuses(upload_env, source_schema):  # noqa: F811
+    # Failure caught: the refusal listed every excluded field, so the agent could not tell which one to remove.
+    with pytest.raises(ValueError, match=r"takes no `archive`; remove it$"):
+        _save_evidence(upload_env, upload={"path": "/data/x.bin"}, archive="members")
+    with pytest.raises(ValueError, match=r"takes no `passages`; remove it$"):
+        _save_source(upload_env, source_schema, upload={"path": "/data/x.bin"}, passages=[{"text": "a passage"}])
+
+
 def test_an_upload_call_refuses_a_capture_reservation(upload_env, source_schema):  # noqa: F811
     """Defect: a reserved capture's reservation, a model object, rode into the ticket that the store writes as JSON."""
     with pytest.raises(ValueError, match="INVALID_UPLOAD.*`capture_reservation`"):
@@ -1034,7 +1042,10 @@ def test_a_refused_arrival_save_whose_input_was_kept_names_one_redeem_path(
     diagnostics = sent.json()["diagnostics"]
     assert diagnostics["save"]["state"] == "kept" and diagnostics["save"]["redeem"], diagnostics
     assert "file" not in diagnostics, diagnostics
-    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "kept"
+    # A status read after a lost send output still names the call that saves the kept file.
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert status["state"] == "kept" and status["redeem"] == diagnostics["save"]["redeem"], status
+    assert status["next"] == "the call in `redeem` saves the kept file", status
 
 
 def test_a_session_whose_digest_differs_from_the_bound_one_is_refused_before_the_spend(
@@ -1079,6 +1090,21 @@ def test_a_spent_ticket_cannot_reopen_parts_for_changed_bytes_or_an_ended_login(
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda *_a, **_kw: auth_sessions.OriginLogin.NOT_VALID)
     ended = _open_session(upload_env, ticket, size)
     assert ended.status_code != 201 and upload_sessions.SECRET_HEADER not in ended.headers
+
+
+def test_a_session_refused_after_the_spend_tells_the_agent_to_call_the_save_again(
+        upload_env, source_schema, monkeypatch):  # noqa: F811
+    # Failure caught: the refusal asked for a new handoff, which no save-bound caller can request.
+    def unconfirmed(*_args, **_kwargs):
+        raise OSError("the session store did not answer")
+
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    monkeypatch.setattr(upload_sessions, "create", unconfirmed)
+    refused = _open_session(upload_env, _ticket(reply), upload_sessions.ticket_request_max_bytes() + 1)
+
+    assert refused.status_code == 503 and refused.json()["handoff_spent"] is True, refused.text
+    assert refused.json()["outcome"].endswith(upload_handoff.BOUND_SPENT_REMEDY), refused.text
+    assert "handoff" not in refused.json()["outcome"], refused.text
 
 
 def test_a_quota_refusal_at_session_open_spends_nothing(upload_env, source_schema, monkeypatch):  # noqa: F811
