@@ -13,7 +13,7 @@
 
 ## 3. Agenda in recall
 
-- [ ] 3.1 Read the five lists with indexed queries against the owner's local day, with registry `IN` lists for open and awaiting statuses; verify the lists, closed rows, open-ended windows, a datetime at 23:30 local time and a date-only row in a zone behind UTC.
+- [ ] 3.1 Read the five lists with indexed queries against the owner's local day, with registry `IN` lists for open and awaiting statuses; verify the lists, closed rows, open-ended windows, an end-only window as a due date before, on and after its end, a datetime at 23:30 local time and a date-only row in a zone behind UTC.
 - [ ] 3.2 Reserve the block's room before the packet body, place it after `positions`, add the `user_summary` line, keep it in the compact reply and make the `limits` sentence about unread plans agree with it; verify a full map, `max_chars` 500, the order and the agreement.
 - [ ] 3.3 Gate the block to the owner, with `available: false` and a reason for a ceiling or a failed boundary read; verify a non-owner and an owner with a ceiling.
 - [ ] 3.4 Add `time_zone` to `memory_settings` in its own owner-scoped file with pinned tzdata validation; verify a valid zone, a refused value, a reset and the UTC fallback note.
@@ -21,7 +21,7 @@
 
 ## 4. Capture guidance
 
-- [ ] 4.1 Update the capture and curate skills (booked events to dated Records when one fits, otherwise a windowed plan item; awaited items to `waiting`; lifecycle updates on the person's report; one question per conversation on overdue or ended items), `planning-records.md`, the capability envelope text and the `add_plan_item` and `edit_plan_item` descriptions; regenerate the surface contract and generated guidance through their producers.
+- [ ] 4.1 Update the capture and curate skills (booked events to dated Records when one fits, otherwise a windowed plan item; a deadline to the plan's `due` field when it declares one, otherwise `window_end` alone; awaited items to `waiting`; lifecycle updates on the person's report; one question per conversation on overdue or ended items), `planning-records.md`, the capability envelope text and the `add_plan_item` and `edit_plan_item` descriptions; regenerate the surface contract and generated guidance through their producers.
 - [ ] 4.2 Find how a vault's `_Schema` copy of the scaffold guidance picks up this text on upgrade, and implement or document the path.
 - [ ] 4.3 Add the user note.
 
