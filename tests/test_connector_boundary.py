@@ -12,7 +12,7 @@ import pytest
 from fastmcp.server import dependencies
 
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
-from evermatter.governance import egress, policy, principal
+from evermatter.governance import egress, policy, principal, workspace_members
 from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example.test"
@@ -280,6 +280,7 @@ def test_unknown_and_shared_cell_clients_cannot_borrow_configured_owner_access(c
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", cell_id)
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", bearer)
+    monkeypatch.setattr(workspace_members, "_SERVING_ROOT", vault)  # the vault this process serves, as build_server registers it; monkeypatch keeps it out of later tests
     token = asyncio.run(CloudCellTokenVerifier(cell_id=cell_id, token=bearer).verify_token(bearer))
     monkeypatch.setattr(dependencies, "get_access_token", lambda: token)
     cell_owner = principal.resolve_mcp_principal()

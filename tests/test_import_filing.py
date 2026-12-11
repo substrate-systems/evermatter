@@ -25,6 +25,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter.governance import principal as principal_module
+from evermatter.governance import workspace_members
 
 CELL = "abcdefghijklmnop"
 FILES = {"a.md": b"# A\n", "b.md": b"# B\n", "paper.pdf": consume.PDF}
@@ -43,8 +44,9 @@ def _private_journal_folder(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def cloud_cell(monkeypatch):
+def cloud_cell(vault, monkeypatch):
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setattr(workspace_members, "_SERVING_ROOT", vault)  # the vault this process serves, as build_server registers it; monkeypatch keeps it out of later tests
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "t" * 64)  # the serving cell holds its bearer; only it may file as the owner
 

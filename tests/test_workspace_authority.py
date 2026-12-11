@@ -7,6 +7,7 @@ and a write or a queued save commits only while the cell's applied revision stil
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import replace
 from types import SimpleNamespace
@@ -41,6 +42,7 @@ from test_write_intake import (
     _command,
     _hold_and_queue,
     _pages_titled,
+    _read_past_busy,
     _remember_kwargs,
     _send,
     _wait_for_state,
@@ -174,19 +176,24 @@ def test_a_write_commits_after_a_revision_removes_another_member_and_is_refused_
     assert refused["error"]["code"] == "WORKSPACE_MEMBER_REMOVED"
 
 
+def _cloud_owner_of_the_shared_workspace(monkeypatch):
+    """The Cloud owner, signed in through one client, acting as a member at revision 5: the one member a busy cell queues."""
+    monkeypatch.setattr(principal_module, "cloud_owner_binding_matches", lambda _cell: True)
+    origin = cloud_origin.Origin("tenant", "cell-123", "app", "login-2", "family", "https://cell.invalid")
+    return replace(
+        principal_module.cloud_owner_principal(origin.cell_id, surface="mcp"),
+        client_binding=origin.client_binding(), origin_session=origin.session(),
+        workspace_member=principal_module.WorkspaceMember(OWNER, CONTEXT, 5),
+    )
+
+
 def test_a_queued_save_of_an_actor_that_a_later_revision_removed_fails_with_nothing_written(
     vault, managers, drainer, monkeypatch
 ):
     """Catches a queued save that replays without its member: it would run as the workspace owner after the revision
     that removed its actor, past the commit fence."""
     _writer, holder = managers
-    monkeypatch.setattr(principal_module, "cloud_owner_binding_matches", lambda _cell: True)
-    origin = cloud_origin.Origin("tenant", "cell-123", "app", "login-2", "family", "https://cell.invalid")
-    member = replace(
-        principal_module.cloud_owner_principal(origin.cell_id, surface="mcp"),
-        client_binding=origin.client_binding(), origin_session=origin.session(),
-        workspace_member=principal_module.WorkspaceMember(OWNER, CONTEXT, 5),
-    )
+    member = _cloud_owner_of_the_shared_workspace(monkeypatch)
     _hold(vault, 5, SHARED, monkeypatch)
 
     (receipt,) = _hold_and_queue(
@@ -197,3 +204,30 @@ def test_a_queued_save_of_an_actor_that_a_later_revision_removed_fails_with_noth
 
     assert failed["error"]["code"] == "WORKSPACE_MEMBER_REMOVED"
     assert _pages_titled(vault, "Queued save 31") == []
+
+
+def test_a_queued_save_that_meets_a_cell_behind_its_revision_stays_queued_and_lands_once_the_revision_arrives(
+    vault, managers, drainer, monkeypatch
+):
+    """Catches a transient membership refusal that ends a queued save: a cell restored behind the revision that its
+    request resolved against, or one failed read of the record, would lose the save instead of retrying it."""
+    _writer, holder = managers
+    member = _cloud_owner_of_the_shared_workspace(monkeypatch)
+    _hold(vault, 5, SHARED, monkeypatch)
+
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(_command("remember"), vault, _remember_kwargs(vault, 32), principal=member),
+        monkeypatch=monkeypatch, then=lambda: _hold(vault, 4, SHARED, monkeypatch),  # the cell is back at revision 4
+    )
+    ref = receipt["queued_write"]["ref"]
+    deadline = time.monotonic() + 30
+    while (waiting := _read_past_busy(vault, ref)["queued_write"])["state"] in ("queued", "applying") \
+            and waiting.get("last_wait_reason") != "WORKSPACE_MEMBERSHIP_PENDING":
+        assert time.monotonic() < deadline, f"the replay never met the pending revision: {waiting}"
+        time.sleep(0.1)
+    _hold(vault, 6, SHARED, monkeypatch)
+    landed = _wait_for_state(vault, ref, "applied")
+
+    assert waiting.get("last_wait_reason") == "WORKSPACE_MEMBERSHIP_PENDING"  # still open, not failed
+    assert landed["attempts"] >= 2
+    assert len(_pages_titled(vault, "Queued save 32")) == 1

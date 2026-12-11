@@ -61,9 +61,14 @@ class WorkspaceAccessUnavailable(AuthorizationContextUnavailable):
         self.code = code
 
 
+PENDING = "WORKSPACE_MEMBERSHIP_PENDING"
+UNREADABLE = "WORKSPACE_MEMBERSHIP_UNREADABLE"
+#: The outcomes that a later attempt can pass, once the cell applies the revision or reads its record again.
+TRANSIENT = frozenset({PENDING, UNREADABLE})
+
+
 def pending() -> WorkspaceAccessUnavailable:
-    return WorkspaceAccessUnavailable(
-        "WORKSPACE_MEMBERSHIP_PENDING", "This workspace's membership is still updating. Retry in a few seconds.")
+    return WorkspaceAccessUnavailable(PENDING, "This workspace's membership is still updating. Retry in a few seconds.")
 
 
 def removed() -> WorkspaceAccessUnavailable:
@@ -86,8 +91,7 @@ def policy_open() -> WorkspaceAccessUnavailable:
 
 
 def unreadable() -> WorkspaceAccessUnavailable:
-    return WorkspaceAccessUnavailable(
-        "WORKSPACE_MEMBERSHIP_UNREADABLE", "This workspace's membership cannot be read, so it serves no content.")
+    return WorkspaceAccessUnavailable(UNREADABLE, "This workspace's membership cannot be read, so it serves no content.")
 
 
 @dataclass(frozen=True, slots=True)

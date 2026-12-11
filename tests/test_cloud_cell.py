@@ -18,6 +18,7 @@ from evermatter import cloud_cell, privacy_log, server
 from evermatter import commands as commands_module
 from evermatter.access_log import AccessLogMiddleware
 from evermatter.governance import principal as principal_module
+from evermatter.governance import workspace_members
 from evermatter.governance.tool import GovernanceError, _require_owner
 
 CELL_ID = "cell-abc123"
@@ -1243,6 +1244,7 @@ def test_verified_cloud_owner_requires_current_configured_cell(vault: Path, monk
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL_ID)
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", TOKEN)
+    monkeypatch.setattr(workspace_members, "_SERVING_ROOT", vault)  # the vault this process serves, as build_server registers it; monkeypatch keeps it out of later tests
     token = asyncio.run(CloudCellTokenVerifier(
         cell_id=CELL_ID, token=TOKEN, previous_token="previous-token-" * 4
     ).verify_token(presented))

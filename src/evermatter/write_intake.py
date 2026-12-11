@@ -62,7 +62,7 @@ from . import (
     write_intake_access,
 )
 from .cli_ops import OpError
-from .governance import workspace_authority
+from .governance import workspace_authority, workspace_members
 from .governance.principal import RequestPrincipal
 
 if TYPE_CHECKING:
@@ -2227,7 +2227,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
                           "Send the save again through a current tool.")
         principal = stack.enter_context(replay_scope(claim.principal))
-        # A member whom a revision removed after the save was queued gets that refusal, with nothing written.
+        # A member whom a revision removed after the save was queued fails with nothing written; a transient
+        # membership refusal keeps the save queued (below).
         workspace_authority.require_member(principal)
         login = login_state(principal)
         if login is auth_sessions.OriginLogin.UNREADABLE:
@@ -2286,6 +2287,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         proved_retry = replay.proved_retry_refusal is not None and any(
             cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)
         )
+        if code in workspace_members.TRANSIENT:
+            # The fence refuses before any commit; a cell behind its revision or one failed read may admit it later.
+            return (QUEUED, code)
         if code in RETRY_REFUSALS:
             if code in UNCERTAIN_REFUSALS:
                 # Before the replay closes: its work may still commit late, and must find the mark.
