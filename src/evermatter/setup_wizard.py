@@ -38,7 +38,6 @@ from . import knowledge_packs as knowledge_packs_module
 from . import overview as overview_module
 from . import personalize as personalize_module
 from .cli_ops import OpError
-from .vault import PathGuardError, recheck_path_guards
 from .collection_store.connection import CollectionStoreError
 from .env_compat import (
     canonical_settings,
@@ -50,6 +49,7 @@ from .env_compat import (
 from .governance.principal import library_scope
 from .kbdir import Layout, managed_root_label
 from .layout import LayoutError
+from .vault import PathGuardError, recheck_path_guards
 from .vault_store import cli_fence
 from .vault_store import mode as store_mode
 
@@ -844,13 +844,9 @@ def run_setup(
         # registries the user edits are untouched.
         try:
             if store_mode.store_mode_active(vault_path):
-                refresh = admission.store_mode_route(
+                refresh = admission.store_mode_write(
                     vault_path, "setup schema refresh",
-                    lambda _session, _token, writer: {
-                        "paths": init_module.refresh_shipped_schema(vault_path, writer=writer),
-                    },
-                    operator=False,
-                    report_held_publication=True,
+                    lambda: {"paths": init_module.refresh_shipped_schema(vault_path)},
                 )
             else:
                 refresh = {"paths": init_module.refresh_shipped_schema(vault_path)}
@@ -909,13 +905,11 @@ def run_setup(
             selection = saved_packs
         elif store_mode.store_mode_active(vault_path):
             # A fresh init may already have activated store mode before setup saves these preferences.
-            selection = admission.store_mode_route(
+            selection = admission.store_mode_write(
                 vault_path, "setup pack selection",
-                lambda _session, _token, writer: knowledge_packs_module.write_selected_packs(
-                    vault_path, selected_ids, source="setup", writer=writer, guard=pack_guard,
+                lambda: knowledge_packs_module.write_selected_packs(
+                    vault_path, selected_ids, source="setup", guard=pack_guard,
                 ),
-                operator=False,
-                report_held_publication=True,
             )
         else:
             selection = knowledge_packs_module.write_selected_packs(

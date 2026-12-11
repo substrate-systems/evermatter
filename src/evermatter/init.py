@@ -13,7 +13,6 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from . import indexes, layout, note_types
 from .entity_types import (
@@ -29,13 +28,11 @@ from .vault import (
     PlannedWrite,
     batch_atomic_write,
     find_body_wikilinks,
+    read_guarded_bytes,
     read_guarded_text,
     render_wikilinks_for_vault,
     shipped_schema_target,
 )
-
-if TYPE_CHECKING:
-    from .collection_store.writer import CollectionWriter
 
 _SCAFFOLD = Path(__file__).parent / "_scaffold"
 
@@ -170,7 +167,7 @@ def _adapt_copy_to_layout(src: Path, dest: Path, vault_layout: Layout) -> None:
         dest.write_text(adapted, encoding="utf-8", newline="\n")
 
 
-def refresh_shipped_schema(vault_root: Path, *, writer: CollectionWriter | None = None) -> list[str]:
+def refresh_shipped_schema(vault_root: Path) -> list[str]:
     """Re-deploy the product-owned governance docs into an existing vault.
 
     Returns the vault-relative paths actually rewritten — empty when already
@@ -188,7 +185,7 @@ def refresh_shipped_schema(vault_root: Path, *, writer: CollectionWriter | None 
         return []
     from . import workflow_contracts
 
-    workflow_contracts.ensure_migration_marker(vault_root, writer=writer)
+    workflow_contracts.ensure_migration_marker(vault_root)
     refreshed: list[str] = []
     writes: list[PlannedWrite] = []
     for src in shipped_schema_sources():
@@ -220,20 +217,7 @@ def refresh_shipped_schema(vault_root: Path, *, writer: CollectionWriter | None 
         refreshed.append(dest.relative_to(vault_root).as_posix())
     if writes:
         try:
-            if writer is None:
-                batch_atomic_write(writes, vault_root=vault_root)
-            else:
-                from . import vault
-                from .vault_store.batch import NoStoreChange, commit_batch
-
-                try:
-                    commit_batch(writer, writes, vault_root=vault_root)
-                except NoStoreChange:
-                    # The whole batch holds loose assets only. Use the same guarded file writer.
-                    with vault._BATCH_COMMIT_LOCK:
-                        vault._batch_atomic_write_locked(
-                            writes, vault_root=vault_root, post_commit_fanout=False, _graph_epoch=False,
-                        )
+            batch_atomic_write(writes, vault_root=vault_root)
         except PathGuardError as error:
             raise workflow_contracts.WorkflowContractError(
                 "WORKFLOW_CONTRACT_MIGRATION_INDETERMINATE"
@@ -313,15 +297,16 @@ def _scaffold_plan(
 def _overlay_in_store(vault_root: Path) -> dict:
     """``init --force`` on a store-mode vault, as the offline owner.
 
-    The guarded batch holds the shipped files and scaffold directories until the store commits.
-    The projector publishes the stored pages. Keep an existing Entities index and refresh its
-    counts from the store in the same commit.
+    One guarded batch commits the scaffold pages that the store holds differently or lacks, and
+    writes the shipped files that differ on disk and the missing scaffold folders. The projector
+    publishes the stored pages. Keep an existing Entities index and refresh its counts from the
+    store in the same commit. A rerun with nothing to change commits nothing.
     """
     from . import workflow_contracts
     from .activation_manifest import manifest_path, new_manifest
     from .cli_ops import OpError
     from .collection_store import admission
-    from .vault_store import batch, ownership, read
+    from .vault_store import ownership, read
 
     vault_layout = layout.bind(vault_root).layout
     kb = managed_root(vault_root)
@@ -382,7 +367,13 @@ def _overlay_in_store(vault_root: Path) -> dict:
             for rel, body in sorted(puts.items())
         ]
 
-    def overlay(_session, _token, writer) -> dict:
+    def shipped_differs(dest: Path, data: bytes) -> bool:
+        try:
+            return read_guarded_bytes(vault_root, dest)[0] != data
+        except (OSError, PathGuardError):
+            return True  # The write's own guard judges a path that this read cannot.
+
+    def overlay() -> dict:
         directories = folders + [kb / folder for folder in _area_folders(vault_layout, vault_root)]
         registry = extension_registry_path(vault_root).relative_to(vault_root).as_posix()
         if read.page_exists(vault_root, registry):
@@ -393,23 +384,25 @@ def _overlay_in_store(vault_root: Path) -> dict:
         try:
             with read.snapshot(vault_root) as view:
                 writes = page_writes(view)
-            for position, (src, dest) in enumerate(copies):
+            shipped = [(dest, _shipped_bytes(src, vault_layout)) for src, dest in copies]
+            changed = [(dest, data) for dest, data in shipped if shipped_differs(dest, data)]
+            if not changed and not all(directory.is_dir() for directory in directories):
+                # A missing folder rides on a shipped file's guarded write, which the batch needs to create it.
+                changed = shipped[:1]
+            for position, (dest, data) in enumerate(changed):
                 relative = dest.relative_to(vault_root).as_posix()
                 policy = "stable" if dest.exists() else "absent"
                 writes.append(PlannedWrite(
-                    dest, _shipped_bytes(src, vault_layout).decode("utf-8"),
+                    dest, data.decode("utf-8"),
                     guard=PathGuard.capture(vault_root, relative, leaf_policy=policy),
-                    # Attach empty scaffold directories to a shipped file in the same guarded batch.
                     ensure_directories=tuple(directories) if position == 0 else (),
                 ))
-            written = batch.commit_batch(writer, writes, vault_root=vault_root, post_commit_fanout=False)
+            written = batch_atomic_write(writes, vault_root=vault_root, post_commit_fanout=False) if writes else []
         except PathGuardError as error:
             raise OpError(error.code, str(error), "Restore safe scaffold destinations and retry.") from error
         return {"created": [dest.relative_to(vault_root).as_posix() for dest in written]}
 
-    report = admission.store_mode_route(
-        vault_root, "evermatter init --force", overlay, report_held_publication=True,
-    )
+    report = admission.store_mode_write(vault_root, "evermatter init --force", overlay, operator=True)
     return {"vault": str(vault_root), "kb": str(kb), "layout": vault_layout.value, **report}
 
 

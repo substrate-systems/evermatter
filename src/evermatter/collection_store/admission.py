@@ -895,6 +895,24 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
                           report_held_publication=report_held_publication)
 
 
+def store_mode_write(vault_root, operation, work, *, operator=False):
+    """Run ``work()`` on ``store_mode_route`` with the offline owner's writer bound, as a served request's is.
+
+    ``vault.batch_atomic_write`` in ``work`` then commits through that writer by the served path: a page or a
+    binary record in the store, and a file that the store does not hold through the native file writer. The
+    committed result stands without the hand-back's publication, so a held publication is reported on it.
+    """
+    from .preview import offline_owner
+
+    root = Path(vault_root).resolve()
+
+    def step(session, _token, writer):
+        with offline_owner(root, writer, production=session.production):
+            return work()
+
+    return store_mode_route(root, operation, step, operator=operator, report_held_publication=True)
+
+
 def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, abandon=False):
     """The owner's route behind `exomem collections export` and its maintain_memory mode (P1b.4).
 

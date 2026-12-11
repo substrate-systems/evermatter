@@ -14,7 +14,7 @@ import string
 from dataclasses import asdict, dataclass, field
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import capabilities, operation_entries, semantic_language_registry
 from .entity_types import ENTITY_TYPE_IDS, load_entity_types
@@ -22,9 +22,6 @@ from .kbdir import managed_join, managed_root_label
 from .text_scripts import comparison_words
 from .vault import PathGuard, PlannedWrite, batch_atomic_write, kb_root, read_guarded_bytes
 from .vocabulary import registry as vocabulary_registry
-
-if TYPE_CHECKING:
-    from .collection_store.writer import CollectionWriter
 
 PACK_DIRECTORY = "packs"
 PACK_SELECTION_DIR = "_Packs"
@@ -611,7 +608,6 @@ def write_selected_packs(
     *,
     source: str = "setup",
     today: dt.date | None = None,
-    writer: CollectionWriter | None = None,
     guard: PathGuard | None = None,
 ) -> dict:
     """Persist selected packs under the managed layer."""
@@ -632,17 +628,16 @@ def write_selected_packs(
         "updated": date_iso,
         "packs": _pack_summaries(selected_ids),
     }
-    write = PlannedWrite(
-        path=_selection_path(root_path),
-        content=json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-        guard=guard,
+    batch_atomic_write(
+        [
+            PlannedWrite(
+                path=_selection_path(root_path),
+                content=json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                guard=guard,
+            )
+        ],
+        vault_root=root_path,
     )
-    if writer is None:
-        batch_atomic_write([write], vault_root=root_path)
-    else:
-        from .vault_store.batch import commit_batch
-
-        commit_batch(writer, [write], vault_root=root_path)
     return {"path": rel, **payload, "warnings": []}
 
 

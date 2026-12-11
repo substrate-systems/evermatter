@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 
 import yaml
@@ -30,9 +30,6 @@ from .vault import (
     sanitize_title_filename,
     shipped_schema_target,
 )
-
-if TYPE_CHECKING:
-    from .collection_store.writer import CollectionWriter
 
 FAMILY = "workflow"
 SCHEMA_VERSION = 1
@@ -354,29 +351,30 @@ def migration_marker_path(vault_root: Path) -> Path:
     return managed_root(Path(vault_root)) / "_Schema" / "workflow-contract-migration.yaml"
 
 
-def ensure_migration_marker(
-    vault_root: Path, *, review_required: bool = False, writer: CollectionWriter | None = None
-) -> dict[str, Any]:
+def ensure_migration_marker(vault_root: Path, *, review_required: bool = False) -> dict[str, Any]:
     """Create the semantic migration marker before changing a shipped scaffold."""
+    from .vault_store import read
+
     marker = _held_marker(vault_root)
     if marker is not None:
         return marker
     review_required = review_required or _managed_scaffold_sentinel_exists(vault_root)
     path = migration_marker_path(vault_root)
     try:
-        # The store's create-only expectation binds canonical absence even if an old projection remains.
-        write = PlannedWrite(
-            path=path,
-            content=_marker_text(review_required),
-            create_only=True,
-            guard=_absent_guard(vault_root, path) if writer is None else None,
+        # A disk guard of a stored page would refuse the old projection that may remain; the store's
+        # create-only expectation binds the page's absence instead.
+        stored = read.serves(Path(vault_root), path.relative_to(vault_root).as_posix())
+        batch_atomic_write(
+            [
+                PlannedWrite(
+                    path=path,
+                    content=_marker_text(review_required),
+                    create_only=True,
+                    guard=None if stored else _absent_guard(vault_root, path),
+                )
+            ],
+            vault_root=Path(vault_root),
         )
-        if writer is None:
-            batch_atomic_write([write], vault_root=Path(vault_root))
-        else:
-            from .vault_store.batch import commit_batch
-
-            commit_batch(writer, [write], vault_root=Path(vault_root))
     except PathGuardError as error:
         raise WorkflowContractError("WORKFLOW_CONTRACT_MIGRATION_INDETERMINATE") from error
     return {"schema_version": 1, "review_required": review_required}

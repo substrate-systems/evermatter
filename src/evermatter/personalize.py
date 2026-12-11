@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -229,43 +230,73 @@ def scan_and_classify(vault: str | Path, *, overview_fn=overview_module.overview
 
 def write_access_yaml(report: PersonalizeReport) -> PersonalizeReport:
     """Write/merge the proposed entries into ``_access.yaml`` (atomic). No-op (returns
-    the report unchanged) when there is nothing to add."""
+    the report unchanged) when there is nothing to add.
+
+    A store-mode vault keeps the file's bytes on disk and records its hash. With no lease holder,
+    the offline owner writes the file and commits its record. While another holder's writer lease
+    is live, such as a running service's, the file is written as an editor writes it.
+    """
     if not report.needs_write:
         return report
     from . import vault
     from .cli_ops import OpError
     from .collection_store import admission
     from .collection_store.connection import CollectionStoreError
-    from .vault_store import batch, mode
+    from .vault_store import mode
 
     root = Path(report.vault)
     path = Path(report.access_path)
 
-    def persist(writer=None) -> None:
+    def merged() -> tuple[str, vault.PathGuard]:
         try:
             existing, guard = vault.read_guarded_text(root, path)
         except FileNotFoundError:
             existing = None
             guard = vault.PathGuard.capture(root, path.relative_to(root).as_posix(), leaf_policy="absent")
-        text = merge_access_yaml(existing, list(report.add_readonly), list(report.add_excluded))
-        writes = [vault.PlannedWrite(path, text, guard=guard)]
-        if writer is None:
-            vault.batch_atomic_write(writes, vault_root=root, post_commit_fanout=False)
-        else:
-            batch.commit_batch(writer, writes, vault_root=root, post_commit_fanout=False)
+        return merge_access_yaml(existing, list(report.add_readonly), list(report.add_excluded)), guard
 
+    def persist() -> None:
+        text, guard = merged()
+        writes = [vault.PlannedWrite(path, text, guard=guard)]
+        vault.batch_atomic_write(writes, vault_root=root, post_commit_fanout=False)
+
+    receipt: dict = {}
     try:
-        if mode.store_mode_active(root):
-            receipt = admission.store_mode_route(
-                root, "personalize access policy", lambda _session, _token, writer: persist(writer), operator=False,
-                report_held_publication=True,
-            )
-        else:
+        if not mode.store_mode_active(root):
             persist()
-            receipt = {}
+        else:
+            try:
+                receipt = admission.store_mode_write(root, "personalize access policy", persist)
+            except CollectionStoreError as error:
+                if error.code != "COLLECTION_STORE_SERVICE_ACTIVE":
+                    raise
+                _write_beside_lease_holder(root, path, *merged())
     except (CollectionStoreError, OpError, OSError, UnicodeError, vault.PathGuardError) as error:
         raise PersonalizeError("ACCESS_POLICY_WRITE_FAILED", str(error)) from error
     return replace(report, wrote=True, lease_reason=receipt.get("lease_reason"))
+
+
+def _write_beside_lease_holder(root: Path, path: Path, text: str, guard) -> None:
+    """Replace the policy file as an editor does, while another holder, such as a service, holds the store's writer.
+
+    The file stays canonical on disk, so the importer records the change as an outside edit, as it records a
+    person's. Only the lease holder commits to the store, so this write does not. The guard refuses a file that
+    changed after it was read, and the store never owns a dot-named temporary.
+    """
+    from . import vault
+
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(temporary, "x", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        vault.recheck_path_guards(root, (guard,))
+        vault.replace_tolerating_transient_sharing(
+            lambda: os.replace(temporary, path), recheck=lambda: vault.recheck_path_guards(root, (guard,)),
+        )
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def personalize(vault: str | Path, *, apply: bool = True, overview_fn=overview_module.overview) -> PersonalizeReport:

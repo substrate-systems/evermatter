@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 from contextvars import Context
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,7 +22,13 @@ import test_vault_store_default_migration as default_migration_tests
 from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
 from evermatter import (
-    client_config, init, knowledge_packs, layout, prominence, setup_wizard, workflow_contracts,
+    client_config,
+    init,
+    knowledge_packs,
+    layout,
+    prominence,
+    setup_wizard,
+    workflow_contracts,
     writer_lease,
 )
 from evermatter.__main__ import main
@@ -29,7 +36,8 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.vault import read_guarded_text
-from evermatter.vault_store import default_migration, mode as store_mode, read
+from evermatter.vault_store import default_migration, read
+from evermatter.vault_store import mode as store_mode
 
 vault_root = default_migration_tests.vault_root
 PACK_MANIFEST = "Knowledge Base/_Packs/selected-packs.json"
@@ -97,37 +105,9 @@ def _setup(vault: Path, home: Path, recorder: Recorder, **overrides):
     return code, "\n".join(lines)
 
 
-@pytest.mark.parametrize(
-    "opening_state", ["fresh", "existing", "legacy", "unprojected", "invalid-packs", "yaml-only"]
-)
-def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, opening_state):
+def _setup_main(vault_root: Path, tmp_path: Path, monkeypatch) -> tuple[int, list[str]]:
+    """Run `evermatter setup --yes` on the vault through the CLI, with every host seam sandboxed."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    if opening_state == "fresh":
-        monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
-        sibling = vault_root / "Manuals"
-        sibling.mkdir(parents=True)
-        (sibling / "Guide.md").write_text("# A guide\n", encoding="utf-8")
-    else:
-        init.init_vault(vault_root)
-        marker = workflow_contracts.migration_marker_path(vault_root)
-        if opening_state == "invalid-packs":
-            pack_path = vault_root / "Knowledge Base/_Packs/selected-packs.json"
-            pack_path.parent.mkdir(exist_ok=True)
-            pack_path.write_bytes(b"[]\n")
-        if opening_state == "legacy":
-            marker.unlink()
-        default_migration.migrate_new_vault(vault_root, why="setup fixture")
-        monkeypatch.delenv(default_migration_tests.OPERATOR)
-        if opening_state == "legacy":
-            # A stale projection must not stand in for the missing canonical marker.
-            marker.write_text("Old projection.\n", encoding="utf-8")
-        relative = "workflow-skills/index.yaml" if opening_state == "yaml-only" else "SKILL.md"
-        schema_doc = init.shipped_schema_target(vault_root) / relative
-        shipped = schema_doc.read_bytes()
-        schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
-        if opening_state == "unprojected":
-            (vault_root / "Knowledge Base").rename(tmp_path / "saved-projection")
-
     original_walk = setup_wizard.overview_module._walk
 
     def file_mode_walk(root, scan):
@@ -135,7 +115,6 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
         return original_walk(root, scan)
 
     monkeypatch.setattr(setup_wizard.overview_module, "_walk", file_mode_walk)
-
     run_setup = setup_wizard.run_setup
     lines: list[str] = []
 
@@ -157,40 +136,111 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
     monkeypatch.setattr(setup_wizard, "run_setup", isolated_setup)
     arguments = ["--vault", str(vault_root), "--yes", "--lean", "--stdio", "--no-hooks",
                  "--skip-claude-register", "--no-learning-instruction"]
-    if opening_state == "unprojected":
-        assert Context().run(setup_wizard.setup_main, arguments) == 1
-        assert any("Restore the managed folder" in line for line in lines)
-        assert not (vault_root / "Knowledge Base").exists()
-        assert store_mode.store_mode_active(vault_root)
-        assert schema_doc.read_text(encoding="utf-8") == "Older shipped guidance.\n"
-        return
-    if opening_state == "invalid-packs":
-        assert Context().run(setup_wizard.setup_main, arguments) == 1
-        assert any("Repair Knowledge Base/_Packs/selected-packs.json" in line for line in lines)
-        assert pack_path.read_bytes() == b"[]\n"
-        assert schema_doc.read_bytes() == shipped
-        return
-    assert Context().run(setup_wizard.setup_main, arguments) == 0, "\n".join(lines)
+    return Context().run(setup_wizard.setup_main, arguments), lines
+
+
+def test_setup_saves_packs_and_access_policy_on_a_fresh_store_vault(vault_root, tmp_path, monkeypatch):
+    # Setup's own init enters store mode, so the pack and policy steps write to a store-mode vault.
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    (vault_root / "Manuals").mkdir(parents=True)
+    (vault_root / "Manuals/Guide.md").write_text("# A guide\n", encoding="utf-8")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 0, "\n".join(lines)
     assert store_mode.store_mode_active(vault_root)
     layout.bind(vault_root)
     assert knowledge_packs.selected_pack_state(vault_root)["source"] == "setup"
-    # The manifest is a settings file that stays canonical on disk: the store records its hash, not a page.
+    # Both settings files stay canonical on disk: the store records their hashes, not pages.
+    saved = (vault_root / PACK_MANIFEST).read_bytes()
+    policy = "Knowledge Base/_access.yaml"
+    assert "Manuals" in (vault_root / policy).read_text(encoding="utf-8")
+    with read.snapshot(vault_root) as view:
+        assert view.binary(PACK_MANIFEST).sha256 == hashlib.sha256(saved).hexdigest()
+        assert view.binary(policy) is not None
+    assert read.owned_bytes(vault_root, PACK_MANIFEST) is None
+
+
+# A Markdown guide is a file the store refreshes rows for; a YAML one is a loose file the batch writes alone.
+@pytest.mark.parametrize("schema_file", ["SKILL.md", "workflow-skills/index.yaml"])
+def test_setup_refreshes_an_older_shipped_schema_file_on_a_migrated_store_vault(
+    vault_root, tmp_path, monkeypatch, schema_file,
+):
+    init.init_vault(vault_root)
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    schema_doc = init.shipped_schema_target(vault_root) / schema_file
+    shipped = schema_doc.read_bytes()
+    schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 0, "\n".join(lines)
+    assert schema_doc.read_bytes() == shipped
+    assert any("refreshed 1 shipped schema file" in line for line in lines)
+    assert workflow_contracts.migration_required(vault_root) is False
+    layout.bind(vault_root)
+    assert knowledge_packs.selected_pack_state(vault_root)["source"] == "setup"
     saved = (vault_root / PACK_MANIFEST).read_bytes()
     with read.snapshot(vault_root) as view:
-        recorded = view.binary(PACK_MANIFEST)
-    assert recorded is not None and recorded.sha256 == hashlib.sha256(saved).hexdigest()
-    assert read.owned_bytes(vault_root, PACK_MANIFEST) is None
-    if opening_state == "fresh":
-        policy = "Knowledge Base/_access.yaml"
-        assert "Manuals" in (vault_root / policy).read_text(encoding="utf-8")
-        with read.snapshot(vault_root) as view:
-            assert view.binary(policy) is not None
-    if opening_state != "fresh":
-        assert schema_doc.read_bytes() == shipped
-        assert any("refreshed 1 shipped schema file" in line for line in lines)
-        assert workflow_contracts.migration_required(vault_root) is (opening_state == "legacy")
-    if opening_state == "legacy":
-        assert read_guarded_text(vault_root, marker)[0] == "schema_version: 1\nreview_required: true\n"
+        assert view.binary(PACK_MANIFEST).sha256 == hashlib.sha256(saved).hexdigest()
+
+
+def test_setup_stores_a_missing_migration_marker_over_its_stale_projection(vault_root, tmp_path, monkeypatch):
+    init.init_vault(vault_root)
+    marker = workflow_contracts.migration_marker_path(vault_root)
+    marker.unlink()
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    # A stale projection must not stand in for the missing canonical marker.
+    marker.write_text("Old projection.\n", encoding="utf-8")
+    schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
+    shipped = schema_doc.read_bytes()
+    schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 0, "\n".join(lines)
+    assert schema_doc.read_bytes() == shipped
+    assert workflow_contracts.migration_required(vault_root) is True
+    assert read_guarded_text(vault_root, marker)[0] == "schema_version: 1\nreview_required: true\n"
+
+
+def test_setup_refuses_a_store_vault_whose_managed_folder_is_missing(vault_root, tmp_path, monkeypatch):
+    init.init_vault(vault_root)
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
+    schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+    (vault_root / "Knowledge Base").rename(tmp_path / "saved-projection")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 1
+    assert any("Restore the managed folder" in line for line in lines)
+    assert not (vault_root / "Knowledge Base").exists()
+    assert store_mode.store_mode_active(vault_root)
+    assert schema_doc.read_text(encoding="utf-8") == "Older shipped guidance.\n"
+
+
+def test_setup_stops_at_an_invalid_saved_pack_choice_on_a_store_vault(vault_root, tmp_path, monkeypatch):
+    init.init_vault(vault_root)
+    pack_path = vault_root / PACK_MANIFEST
+    pack_path.parent.mkdir(exist_ok=True)
+    pack_path.write_bytes(b"[]\n")
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
+    shipped = schema_doc.read_bytes()
+    schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 1
+    assert any(f"Repair {PACK_MANIFEST}" in line for line in lines)
+    assert pack_path.read_bytes() == b"[]\n"
+    # The schema step runs before the pack step, so its refresh stays.
+    assert schema_doc.read_bytes() == shipped
 
 
 @pytest.mark.parametrize("opening_state", ["migrated", "fresh"])
@@ -310,6 +360,37 @@ def test_personalize_cli_reports_the_committed_store_policy_when_handback_is_los
     assert receipt["lease"] == "expires" and receipt["lease_reason"] == "WRITER_COORDINATOR_UNAVAILABLE"
     with read.snapshot(vault_root) as view:
         assert view.binary("Knowledge Base/_access.yaml") is not None
+
+
+def test_personalize_writes_the_policy_while_a_service_holds_the_writer_lease(vault_root, capsys, monkeypatch):
+    init.init_vault(vault_root)
+    (vault_root / "Manuals").mkdir()
+    (vault_root / "Manuals/Guide.md").write_text("# A guide\n", encoding="utf-8")
+    default_migration.migrate_new_vault(vault_root, why="personalize fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    policy = "Knowledge Base/_access.yaml"
+    with read.snapshot(vault_root) as view:
+        recorded = view.binary(policy)
+    # The lease outlives the run, so the offline owner can never take it in between.
+    service = writer_lease.LeaseCoordinatorClient(
+        replace(writer_lease.LeaseConfig.from_env(), replica_id="another-host", ttl_seconds=600.0))
+    held = service.acquire(collection_store_capability=writer_lease.COLLECTION_STORE_CAPABILITY)
+    capsys.readouterr()
+
+    try:
+        code = Context().run(main, ["personalize", "--vault", str(vault_root), "--yes", "--json"])
+    finally:
+        service.release(held.fencing_token)
+
+    output = capsys.readouterr()
+    assert code == 0, output.err
+    receipt = json.loads(output.out)
+    assert receipt["wrote"] and receipt["add_readonly"] == ["Manuals"]
+    assert "Manuals" in (vault_root / policy).read_text(encoding="utf-8")
+    # Only the lease holder commits: the file waits on disk for its import, with no temporary left beside it.
+    with read.snapshot(vault_root) as view:
+        assert view.binary(policy) == recorded
+    assert sorted(path.name for path in (vault_root / policy).parent.glob("*_access.yaml*")) == ["_access.yaml"]
 
 
 def test_fresh_vault_happy_path(tmp_path: Path) -> None:

@@ -974,3 +974,14 @@ def test_init_force_requires_the_offline_owner_and_commits_missing_store_markers
     assert b"schema_version" in read.owned_bytes(stored, manifest)
     assert not (stored / marker).exists()
     assert not (stored / manifest).exists()
+
+
+def test_an_init_force_rerun_with_nothing_to_change_commits_nothing(stored, monkeypatch):
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    command = ["init", "--vault", str(stored), "--force"]
+    assert Context().run(cli._dispatch_main, command) == 0
+    before = revision(stored)
+
+    assert Context().run(cli._dispatch_main, command) == 0
+
+    assert revision(stored) == before
