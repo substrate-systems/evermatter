@@ -514,12 +514,17 @@ class Filer:
         if window is None or window.kind != import_stage.WINDOW_LANDED or window.stage is None or not window.stage.members:
             return
         from . import write_intake
+        from .governance import authorization_request
         from .governance import principal as principal_module
 
         cell_id = (receipt or {}).get("request", {}).get("cell_id")
         # The import ran for one Cloud cell; its owner authority holds only in the process that serves that cell.
-        principal = write_intake.principal_record(
-            principal_module.cloud_owner_principal(cell_id, surface="cloud-import")) if isinstance(cell_id, str) else None
+        # A cell that holds several members has no owner for an import that names none, so it files nothing.
+        try:
+            principal = write_intake.principal_record(
+                principal_module.cloud_request_principal(cell_id, surface="cloud-import")) if isinstance(cell_id, str) else None
+        except authorization_request.AuthorizationContextUnavailable:
+            principal = None
         if principal is None:
             log.info("import filer did not register %s: no Cloud owner for its cell", import_id)
             return

@@ -1203,14 +1203,16 @@ def bind_vault(
                 or principal.audience_id == principal_module.MOST_RESTRICTIVE_AUDIENCE
             ):
                 raise authorization_request.AuthorizationContextUnavailable
+            # A member's key is scoped by actor, client, cell and context; every other caller keeps its audience.
+            explicit_scope = member_retry_scope(principal) or principal.audience_id
             retry_scope = (
                 None if invocation_read_only else
-                principal.audience_id if explicit_key is not None else mcp_retry_scope()
+                explicit_scope if explicit_key is not None else mcp_retry_scope()
             )
             # Omitted transport metadata keeps the existing dispatcher call shape.
             retry_options = {
                 "idempotency_key": explicit_key,
-                "idempotency_principal_scope": principal.audience_id,
+                "idempotency_principal_scope": explicit_scope,
             } if explicit_key is not None else {}
             t0 = time.perf_counter()
             returned_from_invoke = False
@@ -1448,8 +1450,28 @@ def mcp_session_id() -> str | None:
         return None
 
 
+def member_retry_scope(principal: typing.Any) -> str | None:
+    """The retry scope of a signed workspace member, or None for a request without one.
+
+    Two members who send the same command through one client must get two writes, so the scope names the
+    actor, the client, the cell and the work context. A request without a member keeps its existing scope bytes.
+    """
+    member = getattr(principal, "workspace_member", None)
+    if member is None:
+        return None
+    client = principal.client_binding
+    parts = (member.actor, client.issuer if client else "", client.client_id if client else "",
+             principal.issuer_family or "", member.context_id)
+    return "member:" + hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
 def mcp_retry_scope() -> str | None:
     """Return a stable, privacy-safe principal scope for bounded MCP replay."""
+    from .governance import principal as principal_module
+
+    scope = member_retry_scope(principal_module.current_principal())
+    if scope is not None:
+        return scope
     dependencies = _request_dependencies()
     if dependencies is None:
         return None

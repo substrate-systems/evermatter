@@ -36,7 +36,7 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -134,6 +134,15 @@ class OriginSessionBinding:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkspaceMember:
+    """Which member of a shared workspace a request acts for, in which work context, at which confirmed revision."""
+
+    actor: str
+    context_id: str
+    membership_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class RequestPrincipal:
     """Who is asking, in the one id space the release decision compares against."""
 
@@ -154,6 +163,20 @@ class RequestPrincipal:
     client_binding: ClientBinding | None = None
     origin_session: OriginSessionBinding | None = None
     administrative_ingress: bool = False
+    # Set only for a Cloud request that carries a signed member, the owner's included; None keeps every key
+    # that derives from the principal exactly as it was for a request without one.
+    workspace_member: WorkspaceMember | None = None
+
+    def as_claim(self) -> dict[str, Any]:
+        """The principal as signed tokens and stored records carry it.
+
+        `asdict` would add `workspace_member: None` to every claim, which changes the bytes of tokens and
+        digests for requests without a member; this leaves the key out until a member is present.
+        """
+        claim = asdict(self)
+        if self.workspace_member is None:
+            del claim["workspace_member"]
+        return claim
 
     @property
     def principal_kind(self) -> str:
@@ -448,6 +471,52 @@ def cloud_owner_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
     )
 
 
+# The issuer that names a workspace member's audience; the member's own id is the subject.
+MEMBER_ISSUER = "evermatter-workspace-member"
+
+
+def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
+    """The one mapping from an authenticated Cloud request to its principal.
+
+    A request that carries no member is the workspace owner, which only a cell that holds a single member
+    may serve. A request that carries a member resolves against the applied membership revision: the owner
+    role keeps the owner principal, and every other role is its own audience. No path here gives a member
+    the owner audience unless the applied revision names that actor the owner.
+    """
+    from .. import cloud_origin
+    from ..cloud_cell import issuer_family
+    from . import workspace_members
+
+    owner = cloud_owner_principal(cell_id, surface=surface)
+    if owner.audience_id != OWNER_AUDIENCE:
+        return owner  # this process does not serve that cell
+    request_origin = cloud_origin.current()
+    if request_origin is not None and request_origin.origin.cell_id != cell_id:
+        return most_restrictive_principal(surface=surface)
+    applied = workspace_members.applied(workspace_members.serving_root())
+    member = request_origin.member if request_origin is not None else None
+    if member is None:
+        if applied is not None and len(applied.members) > 1:
+            raise workspace_members.needs_claims()
+        return cloud_origin.with_origin(owner)
+    if applied is None or member.membership_revision > applied.revision:
+        raise workspace_members.pending()
+    role = applied.members.get(member.actor)
+    if role is None:
+        raise workspace_members.removed()
+    if role == workspace_members.OWNER_ROLE:
+        who = owner
+    else:
+        who = RequestPrincipal(
+            audience_id=normalize_audience(subject=member.actor, issuer=MEMBER_ISSUER),
+            surface=surface, issuer_family=issuer_family(cell_id),
+        )
+    return replace(
+        cloud_origin.with_origin(who),
+        workspace_member=WorkspaceMember(member.actor, member.context_id, member.membership_revision),
+    )
+
+
 def resolve_mcp_principal() -> RequestPrincipal:
     """MCP boundary: OAuth principal, bearer credential, or local-stdio owner."""
     if _local_ingress_owner():
@@ -456,9 +525,7 @@ def resolve_mcp_principal() -> RequestPrincipal:
 
     token = _verified_access_token()
     if type(token) is CloudCellAccessToken and cloud_owner_binding_matches(token.client_id):
-        from .. import cloud_origin
-
-        return cloud_origin.with_origin(cloud_owner_principal(token.client_id, surface="mcp"))
+        return cloud_request_principal(token.client_id, surface="mcp")
     claims, expectation = _mcp_identity_claims()
     if claims is not None:
         audience = normalize_audience(subject=claims.get("sub"), issuer=claims.get("iss"))

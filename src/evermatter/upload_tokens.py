@@ -30,7 +30,6 @@ import hashlib
 import hmac
 import json
 import time
-from dataclasses import asdict
 
 PREFIX = "v1."
 DEFAULT_TTL = 900  # 15 minutes
@@ -161,7 +160,7 @@ def private_signing_root(bearer: str | None, configured: str | None) -> str | No
 def mint_principal(signing_root: str, principal, *, ttl: int = DEFAULT_TTL) -> str:
     """Carry the trusted ingress binding through a download capability."""
     exp = int(time.time()) + ttl
-    claim = json.dumps(asdict(principal), sort_keys=True, separators=(",", ":")).encode().hex()
+    claim = json.dumps(principal.as_claim(), sort_keys=True, separators=(",", ":")).encode().hex()
     # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     message = f"exomem.transfer-principal/v3\0download\0{exp}\0{claim}"
     signature = hmac.new(signing_root.encode(), message.encode(), hashlib.sha256).hexdigest()
@@ -192,7 +191,12 @@ def bound_principal(presented: str, signing_root: str | None, *, now: int | None
 
 def _principal_from_values(values):
     from .governance.authorization_session_lifecycle import AuthorizationSessionContext
-    from .governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal
+    from .governance.principal import (
+        ClientBinding,
+        OriginSessionBinding,
+        RequestPrincipal,
+        WorkspaceMember,
+    )
 
     session = values.get("verified_authorization_session")
     if session is not None:
@@ -203,6 +207,9 @@ def _principal_from_values(values):
     origin = values.get("origin_session")
     if origin is not None:
         values["origin_session"] = OriginSessionBinding(**origin)
+    member = values.get("workspace_member")
+    if member is not None:
+        values["workspace_member"] = WorkspaceMember(**member)
     # Delegation preserves identity, never local administrative ingress.
     values["administrative_ingress"] = False
     return RequestPrincipal(**values)
@@ -319,7 +326,7 @@ def mint_artifact(signing_root: str, principal, descriptor: dict, *,
     if delivery not in (ARTIFACT_HTTPS, ARTIFACT_NATIVE):
         raise ValueError("invalid artifact delivery audience")
     exp = int(time.time() if now is None else now) + ttl
-    payload = {"principal": asdict(principal), "artifact": descriptor, "deployment": deployment}
+    payload = {"principal": principal.as_claim(), "artifact": descriptor, "deployment": deployment}
     claim = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode().hex()
     # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     message = f"exomem.artifact-recovery/v4\0{delivery}\0{exp}\0{claim}"

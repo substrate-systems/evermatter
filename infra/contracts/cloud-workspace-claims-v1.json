@@ -1,0 +1,146 @@
+{
+  "description": "Wire contract between the Substrate gateway and an Evermatter Cloud cell for version 2 workspace claims and signed membership revisions (openspec change govern-workspaces-and-releases). The cell's tests load this file; the gateway keeps a copy under its drift check. Change it only with both sides. The cell never reads it at run time.",
+  "version": 1,
+  "headers": {
+    "origin_proof": "x-exomem-cloud-origin"
+  },
+  "proofs": {
+    "audience": "exomem-cloud-origin",
+    "lifetime_seconds": 60,
+    "common_fields": [
+      "v",
+      "tenant_id",
+      "cell_id",
+      "client_id",
+      "grant_id",
+      "family_id",
+      "resource",
+      "iss",
+      "aud",
+      "iat",
+      "exp",
+      "jti"
+    ],
+    "member": {
+      "version": 2,
+      "fields": [
+        "actor",
+        "context_id",
+        "membership_revision"
+      ],
+      "rules": "actor and context_id are canonical lowercase UUIDs; membership_revision is a JSON integer of 1 or more, never a boolean or a string; a cell that reads member claims refuses version 1 and any proof without them, and a cell that does not refuses version 2"
+    },
+    "request_sha256": "lowercase sha256 hex of the exact bytes the gateway forwards to the cell, with no re-serialization; the digest of the empty string for a request without a body",
+    "purposes": {
+      "mcp": {
+        "fields": [
+          "purpose",
+          "request_sha256"
+        ],
+        "member": true,
+        "binds": "the forwarded MCP body; version 1 proofs carry no request_sha256"
+      },
+      "upload": {
+        "fields": [
+          "purpose",
+          "ticket_sha256"
+        ],
+        "member": true,
+        "binds": "sha256 hex of the full cell ticket string, prefix included"
+      },
+      "download": {
+        "fields": [
+          "purpose",
+          "target_sha256"
+        ],
+        "member": true,
+        "binds": "sha256 hex of the requested path"
+      },
+      "upload-session": {
+        "fields": [
+          "purpose",
+          "session_id"
+        ],
+        "member": true,
+        "binds": "the session id in the request path"
+      }
+    },
+    "system_purposes": {
+      "rule": "A system proof names no member and is version 1 on every cell. It authorises its one operation and never maps to the owner's audience.",
+      "import-recipient": {
+        "fields": [
+          "purpose",
+          "target_sha256",
+          "serving_pod_uid",
+          "storage_binding_id",
+          "registration_id"
+        ],
+        "binds": "sha256 hex of the import id in the query, on the serving Pod",
+        "operation": "GET /import-recipient"
+      },
+      "membership-revision": {
+        "fields": [
+          "purpose",
+          "request_sha256"
+        ],
+        "binds": "the exact request body: the signed revision for an apply, the empty body for a read of the current revision",
+        "operation": "POST /membership-revision to apply a revision, GET /membership-revision to read the current one"
+      }
+    }
+  },
+  "membership_revision": {
+    "audience": "evermatter-membership-revision",
+    "algorithm": "EdDSA",
+    "typ": "JWT",
+    "public_key_env": "EVERMATTER_CLOUD_MEMBERSHIP_PUBLIC_KEY",
+    "claims": [
+      "v",
+      "aud",
+      "tenant",
+      "cell",
+      "revision",
+      "revision_id",
+      "members"
+    ],
+    "rules": "v is 1; tenant and revision_id are canonical lowercase UUIDs; cell is the serving cell's id; revision is a JSON integer of 1 or more that rises with each revision; members is a list of 1 to max_members entries with exactly one owner and no actor twice. A document carries no iat or exp, because a restored cell receives the current revision again.",
+    "member": {
+      "fields": [
+        "actor",
+        "role"
+      ],
+      "roles": [
+        "owner",
+        "administrator",
+        "member"
+      ]
+    },
+    "limits": {
+      "max_members": 1000,
+      "max_body_bytes": 131072
+    },
+    "route": {
+      "path": "/membership-revision",
+      "apply": "POST: the body is the signed revision; the answer is the receipt",
+      "current": "GET: the answer is revision and revision_id, or 404 before a first revision"
+    },
+    "receipt": [
+      "revision",
+      "revision_id",
+      "applied"
+    ],
+    "refusals": {
+      "MEMBERSHIP_PROOF_REQUIRED": 401,
+      "MEMBERSHIP_REVISION_REJECTED": 403,
+      "MEMBERSHIP_REVISION_INVALID": 422,
+      "MEMBERSHIP_REVISION_OTHER_CELL": 409,
+      "MEMBERSHIP_REVISION_OTHER_TENANT": 409,
+      "MEMBERSHIP_REVISION_STALE": 409,
+      "MEMBERSHIP_REVISION_CONFLICT": 409,
+      "MEMBERSHIP_SECOND_MEMBER_REFUSED": 409,
+      "MEMBERSHIP_REVISION_TOO_LARGE": 413,
+      "MEMBERSHIP_KEY_NOT_CONFIGURED": 503,
+      "MEMBERSHIP_STATE_UNREADABLE": 503
+    },
+    "reconcile": "After a lost receipt, or on a restored cell, the gateway reads the current revision and delivers the same signed document again. Delivering the stored revision_id again returns its receipt and changes nothing."
+  }
+}

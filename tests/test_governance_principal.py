@@ -11,7 +11,6 @@ closed to the most-restrictive audience — never to the owner and never to OPEN
 from __future__ import annotations
 
 import hashlib
-from dataclasses import asdict
 
 import pytest
 
@@ -388,18 +387,19 @@ def test_bind_vault_wrapper_refuses_unbound_remote_adapter() -> None:
 
 
 # --------------------------------------------------------------------------
-# Stored form: signed tokens and stored records carry `asdict(principal)`
+# Stored form: signed tokens and stored records carry `principal.as_claim()`
 # --------------------------------------------------------------------------
 
 
 def test_a_principals_stored_form_keeps_the_fields_that_an_earlier_release_reads() -> None:
     """Catches a new principal field. Signed download and artifact capabilities, stored upload
-    handoffs and the reclassification preview digest carry `asdict(principal)`, and an earlier
+    handoffs and the reclassification preview digest carry `principal.as_claim()`, and an earlier
     release's `RequestPrincipal(**values)` refuses a key that it lacks. A rollback, or an older
     replica in a rolling deploy, would then refuse those tokens and records. Context that the
     principal does not carry, such as a replayed save's login (`write_intake.replay_scope`),
-    travels beside it."""
-    assert set(asdict(owner_principal(surface="mcp"))) == {
+    travels beside it. A request without a workspace member keeps exactly these fields: `as_claim`
+    leaves `workspace_member` out until a member is present."""
+    assert set(owner_principal(surface="mcp").as_claim()) == {
         "audience_id", "surface", "session_id", "authorization_session_id", "purpose", "resolved",
         "issuer_family", "verified_authorization_session", "remote_owner", "local_owner",
         "client_binding", "origin_session", "administrative_ingress",

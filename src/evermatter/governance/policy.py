@@ -363,6 +363,15 @@ class Policy:
         return next((key for key, scope in self.scopes.items() if scope.residual), None)
 
     @property
+    def default_closed(self) -> bool:
+        """True when no object is open by default: a residual scope exists and every scope denies its unnamed audiences.
+
+        A cell may hold a second member only under such a policy; an open policy shows a new member every
+        object that carries no private owner. A property of the compiled policy, never a flag.
+        """
+        return self.residual_scope_id is not None and all(scope.default_deny for scope in self.scopes.values())
+
+    @property
     def blocked(self) -> bool:
         """True for the cold-start fail-closed floor (see `_blocked`): a
         refused compile (conflict or compile-error findings) with no prior

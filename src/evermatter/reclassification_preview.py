@@ -103,7 +103,7 @@ _RETAINED_ADMISSION: ContextVar[_RetainedAdmission | None] = ContextVar(
 
 
 def _basis_key(root: Path, who: RequestPrincipal, basis: reclassify_source.PreviewReleaseBasis) -> str:
-    return _digest((asdict(basis), connector_boundary.cache_identity(root, who)[-1], asdict(who)))
+    return _digest((asdict(basis), connector_boundary.cache_identity(root, who)[-1], who.as_claim()))
 
 
 def _authority_binding(root: Path, who: RequestPrincipal) -> _Authority:

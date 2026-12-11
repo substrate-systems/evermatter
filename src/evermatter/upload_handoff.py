@@ -15,7 +15,7 @@ import shlex
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -789,7 +789,7 @@ def prepare_upload(
             expires = now + ttl
             key = hashlib.sha256(secret.encode("ascii")).hexdigest()
             private_state.write_record(store, key, {
-                "principal": asdict(who), "binding": binding,
+                "principal": who.as_claim(), "binding": binding,
                 "deployment": artifact_recovery.deployment(vault_root),
                 "expires": expires, "lane": lane,
                 "expected_sha256": expected, "max_bytes": limit,

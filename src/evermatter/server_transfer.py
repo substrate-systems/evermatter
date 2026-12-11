@@ -51,7 +51,7 @@ from . import (
     wire_headers,
 )
 from .cloud_import_reply import ImportReplyRegistration
-from .governance import egress, lifecycle
+from .governance import authorization_request, egress, lifecycle
 from .governance import principal as principal_module
 from .vault import VaultPathError
 
@@ -1572,8 +1572,7 @@ class _CloudOriginalDownloadResponse(Response):
         started = False
         try:
             with cloud_origin.bound(self.request_origin):
-                who = cloud_origin.with_origin(
-                    principal_module.cloud_owner_principal(self.request_origin.origin.cell_id, surface="mcp"))
+                who = principal_module.cloud_request_principal(self.request_origin.origin.cell_id, surface="mcp")
                 if not await auth_sessions.origin_session_active(who):
                     raise artifact_recovery.RecoveryUnavailable
                 async with artifact_recovery.staged(self.vault_root, self.path, who) as (held, descriptor, proofs):
@@ -1608,6 +1607,10 @@ class _CloudOriginalDownloadResponse(Response):
                     # A pathsend extension may consume the file after ASGI returns; cleanup must await the actual stream.
                     extensions = {key: value for key, value in scope.get("extensions", {}).items() if key != "http.response.pathsend"}
                     await response({**scope, "extensions": extensions}, receive, checked_send)
+        except authorization_request.AuthorizationContextUnavailable as error:
+            # The member cannot act in the workspace now: the message says whether to retry or that access ended.
+            await JSONResponse({"code": error.code, "reason": str(error)},
+                               status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})(scope, receive, send)
         except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError) as error:
             if started:
                 raise
@@ -1683,6 +1686,50 @@ def register_cloud_import_recipient_route(
         if signed is None:
             return registration_pending()
         return JSONResponse({"signed_recipient": signed}, headers=_RECOVERY_HEADERS)
+
+
+def register_cloud_membership_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
+    """Take a membership revision from the gateway, and report the one the cell holds.
+
+    The gateway's system proof binds the digest of the exact body, which the MCP carrier middleware records for
+    MCP posts only, so this route reads its own body under the revision's byte cap and checks the proof over those bytes.
+    """
+    from . import cloud_origin
+    from .cli_ops import OpError, http_status_for
+    from .governance import workspace_members
+
+    def answer(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
+        return JSONResponse({"code": code, "reason": reason}, status_code=status, headers={**_RECOVERY_HEADERS, **headers})
+
+    @mcp_app.custom_route("/membership-revision", methods=["GET", "POST"])
+    async def _cloud_membership_revision(request: Request) -> JSONResponse:
+        limit = workspace_members.MAX_REVISION_BYTES
+        body = bytearray()
+        if request.method == "POST":
+            declared = _header_count(request.headers.get("content-length", ""))
+            if declared is not None and declared > limit:
+                return answer("MEMBERSHIP_REVISION_TOO_LARGE", "the revision is larger than any workspace needs", 413)
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > limit:
+                    return answer("MEMBERSHIP_REVISION_TOO_LARGE", "the revision is larger than any workspace needs", 413)
+        if not cloud_origin.verify_membership_delivery(request.headers, hashlib.sha256(body).hexdigest()):
+            return answer("MEMBERSHIP_PROOF_REQUIRED", "this request carries no valid membership delivery proof", 401)
+        try:
+            if request.method == "GET":
+                current = await run_in_threadpool(workspace_members.current, vault_root)
+                if current is None:
+                    return answer("MEMBERSHIP_REVISION_ABSENT", "this cell holds no membership revision", 404)
+                return JSONResponse(current, headers=_RECOVERY_HEADERS)
+            receipt = await run_in_threadpool(workspace_members.apply, vault_root, bytes(body))
+        except workspace_members.RevisionRefused as refusal:
+            return answer(refusal.code, refusal.reason, refusal.status)
+        except workspace_members.WorkspaceAccessUnavailable as error:
+            return answer(error.code, str(error), 503)
+        except OpError as error:
+            # A busy writer lease: the control plane delivers the same signed document again.
+            return answer(error.code, error.message, http_status_for(error.code), **{"retry-after": "5"})
+        return JSONResponse(receipt, headers=_RECOVERY_HEADERS)
 
 
 def _tus_headers(session: upload_sessions.Session | None = None, **extra: str) -> dict[str, str]:

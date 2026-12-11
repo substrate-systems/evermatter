@@ -38,6 +38,9 @@ PUBLIC_KEY_ENV = "EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY"
 PROOF_PUBLIC_KEY_ENV = "EVERMATTER_CLOUD_PROOF_PUBLIC_KEY"
 PROOF_NEXT_PUBLIC_KEY_ENV = "EVERMATTER_CLOUD_PROOF_NEXT_PUBLIC_KEY"
 PROOF_KEY_INVALID = "CLOUD_PROOF_KEY_INVALID"
+# The account service signs each membership revision with a key of its own, never the gateway's proof key.
+MEMBERSHIP_PUBLIC_KEY_ENV = "EVERMATTER_CLOUD_MEMBERSHIP_PUBLIC_KEY"
+MEMBERSHIP_KEY_INVALID = "CLOUD_MEMBERSHIP_KEY_INVALID"
 SERVING_POD_UID_ENV = "EVERMATTER_CLOUD_SERVING_POD_UID"
 ORIGIN_HEADER = "x-exomem-cloud-origin"
 ROUTE_HEADER = "x-exomem-cloud-upload-route"
@@ -208,6 +211,12 @@ def _proof_keys() -> tuple[Ed25519PublicKey, ...]:
     return current, load_public_key(next_pem, PROOF_NEXT_PUBLIC_KEY_ENV, PROOF_KEY_INVALID)
 
 
+def membership_key() -> Ed25519PublicKey | None:
+    """The key that verifies a membership revision, or None when the cell holds none."""
+    pem = os.environ.get(MEMBERSHIP_PUBLIC_KEY_ENV, "").strip()
+    return load_public_key(pem, MEMBERSHIP_PUBLIC_KEY_ENV, MEMBERSHIP_KEY_INVALID) if pem else None
+
+
 def verification_enabled() -> bool:
     """Whether this Cloud cell verifies the gateway's proofs, which every cell does once it holds the key."""
     return cloud_cell.cloud_mode_enabled() and bool(_proof_keys())
@@ -233,6 +242,7 @@ def validate_configuration() -> None:
     if cloud_cell.cloud_mode_enabled():
         _upload_key()
         _proof_keys()
+        membership_key()
 
 
 def serving_credentials() -> cloud_cell.CloudCellCredentials:
@@ -386,6 +396,26 @@ def verify_request(
     return RequestOrigin(_origin(proof), Route(capsule, route["upload_url"], route["exp"]), member)
 
 
+# nosemgrep: ep-word-set -- the closed proof purposes the protocol fixes; each names no member and authorises one operation.
+SYSTEM_PURPOSES = frozenset({"import-recipient", "membership-revision"})
+
+
+def _system_claims(headers: Mapping[str, str], purpose: str, extra: frozenset[str]) -> dict | None:
+    """The claims of a proof that names no member and authorises only `purpose`, or None.
+
+    A system proof is version 1 on every cell, switched or not: it never maps to the owner's audience,
+    so the switch's refusal of version 1 does not apply to it.
+    """
+    if purpose not in SYSTEM_PURPOSES:
+        raise ValueError(f"{purpose!r} is not a system proof purpose")
+    # Accepted under the `x-evermatter-` spelling too; writers flip in a later release.
+    proof = _claims(
+        wire_headers.read(headers.get, ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE, lifetime=_PROOF_LIFETIME,
+        fields=_PROOF_FIELDS | extra,
+    )
+    return proof if proof is not None and proof["purpose"] == purpose else None
+
+
 def verify_import_recipient(
     headers: Mapping[str, str], import_id: str,
 ) -> ImportRecipientProof | None:
@@ -393,13 +423,10 @@ def verify_import_recipient(
     pod_uid = cloud_cell.canonical_app_id(os.environ.get(SERVING_POD_UID_ENV))
     if pod_uid is None or cloud_cell.canonical_app_id(import_id) is None:
         return None
-    # Accepted under the `x-evermatter-` spelling too; writers flip in a later release.
-    proof = _claims(
-        wire_headers.read(headers.get, ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE, lifetime=_PROOF_LIFETIME,
-        # nosemgrep: ep-word-set -- The protected recipient request's exact JWT claim set.
-        fields=_PROOF_FIELDS | {"target_sha256", "serving_pod_uid", "storage_binding_id", "registration_id"},
-    )
-    if (proof is None or proof["purpose"] != "import-recipient" or proof["serving_pod_uid"] != pod_uid
+    # nosemgrep: ep-word-set -- The protected recipient request's exact JWT claim set.
+    proof = _system_claims(headers, "import-recipient", frozenset(
+        {"target_sha256", "serving_pod_uid", "storage_binding_id", "registration_id"}))
+    if (proof is None or proof["serving_pod_uid"] != pod_uid
             or proof["target_sha256"] != hashlib.sha256(import_id.encode("ascii")).hexdigest()
             or not all(cloud_cell.canonical_app_id(proof[name]) for name in (
                 "storage_binding_id", "registration_id", "jti"))):
@@ -407,6 +434,16 @@ def verify_import_recipient(
     return ImportRecipientProof(
         proof["cell_id"], import_id, pod_uid, proof["storage_binding_id"], proof["registration_id"], proof["jti"],
     )
+
+
+def verify_membership_delivery(headers: Mapping[str, str], body_sha256: str) -> bool:
+    """Whether the gateway proved this exact request body as a membership revision delivery.
+
+    The proof binds the digest of the forwarded body (the empty-body digest for a read of the
+    current revision) and authorises nothing else.
+    """
+    proof = _system_claims(headers, "membership-revision", frozenset({"request_sha256"}))
+    return proof is not None and proof["request_sha256"] == body_sha256
 
 
 @contextmanager
