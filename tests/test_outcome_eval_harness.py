@@ -855,3 +855,12 @@ def test_a_resume_with_another_product_revision_or_cli_is_refused_before_any_ses
     with pytest.raises(SystemExit, match="records cli"):
         answer_all(planted_cases(2), arm, "m", "high")
     assert launches.read_text().count("launched") == 1
+
+
+def test_the_rehearsal_loaded_scrub_clears_every_setting_prefix():
+    # mcp_session keeps its own copy because the cloud rehearsal loads it without the package.
+    from collection_ingest.mcp_session import SETTING_PREFIXES as rehearsal_prefixes
+
+    from evermatter.env_compat import SETTING_PREFIXES
+
+    assert rehearsal_prefixes == SETTING_PREFIXES

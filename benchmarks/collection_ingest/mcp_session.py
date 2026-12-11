@@ -15,7 +15,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from evermatter.env_compat import SETTING_PREFIXES
+# The cloud rehearsal loads this module by path without the evermatter package, so it cannot import
+# env_compat.SETTING_PREFIXES; tests/test_outcome_eval_harness.py holds this copy equal to it.
+SETTING_PREFIXES = ("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 
 # A result that names `retry_after_ms` asks the caller to repeat the identical call.
 RETRY_FIELD = "retry_after_ms"
