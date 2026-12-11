@@ -1,45 +1,45 @@
 ## ADDED Requirements
 
-### Requirement: A timed recording passage keeps whole lines
+### Requirement: A timed passage keeps whole lines
 
-This rule covers a passage from the timed text of an audio or video page. Search SHALL start the passage at the start of a timed line and end it at a line end. The passage SHALL hold the matched line, and each line SHALL keep its time and speaker. A matched line longer than the passage bound SHALL keep the usual cut. This rule narrows the context window of "A hit on a long Source is one hit with its matched passage".
+This rule covers the ordinary search path, where a hit's passage is cut from the page's stored text. When the match falls in a line that the timed-line parser reads, search SHALL start the passage at the start of a timed line and end it at a line end. The passage SHALL hold the matched line. Each line SHALL keep its time, and its speaker label when present. A matched line longer than the passage bound SHALL keep the usual cut.
 
 #### Scenario: A segment in the middle of a recording
 
 - **WHEN** a search matches a segment in the middle of a timed recording page
-- **THEN** the hit's passage starts with the time and speaker of a timed line
+- **THEN** the hit's passage starts with the time of a timed line
 - **AND** `read_memory` at `passage.offset` returns a window that starts with that line
 
-#### Scenario: Text without times keeps its passage
+#### Scenario: A timed Source without a verified turn
 
-- **WHEN** a search matches an audio page whose text holds no timed lines, or a page outside the audio and video types
-- **THEN** its passage is cut as before
+- **WHEN** a search matches a timed text Source in the Sources tree, and the transcript turn match does not verify
+- **THEN** the hit's passage starts with the time of a timed line
 
 ### Requirement: A timed recording passage shows the time of its match
 
-On a hit with a timed recording passage, `transcript_match_at` SHALL be the time of a line inside the passage. For a vector match, that line SHALL be the first line of the matched segment. Otherwise it SHALL be the line that holds the query's match.
+On an audio or video hit whose passage keeps whole timed lines, `transcript_match_at` SHALL be the time of the matched line. For a vector match, that line SHALL be the first line of the matched segment. Otherwise it SHALL be the line that holds the query's match.
 
 #### Scenario: The time is on a line of the passage
 
-- **WHEN** a search returns a timed recording passage
+- **WHEN** a search returns an audio or video hit whose passage keeps whole timed lines
 - **THEN** `transcript_match_at` equals the time on a line of that passage
 
 ### Requirement: A note's cited recording appears beside it
 
-Wherever search may lift a verified transcript, it SHALL also check the first three hits whose type ranks as compiled. "Ordinary search returns a verified transcript passage" sets where the lift may run. A page in such a note's `sources` SHALL qualify only when three conditions hold. It is an audio or video page with timed text. This call's vector lane retrieved it. It does not rank above the note. Search SHALL place the first qualifying recording directly after the first note that lists it.
+Wherever search may lift a verified transcript, it SHALL check the first three compiled hits among the returned positions before the last. A page that such a note lists in `sources` by path qualifies when it is an audio or video page whose passage keeps whole timed lines, and its vector-lane rank is at most the call's `limit`. Search SHALL place the first qualifying recording that ranks below its note directly after that note.
 
 #### Scenario: A recording holds what its note left out
 
 - **GIVEN** a note lists a timed recording whose transcript is in another language than the note
 - **WHEN** a default search paraphrases a moment that the note's summary omits
-- **AND** the vector lane retrieves the recording's segment
+- **AND** the recording's segment ranks within `limit` in the vector lane
 - **THEN** the recording is the hit directly after the note
 - **AND** its passage holds the matched lines with their times
 
-#### Scenario: The vector lane did not retrieve the recording
+#### Scenario: The recording ranks outside the call's limit in the vector lane
 
-- **WHEN** a note in the first three compiled hits lists a recording that the vector lane did not retrieve
-- **THEN** the reply does not hold the recording
+- **WHEN** a note lists a timed recording whose vector-lane rank is above the call's `limit`
+- **THEN** search does not place the recording
 
 #### Scenario: The caller chooses the ranking
 
@@ -48,11 +48,11 @@ Wherever search may lift a verified transcript, it SHALL also check the first th
 
 ### Requirement: Placing a cited recording stays bounded
 
-Search SHALL place at most one cited recording in a call. A note in the last returned position SHALL NOT trigger a placement. The step SHALL add no score, threshold, encoding, candidate or index. It SHALL read at most four listed pages for each note, and SHALL NOT read a listed page that the vector lane did not retrieve.
+Search SHALL place at most one cited recording in a call. A note in the last returned position SHALL NOT trigger a placement. The step SHALL add no score, threshold, encoding, lane candidate or index. It SHALL read only listed pages whose vector-lane rank is at most the call's `limit`.
 
 #### Scenario: A note lists many recordings
 
-- **WHEN** a note in the first three compiled hits lists twenty recordings and the vector lane retrieved two of them
+- **WHEN** a note in the first three compiled hits lists twenty recordings, and two of them rank within `limit` in the vector lane
 - **THEN** search reads at most those two listed pages
 - **AND** the reply holds at most one of them after the note
 
@@ -63,45 +63,46 @@ Search SHALL place at most one cited recording in a call. A note in the last ret
 
 ### Requirement: A cited recording follows the caller's access
 
-Search SHALL NOT place a page that the caller may not read, or a page whose segment it cannot verify at its published bytes. The reply SHALL then hold none of that page's text. The step's outcome SHALL NOT depend on a page that the caller may not read.
+Search SHALL NOT place a page that the caller may not read, or a page whose indexed segment it cannot read. The reply SHALL then hold none of that page's text. The step's outcome SHALL NOT depend on a page that the caller may not read.
 
 #### Scenario: The caller may not read the recording
 
 - **WHEN** a note lists a recording that the caller may not read
 - **THEN** the reply holds neither the recording nor any of its text
-- **AND** the explanation names the same outcome as for a recording that the vector lane did not retrieve
+- **AND** the explanation names the same outcome as for a recording outside the call's `limit` in the vector lane
 
-#### Scenario: The recording changed after publication
+#### Scenario: The indexed segment cannot be read
 
-- **WHEN** a qualifying recording's bytes no longer match its published segment
+- **WHEN** search cannot read a qualifying recording's indexed segment
 - **THEN** search does not place it and reports incomplete retrieval
 
 ### Requirement: The cited recording step names its outcome
 
-When the step runs, the retrieval explanation SHALL name its outcome as `inserted`, `cited_not_retrieved` or `skipped_deadline`. A placed hit's ordering path SHALL name the step. When the request deadline skips the step, the reply's `budget.skipped` SHALL also name it.
+When the step may run, the final ordering of the retrieval explanation SHALL name one outcome: `inserted`, `already_shown`, `cited_not_retrieved`, `none_listed` or `skipped_deadline`. `none_listed` SHALL depend only on the candidate notes' `sources` fields. A placed hit's ordering path SHALL name the step. When the request deadline skips the step, the reply's `budget.skipped` SHALL name it.
 
 #### Scenario: A recording is placed
 
 - **WHEN** search places a cited recording after its note
 - **THEN** the explanation names the outcome `inserted`
 
-#### Scenario: No recording qualifies
+#### Scenario: The recording already shows
 
-- **WHEN** the step runs and no listed recording qualifies
+- **WHEN** a qualifying recording already ranks above its note or directly after it
+- **THEN** search leaves the order as it is
+- **AND** the explanation names the outcome `already_shown`
+
+#### Scenario: No candidate note lists a page
+
+- **WHEN** no candidate note lists a page in its `sources` field
+- **THEN** the explanation names the outcome `none_listed`
+
+#### Scenario: No listed recording qualifies
+
+- **WHEN** a candidate note lists pages and none of them qualifies
 - **THEN** the explanation names the outcome `cited_not_retrieved`
 
 #### Scenario: The deadline is spent
 
-- **WHEN** the request budget is spent before the step's first read
+- **WHEN** the request deadline has passed before the step's first read
 - **THEN** search places no recording
 - **AND** the explanation names `skipped_deadline` and `budget.skipped` names the step
-
-### Requirement: Projected search keeps its own ranking and passages
-
-When a governed projection serves a search, search SHALL NOT run the cited recording step. Projected passages SHALL keep their current window, without the whole-line rule. The projected path keeps its own transcript lift.
-
-#### Scenario: A governed projection serves the search
-
-- **WHEN** a governed projection serves a search whose top note lists a timed recording
-- **THEN** search places no cited recording
-- **AND** each projected passage keeps the window that the projected path sets

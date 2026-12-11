@@ -2,23 +2,23 @@
 
 ## 1. Passage
 
-- [ ] 1.1 In `find_parts.passage_in`, trim the passage of a timed audio or video page to whole timed lines. Keep today's cut when the matched line alone passes `MAX_PASSAGE_CHARS`.
-- [ ] 1.2 Take `transcript_match_at` from a line inside the passage. Use the first line of the matched segment, else the line that holds the query's anchor.
+- [ ] 1.1 Give `find_parts.passage_in` an explicit `whole_lines` argument, off by default. With it, trim the passage to whole timed lines when the timed-line parser reads the matched line. Keep today's cut when the matched line alone passes `MAX_PASSAGE_CHARS`. Turn it on only in `matched_passage`.
+- [ ] 1.2 On an audio or video hit, take `transcript_match_at` from the matched line of the trimmed passage.
 
 ## 2. Cited recording step
 
-- [ ] 2.1 Add the media page predicate beside the step, from `media_engines.SPEECH_KINDS` and the existing timed-line parser.
-- [ ] 2.2 After the transcript lift, read the `sources` links of the first three compiled hits. Match them to vector-lane candidates below each note. Read at most four listed pages for each note, highest similarity first.
-- [ ] 2.3 Read a candidate's segment with the proof-bound chunk read of selected hits. In its passage, withhold today's media spans and the caller's carrier spans. Place at most one recording, directly after its note.
-- [ ] 2.4 Check the request deadline before the step's first read. Record `inserted`, `cited_not_retrieved` or `skipped_deadline` in the retrieval explanation.
+- [ ] 2.1 At hit selection, add vector-lane pages within the rank gate (rank at most `limit`) through `extra_paths`. Keep only audio or video pages that a selected compiled page lists in `sources` by path. Check the request deadline before the first page read.
+- [ ] 2.2 In `finish()`, after the transcript lift, read the first three compiled hits among the returned positions before the last. Place the first qualifying recording that ranks below its note directly after it. Place at most one.
+- [ ] 2.3 Record `inserted`, `already_shown`, `cited_not_retrieved`, `none_listed` or `skipped_deadline` in the retrieval explanation's final ordering. Name the step on a placed hit's ordering path.
 
 ## 3. Proof
 
-- [ ] 3.1 Test through `find` on a temporary vault with semantic segments on. A note lists a timed recording in another language, and a query paraphrases a moment that the note omits. Expect the recording directly after the note, a passage that opens on a timed line, and `transcript_match_at` on a line of the passage.
-- [ ] 3.2 Test the refusals: a recording outside the vector lane, one that the caller may not read, and a note in the last returned position. Also test an explicit `prefer_compiled`, a keyword-mode call and a spent deadline. Expect no placement and the outcome that the spec names.
-- [ ] 3.3 Count page reads: a note that lists many sources costs no read for a source outside the vector lane.
-- [ ] 3.4 Compare the retrieval goldens before and after. Run a paired latency measurement on the same generated reference, before and after. Evidence: a run file, noted in the PR.
-- [ ] 3.5 Add a case to the real-model incident replay set. Its seed vault holds a note in one language and a timed recording in another, with semantic segments on. The case passes when the agent cites the recording and quotes the time of the matched line.
+- [ ] 3.1 Test through the search operation on a temporary vault with English distractor pages, so a page that only the vector lane ranks does not reach the top on its own. A note lists a timed recording in another language, and a query paraphrases a moment that the note omits. Expect the recording directly after the note, a passage that opens on a timed line, and `transcript_match_at` on the matched line. Show that the test fails on `main` first.
+- [ ] 3.2 Test the refusals: a recording outside the rank gate, a recording that the caller may not read, and an explicit `prefer_compiled`. Expect no placement and the outcome that the spec names.
+- [ ] 3.3 Test that `passage_in` without `whole_lines` returns what it returned before, so projected passages do not change.
+- [ ] 3.4 Test the outcomes `none_listed` and `skipped_deadline`.
+- [ ] 3.5 Run the real-model incident replay case `rainwater-recollection-reports-the-recordings-passage-with-time-and-label` on `main` and on this change. Expect it to fail on `main` and pass on this change.
+- [ ] 3.6 Compare the retrieval goldens before and after, and report how often the step fires. Run a paired latency measurement, before and after, on a reference where the step fires. Evidence: a run file, noted in the PR.
 
 ## 4. Delivery
 
