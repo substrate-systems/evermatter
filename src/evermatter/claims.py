@@ -9,7 +9,7 @@ proximity band already flagged.
 
 The design keeps these constraints:
 - **No mandatory inline syntax.** Claims are extracted from the claim-bearing
-  sections exomem pages *already* have (`## Claim`, `## Conclusion`, `## Decision`)
+  sections Evermatter pages *already* have (`## Claim`, `## Conclusion`, `## Decision`)
   with an H1 + lead-paragraph fallback, so the user is never asked to write in a
   special format. Extraction is deterministic and section-based (no LLM required
   for v1); an optional LLM-distillation path can slot in behind
@@ -104,7 +104,7 @@ CLAIM_MAX_WORDS = 120
 _HEADER_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 
 # Per page type, the H2 section(s) that carry the page's CONCLUSION, in priority order, come from
-# the note-type registry's `claim_sections` (page-types.md names the sections exomem pages
+# the note-type registry's `claim_sections` (page-types.md names the sections Evermatter pages
 # already have; nothing new is imposed on the user). A type with none, or a page missing its
 # preferred section, falls back to the union scan + H1/lead-paragraph in `extract_claim_text`,
 # so extraction NEVER requires a particular section to be present.

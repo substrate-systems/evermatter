@@ -1043,7 +1043,7 @@ def _our_entries(data: dict) -> list[dict]:
         for group in groups
         if isinstance(group, dict)
         for hook in group.get("hooks", [])
-        if isinstance(hook, dict) and hook_module._is_exomem_entry(hook)
+        if isinstance(hook, dict) and hook_module._is_evermatter_entry(hook)
     ]
 
 

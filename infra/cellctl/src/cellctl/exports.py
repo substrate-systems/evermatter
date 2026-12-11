@@ -147,7 +147,7 @@ def export_state(item: ExportRow) -> dict:
 def etag_digest(etags: list[str]) -> str:
     """C6's part report: SHA-256 over one "<part number> <ETag>" line per part,
     in part order, each ETag without its surrounding quotes. The cell's
-    `exomem cell-export` computes the same digest from its upload responses."""
+    `cell-export` command computes the same digest from its upload responses."""
 
     lines = "".join(f"{number} {etag.strip(chr(34))}\n" for number, etag in enumerate(etags, 1))
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()

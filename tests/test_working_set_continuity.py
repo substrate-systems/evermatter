@@ -1165,7 +1165,7 @@ def test_both_arguments_are_optional_on_the_one_leaf() -> None:
 def test_the_short_cli_alias_passes_both_arguments_through(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`exomem activate` is a hand-written alias rather than a derived
+    """`evermatter activate` is a hand-written alias rather than a derived
     subcommand, so a new leaf argument does not reach it for free."""
     from evermatter.__main__ import main as cli_main
 

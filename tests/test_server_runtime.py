@@ -1091,8 +1091,8 @@ def test_stdio_transport_activates_when_the_pipe_opens_not_on_the_fallback_timer
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60.0)
-    mcp = server.ExomemFastMCP("stdio-activation-probe", lifespan=activation.lifespan())
-    mcp._exomem_local_runtime_activation = activation
+    mcp = server.EvermatterFastMCP("stdio-activation-probe", lifespan=activation.lifespan())
+    mcp._evermatter_local_runtime_activation = activation
 
     class _ClientClosesOnceWorkersStart(io.RawIOBase):
         # The client sends nothing and closes stdin when the workers start,
@@ -1777,7 +1777,7 @@ def test_a_service_started_with_the_dreamer_off_starts_it_when_switched_on(
 ) -> None:
     """The managed service is upgraded in place and rarely restarted. A worker
     that only the boot-time setting could start never started at all: the
-    owner's `exomem dreamer on` changed nothing, and no tick ever created the
+    owner's `evermatter dreamer on` changed nothing, and no tick ever created the
     sidecar."""
     import time
 

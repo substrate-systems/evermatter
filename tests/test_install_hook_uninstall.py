@@ -61,7 +61,7 @@ def _entries(data: dict) -> list[dict]:
 
 
 def _ours(data: dict) -> list[dict]:
-    return [hook for hook in _entries(data) if hook_module._is_exomem_entry(hook)]
+    return [hook for hook in _entries(data) if hook_module._is_evermatter_entry(hook)]
 
 
 def _add_foreign(settings: Path) -> None:
@@ -182,7 +182,7 @@ def test_a_second_uninstall_changes_nothing_and_writes_no_backup(
 def test_uninstall_takes_the_learning_instruction_out_of_claude_md_and_nothing_else(
     tmp_path: Path,
 ) -> None:
-    """`exomem setup` may have placed the learning instruction in the user's own
+    """`evermatter setup` may have placed the learning instruction in the user's own
     CLAUDE.md. Uninstall must take back exactly that span: the rest of the file
     is the user's, and leaving the span would keep agents saving after the user
     removed Evermatter.

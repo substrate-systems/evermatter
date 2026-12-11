@@ -1,4 +1,4 @@
-"""The declared offline migration of file collections into the store, `exomem collections migrate`.
+"""The declared offline migration of file collections into the store, `evermatter collections migrate`.
 
 OpenSpec move-structured-collections-to-sqlite P1b.3 and P1b.3b, design §10 and §16 A5.
 Each case drives what an owner runs: the CLI with the service stopped and the operator
@@ -161,7 +161,7 @@ def stop_writer():
 
 
 def migrate(root, step, *, operator=True):
-    """`exomem collections migrate --<step>`, the operator credential set only in the apply shell."""
+    """`evermatter collections migrate --<step>`, the operator credential set only in the apply shell."""
     with pytest.MonkeyPatch.context() as shell:
         if operator:
             shell.setenv(OPERATOR, "operator")

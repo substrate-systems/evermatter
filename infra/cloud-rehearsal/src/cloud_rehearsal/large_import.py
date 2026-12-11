@@ -76,19 +76,19 @@ CELL_COLLECTION = {"notes": "Imported notes", "media": "Imported media"}
 # The product values that the fixture and the volume are sized from: the adoption ceiling, then the import reserve
 # (the free space that a rebuild and an import leave to canonical writes). Both come from the product, never restated here.
 LIMITS_SCRIPT = """import os
-from exomem import client_artifacts, cloud_cell, cloud_import
+from evermatter import client_artifacts, cloud_cell, cloud_import
 os.environ[cloud_cell.CLOUD_MODE_ENV] = '1'
 print(client_artifacts.adoption_ceiling())
 print(cloud_import.reserve_bytes_from_env())
 """
 POD_LIMITS_SCRIPT = """import json
-from exomem import client_artifacts, cloud_import
+from evermatter import client_artifacts, cloud_import
 print(json.dumps([client_artifacts.adoption_ceiling(), cloud_import.reserve_bytes_from_env()]))
 """
 RECEIPT_SCRIPT = """import json, sys
 from pathlib import Path
-from exomem import import_stage
-from exomem.state_paths import vault_state_dir
+from evermatter import import_stage
+from evermatter.state_paths import vault_state_dir
 vault = Path('/data/vault')
 receipt = json.loads((vault_state_dir(vault) / 'cloud-imports' / (sys.argv[1] + '.json')).read_text())
 print(json.dumps({'proof': import_stage.CLOUD_PROOF, 'members': receipt['members'], 'result': receipt.get('result')}))
@@ -111,7 +111,7 @@ print(json.dumps(found))
 STAGE_GONE_SCRIPT = "import json, os, sys; print(json.dumps(not os.path.exists('/data/vault/_Imports/' + sys.argv[1])))"
 INDEX_SCRIPT = """import json, sys, time
 from pathlib import Path
-from exomem import adoption_plan
+from evermatter import adoption_plan
 root = Path('/data/vault')
 laps, index = [], []
 for _ in range(int(sys.argv[1])):
@@ -126,7 +126,7 @@ print(json.dumps({'laps': laps, 'entries': len(index), 'sources': sources}))
 # The cell's mutation journal, one row per mutation attempt: how many rows it holds and how many refused writes
 # (`MUTATION_BUSY`) it recorded, by command. The row names no cause (`holder_overdue`); the agent's own refusals do.
 REFUSAL_SCRIPT = """import json, os
-from exomem import mutation_journal
+from evermatter import mutation_journal
 busy, rows, inode = {}, 0, None
 try:
     with open(mutation_journal.journal_path(), encoding='utf-8') as handle:
@@ -149,7 +149,7 @@ print(json.dumps({'rows': rows, 'busy_by_command': busy, 'inode': inode}))
 # read says why and the rest still prints.
 HANG_SCRIPT = """import json
 from pathlib import Path
-from exomem import mutation_journal, mutation_lock, writer_lease
+from evermatter import mutation_journal, mutation_lock, writer_lease
 found = {'boundary': None, 'journal_tail': None}
 try:
     state_dir = writer_lease.LeaseConfig.from_env().state_dir
@@ -170,7 +170,7 @@ print(json.dumps(found, default=str))
 # line that is not whole yet (the ledger is being appended to), gives None or is skipped. The ledger keeps a bounded
 # number of rows, so reading the whole live file is cheap.
 LEDGER_SCRIPT = """import json
-from exomem import call_ledger
+from evermatter import call_ledger
 head, rows = 0, []
 try:
     with open(call_ledger.ledger_path(), encoding='utf-8') as handle:
@@ -191,7 +191,7 @@ print(json.dumps({'head': head, 'rows': rows}))
 # The queues that hold files still to be indexed. A reading that fails is None, never 0.
 DRAIN_SCRIPT = """import json
 from pathlib import Path
-from exomem import deferred_index
+from evermatter import deferred_index
 vault = Path('/data/vault')
 counts = {}
 for name in ('status', 'full_status', 'graph_status'):

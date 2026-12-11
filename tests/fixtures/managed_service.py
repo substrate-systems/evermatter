@@ -51,10 +51,10 @@ def worker(root, socket_path, standby=False):
     from starlette.responses import JSONResponse
 
     from evermatter import readiness, service_standby
-    from evermatter.server import ExomemFastMCP
+    from evermatter.server import EvermatterFastMCP
     from evermatter.server_transport import PrimeMcpSSEMiddleware
     from evermatter.service_ingress import WORKER_KEEP_ALIVE_SECONDS
-    from evermatter.session_oauth import ExomemSessionOAuthProxy
+    from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
     vault_root = Path(os.environ["EVERMATTER_VAULT_PATH"])
     if (root / "fail-start").exists():
@@ -111,7 +111,7 @@ def worker(root, socket_path, standby=False):
         async def verify_token(self, token):
             return None
 
-    oauth = ExomemSessionOAuthProxy(
+    oauth = EvermatterSessionOAuthProxy(
         session_authority=authority(root),
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",
@@ -124,7 +124,7 @@ def worker(root, socket_path, standby=False):
         jwt_signing_key=SIGNING_ROOT,
         require_authorization_consent=False,
     )
-    app = ExomemFastMCP("managed-fixture", auth=oauth)
+    app = EvermatterFastMCP("managed-fixture", auth=oauth)
 
     @app.tool
     async def counted(marker: str, delay: float = 0) -> dict:

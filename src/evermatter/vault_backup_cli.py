@@ -1,7 +1,7 @@
-"""`exomem backup`: the owner's commands for the personal vault backup (OpenSpec change `add-personal-vault-backup`).
+"""`evermatter backup`: the owner's commands for the personal vault backup (OpenSpec change `add-personal-vault-backup`).
 
 The commands run in a shell on the machine that holds the vault, so the person who runs one is the owner, as for
-`exomem status`. There is no MCP tool or HTTP route for them: a restore writes bytes anywhere on the host's disk.
+`evermatter status`. There is no MCP tool or HTTP route for them: a restore writes bytes anywhere on the host's disk.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from . import vault_backup
 
 
 def summary_line(block: dict[str, Any]) -> str:
-    """One line for `exomem status`: the state, then each activity's last outcome and its next due time."""
+    """One line for `evermatter status`: the state, then each activity's last outcome and its next due time."""
     if block["state"] != vault_backup.CONFIGURED:
         return str(block.get("message") or block["state"])
     parts = [

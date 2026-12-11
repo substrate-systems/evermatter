@@ -39,7 +39,7 @@ from .theme import Skin
 # Chrome
 # --------------------------------------------------------------------------- #
 class AppHeader(Horizontal):
-    """Row zero: `exomem  <Screen>` left, `<vault> · <mode>` right."""
+    """Row zero: `Evermatter  <Screen>` left, `<vault> · <mode>` right."""
 
     def __init__(self, screen_title: str):
         super().__init__(id="app-header")
@@ -363,7 +363,7 @@ class RecoveryPanel(Vertical):
 # --------------------------------------------------------------------------- #
 # Modals
 # --------------------------------------------------------------------------- #
-class ExomemModal(ModalScreen[str | None]):
+class EvermatterModal(ModalScreen[str | None]):
     """Bordered box: title, body, options, and a hint saying what is NOT saved.
 
     `esc` always closes with no effect — the hint line says so in words, so
@@ -433,7 +433,7 @@ class ExomemModal(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-class ConfirmModal(ExomemModal):
+class ConfirmModal(EvermatterModal):
     """A two-way governed question; returns "confirm" only on explicit consent."""
 
     def __init__(self, title: str, body: str, confirm: str, cancel: str, hint: str):

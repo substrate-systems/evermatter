@@ -27,7 +27,7 @@ from ..widgets import (
     RecoveryPanel,
     receipt,
 )
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 
 def scan_report(report: dict, folder: Path, skin: Skin, budget: int) -> Text:
@@ -73,7 +73,7 @@ def scan_report(report: dict, folder: Path, skin: Skin, budget: int) -> Text:
     return text
 
 
-class AdoptScreen(ExomemScreen):
+class AdoptScreen(EvermatterScreen):
     SCREEN_TITLE = "Adopt"
 
     FOOTER_KEYS = (
@@ -84,7 +84,7 @@ class AdoptScreen(ExomemScreen):
     )
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         Binding("m", "write_mode('save-manifest')", "save manifest"),
         Binding("c", "write_mode('copy-as-sources')", "copy as sources"),
     ]

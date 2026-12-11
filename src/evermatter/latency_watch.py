@@ -675,7 +675,7 @@ def archive_generations_newest_first(archive_dir: Path | None) -> list[Path]:
     mtime says anything about age (a restore, a copy without `-p`, or a
     container rebuild rewrites every mtime). The rows carry the order, and
     the first row of a segment is enough to place it: the same rule
-    `obs_cli._ledger_archive_generations` applies for `exomem logs`.
+    `obs_cli._ledger_archive_generations` applies for `evermatter logs`.
     """
     import json
 

@@ -38,7 +38,7 @@ from evermatter.service_ingress import (
     LocalListener,
     ServiceIngress,
 )
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example"
 AUDIENCE = f"{ISSUER}/mcp"
@@ -60,7 +60,7 @@ class _NeverExternalVerifier:
 
 
 def _probe_app(vault: Path, *, auth: Any, middleware: list | None = None) -> Any:
-    mcp = server.ExomemFastMCP("local-ingress-probe", auth=auth)
+    mcp = server.EvermatterFastMCP("local-ingress-probe", auth=auth)
     mcp.add_middleware(AuthorizationSessionMiddleware(vault))
 
     @mcp.tool(name=TOOL_NAME)
@@ -104,8 +104,8 @@ def _authorities(tmp_path: Path) -> tuple[SessionAuthority, SessionAuthority]:
     return public, local
 
 
-def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> ExomemSessionOAuthProxy:
-    return ExomemSessionOAuthProxy(
+def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> EvermatterSessionOAuthProxy:
+    return EvermatterSessionOAuthProxy(
         session_authority=public,
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",

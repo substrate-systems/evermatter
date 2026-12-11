@@ -200,10 +200,10 @@ def test_the_cli_and_the_terminal_ui_refuse_the_vault_that_the_service_refuses(
         refusal = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
         assert refusal["error"]["code"] == availability.NOT_SERVED
         return
-    from evermatter.tui.backend import ExomemBackend
+    from evermatter.tui.backend import EvermatterBackend
 
-    monkeypatch.setattr(ExomemBackend, "_apply_lean_fallback", staticmethod(lambda: None))
-    backend = ExomemBackend(str(store_mode_vault))
+    monkeypatch.setattr(EvermatterBackend, "_apply_lean_fallback", staticmethod(lambda: None))
+    backend = EvermatterBackend(str(store_mode_vault))
     assert backend.resolve_vault().initialized
     with pytest.raises(CollectionStoreError) as refused:
         backend.start_runtime()

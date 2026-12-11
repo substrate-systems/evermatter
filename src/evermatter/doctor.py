@@ -1,4 +1,4 @@
-"""Local install preflight checks for exomem.
+"""Local install preflight checks for Evermatter.
 
 `doctor` is deliberately CLI-only and read-only: it inspects the host, Python
 environment, vault path, optional dependency imports, and environment variables.
@@ -77,7 +77,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 #:
 #: The `--reconcile` is not decoration, and the name here understates the reach:
 #: this is also how the derived graph is recovered and how orphaned rebuild
-#: temporaries are reclaimed. Bare `exomem maintain` is the read-only audit. It
+#: temporaries are reclaimed. Bare `evermatter maintain` is the read-only audit. It
 #: parses, runs, and exits 0 without repairing anything, which is the worse of
 #: the two failure modes — an operator who follows it sees success and concludes
 #: the diagnosis was wrong. Every remediation that asks for repair routes
@@ -1051,7 +1051,7 @@ def _check_deferred_index_backlog(vault_root: Path | None) -> DoctorCheck:
         )
     if in_store_mode:
         # Migration leaves file mode's queue in place, and a store commit drains nothing from it: the
-        # vectors follow the store's audit trail. A warning here would name `exomem index`, which a
+        # vectors follow the store's audit trail. A warning here would name `evermatter index`, which a
         # store-mode vault refuses.
         return _check(
             "deferred_index_backlog",
@@ -2747,7 +2747,7 @@ def _windows_process_samples() -> list[tuple[int, int, str, int | None]]:
     return samples
 
 
-def _list_exomem_processes() -> list[dict[str, object]]:
+def _list_evermatter_processes() -> list[dict[str, object]]:
     """Every OTHER evermatter session process, with what it costs.
 
     The census is per-platform because the tools are; the filter is shared,
@@ -2800,7 +2800,7 @@ _LOOPBACK_SERVICE_HINT = (
 )
 
 def _check_runtime_processes() -> DoctorCheck | None:
-    rows = _list_exomem_processes()
+    rows = _list_evermatter_processes()
     if not rows:
         return None
     memory = process_memory.aggregate_memory(rows)
@@ -3172,7 +3172,7 @@ def _check_models_cache() -> DoctorCheck:
     expected = [embeddings.MODEL_NAME]
     # The reranker and the torch CLIP are sentence-transformers models. On a lane
     # that withholds torch they can never be cached, so listing them as misses is
-    # a WARN no action can clear — and `exomem warm`, the remediation, cannot
+    # a WARN no action can clear — and `evermatter warm`, the remediation, cannot
     # fetch them either. The ONNX image tower is expected only where Pillow can
     # decode images; warm skips it otherwise.
     if _serves_reranker_and_clip(backend):

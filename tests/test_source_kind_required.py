@@ -32,7 +32,7 @@ from evermatter import commands, mutation_terminal, product_invoke
 from evermatter import schema as schema_module
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import library_scope
-from evermatter.tui.backend import ExomemBackend
+from evermatter.tui.backend import EvermatterBackend
 
 KB = "Knowledge Base"
 
@@ -260,7 +260,7 @@ def test_a_url_refusal_names_what_to_capture_instead(
 # No agent in the loop: recorded as unclassified, reported as debt
 # ---------------------------------------------------------------------------
 def test_the_terminal_ui_records_a_kindless_thought_as_unclassified(vault: Path) -> None:
-    backend = ExomemBackend(str(vault))
+    backend = EvermatterBackend(str(vault))
     assert backend.resolve_vault().initialized
 
     result = backend.capture_thought("Call the plumber about the valve.", "Plumber")
@@ -304,7 +304,7 @@ def test_a_kindless_out_of_band_upload_is_recorded_as_unclassified(
 def test_unclassified_sources_are_reported_as_debt_on_the_next_agent_capture(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
-    ExomemBackend(str(vault)).capture_thought(
+    EvermatterBackend(str(vault)).capture_thought(
         "Buy filters for the furnace.", "Furnace filters"
     )
 
@@ -418,7 +418,7 @@ def test_a_restricted_caller_gets_no_debt_count(
 
 
 def test_programmatic_capture_cannot_reuse_the_tui_exception(vault: Path) -> None:
-    ExomemBackend(str(vault)).capture_thought("Fix the tap.", "Tap")
+    EvermatterBackend(str(vault)).capture_thought("Fix the tap.", "Tap")
     before = _vault_files(vault)
 
     with pytest.raises(OpError, match="SOURCE_KIND_REQUIRED"):

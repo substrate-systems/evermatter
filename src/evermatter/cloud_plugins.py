@@ -70,7 +70,7 @@ _CLAUDE_PLUGIN_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 # spellings `evermatter@<release>` and `evermatter==<release>` admit the suffix,
 # and the old `exomem` spellings stay under the same rule during the
 # compatibility window. A pinned extras form, `evermatter[link]==<release>`, is pinned like the plain one.
-_MUTABLE_EXOMEM_INSTALL = re.compile(
+_MUTABLE_EVERMATTER_INSTALL = re.compile(
     r"(?:evermatter|exomem)@latest|(?:uvx?|pipx?|pip3?)\s+(?:(?:tool\s+)?install\s+)?[\"']?(?:evermatter|exomem)\b(?![\w=@-])(?!\[[\w,-]+\]==)"
 )  # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of pip/uv installer names for a submission lint, not a vocabulary.
 
@@ -152,7 +152,7 @@ def _validate_openai(root: Path, package: Path) -> None:
     if any(declares(manifest, "apps") for manifest in manifests) or any(package.rglob(".app.json")):
         raise ValueError("OpenAI public submission does not support app references")
     for document in package.rglob("*.md"):
-        if _MUTABLE_EXOMEM_INSTALL.search(
+        if _MUTABLE_EVERMATTER_INSTALL.search(
             document.read_text(encoding="utf-8", errors="replace")
         ):
             raise ValueError(

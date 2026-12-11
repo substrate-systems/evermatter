@@ -1,4 +1,4 @@
-"""`exomem personalize` — turn a vault scan into a starter access policy.
+"""`evermatter personalize` — turn a vault scan into a starter access policy.
 
 Per-vault behavior is governed by ``<managed root>/_access.yaml`` (``readonly:`` /
 ``excluded:`` subtree lists, read by ``access.py``). Users shouldn't have to hand-write

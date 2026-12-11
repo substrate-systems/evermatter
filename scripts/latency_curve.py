@@ -51,7 +51,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
-# --- Isolate this benchmark from any host/service config BEFORE importing exomem.
+# --- Isolate this benchmark from any host/service config BEFORE importing Evermatter.
 # Every measured find() must run all lanes (no hot-cache short-circuit) and must
 # not spawn the warm thread / file watcher / load a committed ranking config.
 os.environ.setdefault("EVERMATTER_FIND_CACHE_SIZE", "0")  # measure lanes, not the cache

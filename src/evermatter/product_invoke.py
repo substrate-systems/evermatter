@@ -1,6 +1,6 @@
 """Shared in-process product-command invocation for CLI-family surfaces.
 
-The CLI (`__main__._core_op_main`) and the terminal UI (`exomem tui`) reach the
+The CLI (`__main__._core_op_main`) and the terminal UI (`evermatter tui`) reach the
 unified command registry through this one seam so their semantics cannot drift:
 registry lookup, `Param` coercion, vault resolution (including the pre-init
 allowances for `browse_memory` and `adopt_vault` scan-only), conditional

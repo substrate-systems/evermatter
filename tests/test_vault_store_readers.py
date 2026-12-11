@@ -1569,13 +1569,13 @@ def test_the_terminal_ui_counts_the_stored_notes_and_starts_no_file_warm_up(
     """A session that starts the file warm-up in a store-mode vault builds its catalogue and drain
     queues from files that the vault does not have, and its home screen counts a note that only the
     store holds as none."""
-    from evermatter.tui.backend import ExomemBackend
+    from evermatter.tui.backend import EvermatterBackend
 
     started = []
     monkeypatch.setattr(warmup, "start_background", lambda root: started.append(root))
     # The lean fallback sets process-wide environment variables, which this test must not leak.
-    monkeypatch.setattr(ExomemBackend, "_apply_lean_fallback", staticmethod(lambda: None))
-    backend = ExomemBackend(str(stored))
+    monkeypatch.setattr(EvermatterBackend, "_apply_lean_fallback", staticmethod(lambda: None))
+    backend = EvermatterBackend(str(stored))
     assert backend.resolve_vault().initialized
     notes = backend.corpus_size()["notes"]
 
