@@ -203,7 +203,7 @@ def _decode(line: str) -> dict | None:
         reply = json.loads(line)
     except ValueError:
         return None
-    if not isinstance(reply, dict) or not isinstance(reply.get("outcome"), str) or reply["outcome"] not in _OUTCOMES:
+    if not isinstance(reply, dict) or not isinstance(reply.get("outcome"), str) or reply["outcome"] not in _OUTCOMES:  # nosemgrep: ep-lexical-intent -- the tags are this module's own worker protocol, a closed set
         return None
     cpu = reply.get("cpu_ms")
     if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) or not math.isfinite(cpu) or cpu < 0:
@@ -211,7 +211,7 @@ def _decode(line: str) -> dict | None:
     return reply
 
 
-_OUTCOMES = frozenset({"done", "refused", "memory", "crash"})
+_OUTCOMES = frozenset({"done", "refused", "memory", "crash"})  # nosemgrep: ep-word-set -- the closed set of this module's own worker protocol tags
 
 
 def _terminate(process: subprocess.Popen | None) -> None:

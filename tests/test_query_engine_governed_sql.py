@@ -18,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 
 import pytest
 from test_collection_rollups import manifest
@@ -632,9 +632,11 @@ def test_closing_a_worker_that_does_not_leave_does_not_hold_the_caller(monkeypat
     worker.directory  # starts the process
     monkeypatch.setattr(sql_worker, "_terminate", stop_instead_of_kill)
     started = time.monotonic()
+    closing = Thread(target=worker.close, daemon=True)
+    closing.start()
     try:
-        worker.close()
-        assert time.monotonic() - started < sql_worker.TEARDOWN_SECONDS + 2.0
+        closing.join(sql_worker.TEARDOWN_SECONDS + 2.0)
+        assert not closing.is_alive() and time.monotonic() - started < sql_worker.TEARDOWN_SECONDS + 2.5
     finally:
         for process in stopped:
             os.killpg(process.pid, signal.SIGKILL)
