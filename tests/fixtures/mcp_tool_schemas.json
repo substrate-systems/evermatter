@@ -334,11 +334,11 @@
     }
   },
   "decide_review_item": {
-    "description": "Record the person's review decision.",
+    "description": "Record the person's choice.",
     "inputSchema": {
       "properties": {
         "review_item": {
-          "description": "A list_review_items id, advisory ref or kept-save ref.",
+          "description": "Review ID, advisory or kept-save ref.",
           "type": "string"
         },
         "decision": {
@@ -359,26 +359,26 @@
             "superseded"
           ],
           "type": "string",
-          "description": "For settle, the earlier save's outcome. Use superseded for a read-first save only when a new message asks for the change again or says to drop it, after you have told the person what the target holds."
+          "description": "For read-first saves, say what the target holds. Supersede only on a new request to retry or drop it."
         },
         "until": {
           "type": "string",
-          "description": "Date the snooze ends."
+          "description": "Snooze end date."
         },
         "why": {
           "type": "string"
         },
         "relation": {
           "type": "string",
-          "description": "For accept, choose if several are offered."
+          "description": "Choose a relation to accept."
         },
         "vocabulary_ref": {
           "type": "string",
-          "description": "The new relation's decision ref."
+          "description": "New relation decision ref."
         },
         "vocabulary_fingerprint": {
           "type": "string",
-          "description": "Fingerprint of that decision."
+          "description": "Its fingerprint."
         },
         "detail": {
           "enum": [
