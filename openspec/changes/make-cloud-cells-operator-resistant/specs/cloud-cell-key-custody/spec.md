@@ -527,12 +527,13 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: Sign-in factor changes under the lock need an unwrap ceremony
 
-While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check. A removal SHALL also need the app check, after the proof. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply, and a proof SHALL NOT replace it.
+While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check. A removal SHALL also need the app check, after the proof, except the app's removal through its notified wait (task 5.14). A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply, and a proof SHALL NOT replace it.
 
 #### Scenario: A stolen passkey under the lock
 
 - **WHEN** an attacker with a session and a stolen sign-in passkey that holds no wrap on the cell asks, under the tenant lock, to remove the owner's app or another passkey, or to confirm an app of their own
-- **THEN** the platform refuses each change, and the account's factors stay unchanged
+- **THEN** the platform refuses each change at once, and the account's factors stay unchanged
+- **AND** with the mailbox too, the attacker can start only the app's notified removal wait, which any ceremony cancels
 
 #### Scenario: The owner removes a factor under the lock
 
@@ -554,7 +555,7 @@ While the tenant lock is on, an owner session's sign-in factor changes in Home (
 
 - **WHEN** an owner under the tenant lock who lost the app device, holds no code and still has a sign-in passkey asks to remove the app
 - **THEN** the platform starts the notified wait for that removal, after a passkey check and a fresh emailed code
-- **AND** the cell locking does not end that wait, and when it matures the app is removed
+- **AND** the cell locking does not end that wait, and once it matures, using it with the start checks again removes the app
 
 #### Scenario: A proof with the lock off
 
@@ -740,7 +741,7 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 #### Scenario: The notices name the operation
 
 - **WHEN** the platform sends a wait's email, Home notice or reply notice
-- **THEN** the notice names the operation that the wait is for: export, deletion or re-key
+- **THEN** the notice names the operation that the wait is for: export, deletion, re-key or the app's removal
 
 #### Scenario: The real owner cancels
 
@@ -784,7 +785,7 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 
 #### Scenario: The cell locks while the wait is live
 
-- **WHEN** the cell locks while a wait is live
+- **WHEN** the cell locks while an export, deletion or re-key wait is live
 - **THEN** the wait ends, and an owner with no secret left cannot unlock the cell, so the vault is lost
 
 #### Scenario: The cell locks after a use, before the re-key's export completes
