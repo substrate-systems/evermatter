@@ -10,7 +10,7 @@ stated explicitly.
 
 Scope: all benchmark code and artifacts in this repository, plus read-only
 inspection of three sibling checkouts — upstream Basic Memory
-(`../basic-memory`), the Basic Memory fork carrying an Exomem benchmark
+(`../basic-memory`), the Basic Memory fork carrying an Evermatter benchmark
 provider (`../basic-memory-exomem-provider`), and the Supermemory monorepo
 (`../supermemory`).
 
@@ -90,7 +90,7 @@ membench's competitor adapters/renderers
 retired by policy and left retired; sibling worktrees duplicating merged
 work.
 
-**Missing entirely:** any Supermemory integration on the Exomem side (none
+**Missing entirely:** any Supermemory integration on the Evermatter side (none
 has ever existed here); a MemoryBench checkout; any LongMemEval dataset on
 disk; any executed LME run; LongMemEval-V2 anything; STALE/MemOps anything;
 CI coverage for the bench suites.
@@ -108,13 +108,13 @@ sharpest instances:
    Memory's vector index (4b.41 — voided the first headline result);
    `EXOMEM_DISABLE_CLIP=1` zeroed *text* retrieval (4b.24); a 3.12→3.14
    interpreter change took retrieval 452 hits → 0 and was investigated as a
-   product regression; Exomem soft-degrades to keyword when
+   product regression; Evermatter soft-degrades to keyword when
    `sentence_transformers` is missing (4b.30 — correct product behavior,
    catastrophic benchmark behavior).
 2. **Author-configured competitors.** The renderer fed Basic Memory 376
    oracle-normalised fact lines phrased in query vocabulary (voided the
    second headline result, in the opposite direction); the profile contract
-   de-tuned Exomem specifically. This class recurred across two full repair
+   de-tuned Evermatter specifically. This class recurred across two full repair
    rounds and flipped direction each time — the structural reason the
    2026-08-08 independent audit returned REJECT and the rescope retired
    self-authored comparison.
@@ -236,7 +236,7 @@ socket guard proving zero provider calls.
 
 | Provider | Open question | How the programme exposes it |
 |---|---|---|
-| Exomem | Does compiled/native mode earn its cost over source-only? | `exomem-source-only` vs `exomem-native` are separate rows; write-agent budget envelope published |
+| Evermatter | Does compiled/native mode earn its cost over source-only? | `exomem-source-only` vs `exomem-native` are separate rows; write-agent budget envelope published |
 | Exomem | Does the soft-degrade honesty problem (4b.30) bite users? | Lane D failure-transparency injects the fault and reports what the user sees |
 | Basic Memory | Is semantic search actually on? | Fail-closed readiness: `search_vector_chunks` count > 0 + config + log line; `reindex` exit codes explicitly distrusted |
 | Basic Memory | Is git history a fair substitute for a revision store? | Two rows (`native-git` / `native-nogit`); split assertions (retention vs linkage), disclosure not penalty |
@@ -244,7 +244,7 @@ socket guard proving zero provider calls.
 | Supermemory | Hosted vs local — same product? | Never collapsed; hosted runs proprietary extraction and is always a separate row |
 | Supermemory | What org-level config shaped the run? | `GET /v3/settings` captured verbatim into every manifest |
 | All | Who authored each configuration value? | Config-provenance table per provider (file:line or docs URL); a knob without provenance refuses to run |
-| All | How much glue did Exomem author? | Fairness matrix publishes LOC + endpoint counts per projector/driver; gross asymmetry is itself a finding |
+| All | How much glue did Evermatter author? | Fairness matrix publishes LOC + endpoint counts per projector/driver; gross asymmetry is itself a finding |
 
 ---
 
@@ -254,8 +254,8 @@ The minimal change that makes comparison trustworthy is **not a rewrite** —
 it is a provider-neutral protocol substrate (events, manifests, traces,
 leakage scanning, isolation canaries, readiness, budget) plus
 **inversion of configuration authorship**: competitor rows come from
-competitor-authored harnesses and providers (bm-bench, MemoryBench), Exomem
-enters those harnesses as a guest, and residual Exomem-authored glue is
+competitor-authored harnesses and providers (bm-bench, MemoryBench), Evermatter
+enters those harnesses as a guest, and residual Evermatter-authored glue is
 provenance-cited, disclosed, and adversarially reviewed. Full rationale and
 the supersession of the rescope change's retirement clause:
 `docs/adr/0002-competitive-eval-architecture.md` and OpenSpec change
