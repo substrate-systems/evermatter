@@ -710,6 +710,16 @@
             "maxGiB": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "The largest file one session commits, rendered as EVERMATTER_UPLOAD_SESSION_MAX_BYTES."}
           }
         },
+        "workspaceClaims": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cellIds", "membershipPublicKey"],
+          "description": "govern-workspaces-and-releases: the cells that serve workspace members, and the key that verifies a membership revision.",
+          "properties": {
+            "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}, "description": "The cells that take workspace claims. Empty serves none."},
+            "membershipPublicKey": {"type": "string", "maxLength": 1024, "description": "The PEM public half of the account service's membership revision signing key."}
+          }
+        },
         "artifactSigningKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "artifactSigningKeySecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
         "image": {"type": "string"},

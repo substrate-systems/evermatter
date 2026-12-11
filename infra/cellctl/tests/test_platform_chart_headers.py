@@ -1717,6 +1717,91 @@ def test_the_session_env_selects_only_the_listed_cells(monkeypatch: pytest.Monke
         build_cluster_config()
 
 
+# --- Workspace members: the claims switch and the membership key on the listed cells only ---
+
+CLAIM_CELL = UPLOAD_CELLS[0]
+
+
+def _claim_args(membership_key: str, cell_ids: tuple[str, ...] = (CLAIM_CELL,)) -> tuple[str, ...]:
+    claims = {"cellIds": list(cell_ids), "membershipPublicKey": membership_key}
+    return (*UPLOAD_ARGS, "--set-json", f"cloudGateway.workspaceClaims={json.dumps(claims)}")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_workspace_claims_render_nothing_while_the_list_is_empty() -> None:
+    documents = _helm_template(*UPLOAD_ARGS)
+    assert not any("CLAIM" in name or "MEMBERSHIP" in name for name in _container_env(documents, "cellctl"))
+    empty = _helm_template(*UPLOAD_ARGS, "--set-json", 'cloudGateway.workspaceClaims={"cellIds":[],"membershipPublicKey":""}')
+    assert empty == documents
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_claims_env_selects_only_the_listed_cell(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cellctl.main import build_cluster_config
+    from cellctl.manifests import CellManifestSpec, render_statefulset
+
+    proof_key, membership_key = _public_key_pem(), _public_key_pem()
+    env = _cellctl_env(_helm_template(*_claim_args(membership_key)))
+    assert json.loads(env["CELLCTL_WORKSPACE_CLAIM_CELL_IDS"]) == [CLAIM_CELL]
+    assert env["CELLCTL_MEMBERSHIP_PUBLIC_KEY"] == membership_key
+    monkeypatch.setenv("CELLCTL_B2_BUCKET_NAME", "bucket")
+    monkeypatch.setenv("CELLCTL_B2_ENDPOINT", "https://s3.example")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME", "backup-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_STAGING_BUCKET_NAME", "staging-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_ENDPOINT", "https://s3.cell-data.example")
+    monkeypatch.setenv("CELLCTL_UPLOAD_CELL_IDS", env["CELLCTL_UPLOAD_CELL_IDS"])
+    monkeypatch.setenv("CELLCTL_UPLOAD_PUBLIC_KEY", proof_key)
+    monkeypatch.setenv("CELLCTL_WORKSPACE_CLAIM_CELL_IDS", env["CELLCTL_WORKSPACE_CLAIM_CELL_IDS"])
+    monkeypatch.setenv("CELLCTL_MEMBERSHIP_PUBLIC_KEY", env["CELLCTL_MEMBERSHIP_PUBLIC_KEY"])
+    config = build_cluster_config()
+
+    rendered = {}
+    for cell_id in (*UPLOAD_CELLS, "cccccccccccccccc"):
+        spec = CellManifestSpec(cell_id=cell_id, image="registry.example/cell@sha256:" + "0" * 64,
+                                replicas=1, read_only=False, proof_public_key=config.upload_public_key,
+                                membership_public_key=config.membership_public_key_for_cell(cell_id))
+        cell_env = {e["name"]: e.get("value")
+                    for e in render_statefulset(spec)["spec"]["template"]["spec"]["containers"][0]["env"]}
+        rendered[cell_id] = (cell_env.get("EXOMEM_CLOUD_WORKSPACE_CLAIMS"),
+                             cell_env.get("EXOMEM_CLOUD_MEMBERSHIP_PUBLIC_KEY"))
+    assert rendered == {CLAIM_CELL: ("1", membership_key), UPLOAD_CELLS[1]: (None, None), "cccccccccccccccc": (None, None)}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_chart_refuses_a_member_cell_that_would_not_verify_gateway_proofs_or_has_no_key() -> None:
+    key = _public_key_pem()
+    # No signing gateway: no cell gets a proof key, so a listed cell would serve every request as the owner.
+    unsigned = _helm_template_result("--set-json", "cloudGateway.workspaceClaims="
+                                     + json.dumps({"cellIds": [CLAIM_CELL], "membershipPublicKey": key}))
+    assert unsigned.returncode != 0 and "signing gateway" in unsigned.stderr, unsigned.stderr
+    keyless = _helm_template_result(*_claim_args(""))
+    assert keyless.returncode != 0 and "membershipPublicKey" in keyless.stderr, keyless.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_admission_policy_pins_the_claims_settings_to_the_listed_cell_only() -> None:
+    key = _public_key_pem()
+    closed = (
+        *ARTIFACT_BROKER_ARGS, "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    # CEL has no evaluator here (the k3s test runs the real policy); the pin is quoted data, so literal checks are exact.
+    def pinned(*args: str) -> str:
+        policy = _find(_helm_template(*closed, *args), "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+        return next(v for v in policy["spec"]["variables"] if v["name"] == "optionalSettings")["expression"]
+
+    off = pinned(*UPLOAD_ARGS)
+    assert "MEMBERSHIP" not in off and "WORKSPACE_CLAIMS" not in off
+    on = pinned(*_claim_args(key))
+    assert "CLOUD_WORKSPACE_CLAIMS" in on and "CLOUD_MEMBERSHIP_PUBLIC_KEY" in on
+    assert json.dumps(key) in on and json.dumps([CLAIM_CELL]) in on
+
+
 # --- The gateway's proof key and the control plane's operation-grant key, as cellctl holds them ---
 
 PUBLIC_KEY_SECRET = {"name": "exomem-artifact-broker-public-key", "key": "public-key"}

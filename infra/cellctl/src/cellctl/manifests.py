@@ -323,6 +323,11 @@ def check_upload_public_key(pem: str) -> None:
     _check_ed25519_public_key(pem, "cell upload public key")
 
 
+def check_membership_public_key(pem: str) -> None:
+    """The cell refuses to start on a malformed membership key, so refuse it here first."""
+    _check_ed25519_public_key(pem, "cell membership public key")
+
+
 def check_operation_key_rotation(*, proof: str, proof_next: str, grant: str, grant_next: str) -> None:
     """Keep the proof and grant signers separate, even when the proof key comes from a Secret."""
     if (proof_next and not proof) or (grant_next and not grant):
@@ -490,6 +495,9 @@ class CellManifestSpec:
     # add-cloud-upload-sessions D4: the session cap in bytes, or 0 for a cell that serves no
     # session routes. Renders as the switch and UPLOAD_SESSION_MAX_BYTES together, under spec.env_name().
     upload_session_max_bytes: int = 0
+    # govern-workspaces-and-releases: the PEM public half of the account service's membership signing key, or ""
+    # for a cell that serves no workspace members. It is the switch: it renders with the claims setting, both or none.
+    membership_public_key: str = ""
     # contain-cloud-controller-compromise D1: the same public key, for the proof the gateway signs for every
     # cell. It selects no feature, so every cell receives it and the upload key still marks the upload cells.
     proof_public_key: str = ""
@@ -547,6 +555,7 @@ class CellManifestSpec:
         check_media_edge_url(self.media_edge_url)
         check_media_slot_url(self.media_slot_url)
         check_upload_public_key(self.upload_public_key)
+        check_membership_public_key(self.membership_public_key)
         check_operation_key_rotation(
             proof=self.proof_public_key, proof_next=self.proof_next_public_key,
             grant=self.grant_public_key, grant_next=self.grant_next_public_key,
@@ -1156,6 +1165,10 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         env.append(
             {"name": spec.env_name("EXOMEM_UPLOAD_SESSION_MAX_BYTES"), "value": str(spec.upload_session_max_bytes)}
         )
+    if spec.membership_public_key:
+        # The two settings render together: a cell that takes claims without the key cannot verify a membership.
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_WORKSPACE_CLAIMS"), "value": "1"})
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_MEMBERSHIP_PUBLIC_KEY"), "value": spec.membership_public_key})
     if spec.proof_public_key:
         env.append({"name": spec.env_name("EXOMEM_CLOUD_PROOF_PUBLIC_KEY"), "value": spec.proof_public_key})
     if spec.proof_next_public_key:

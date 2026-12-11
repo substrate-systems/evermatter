@@ -117,6 +117,7 @@ from .manifests import (
     backup_store,
     check_artifact_broker_url,
     check_media_slot_url,
+    check_membership_public_key,
     check_operation_key_rotation,
     clone_claim_name,
     dedicated_placement,
@@ -696,6 +697,11 @@ class ClusterConfig:
     upload_session_cell_ids: tuple[str, ...] = ()
     upload_session_max_bytes: int = 0
     upload_public_key: str = ""
+    # govern-workspaces-and-releases: the cells that serve workspace members, and the PEM public key that verifies
+    # the account service's membership revisions. Like the upload list, the list is the switch and renders the key
+    # only on a listed cell. Such a cell must also verify gateway proofs, or it would serve every request as the owner.
+    workspace_claim_cell_ids: tuple[str, ...] = ()
+    membership_public_key: str = ""
     proof_next_public_key: str = ""
     # contain-cloud-controller-compromise D4: the PEM public key that verifies the signed grants of an
     # import and an export, for every cell. "" until Substrate signs them; the Jobs then log a missing grant.
@@ -812,6 +818,18 @@ class ClusterConfig:
             or (session_cells and not self.upload_session_max_bytes)
         ):
             raise ValueError("upload session cells must be unique upload cells, with a positive byte cap")
+        cell_ids = self.workspace_claim_cell_ids
+        if (
+            not isinstance(cell_ids, tuple)
+            or len(cell_ids) > 1024
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
+            or len(set(cell_ids)) != len(cell_ids)
+            or (cell_ids and not (self.membership_public_key.strip() and self.upload_public_key.strip()))
+        ):
+            raise ValueError(
+                "workspace claim activation requires a membership key, the gateway proof key and at most 1024 unique base32 cell IDs"
+            )
+        check_membership_public_key(self.membership_public_key)
         check_operation_key_rotation(
             proof=self.upload_public_key, proof_next=self.proof_next_public_key,
             grant=self.grant_public_key, grant_next=self.grant_next_public_key,
@@ -922,6 +940,10 @@ class ClusterConfig:
         return self.media_slot_url if selected else ""
     def upload_public_key_for_cell(self, cell_id: str) -> str:
         return self.upload_public_key if cell_id in self.upload_cell_ids else ""
+
+    def membership_public_key_for_cell(self, cell_id: str) -> str:
+        """The membership key a cell gets, or "": only a listed cell serves workspace members."""
+        return self.membership_public_key if cell_id in self.workspace_claim_cell_ids else ""
 
     def upload_session_max_bytes_for_cell(self, cell_id: str) -> int:
         """The session cap a cell gets, or 0: only a listed session cell serves sessions."""
@@ -1335,6 +1357,10 @@ def _compute_render_digest(
     upload_key = cluster_config.upload_public_key_for_cell(row.cell_id)
     if upload_key:
         material["upload_public_key"] = upload_key
+    membership_key = cluster_config.membership_public_key_for_cell(row.cell_id)
+    if membership_key:
+        # Listing a cell for workspace members restarts only that cell, like the upload key.
+        material["membership_public_key"] = membership_key
     session_max = cluster_config.upload_session_max_bytes_for_cell(row.cell_id)
     if session_max:
         # Enabling sessions or changing their cap restarts only that cell, like the upload key.
@@ -4434,6 +4460,7 @@ async def _reconcile_row(
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),
             upload_public_key=cluster_config.upload_public_key_for_cell(row.cell_id),
             upload_session_max_bytes=cluster_config.upload_session_max_bytes_for_cell(row.cell_id),
+            membership_public_key=cluster_config.membership_public_key_for_cell(row.cell_id),
             proof_public_key=cluster_config.upload_public_key,
             proof_next_public_key=cluster_config.proof_next_public_key,
             # D9: exports and imports are presigned in the staging bucket, so a Job checks its URLs there.

@@ -14,6 +14,17 @@
 {{- fail "cloudGateway.uploadCellIds requires cellctl.enabled, which gives the listed cells their public key" }}
 {{- end }}
 {{- end }}
+{{- with .Values.cloudGateway.workspaceClaims }}
+{{- if .cellIds }}
+{{- /* A member cell with no proof key would take every request as the owner, and a cell with no membership key cannot verify a member. */}}
+{{- if not (and $.Values.cloudGateway.enabled $.Values.cellctl.enabled (include "exomem.gatewaySigns" $)) }}
+{{- fail "cloudGateway.workspaceClaims.cellIds requires cloudGateway.enabled, cellctl.enabled and a signing gateway (uploadCellIds or artifactTransportEnabled)" }}
+{{- end }}
+{{- if not .membershipPublicKey }}
+{{- fail "cloudGateway.workspaceClaims.cellIds requires cloudGateway.workspaceClaims.membershipPublicKey" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if .Values.cloudGateway.enabled }}
 apiVersion: v1
 kind: ServiceAccount

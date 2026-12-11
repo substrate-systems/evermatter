@@ -166,6 +166,12 @@ A rule that refuses a name lists every prefix a cell reads, because a cell reads
 {{- $uploadSessions := .Values.cloudGateway.uploadSessions | default dict }}
 {{- $sessionCellIds := $uploadSessions.cellIds | default list }}
 {{- $sessionSettings := dict "CLOUD_UPLOAD_SESSIONS" "1" "UPLOAD_SESSION_MAX_BYTES" (mul ($uploadSessions.maxGiB | default 0) 1073741824 | toString) }}
+{{- /* govern-workspaces-and-releases: the claims switch and the membership key cellctl renders for a listed member cell. */ -}}
+{{- $workspaceClaims := .Values.cloudGateway.workspaceClaims | default dict }}
+{{- $claimCellIds := $workspaceClaims.cellIds | default list }}
+{{- $claimSettings := dict "CLOUD_WORKSPACE_CLAIMS" "1" "CLOUD_MEMBERSHIP_PUBLIC_KEY" ($workspaceClaims.membershipPublicKey | default "") }}
+{{- /* A cell on both lists carries both groups; CEL cannot merge two maps, so Helm merges them here. */ -}}
+{{- $bothSettings := merge (deepCopy $sessionSettings) $claimSettings }}
 {{- /*
 The cell Job roles of the controller's manifest contract, grouped by the rules that pin each group's environment and
 volumes. The role rule admits only the union of the groups and each pin rule reads its own group, so no role is
@@ -711,6 +717,14 @@ spec:
               value: {{ get $sessionSettings "UPLOAD_SESSION_MAX_BYTES" | quote }}
             {{- end }}
             {{- end }}
+            {{- if $claimCellIds }}
+            # govern-workspaces-and-releases: only the listed cells get the claims switch and the membership key.
+            - name: CELLCTL_WORKSPACE_CLAIM_CELL_IDS
+              value: {{ $claimCellIds | toJson | quote }}
+            - name: CELLCTL_MEMBERSHIP_PUBLIC_KEY
+              # The admission policy pins the same value: one definition, at $claimSettings.
+              value: {{ get $claimSettings "CLOUD_MEMBERSHIP_PUBLIC_KEY" | quote }}
+            {{- end }}
             {{- if include "exomem.gatewaySigns" . }}
             # The gateway signs proofs for every cell whenever it holds the private key, under this same
             # helper (templates/_gateway-signing.tpl). cellctl then gives every cell the public half as its
@@ -1149,12 +1163,23 @@ spec:
           ? {{ include "exomem.celSettings" $operationAnchors }}
           : {}
     # A listed session cell may carry the session switch and the chart's cap, at exactly those values and both or
-    # neither (the switch alone serves the cell's built-in default cap); no other cell may carry either, so a
-    # controller cannot open sessions on another cell or raise a cell's cap.
-    - name: sessionSettings
+    # neither (the switch alone serves the cell's built-in default cap); a listed member cell likewise carries the
+    # claims switch and the chart's membership key. No other cell may carry any of them, so a controller cannot open
+    # sessions or raise a cap on another cell, or switch a cell onto a membership key of its own.
+    - name: optionalSettings
       expression: >-
+        {{- if $claimCellIds }}
+        request.resource.resource == 'statefulsets'
+          ? (variables.namespaceName.substring(9) in {{ $sessionCellIds | toJson }}
+              ? (variables.namespaceName.substring(9) in {{ $claimCellIds | toJson }}
+                  ? {{ include "exomem.celSettings" $bothSettings }} : {{ include "exomem.celSettings" $sessionSettings }})
+              : (variables.namespaceName.substring(9) in {{ $claimCellIds | toJson }}
+                  ? {{ include "exomem.celSettings" $claimSettings }} : {}))
+          : {}
+        {{- else }}
         request.resource.resource == 'statefulsets' && variables.namespaceName.substring(9) in {{ $sessionCellIds | toJson }}
           ? {{ include "exomem.celSettings" $sessionSettings }} : {}
+        {{- end }}
     - name: anchorNames
       expression: >-
         {{ $publicAnchorSuffixes | toJson }}.map(name, variables.settingPrefix + name)
@@ -1778,11 +1803,11 @@ spec:
         (variables.servingContainer.env.all(e,
           e.name in variables.servingEnvironment || e.name in variables.cellBearerFields ||
           e.name in variables.modelEnvironmentNames || e.name in variables.facesEnvironment ||
-          e.name in variables.sessionSettings) &&
-        variables.servingContainer.env.all(e, !(e.name in variables.sessionSettings) ||
-          (!has(e.valueFrom) && e.?value.orValue('') == variables.sessionSettings[e.name])) &&
-        (variables.sessionSettings.all(name, variables.servingContainer.env.exists(e, e.name == name)) ||
-          !variables.sessionSettings.exists(name, variables.servingContainer.env.exists(e, e.name == name))) &&
+          e.name in variables.optionalSettings) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.optionalSettings) ||
+          (!has(e.valueFrom) && e.?value.orValue('') == variables.optionalSettings[e.name])) &&
+        (variables.optionalSettings.all(name, variables.servingContainer.env.exists(e, e.name == name)) ||
+          !variables.optionalSettings.exists(name, variables.servingContainer.env.exists(e, e.name == name))) &&
         variables.modelEnvironmentNames.all(name, variables.servingContainer.env.exists(e,
           e.name == name && !has(e.valueFrom) && e.?value.orValue('') == variables.modelEnvironment[name])) &&
         variables.servingContainer.env.all(e, !(e.name in variables.modelEnvironmentNames) ||

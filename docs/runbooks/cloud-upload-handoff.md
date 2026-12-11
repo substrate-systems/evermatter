@@ -130,6 +130,25 @@ its whole declared length (its received bytes stay on disk and its unsent bytes
 count as reserved room) and one of its binding's four open-session slots.
 Rotate between uploads.
 
+## Workspace members
+
+A cell serves workspace members only when the operator lists it. Set
+`cloudGateway.workspaceClaims.cellIds` in the private platform values to the cells' IDs, and
+`cloudGateway.workspaceClaims.membershipPublicKey` to the PEM public half of the account
+service's membership revision signing key. That key is never the gateway's proof key. The
+list is the switch: leave it empty until a workspace is configured, and no cell's manifest
+changes. The chart refuses a list without the key, and a list on a platform where the gateway
+signs no proofs (`uploadCellIds` and `artifactTransportEnabled` both unset), because a member
+cell without the proof key would serve every request as the owner.
+
+| Consumer | What the chart renders |
+|---|---|
+| cellctl | `CELLCTL_WORKSPACE_CLAIM_CELL_IDS` with the list and `CELLCTL_MEMBERSHIP_PUBLIC_KEY` with the key, only while the list is not empty. cellctl refuses to start on a listed cell without the proof key, or on a key that is not an Ed25519 public key PEM. |
+| Listed cell | `EVERMATTER_CLOUD_WORKSPACE_CLAIMS=1` and `EVERMATTER_CLOUD_MEMBERSHIP_PUBLIC_KEY`, under the `EXOMEM_` spelling for an older image. Every other cell gets neither. |
+| Admission policy | With `cellOperations.enforcePodTemplates`, a listed cell carries both settings at exactly the chart's values, and no other cell carries either. |
+
+To undo, empty the list and upgrade the chart. The listed cells restart once without the two settings.
+
 ## Check a selected cell
 
 1. Call `tools/list` through the gateway; expect `upload_files` and `inspect_memory` with status, with video decoding excluded.

@@ -666,6 +666,16 @@ cloudGateway:
   uploadSessions:
     cellIds: []
     maxGiB: 4
+  # govern-workspaces-and-releases: the cells that serve workspace members. This list is the switch:
+  # cellctl renders EVERMATTER_CLOUD_WORKSPACE_CLAIMS=1 and EVERMATTER_CLOUD_MEMBERSHIP_PUBLIC_KEY on exactly
+  # these cells, and on no other. Leave it empty until a workspace is configured. A listed cell must also
+  # verify gateway proofs (the gateway signs: uploadCellIds or artifactTransportEnabled), or it would serve
+  # every request as the owner. membershipPublicKey is the PEM public half of the account service's revision
+  # signing key (never the gateway's proof key). It is a literal, not a Secret reference, so that the admission
+  # policy can pin the exact value a cell receives (cellOperations.enforcePodTemplates).
+  workspaceClaims:
+    cellIds: []
+    membershipPublicKey: ""
   # Enable only after the matched web/gateway release, reviewer schema/grants,
   # and dedicated complimentary sample account are verified. Ordinary Cloud
   # accounts do not require this separate reviewer authority.
