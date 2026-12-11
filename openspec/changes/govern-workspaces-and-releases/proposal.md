@@ -32,7 +32,10 @@ lesson while keeping the source protected.
 
 ### Modified Capabilities
 
-None.
+- `hosted-gateway-contract`: Route each request to the one workspace that
+  the verified actor selected within its current authority. Scope
+  idempotency to the member and the work context. Deliver membership
+  revisions to the cell through a signed private command.
 
 ## Impact
 
@@ -41,3 +44,9 @@ contracts. Build on canonical store visibility and the connector ceiling
 where active. This design adds no model call. Existing vaults keep their
 current settings and storage placement. An operator can test the new
 contract in newly configured workspaces before any data migration.
+
+The companion control plane owns accounts, memberships and the public
+gateway. Its own specification change replaces its one-tenant rules for
+identities, grants and cells. The cell accepts the new claims only when an
+operator configures it to, so the gateway can switch each cell after that
+cell runs a compatible release.

@@ -151,6 +151,103 @@ administrator can prohibit all transfers across a boundary. Sharing
 approved material within one workspace uses its existing scoped read
 policy and needs no copy.
 
+### Build decisions
+
+These decisions settle how the build meets the contract above. Each
+names the existing mechanism it reuses or the reason a new one is needed.
+
+**A workspace is one tenant, one cell and one vault.** The first delivery
+adds no workspace layer inside a tenant. A tenant gains members. Matters,
+walls, shared material and private memory are configuration inside the
+tenant's vault. One cell still serves exactly one vault.
+
+**A direct connector stays in one workspace.** A remote MCP client cannot
+prove that a conversation is clean, so a tenant switch inside one
+conversation is unsafe. The control plane binds each direct-connector grant
+to one workspace, which the member selects from a bounded page of
+authorised choices at consent. A second workspace needs a second
+connector. The control plane does not move an existing grant to another
+workspace, because every conversation on that grant would switch at once.
+
+**An embedded product proves two identities.** It presents its registered
+service credential and the member's own token from authorising that
+product. The gateway verifies both on every request and takes the actor
+from the member token. The member's memberships decide which tenants the
+product reaches. A registration that the operator marks as a trusted
+context supplier can declare a `context_id` for each request. Only such a
+product can switch tenants or walls within one connection.
+
+**The gateway signs the actor, the context and the operation.** Version 2
+of the signed origin claims adds `actor`, `context_id`, `operation` and
+`membership_revision`. A cell accepts version 1 unchanged. It accepts
+version 2 only when an operator configures it to. The cell refuses a claim
+whose operation differs from the dispatched command.
+
+**Members are audiences in the existing policy kernel.** The cell maps a
+signed actor to its own audience. The owner of a personal workspace keeps
+the current owner principal and ordinary recall.
+
+**Private member memory is a partition by author.** Each canonical object
+that the store admits records its author actor as an immutable governed
+attribute: pages, collection rows, media and sources. Derived units,
+relations and rows take the attribute of their origin. The store indexes it,
+so admission is a key match for each object, not one scope check for each
+member. A removed member's partition stays in the vault and is visible to
+no member. A tenant administrator can reassign or delete it through
+governed operations. Provisioning gives an enterprise workspace a
+default-closed policy with a residual scope, so the empty-policy fast path
+never applies to it.
+
+**The cell owns walls.** The gateway binds only the workspace and the
+context. A member selects a matter in the cell, which returns a binding
+for the actor, the `context_id` and the workspace. Two members' equal
+context IDs therefore never share a binding. A context that holds one
+walled matter denies every other walled matter, also when the member can
+use each one separately.
+
+**One request input carries the workspace denials.** The cell computes the
+denied scopes for the actor, context, matter and membership revision once
+for each request. Every admission shortcut reads that input, whether or not
+the connector ceiling is armed: the unrestricted check, the write ceiling,
+the empty-policy fast paths, the release view and every cache identity.
+State kept for a reader uses the same key: recall continuity tokens,
+served context, working-set state, cached briefs and loaded methods. The
+cell refuses a token or a cache entry from another context.
+
+**Membership revisions travel as signed documents.** The account service
+signs each revision with its own key purpose. A revision carries a
+monotonic number and a random revision ID. A private gateway command
+delivers it to the cell, which applies it under the writer lease and
+returns a receipt. After a lost receipt, the service reconciles by revision
+ID. The gateway signs only the last revision that the cell confirmed. At
+commit, under the writer lease, the cell checks that the actor is a member
+at its current revision. A claim with a revision newer than the cell's
+reports unavailable. A change to one member never refuses another member's
+work.
+
+**Retry state belongs to one actor.** The implicit and explicit mutation
+retry namespaces include the actor, the workspace and the context. Two
+members who send the same command through one client get two writes.
+
+**Strict workspaces need the canonical store.** A file-mode vault reports
+strict routes as unavailable. Keyword ranking computes its statistics over
+the admitted set only, so hidden pages cannot change the order of visible
+results. A route that cannot compute an admitted result reports
+unavailable. The tool surface contract data declares which tools support
+strict workspaces.
+
+**A release uses its own grant kind.** A transfer grant names the
+destination workspace, scope, audience, purpose and content fingerprint.
+In-vault bridges never serve it. The seal refuses bytes that carry links,
+memory references or source frontmatter, because the destination must not
+resolve source identity. The account service creates a random transfer ID.
+The gateway carries only ciphertext. The destination cell decrypts the
+payload through a live import route that reuses the recipient-key shape of
+the existing import path, with one recipient registration for each
+transfer. The account service pushes the import as its release-transport
+identity with its own proof purpose. The destination evaluates the import
+under its own import policy, never as the source actor.
+
 ## Risks / Trade-offs
 
 - A route can leak through an indirect producer. Compare twin workspaces

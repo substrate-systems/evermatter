@@ -26,6 +26,17 @@ or refuse the cross-boundary switch.
 - **WHEN** a member with access to two matters switches across their configured isolation wall
 - **THEN** the second context cannot use retained messages, tool results, or loaded skills from the first matter
 
+#### Scenario: A direct connector cannot prove a clean context
+
+- **WHEN** a client without a trusted context binding asks to use a workspace other than the one its grant names
+- **THEN** Evermatter refuses the request and the grant stays bound to its configured workspace
+- **AND** the member can reach the other workspace through a separate connection
+
+#### Scenario: Two members use the same context identifier
+
+- **WHEN** two members of one workspace declare the same context identifier and one of them selects a walled matter
+- **THEN** the other member's requests cannot use that matter selection
+
 ### Requirement: One connection resolves a verified workspace
 
 Evermatter SHALL identify the actor, client, and active workspace through
@@ -53,6 +64,12 @@ routing to another vault.
 
 - **WHEN** an integration claims a workspace outside the actor's current authority
 - **THEN** Evermatter refuses the request without revealing that workspace's existence or content
+
+#### Scenario: An embedded product acts for a member
+
+- **WHEN** a registered product presents its own credential and a member's token
+- **THEN** Evermatter takes the actor from the verified member token
+- **AND** the product reaches only the workspaces that the member can use
 
 ### Requirement: Vault owners can configure visibility within their authority
 
@@ -94,6 +111,17 @@ remain pending until the serving vault confirms enforcement.
 - **THEN** the pending write cannot commit under the superseded membership
 - **AND** the same order applies to sealing a release
 
+#### Scenario: A member leaves a workspace
+
+- **WHEN** the workspace commits a revision that removes a member
+- **THEN** no member can read the removed member's private memory
+- **AND** a tenant administrator can reassign or delete that memory through governed operations
+
+#### Scenario: Another member changes while a write is pending
+
+- **WHEN** a revision changes a different member while a member's write is pending
+- **THEN** that write commits under the member's unchanged membership
+
 ### Requirement: Private memory shares only permitted workspace context
 
 Evermatter SHALL support canonical workspace material that eligible members
@@ -113,6 +141,17 @@ outcomes SHALL be excluded from strict-workspace routes.
 
 - **WHEN** a member belongs to the firm but is excluded from a matter
 - **THEN** recall, graph traversal, methods, writes, exports and delegated jobs apply that exclusion
+
+#### Scenario: Two members send the same command through one client
+
+- **WHEN** two members of one workspace send the same mutation with the same retry key through one client
+- **THEN** each member gets their own write and their own result
+- **AND** neither member receives the other's recorded result
+
+#### Scenario: Hidden content would change keyword ranking
+
+- **WHEN** two workspaces differ only in content that a member cannot access
+- **THEN** that member's keyword results arrive in the same order in both workspaces
 
 ### Requirement: Incomplete workspace results identify missing coverage
 
