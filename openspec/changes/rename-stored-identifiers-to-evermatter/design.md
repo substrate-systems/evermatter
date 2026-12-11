@@ -21,7 +21,7 @@ The design follows the rule of the agent-facing rename, which cites "Writing eff
 ## Goals / Non-Goals
 
 **Goals**
-- After this change, new notes, references, paths, imports and new Cloud resources carry the `evermatter` name. A new Cloud label or annotation key is the one exception: it joins `exomem.io/` (D7).
+- After this change, new notes, references, paths, imports and new Cloud resources carry the `evermatter` name. The exceptions are a new Cloud label or annotation key, which joins `exomem.io/`, a new cell namespace, which keeps `exo-cell-`, and a new secret or cellctl table, which follows its existing family (D7).
 - No note, reference, sign-in, derived id or stored state is lost, and each step can be undone until the next one starts.
 
 **Non-Goals**
@@ -107,13 +107,12 @@ Moved names:
 
 Each kept name moves only through its own change, with its own trigger: a fleet rebuild that recreates every cell for the labels, the Helm release and the host units, and a schedules v2 contract for the four scheduler metrics. A label key moves by dual-write only. Writers set both keys with equal values, and admission accepts the new key only as an exact copy of the old one. A cell StatefulSet keeps its selector, because Kubernetes refuses a change to it. A selector change needs the StatefulSet deleted with `kubectl delete --cascade=orphan` and recreated, so a later label move names that step for each cell or leaves StatefulSets on the old key. Other selectors switch after a census shows every object carries both keys. Writers then drop the old key.
 
-Cell namespaces stay `exo-cell-<cell id>`. The readers also accept `evm-cell-<cell id>`, and cellctl stores each cell's name, so a later change can choose the new prefix without another reader rollout:
+Cell namespaces stay `exo-cell-<cell id>`, and a new secret or cellctl table follows the naming of its existing family. The readers already accept `evm-cell-<cell id>`, so a later change can choose the new prefix for new cells without another reader rollout:
 - Readers that hold a namespace take the cell id from either prefix. The key custodian, the protected executor and the restore tooling look for both names and stop when both exist. Only cellctl and a cluster admin can create a namespace that matches the cell pattern.
-- Each cell's name is stored once, in the observed column `exomem_cloud_cells.namespace`, written before its first namespace apply, the way `node` and `volume_id` are written at first placement. cellctl fills an empty row with the namespace that it observes for a live cell, and writes `exo-cell-<cell id>` for a cell that it has not yet applied. A database trigger refuses any change to a stored name, so a live cell never moves.
-- cellctl reads the stored name at every create and lookup site. It treats a namespace under the other name as an identity conflict: the cell goes to `IDENTITY_CONFLICT`, and the platform deploy runbook says how to clear it.
-- The Substrate gateway addresses a cell by its stored name, and by `exo-cell-` when the row stores none. Substrate's production deploy applies the column, its grants and the gateway reader together.
-- cellctl runs without the column, so it also works against a database that predates it.
-- A change that later chooses `evm-cell-` for new cells first sets one rollback floor for the whole platform release, rehearses a full `evm-cell-` lifecycle that includes an MCP request through the gateway, and records why the second prefix is worth its cost.
+- The column `exomem_cloud_cells.namespace` (Substrate migration 0123) holds a cell's name when one is stored, and a database trigger refuses any change to a stored name. Nothing writes it yet: an empty value means `exo-cell-<cell id>` to every reader.
+- cellctl and the Substrate web app read the column when it is set. cellctl runs without it, against a database that predates 0123. Substrate's production deploy applies the migration, its grants and the web app together on every merge to its `main`.
+- The cell gateway is a separate image: a manual publish builds it, and it reaches production only when the `exomem-platform` values pin its digest.
+- A change that later chooses `evm-cell-` for new cells ships the writer, which records each cell's name before its first namespace apply. It first confirms that the live gateway digest reads the stored name, sets one rollback floor for the whole platform release, rehearses a full `evm-cell-` lifecycle that includes an MCP request through the gateway, and records why the second prefix is worth its cost.
 
 ## Risks / Trade-offs
 

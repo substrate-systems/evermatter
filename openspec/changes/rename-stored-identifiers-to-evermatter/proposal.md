@@ -36,4 +36,4 @@ None.
 - Every module and test imports the package, so the package rename lands in an announced freeze window. It changes no protocol constant.
 - Users' own Obsidian queries and templates that name `exomem_id` stop matching after the rewrite. The job's preview lists the notes that contain such queries.
 - Vaults under git or a sync service see one change to every note.
-- The Cloud part needs no production grant: provenance assets move at the next ordinary release, the predicate type moves readers first, and the metrics move in their own pull request. The namespace-name work (6.3) runs after `move-cloud-to-evermatter-hosts`.
+- The Cloud part needs no production grant: provenance assets move at the next ordinary release, the predicate type moves readers first, and the metrics move in their own pull request.
