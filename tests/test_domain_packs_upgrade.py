@@ -121,6 +121,8 @@ def test_an_untouched_pack_upgrades_in_place_and_the_skill_keeps_its_identity_cr
         shown = preview_upgrade(service, source)
     assert shown["outcome"].startswith("Upgrading Reading list from 1.0.0 to 1.1.0") and "pack.upgrade" in shown["outcome"]
     assert entry_of(service).version == "1.0.0" and "long-sittings" not in collection_text(service, "Reading sessions")
+    # The owner approves the text that the upgrade writes into a collection, so the preview carries it.
+    assert any("long-sittings" in item["text"] for item in shown["collections"])
 
     result = upgrade(service, source, None, shown["plan_id"])
 

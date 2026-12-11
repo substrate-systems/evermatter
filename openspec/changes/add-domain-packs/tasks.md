@@ -5,7 +5,7 @@
 - [x] 1.1 Add `src/evermatter/domain_packs/` and read pack format 1 from a folder or a zip: required keys, unknown keys refused, the three part kinds, symbols with literal identities and literal part links refused, `path` confinement, and capabilities as declared text. Reuse the `archive_members.py` member-name, symbolic-link and bounded-extraction checks, and add only the pack bounds. Unit tests cover each refusal and its fix text.
 - [x] 1.2 Add the record of installed packs at `_Packs/installed-packs.json`, guarded by content hash, with the per-part fields of the design. Leave the guidance-pack selection file and its writers unchanged.
 - [x] 1.3 Compute each part's canonical hash: collection, skill without `status`, and vocabulary entry, with symbols in resolved form and system-written keys left out.
-- [x] 1.4 Add a generic reading-list pack under `tests/fixtures/packs/` in two versions, with a `relations` vocabulary part that a `link` field needs. v2 adds one saved view and changes one skill step. Keep it out of the wheel.
+- [x] 1.4 Add a generic reading-list pack under `tests/pack_fixtures/` in two versions, with a `relations` vocabulary part that a `link` field needs. v2 adds one saved view and changes one skill step. Keep it out of the wheel.
 
 ## 2. Preview and install
 

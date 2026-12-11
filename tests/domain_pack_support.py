@@ -23,7 +23,7 @@ from evermatter import commands, writer_lease
 from evermatter.collection_store import schema
 from evermatter.governance.principal import request_scope
 
-FIXTURES = Path(__file__).parent / "fixtures/packs/reading-list"
+FIXTURES = Path(__file__).parent / "pack_fixtures/reading-list"
 T = TypeVar("T")
 #: A valid summary-store manifest: the request must look like a store create, or the pipeline binds no store for the work.
 STORE_ROUTING_MANIFEST = (

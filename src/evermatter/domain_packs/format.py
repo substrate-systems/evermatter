@@ -20,7 +20,15 @@ from typing import Any
 
 import yaml
 
-from .. import archive_members, knowledge_packs, memory_refs, reserved_paths, vault, vault_skills
+from .. import (
+    archive_members,
+    knowledge_packs,
+    memory_refs,
+    page_lineage,
+    reserved_paths,
+    vault,
+    vault_skills,
+)
 from .. import structured_collections as collections
 from . import symbols, yaml_text
 from .errors import PackError
@@ -50,7 +58,7 @@ UPSERT = "upsert"
 
 # Keys the system writes into a page or a manifest: identity (both spellings `memory_refs` reads), the store's view
 # stamp, timestamps and the audit heads. A pack never carries them, because the target vault assigns them.
-SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, "exomem_view", "created", "updated", "record_audit", "plan_audit"})  # nosemgrep: ep-word-set -- system keys fixed by the page and manifest formats.
+SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, "exomem_view", "created", "updated", "record_audit", "plan_audit"})  # nosemgrep: ep-word-set -- system keys fixed by the page and manifest formats.
 #: The key a collection manifest uses for storage: the target vault decides it, so a pack never declares it.
 STORAGE_KEY = "storage"
 #: Keys only a stored row carries, so a part file that holds one is a row and no manifest. The record format fixes them.

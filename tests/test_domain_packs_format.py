@@ -13,7 +13,7 @@ from evermatter.domain_packs import format as pack_format
 from evermatter.domain_packs import yaml_text
 from evermatter.domain_packs.errors import PackError
 
-FIXTURES = Path(__file__).parent / "fixtures/packs/reading-list"
+FIXTURES = Path(__file__).parent / "pack_fixtures/reading-list"
 
 
 def files_of(version: str = "v1") -> dict[str, bytes]:
@@ -338,3 +338,11 @@ def test_a_value_written_twice_into_pack_text_comes_back_without_an_alias():
     written = yaml_text.dump({"a": shared, "b": shared})
 
     assert "&" not in written and "*" not in written
+
+
+def test_the_lineage_a_governed_move_writes_is_a_system_key_a_part_may_not_carry():
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", "lifecycle: active\nmoved_from: [{path: Old/Place}]")
+
+    error = refused(files)
+
+    assert error.code == "PACK_PART_INVALID" and error.details["key"] == "moved_from"

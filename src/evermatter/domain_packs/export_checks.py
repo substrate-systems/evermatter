@@ -207,9 +207,10 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
     return list(found.values())
 
 
-# A folder path or an id slug writes a name's words with these in place of spaces, and the name matcher reads words that spaces
-# separate. Each is replaced by one space, so every offset of the spaced text is an offset of the original.
-_WORD_JOINERS = str.maketrans("/\\_-", "    ")
+# A folder path, an id slug, a possessive and a line break each write a name's words with these in place of spaces, and the name
+# matcher reads words that spaces separate and never spans a line. Each is replaced by one space, so every offset of the spaced
+# text is an offset of the original.
+_WORD_JOINERS = str.maketrans("/\\_-'\u2019\n\r", "        ")
 
 
 def _spaced(value: str, find: Callable[[str], list[name_mentions.Mention]]) -> list[name_mentions.Mention]:

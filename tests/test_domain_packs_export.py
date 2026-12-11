@@ -871,3 +871,13 @@ def test_a_part_marked_sensitive_is_listed_so_the_owner_accepts_that_the_zip_kee
 
     sensitive = [item for item in first["listed"] if item["kind"] == "sensitivity"]
     assert first["status"] == "needs_acceptance" and sensitive and sensitive[0]["found"] == "health"
+
+
+@pytest.mark.parametrize("body", ["Use Ada Lovelace's list.", "Use Ada Lovelace’s list.", "Ask Ada\nLovelace first."])
+def test_the_owner_name_as_a_possessive_or_across_a_line_break_refuses_the_export(vault, body):
+    identify_owner(vault)
+    write_skill(vault, "note-keeper", "Use when a note is kept.", body)
+
+    result = export(vault, collections=[])
+
+    assert not result["written"] and any(item["kind"] == "owner_name" for item in result["refused"])

@@ -29,7 +29,7 @@ from . import apply, build, canonical, collisions, mapped, symbols, vocab
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part
-from .record import CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION
+from .record import APPLY, CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION
 from .source import OpenedSource
 
 # The resolution verbs of design D13: the operation's own contract fixes them, and code implements each one.
@@ -628,6 +628,10 @@ def preview(root: Path, source: object, resolutions: object = None, *, surface: 
     return describe(plan, source)
 
 
+# A collection part whose manifest text a call writes: a new one, a revision the upgrade applies, and a held one that takes the pack's text.
+_WRITES_COLLECTION_TEXT = frozenset({CREATE, APPLY, RESOLVE})
+
+
 def describe(plan: Plan, source: object = None) -> dict[str, Any]:
     pack = plan.pack
     creates = [item for item in plan.parts if item.action == CREATE]
@@ -661,8 +665,9 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
         "parts": [item.as_dict() for item in plan.parts],
         "skills": [{"part": part.id, "name": skill_name(part), "text": part.text} for part in pack.parts
                    if part.kind == KIND_SKILL],
-        # The plan_id binds each collection manifest, so the approver reads the text that install will create.
-        "collections": [{"part": item.id, "text": pack.part(item.id).text} for item in creates if item.kind == KIND_COLLECTION],
+        # The plan_id binds each collection manifest, so the approver reads the text that install or upgrade will write.
+        "collections": [{"part": item.id, "text": pack.part(item.id).text} for item in plan.parts
+                        if item.kind == KIND_COLLECTION and item.action in _WRITES_COLLECTION_TEXT],
         "vocabulary": [{"part": item.id, "registry": item.target,
                         "entries": {key: pack.part(item.id).entries[key] for key in item.detail["adds"]}}
                        for item in plan.parts if item.kind == KIND_VOCABULARY and item.detail.get("adds")
