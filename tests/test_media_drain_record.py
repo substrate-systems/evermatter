@@ -1,6 +1,6 @@
 """The drain record is the one file that the backup Job copies from the cell (add-cloud-media-store D12).
 
-The cell writes it, `exomem cell-media-census` prints it, and the Job command that cellctl renders copies it to
+The cell writes it, `evermatter cell-media-census` prints it, and the Job command that cellctl renders copies it to
 line two of the termination message, where cellctl parses it. cellctl's command and parser are loaded by path from
 its stdlib-only module, and the command runs under sh with this package as `exomem`, as the Job runs it.
 """

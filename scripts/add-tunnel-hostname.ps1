@@ -4,7 +4,7 @@
 # script instead ADDS a hostname to a tunnel that is already serving: it inserts
 # one ingress rule (pointing at the same local service) ahead of the catch-all,
 # leaving every existing hostname untouched, and bounces only the cloudflared
-# service. Use it to alias a second name (e.g. exomem.example.com alongside an
+# service. Use it to alias a second name (e.g. evermatter.example.com alongside an
 # existing kb.example.com) onto the same backend.
 #
 # Prereq: the DNS route must already exist:
@@ -13,7 +13,7 @@
 #
 # Usage:
 #   pwsh -File scripts/add-tunnel-hostname.ps1 -Hostname exomem.substratesystems.io
-#   pwsh -File scripts/add-tunnel-hostname.ps1 -Hostname exomem.example.com -Port 8765
+#   pwsh -File scripts/add-tunnel-hostname.ps1 -Hostname evermatter.example.com -Port 8765
 
 param(
     [Parameter(Mandatory = $true)][string]$Hostname,

@@ -1,7 +1,7 @@
 """How cellctl reaches a cell's readiness answer, and its verdicts for the
 cell-recall-lagging and cell-originals-damaged alerts.
 
-The listener, its port setting and the answer are exomem's protocol, which
+The listener, its port setting and the answer are the product's protocol, which
 cellctl cannot import. This module therefore imports only the standard
 library: the product suite loads it by path (tests/cellctl_cell_readiness.py),
 starts a cell's health-only listener by these names and judges the answer that

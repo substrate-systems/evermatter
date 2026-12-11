@@ -1,4 +1,4 @@
-"""`exomem setup --remote` — the guided remote-connector wizard.
+"""`evermatter setup --remote` — the guided remote-connector wizard.
 
 Pure-logic coverage (JWT generation, .env patch/merge, EVERMATTER_BASE_URL
 validation, OAuth-field rendering) plus orchestration wiring driven entirely
@@ -683,7 +683,7 @@ def test_yes_mode_rejects_bad_base_url_before_writing(tmp_path: Path) -> None:
 
 
 # ============================================================================
-# dispatch + arg validation via `exomem setup --remote`
+# dispatch + arg validation via `evermatter setup --remote`
 # ============================================================================
 
 

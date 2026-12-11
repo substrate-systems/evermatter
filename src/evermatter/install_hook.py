@@ -1863,7 +1863,7 @@ def _mark_restart_pending(hook_dir: Path) -> None:
     fresh install the Stop nudge fires immediately and asks for `remember`,
     `edit_memory` and `connect_memory` — all MCP-only, none of which exist yet,
     and the write side has no CLI fallback. The nudge reads this marker and
-    stays silent until an exomem tool proves the server is loaded.
+    stays silent until an Evermatter tool proves the server is loaded.
 
     Best-effort: a marker that cannot be written costs a premature nudge, never
     a failed install, so this must not raise into the install path.
@@ -2580,7 +2580,7 @@ _SUPERSEDED_DEPLOYED_NAMES = tuple(
 )
 
 
-def _is_exomem_entry(hook: dict) -> bool:
+def _is_evermatter_entry(hook: dict) -> bool:
     """True for an entry install-hook wrote, in any shape it has ever written.
 
     Deliberately wider than `_is_matching_entry`, which asks "is this the entry
@@ -2628,11 +2628,11 @@ def _is_refresh_entry(hook: dict, expected: list[dict]) -> bool:
     )
 
 
-def _pruned_config(source: dict, *, matches=_is_exomem_entry) -> tuple[dict, int]:
+def _pruned_config(source: dict, *, matches=_is_evermatter_entry) -> tuple[dict, int]:
     """Drop every entry we own, and only the containers that became ours-only.
 
     Walks every event rather than the events the current specs name, because a
-    config wired by an older exomem carries events this build no longer
+    config wired by an older Evermatter carries events this build no longer
     installs -- Claude's `SessionEnd`, the legacy `kb_*` nudges -- and those are
     exactly the entries a user uninstalling cannot find by hand.
 
@@ -2788,7 +2788,7 @@ def _remove_deployed_scripts(
 
 
 def _remove_learning_instruction(client: str, settings_path: Path | None) -> dict:
-    """Remove the learning-instruction span `exomem setup` placed for this client.
+    """Remove the learning-instruction span `evermatter setup` placed for this client.
 
     The instruction file sits in the client's config home, beside the settings
     file, and never in a shared hook home. Reports rather than raises, like the
@@ -2820,7 +2820,7 @@ def uninstall_hook(
     Removes only what this installer wrote -- recognised the same way the
     idempotent install recognises its own entries -- so a hand-written hook
     sitting in the same group survives, and so does the rest of the config.
-    It also removes the learning-instruction span `exomem setup` placed in the
+    It also removes the learning-instruction span `evermatter setup` placed in the
     client's instruction file, and only that span.
 
     Returns {"client", "settings", "config_changed", "removed_entries",

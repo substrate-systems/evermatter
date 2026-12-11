@@ -1,7 +1,7 @@
 """One-shot cleanup: rewrite every wikilink under `Knowledge Base/` to the
 preferred form for the detected Obsidian vault root, plus refresh indexes.
 
-This is the "drain the lake" Phase 5 step from the plan. The exomem writer
+This is the "drain the lake" Phase 5 step from the plan. The Evermatter writer
 now enforces canonical form on every write going forward (Phase 1), but
 existing files have drift accumulated over months. Run this once to bring
 the vault to a clean baseline.
@@ -35,7 +35,7 @@ import re
 import sys
 from pathlib import Path
 
-# Local-import the exomem package without requiring install.
+# Local-import the Evermatter package without requiring install.
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / "src"
 if str(SRC) not in sys.path:

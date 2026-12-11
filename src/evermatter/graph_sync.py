@@ -147,7 +147,7 @@ _SETTLED_JOIN_TIMEOUT_SECONDS = 0.0
 
 #: `reconcile` is an internal registry name, not something a caller can run.
 #: The MCP surface is `maintain_memory(mode="reconcile")` and the CLI dispatches
-#: on the public product names (`exomem maintain --reconcile`); "run reconcile"
+#: on the public product names (`evermatter maintain --reconcile`); "run reconcile"
 #: matched neither, so a user following the remediation got a usage error from
 #: the server argument parser — the same defect as the doctor strings in #479.
 _RECONCILE_CALL = (
@@ -3274,7 +3274,7 @@ def drain_active_rebuilds(timeout: float = _EXIT_DRAIN_SECONDS) -> bool:
     -- the request returns, the rebuild lands moments later, and a reader that
     polls sees it converge. It is wrong for a one-shot CLI process, which exits
     as soon as the command returns and takes the daemon with it. The write would
-    report `pending` and nothing would ever make it true: every `exomem`
+    report `pending` and nothing would ever make it true: every `evermatter`
     invocation would leave the graph a little further behind, and only an
     explicit reconcile would catch up.
 

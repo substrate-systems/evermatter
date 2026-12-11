@@ -19,7 +19,14 @@ import pytest
 import yaml
 from conftest import initialize_vault_state_offline
 from test_activation_log import activation_log as activation_log
-from test_activation_related_pages import AXIS, FINGERPRINT, _passages, _planted_vault, _random_unit, _toward_turn
+from test_activation_related_pages import (
+    AXIS,
+    FINGERPRINT,
+    _passages,
+    _planted_vault,
+    _random_unit,
+    _toward_turn,
+)
 from test_context_catalogue import _built, _page, _write
 from test_episode_nudge import _as_mcp_caller
 from test_governance_egress import _external, _gov_dir, _reset_caches
@@ -31,14 +38,14 @@ from evermatter import (
     commands,
     context_catalogue,
     context_views,
+    domain_profile_selection,
     domain_profiles,
     dreamer,
     embeddings,
-    epistemic_graph,
     episode_nudge,
+    epistemic_graph,
     lexstore,
     note_types,
-    domain_profile_selection,
     ranking_config,
     readiness,
     recall_policy,
@@ -47,6 +54,7 @@ from evermatter import (
     served_context,
     source_taxonomy,
     stance,
+    unit_corrections,
     working_set_index,
     working_set_runtime,
 )
@@ -204,6 +212,13 @@ def _seed_profiles(root: Path) -> None:
     _profile(root, "global", None, _rule("global"))
     for domain in ("media", "games", "music", "cooking"):
         _profile(root, domain, [domain], _rule(domain))
+
+
+@pytest.fixture(autouse=True)
+def _roomy_replacement_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests check which profile a turn selects, not how fast: under parallel CI load the replacement
+    # coverage overran its 0.1 s deadline (`budget_exhausted`) and the block came back "unavailable".
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
 
 
 @pytest.fixture

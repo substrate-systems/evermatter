@@ -14,7 +14,7 @@
 # The installer-owned POSIX name decision: the installed unit anchors it, because the CLI bin
 # directory already uses `$XDG_DATA_HOME/evermatter` and macOS application support is case-insensitive.
 # A shell mirror of evermatter.install_names.posix_name, kept in step by tests/test_install_names.py.
-_exomem_unit_file_for_name() {
+_evermatter_unit_file_for_name() {
     local name="$1"
     case "$(uname -s)" in
         Darwin) printf '%s/Library/LaunchAgents/com.%s.plist\n' "$HOME" "$name" ;;
@@ -23,7 +23,7 @@ _exomem_unit_file_for_name() {
     esac
 }
 
-_exomem_config_root_for_name() {
+_evermatter_config_root_for_name() {
     local name="$1"
     local capitalized
     case "$name" in
@@ -38,58 +38,58 @@ _exomem_config_root_for_name() {
     esac
 }
 
-_exomem_default_service_root_for_name() {
+_evermatter_default_service_root_for_name() {
     local name="$1"
     case "$(uname -s)" in
-        Darwin) printf '%s/service\n' "$(_exomem_config_root_for_name "$name")" ;;
+        Darwin) printf '%s/service\n' "$(_evermatter_config_root_for_name "$name")" ;;
         Linux)  printf '%s/%s/service\n' "${XDG_DATA_HOME:-$HOME/.local/share}" "$name" ;;
         *)      return 1 ;;
     esac
 }
 
-_exomem_unlinked_install_path() {
+_evermatter_unlinked_install_path() {
     local path="$1"
     [[ ( -e "$path" || -L "$path" ) && ! -L "$path" && ! -L "${path%/*}" ]]
 }
 
-exomem_installer_name() {
+evermatter_installer_name() {
     local new_unit old_unit old_config old_service_root
-    new_unit="$(_exomem_unit_file_for_name evermatter)" || return 1
-    old_unit="$(_exomem_unit_file_for_name exomem)" || return 1
-    old_config="$(_exomem_config_root_for_name exomem)" || return 1
-    old_service_root="$(_exomem_default_service_root_for_name exomem)" || return 1
+    new_unit="$(_evermatter_unit_file_for_name evermatter)" || return 1
+    old_unit="$(_evermatter_unit_file_for_name exomem)" || return 1
+    old_config="$(_evermatter_config_root_for_name exomem)" || return 1
+    old_service_root="$(_evermatter_default_service_root_for_name exomem)" || return 1
     if [[ -e "$new_unit" || -L "$new_unit" ]]; then
         printf 'evermatter\n'
     elif [[ -e "$old_unit" || -L "$old_unit" ]] \
-        || _exomem_unlinked_install_path "$old_config/service.env" \
-        || _exomem_unlinked_install_path "$old_service_root"; then
+        || _evermatter_unlinked_install_path "$old_config/service.env" \
+        || _evermatter_unlinked_install_path "$old_service_root"; then
         printf 'exomem\n'
     else
         printf 'evermatter\n'
     fi
 }
 
-exomem_config_root() {
-    _exomem_config_root_for_name "$(exomem_installer_name)"
+evermatter_config_root() {
+    _evermatter_config_root_for_name "$(evermatter_installer_name)"
 }
 
-exomem_default_service_root() {
-    _exomem_default_service_root_for_name "$(exomem_installer_name)"
+evermatter_default_service_root() {
+    _evermatter_default_service_root_for_name "$(evermatter_installer_name)"
 }
 
-exomem_label() { printf 'com.%s\n' "$(exomem_installer_name)"; }
-exomem_service_name() { exomem_installer_name; }
+evermatter_label() { printf 'com.%s\n' "$(evermatter_installer_name)"; }
+evermatter_service_name() { evermatter_installer_name; }
 
 EXOMEM_SERVICE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-receipt.py"
 EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/managed_stop.py"
 EXOMEM_SERVICE_STATE_BINDING_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/service_state_binding.py"
 
-exomem_lock_managed_operator() {
-    exomem_lock_file "$1/operator.lock" "$2"
+evermatter_lock_managed_operator() {
+    evermatter_lock_file "$1/operator.lock" "$2"
 }
 
-exomem_lock_file() {
+evermatter_lock_file() {
     local path="$1" old_mask
     local -n lock_descriptor="$2"
     old_mask="$(umask)"
@@ -110,10 +110,10 @@ exomem_lock_file() {
 # with different values is refused: a guess runs on the wrong data. The message
 # names both variables, never the values. Any other conflict lets `EVERMATTER_X` win.
 #
-# exomem_resolve_setting LOOKUP SOURCE EVERMATTER_X [LOOKUP_ARGS...] prints the value.
+# evermatter_resolve_setting LOOKUP SOURCE EVERMATTER_X [LOOKUP_ARGS...] prints the value.
 # LOOKUP LITERAL_NAME [LOOKUP_ARGS...] prints that one name's value and returns 1
 # when the source does not set it, so a set but empty name still counts as set.
-exomem_resolve_setting() {
+evermatter_resolve_setting() {
     local lookup="$1" source="$2" name="$3" suffix
     local canonical="" previous="" legacy=""
     local has_canonical=1 has_previous=1 has_legacy=1
@@ -145,54 +145,54 @@ exomem_resolve_setting() {
     return 0
 }
 
-# One literal name out of the process environment, for exomem_resolve_setting.
-exomem_process_env_lookup() {
+# One literal name out of the process environment, for evermatter_resolve_setting.
+evermatter_process_env_lookup() {
     local literal="$1"
     [[ -n "${!literal+x}" ]] || return 1
     printf '%s' "${!literal}"
 }
 
 # Read EVERMATTER_X out of the process environment under any of its names.
-exomem_process_setting() {
-    exomem_resolve_setting exomem_process_env_lookup "the process environment" "$1"
+evermatter_process_setting() {
+    evermatter_resolve_setting evermatter_process_env_lookup "the process environment" "$1"
 }
 
 # Force EVERMATTER_X to a value for every process this shell starts: set it and remove the
 # EXOMEM_X and KB_MCP_X spellings from the process environment. A child that
 # inherited both names with different values would refuse to start (the package rule
 # above), so a forced value that left an inherited alias in place would stop it.
-exomem_export_setting() {
+evermatter_export_setting() {
     local name="$1" value="$2"
-    [[ "$name" == EVERMATTER_?* ]] || { echo "exomem_export_setting takes an EVERMATTER_ name, not $name" >&2; return 2; }
+    [[ "$name" == EVERMATTER_?* ]] || { echo "evermatter_export_setting takes an EVERMATTER_ name, not $name" >&2; return 2; }
     unset "EXOMEM_${name#EVERMATTER_}" "KB_MCP_${name#EVERMATTER_}"
     export "$name=$value"
 }
 
-exomem_transition_receipt_path() {
+evermatter_transition_receipt_path() {
     local service_id="$1" root
     [[ "$service_id" =~ ^[A-Za-z0-9_.@-]+$ ]] || return 2
     if [[ -n "${EVERMATTER_TRANSITION_RECEIPT_ROOT:-}" ]]; then
         root="$EVERMATTER_TRANSITION_RECEIPT_ROOT"
     elif [[ "$(uname -s)" == "Darwin" ]]; then
-        root="$(exomem_config_root)/transitions"
+        root="$(evermatter_config_root)/transitions"
     else
-        root="$(exomem_state_home)/transitions"
+        root="$(evermatter_state_home)/transitions"
     fi
     [[ "$root" == /* ]] || return 2
     printf '%s/%s.json\n' "$root" "$service_id"
 }
 
-exomem_launcher_receipt_path() {
+evermatter_launcher_receipt_path() {
     "$1" "$EXOMEM_TRANSITION_RECEIPT_TOOL" launcher-path --runtime "$2"
 }
 
-exomem_assert_no_launcher_recovery() {
+evermatter_assert_no_launcher_recovery() {
     local path
-    path="$(exomem_launcher_receipt_path "$1" "$2")" || return 1
+    path="$(evermatter_launcher_receipt_path "$1" "$2")" || return 1
     [[ ! -e "$path" && ! -L "$path" ]]
 }
 
-exomem_create_transition_receipt() {
+evermatter_create_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5"
     local vault="$6" port="$7" target_port="$8" worker_pid="$9" listener_pids="${10:-}" stop_attempt="${11:-}"
     local captured_boot="${12:-}"
@@ -209,7 +209,7 @@ exomem_create_transition_receipt() {
     "$python" "$EXOMEM_TRANSITION_RECEIPT_TOOL" "${args[@]}"
 }
 
-exomem_verify_transition_receipt() {
+evermatter_verify_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5" vault="$6" target_port="$7"
     "$python" "$EXOMEM_TRANSITION_RECEIPT_TOOL" verify \
         --path "$receipt" --service-id "$service_id" \
@@ -217,7 +217,7 @@ exomem_verify_transition_receipt() {
         --target-port "$target_port" --json
 }
 
-exomem_transition_receipt_field() {
+evermatter_transition_receipt_field() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5" vault="$6" target_port="$7" field="$8"
     "$python" "$EXOMEM_TRANSITION_RECEIPT_TOOL" verify \
         --path "$receipt" --service-id "$service_id" \
@@ -225,7 +225,7 @@ exomem_transition_receipt_field() {
         --target-port "$target_port" --field "$field"
 }
 
-exomem_update_transition_receipt() {
+evermatter_update_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5"
     local vault="$6" target_port="$7" phase="$8" observed_pids="${9:-}" pid
     local args=(
@@ -239,19 +239,19 @@ exomem_update_transition_receipt() {
     "$python" "$EXOMEM_TRANSITION_RECEIPT_TOOL" "${args[@]}"
 }
 
-exomem_publish_failed_transition_receipt() {
+evermatter_publish_failed_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5"
     local vault="$6" target_port="$7" observed_worker_pid="${8:-0}"
     local phase receipt_port ports port listeners listener_pid proof_pids="" published_pids
 
-    phase="$(exomem_transition_receipt_field \
+    phase="$(evermatter_transition_receipt_field \
         "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" "$target_port" phase)" \
         || return 1
     if [[ "$observed_worker_pid" =~ ^[1-9][0-9]*$ ]]; then
         proof_pids="$observed_worker_pid"
     fi
     if [[ "$phase" == "starting" || "$phase" == "started" ]]; then
-        receipt_port="$(exomem_transition_receipt_field \
+        receipt_port="$(evermatter_transition_receipt_field \
             "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" "$target_port" port)" \
             || return 1
         ports="$(printf '%s\n%s\n' "$receipt_port" "$target_port" | awk '!seen[$0]++')"
@@ -260,7 +260,7 @@ exomem_publish_failed_transition_receipt() {
                 echo "transition receipt contains an invalid listener port; failed-start proof was not published." >&2
                 return 1
             }
-            if ! listeners="$(exomem_listener_pids "$port")"; then
+            if ! listeners="$(evermatter_listener_pids "$port")"; then
                 echo "cannot capture a trustworthy failed-start listener pid set for port $port." >&2
                 return 1
             fi
@@ -276,10 +276,10 @@ exomem_publish_failed_transition_receipt() {
     fi
     proof_pids="$(printf '%s\n' "$proof_pids" | awk '/^[1-9][0-9]*$/ && !seen[$0]++')"
     if [[ "$phase" == "starting" || "$phase" == "started" ]]; then
-        exomem_update_transition_receipt \
+        evermatter_update_transition_receipt \
             "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" \
             "$target_port" "$phase" "$proof_pids" || return 1
-        published_pids="$(exomem_transition_receipt_field \
+        published_pids="$(evermatter_transition_receipt_field \
             "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" \
             "$target_port" proof_pids)" || return 1
         while IFS= read -r listener_pid; do
@@ -289,17 +289,17 @@ exomem_publish_failed_transition_receipt() {
                 return 1
             }
         done <<< "$proof_pids"
-        exomem_update_transition_receipt \
+        evermatter_update_transition_receipt \
             "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" \
             "$target_port" failed ""
         return
     fi
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" \
         "$target_port" failed "$proof_pids"
 }
 
-exomem_clear_transition_receipt() {
+evermatter_clear_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5" vault="$6" target_port="$7"
     "$python" "$EXOMEM_TRANSITION_RECEIPT_TOOL" clear \
         --path "$receipt" --service-id "$service_id" \
@@ -307,17 +307,17 @@ exomem_clear_transition_receipt() {
         --target-port "$target_port"
 }
 
-exomem_unit_file() {
+evermatter_unit_file() {
     case "$(uname -s)" in
-        Darwin) echo "$HOME/Library/LaunchAgents/$(exomem_label).plist" ;;
-        Linux)  echo "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$(exomem_service_name).service" ;;
+        Darwin) echo "$HOME/Library/LaunchAgents/$(evermatter_label).plist" ;;
+        Linux)  echo "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$(evermatter_service_name).service" ;;
         *)      return 1 ;;
     esac
 }
 
 # Print the service-manager identity declared by a rendered unit. A selected
 # suffixed unit must never be controlled through the default exomem identity.
-exomem_service_id() {
+evermatter_service_id() {
     local unit="${1:-}" value=""
     [[ -n "$unit" && -f "$unit" ]] || return 1
     case "$(uname -s)" in
@@ -339,9 +339,9 @@ exomem_service_id() {
 }
 
 # Print the interpreter the installed service launches, or nothing.
-exomem_service_python() {
+evermatter_service_python() {
     local unit="${1:-}"
-    [[ -n "$unit" ]] || unit="$(exomem_unit_file)" || return 1
+    [[ -n "$unit" ]] || unit="$(evermatter_unit_file)" || return 1
     [[ -f "$unit" ]] || return 1
     if [[ "$(uname -s)" == "Darwin" ]]; then
         # First ProgramArguments entry is the interpreter.
@@ -352,13 +352,13 @@ exomem_service_python() {
     fi
 }
 
-exomem_service_is_managed() {
+evermatter_service_is_managed() {
     local unit="${1:-}"
     # Both names: a unit from before the rename says exomem; the D5 removal review drops it.
     [[ -f "$unit" ]] && grep -Eq '^ExecStart=.* -m (evermatter|exomem)\.service_manager serve([[:space:]]|$)' "$unit"
 }
 
-exomem_managed_runtime_dir() {
+evermatter_managed_runtime_dir() {
     local unit="$1" python="$2"
     "$python" - "$unit" <<'PY'
 import shlex
@@ -377,9 +377,9 @@ PY
 }
 
 # Print the port the service was installed with; defaults to 8765.
-exomem_service_port() {
+evermatter_service_port() {
     local unit="${1:-}" port
-    [[ -n "$unit" ]] || unit="$(exomem_unit_file)" || { echo 8765; return; }
+    [[ -n "$unit" ]] || unit="$(evermatter_unit_file)" || { echo 8765; return; }
     if [[ ! -f "$unit" ]]; then echo 8765; return; fi
     if [[ "$(uname -s)" == "Darwin" ]]; then
         port="$(grep -A1 '<string>--port</string>' "$unit" \
@@ -391,16 +391,16 @@ exomem_service_port() {
 }
 
 # Print the exact managed worker pid. Zero means no observable worker.
-exomem_service_worker_pid() {
+evermatter_service_worker_pid() {
     local service_id="${1:-}" value=""
     case "$(uname -s)" in
         Darwin)
-            [[ -n "$service_id" ]] || service_id="$(exomem_label)"
+            [[ -n "$service_id" ]] || service_id="$(evermatter_label)"
             value="$(launchctl print "gui/$(id -u)/$service_id" 2>/dev/null \
                 | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | head -n1)"
             ;;
         Linux)
-            [[ -n "$service_id" ]] || service_id="$(exomem_service_name)"
+            [[ -n "$service_id" ]] || service_id="$(evermatter_service_name)"
             value="$(systemctl --user show "$service_id" \
                 --property MainPID --value 2>/dev/null || true)"
             ;;
@@ -408,23 +408,23 @@ exomem_service_worker_pid() {
     [[ "$value" =~ ^[1-9][0-9]*$ ]] && printf '%s\n' "$value" || printf '0\n'
 }
 
-exomem_pid_alive() {
+evermatter_pid_alive() {
     local pid="$1" observed
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     observed="$(ps -p "$pid" -o pid= 2>/dev/null | tr -d '[:space:]')"
     [[ "$observed" == "$pid" ]]
 }
 
-exomem_service_is_stopped() {
+evermatter_service_is_stopped() {
     local service_id="${1:-}"
     case "$(uname -s)" in
         Darwin)
-            [[ -n "$service_id" ]] || service_id="$(exomem_label)"
+            [[ -n "$service_id" ]] || service_id="$(evermatter_label)"
             ! launchctl print "gui/$(id -u)/$service_id" >/dev/null 2>&1
             ;;
         Linux)
             local state
-            [[ -n "$service_id" ]] || service_id="$(exomem_service_name)"
+            [[ -n "$service_id" ]] || service_id="$(evermatter_service_name)"
             state="$(systemctl --user show "$service_id" \
                 --property ActiveState --value 2>/dev/null || true)"
             [[ "$state" == "inactive" || "$state" == "failed" ]]
@@ -435,7 +435,7 @@ exomem_service_is_stopped() {
 
 # Print unique pids listening on a port. Return 2 when no trustworthy probe is
 # available; an empty successful result means the port is proven unbound.
-exomem_listener_pids() {
+evermatter_listener_pids() {
     local port="$1" output status pids="" line line_pids
     if command -v lsof >/dev/null 2>&1; then
         set +e
@@ -475,9 +475,9 @@ exomem_listener_pids() {
     return 2
 }
 
-exomem_assert_listener_unbound() {
+evermatter_assert_listener_unbound() {
     local port="$1" listeners
-    if ! listeners="$(exomem_listener_pids "$port")"; then
+    if ! listeners="$(evermatter_listener_pids "$port")"; then
         echo "cannot prove listener port $port is unbound; neither lsof nor ss produced a trustworthy result." >&2
         return 1
     fi
@@ -487,10 +487,10 @@ exomem_assert_listener_unbound() {
     fi
 }
 
-exomem_assert_listener_owned_by_worker() {
+evermatter_assert_listener_owned_by_worker() {
     local port="$1" worker_pid="$2" deadline=$((SECONDS + ${3:-60})) listeners
     while (( SECONDS < deadline )); do
-        listeners="$(exomem_listener_pids "$port")" || {
+        listeners="$(evermatter_listener_pids "$port")" || {
             echo "cannot prove listener port $port belongs to worker $worker_pid." >&2
             return 1
         }
@@ -505,31 +505,31 @@ exomem_assert_listener_owned_by_worker() {
     return 1
 }
 
-exomem_stop_service() {
+evermatter_stop_service() {
     local service_id="${1:-}"
     case "$(uname -s)" in
         Darwin)
-            [[ -n "$service_id" ]] || service_id="$(exomem_label)"
+            [[ -n "$service_id" ]] || service_id="$(evermatter_label)"
             launchctl bootout "gui/$(id -u)/$service_id" >/dev/null 2>&1
             ;;
         Linux)
-            [[ -n "$service_id" ]] || service_id="$(exomem_service_name)"
+            [[ -n "$service_id" ]] || service_id="$(evermatter_service_name)"
             systemctl --user stop "$service_id"
             ;;
         *) return 1 ;;
     esac
 }
 
-exomem_start_service() {
+evermatter_start_service() {
     local unit_file="$1" service_id="${2:-}"
     case "$(uname -s)" in
         Darwin)
-            [[ -n "$service_id" ]] || service_id="$(exomem_label)"
+            [[ -n "$service_id" ]] || service_id="$(evermatter_label)"
             launchctl bootstrap "gui/$(id -u)" "$unit_file"
             launchctl kickstart "gui/$(id -u)/$service_id"
             ;;
         Linux)
-            [[ -n "$service_id" ]] || service_id="$(exomem_service_name)"
+            [[ -n "$service_id" ]] || service_id="$(evermatter_service_name)"
             systemctl --user daemon-reload
             systemctl --user start "$service_id"
             ;;
@@ -537,9 +537,9 @@ exomem_start_service() {
     esac
 }
 
-exomem_assert_service_stopped() {
+evermatter_assert_service_stopped() {
     local captured_pids="$1" ports="$2" service_id="${3:-}" pid port
-    exomem_service_is_stopped "$service_id" || {
+    evermatter_service_is_stopped "$service_id" || {
         echo "service manager does not prove Evermatter stopped; offline migration refused." >&2
         return 1
     }
@@ -549,27 +549,27 @@ exomem_assert_service_stopped() {
     }
     while IFS= read -r pid; do
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
-        if exomem_pid_alive "$pid"; then
+        if evermatter_pid_alive "$pid"; then
             echo "captured Evermatter transition pid $pid is still alive; offline migration refused." >&2
             return 1
         fi
     done <<< "$captured_pids"
     while IFS= read -r port; do
         [[ "$port" =~ ^[1-9][0-9]*$ ]] || continue
-        exomem_assert_listener_unbound "$port" || return 1
+        evermatter_assert_listener_unbound "$port" || return 1
     done <<< "$ports"
 }
 
-exomem_assert_stopped_resume_authority() {
+evermatter_assert_stopped_resume_authority() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5" vault="$6" target_port="$7"
     local phase pids ports pid port
-    exomem_verify_transition_receipt \
+    evermatter_verify_transition_receipt \
         "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" "$target_port" \
         >/dev/null || {
         echo "exact durable transition receipt is missing or invalid; stopped-transition recovery refused." >&2
         return 1
     }
-    phase="$(exomem_transition_receipt_field \
+    phase="$(evermatter_transition_receipt_field \
         "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" "$target_port" phase)" \
         || return 1
     [[ "$phase" != superseded ]] || return 1
@@ -577,34 +577,34 @@ exomem_assert_stopped_resume_authority() {
         echo "transition receipt records an incomplete start with no complete process proof; recovery refused." >&2
         return 1
     fi
-    exomem_service_is_stopped "$service_id" || {
+    evermatter_service_is_stopped "$service_id" || {
         echo "service manager does not prove Evermatter stopped; stopped-transition recovery refused." >&2
         return 1
     }
-    pids="$(exomem_transition_receipt_field \
+    pids="$(evermatter_transition_receipt_field \
         "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" "$target_port" proof_pids)" \
         || return 1
     while IFS= read -r pid; do
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
-        if exomem_pid_alive "$pid"; then
+        if evermatter_pid_alive "$pid"; then
             echo "captured transition pid $pid is still alive; recovery refused." >&2
             return 1
         fi
     done <<< "$pids"
     ports="$(
-        exomem_transition_receipt_field \
+        evermatter_transition_receipt_field \
             "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" "$target_port" port
         printf '%s\n' "$target_port"
     )"
     while IFS= read -r port; do
         [[ "$port" =~ ^[1-9][0-9]*$ ]] || continue
-        exomem_assert_listener_unbound "$port" || return 1
+        evermatter_assert_listener_unbound "$port" || return 1
     done <<< "$(printf '%s\n' "$ports" | awk '!seen[$0]++')"
 }
 
-exomem_assert_service_restarted() {
+evermatter_assert_service_restarted() {
     local before="${1:-0}" after="${2:-0}"
-    if ! [[ "$after" =~ ^[1-9][0-9]*$ ]] || ! exomem_pid_alive "$after"; then
+    if ! [[ "$after" =~ ^[1-9][0-9]*$ ]] || ! evermatter_pid_alive "$after"; then
         echo "no running Evermatter worker pid was observed after start." >&2
         return 1
     fi
@@ -614,10 +614,10 @@ exomem_assert_service_restarted() {
     fi
 }
 
-exomem_wait_worker_pid() {
+evermatter_wait_worker_pid() {
     local deadline=$((SECONDS + ${1:-60})) service_id="${2:-}" pid
     while (( SECONDS < deadline )); do
-        pid="$(exomem_service_worker_pid "$service_id")"
+        pid="$(evermatter_service_worker_pid "$service_id")"
         if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then printf '%s\n' "$pid"; return 0; fi
         sleep 1
     done
@@ -628,7 +628,7 @@ exomem_wait_worker_pid() {
 # it resolves: a realpath comparison cannot tell a forward link at the old path from
 # a reverse link at the new one when both end at the same data; this literal walk can.
 # A hop cap stands in for the cycle set the Python mirror keeps. Bash 3.2-safe.
-_exomem_links_through() {
+_evermatter_links_through() {
     local current="$1" waypoint="$2" target hops=0
     while [[ -L "$current" && $hops -lt 40 ]]; do
         target="$(readlink "$current")" || return 1
@@ -645,7 +645,7 @@ _exomem_links_through() {
 # not itself link back (the link `--undo` leaves); else `exomem` when the `exomem`
 # state home or another old location exists; else `evermatter`.
 # A shell mirror of evermatter.machine_paths.name_for, kept in step by tests/test_state_move.py.
-exomem_state_home() {
+evermatter_state_home() {
     local base="${XDG_STATE_HOME:-$HOME/.local/state}" old_location
     # Python's Path drops a trailing slash; the link-chain comparison below must see the same spelling.
     while [[ "$base" == */ && "$base" != / ]]; do base="${base%/}"; done
@@ -657,7 +657,7 @@ exomem_state_home() {
     if [[ -d "$base/evermatter" && ! -L "$base/evermatter" ]] || {
         [[ -L "$base/exomem" && -d "$base/evermatter" ]] &&
             [[ "$(cd -P "$base/exomem" && pwd -P)" == "$(cd -P "$base/evermatter" && pwd -P)" ]] &&
-            ! _exomem_links_through "$base/evermatter" "$base/exomem"
+            ! _evermatter_links_through "$base/evermatter" "$base/exomem"
     }; then
         printf '%s/evermatter\n' "$base"
         return
@@ -671,8 +671,8 @@ exomem_state_home() {
     printf '%s/evermatter\n' "$base"
 }
 
-exomem_platform_state_root() {
-    printf '%s/state\n' "$(exomem_state_home)"
+evermatter_platform_state_root() {
+    printf '%s/state\n' "$(evermatter_state_home)"
 }
 
 # Return and, when absent, persist the exact state root consumed by both the
@@ -680,23 +680,23 @@ exomem_platform_state_root() {
 # it never renders the rest of the service environment. The reader and writer
 # live in the package (service_state_binding.py), which `evermatter move-state`
 # shares; the service's interpreter runs that file as its stdin program.
-exomem_bind_service_state_root() {
+evermatter_bind_service_state_root() {
     local unit_file="$1" python="$2" preferred="${3:-}" mode="${4:-bind}"
     "$python" - "$unit_file" "$(uname -s)" "$preferred" "$mode" <"$EXOMEM_SERVICE_STATE_BINDING_TOOL"
 }
 
-exomem_select_service_state_root() {
-    exomem_bind_service_state_root "$1" "$2" "${3:-}" select
+evermatter_select_service_state_root() {
+    evermatter_bind_service_state_root "$1" "$2" "${3:-}" select
 }
 
-exomem_service_binding_path() {
-    exomem_bind_service_state_root "$1" "$2" "" binding-path
+evermatter_service_binding_path() {
+    evermatter_bind_service_state_root "$1" "$2" "" binding-path
 }
 
 # The release installs under `evermatter` or, for installs made before the
 # rename, `exomem`; the probe reads whichever name the interpreter has.
 # A copy of install_info.DISTRIBUTION_NAMES, temporary: openspec rename-to-evermatter task 4.2 retires it.
-exomem_installed_version() {
+evermatter_installed_version() {
     local python="$1"
     shift
     [[ -x "$python" ]] || return 1
@@ -716,7 +716,7 @@ else:
 # Pull the exomem version out of a `uv pip install` plan read on stdin, or print
 # nothing. uv prints its plan as " + exomem==0.52.3" (extras normalised away), and
 # prints NO "+ exomem" line when it would install nothing.
-exomem_install_plan_version() {
+evermatter_install_plan_version() {
     sed -n 's|^[[:space:]]*+[[:space:]]*exomem==\([^[:space:]]*\)[[:space:]]*$|\1|p' | head -n1
 }
 
@@ -730,13 +730,13 @@ exomem_install_plan_version() {
 # `--upgrade` can resolve to a release that is no longer latest and exit 0 having
 # done nothing -- and a target read through the same stale cache would agree with
 # the stale install and vouch for it. uv writes its whole plan to stderr.
-exomem_resolve_target_version() {
+evermatter_resolve_target_version() {
     local python="$1" requirement="$2" installed="${3:-}" plan target
     plan="$(uv pip install --dry-run --upgrade --refresh-package exomem \
         --python "$python" "$requirement" 2>&1)" || return 1
-    target="$(printf '%s\n' "$plan" | exomem_install_plan_version)"
+    target="$(printf '%s\n' "$plan" | evermatter_install_plan_version)"
     if [[ -n "$target" ]]; then printf '%s\n' "$target"; return 0; fi
-    # uv planned no change to exomem, so the resolved target is the installed one.
+    # uv planned no change to Evermatter, so the resolved target is the installed one.
     if [[ -n "$installed" ]]; then printf '%s\n' "$installed"; return 0; fi
     return 1
 }
@@ -746,11 +746,11 @@ exomem_resolve_target_version() {
 # "Installed version: 0.52.2 -> 0.52.2" as a REPORT, and the deploy continued onto
 # a service that restarted cleanly on the old build. before/after were already
 # known; this turns the report into a gate. Args: requirement before after target.
-exomem_assert_install_applied() {
+evermatter_assert_install_applied() {
     local requirement="$1" before="${2:-}" after="${3:-}" target="${4:-}" was
     was="${before:-not installed}"
     if [[ -z "$after" ]]; then
-        echo "upgrade: install of '$requirement' reported success but no exomem version is importable from that interpreter (was: $was). Nothing was deployed." >&2
+        echo "upgrade: install of '$requirement' reported success but no Evermatter version is importable from that interpreter (was: $was). Nothing was deployed." >&2
         return 1
     fi
     if [[ -z "$target" ]]; then
@@ -766,13 +766,13 @@ exomem_assert_install_applied() {
 
 # Version declared in the repo checkout. Deliberately offline: comparing against
 # the repo rather than PyPI keeps every gate usable on a disconnected box.
-exomem_repo_version() {
+evermatter_repo_version() {
     local repo_root="$1"
     sed -n 's|^version *= *"\([^"]*\)".*|\1|p' "$repo_root/pyproject.toml" | head -n1
 }
 
-# One literal name out of an exact dotenv file, for exomem_resolve_setting.
-exomem_dotenv_file_lookup() {
+# One literal name out of an exact dotenv file, for evermatter_resolve_setting.
+evermatter_dotenv_file_lookup() {
     local name="$1" env_file="$2"
     [[ -f "$env_file" ]] || return 1
     grep -Eq "^[[:space:]]*${name}[[:space:]]*=" "$env_file" || return 1
@@ -782,9 +782,9 @@ exomem_dotenv_file_lookup() {
 }
 
 # Read one setting out of an exact dotenv file under any of its names, or nothing.
-exomem_dotenv_file_value() {
+evermatter_dotenv_file_value() {
     local env_file="$1" name="$2"
-    exomem_resolve_setting exomem_dotenv_file_lookup "$env_file" "$name" "$env_file"
+    evermatter_resolve_setting evermatter_dotenv_file_lookup "$env_file" "$name" "$env_file"
 }
 
 # Refuse an EVERMATTER_/EXOMEM_ conflict on the hosted state root in the process environment
@@ -792,33 +792,33 @@ exomem_dotenv_file_value() {
 # service stops or anything is published: the first process that reads the hosted state root
 # refuses a conflict, and by then the service is down. Prints the resolver's message (both
 # variables, no value) and returns its status.
-exomem_refuse_hosted_state_root_conflicts() {
+evermatter_refuse_hosted_state_root_conflicts() {
     local dotenv_file
     for dotenv_file in "$@"; do
-        exomem_dotenv_file_value "$dotenv_file" EVERMATTER_HOSTED_STATE_ROOT > /dev/null || return $?
+        evermatter_dotenv_file_value "$dotenv_file" EVERMATTER_HOSTED_STATE_ROOT > /dev/null || return $?
     done
-    exomem_process_setting EVERMATTER_HOSTED_STATE_ROOT > /dev/null
+    evermatter_process_setting EVERMATTER_HOSTED_STATE_ROOT > /dev/null
 }
 
 # Read one setting out of <repo>/.env, or nothing.
-exomem_dotenv_value() {
+evermatter_dotenv_value() {
     local repo_root="$1" name="$2"
-    exomem_dotenv_file_value "$repo_root/.env" "$name"
+    evermatter_dotenv_file_value "$repo_root/.env" "$name"
 }
 
 # True when $1 is the platform's default unit rather than a second service
 # (such as a client cell on another port) installed beside it.
-exomem_unit_is_default() {
+evermatter_unit_is_default() {
     local unit="${1:-}" default
-    default="$(exomem_unit_file)" || return 1
+    default="$(evermatter_unit_file)" || return 1
     [[ -n "$unit" && "$unit" -ef "$default" ]]
 }
 
 # One literal name out of the environment a rendered unit gives its service, for
-# exomem_resolve_setting. The unit's Environment= assignments come first, split
+# evermatter_resolve_setting. The unit's Environment= assignments come first, split
 # the way systemd splits them (a later assignment wins); systemd applies each
 # EnvironmentFile= after them, so a file that sets the name wins.
-exomem_unit_env_lookup() {
+evermatter_unit_env_lookup() {
     local name="$1" unit="$2" python="$3" value="" present=1 env_file line
     if [[ "$(uname -s)" == "Darwin" ]]; then
         [[ -x /usr/libexec/PlistBuddy ]] || return 1
@@ -851,7 +851,7 @@ PY
     fi
     while IFS= read -r env_file; do
         env_file="${env_file#-}"
-        if line="$(exomem_dotenv_file_lookup "$name" "$env_file")"; then
+        if line="$(evermatter_dotenv_file_lookup "$name" "$env_file")"; then
             value="$line"
             present=0
         fi
@@ -863,10 +863,10 @@ PY
 # Read one setting out of the environment a rendered unit gives its service, under
 # any of its names, or nothing. A second service's settings live in its own unit,
 # never in the checkout's .env, which describes the default service.
-exomem_unit_env_value() {
+evermatter_unit_env_value() {
     local unit="$1" name="$2" python="${3:-python3}"
     [[ -f "$unit" ]] || return 0
-    exomem_resolve_setting exomem_unit_env_lookup \
+    evermatter_resolve_setting evermatter_unit_env_lookup \
         "the service environment of $unit" "$name" "$unit" "$python"
 }
 
@@ -876,7 +876,7 @@ exomem_unit_env_value() {
 # independently managed pip/pipx command in auto mode.  A tool keeps upgrading
 # under its own name: installing the other name beside it would collide on the
 # shared `exomem` and `kb` executables.
-exomem_uv_tool_name() {
+evermatter_uv_tool_name() {
     command -v uv >/dev/null 2>&1 || return 1
     local listing name
     listing="$(uv tool list 2>/dev/null)" || return 1
@@ -892,7 +892,7 @@ exomem_uv_tool_name() {
 # Align the lean user-facing command with the exact release verified from the
 # live service.  The service keeps its selected extras; duplicating its media/ML
 # stack into the uv-tool environment would waste gigabytes and is not parity.
-exomem_sync_uv_cli() {
+evermatter_sync_uv_cli() {
     local mode="$1" service_version="$2"
     case "$mode" in
         never)
@@ -900,7 +900,7 @@ exomem_sync_uv_cli() {
             return 0
             ;;
         auto)
-            if ! exomem_uv_tool_name >/dev/null; then
+            if ! evermatter_uv_tool_name >/dev/null; then
                 echo "No uv tool named evermatter or exomem is installed; auto mode will not install one."
                 return 0
             fi
@@ -920,14 +920,14 @@ exomem_sync_uv_cli() {
         return 1
     }
     local tool
-    tool="$(exomem_uv_tool_name || echo evermatter)"
+    tool="$(evermatter_uv_tool_name || echo evermatter)"
     echo "Aligning lean uv-tool CLI to $tool==$service_version..."
     # uv installs the entry points into a private directory, and this links them into uv's public bin
     # directory. An entry point uv wrote into the public directory would replace a launcher the operator
     # keeps there, and every later reinstall or uninstall deletes each path uv's receipt names.
     local bin_dir private_dir saved name entry status=0
     bin_dir="$(uv tool dir --bin 2>/dev/null || true)"
-    private_dir="$(exomem_uv_cli_bin_dir)"
+    private_dir="$(evermatter_uv_cli_bin_dir)"
     mkdir -p "$private_dir"
     # The first install into the private directory deletes the entry points that the old receipt names
     # in the public one, an operator launcher among them. Keep those and put them back.
@@ -962,29 +962,29 @@ exomem_sync_uv_cli() {
 }
 
 # The private directory that the managed CLI sync gives uv for the CLI's entry points.
-exomem_uv_cli_bin_dir() {
+evermatter_uv_cli_bin_dir() {
     printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/evermatter/cli-bin"
 }
 
 # The repair command that a CLI verification failure names: the same install the sync runs.
-exomem_uv_cli_repair_command() {
-    printf "UV_TOOL_BIN_DIR='%s' uv tool install --force %s==%s" "$(exomem_uv_cli_bin_dir)" "$1" "$2"
+evermatter_uv_cli_repair_command() {
+    printf "UV_TOOL_BIN_DIR='%s' uv tool install --force %s==%s" "$(evermatter_uv_cli_bin_dir)" "$1" "$2"
 }
 
-exomem_managed_manifest_path() {
+evermatter_managed_manifest_path() {
     if [[ -n "${EVERMATTER_MANAGED_INSTALL_MANIFEST:-}" ]]; then
         printf '%s\n' "$EVERMATTER_MANAGED_INSTALL_MANIFEST"
     elif [[ "$(uname -s)" == "Darwin" ]]; then
-        printf '%s\n' "$(exomem_config_root)/managed-install.json"
+        printf '%s\n' "$(evermatter_config_root)/managed-install.json"
     else
-        printf '%s\n' "$(exomem_config_root)/managed-install.json"
+        printf '%s\n' "$(evermatter_config_root)/managed-install.json"
     fi
 }
 
-exomem_write_managed_manifest() {
+evermatter_write_managed_manifest() {
     local python="$1" service_version="$2" service_profile="$3" service_target="$4"
     local vault_root="${5:-}" path
-    path="$(exomem_managed_manifest_path)"
+    path="$(evermatter_managed_manifest_path)"
     "$python" - "$path" "$service_version" "$service_profile" "$service_target" "$vault_root" <<'PY'
 import json
 import os
@@ -1018,16 +1018,16 @@ PY
 # unit is installed, a second service also leaves an absent manifest absent:
 # the default service writes it at its own next upgrade. With no default unit,
 # the second service is the only one here and may write it.
-exomem_write_owned_managed_manifest() {
+evermatter_write_owned_managed_manifest() {
     local unit="$1" python="$2" service_version="$3" service_profile="$4" service_target="$5"
     local vault_root="${6:-}" path current="" default_unit=""
-    path="$(exomem_managed_manifest_path)"
-    if ! exomem_unit_is_default "$unit" && [[ ! -f "$path" ]] \
-        && default_unit="$(exomem_unit_file)" && [[ -f "$default_unit" ]]; then
+    path="$(evermatter_managed_manifest_path)"
+    if ! evermatter_unit_is_default "$unit" && [[ ! -f "$path" ]] \
+        && default_unit="$(evermatter_unit_file)" && [[ -f "$default_unit" ]]; then
         echo "Managed install manifest left absent: $unit is not the default service."
         return 0
     fi
-    if ! exomem_unit_is_default "$unit" && [[ -f "$path" ]]; then
+    if ! evermatter_unit_is_default "$unit" && [[ -f "$path" ]]; then
         # An unreadable manifest is the default service's to repair, not ours to claim.
         current="$("$python" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("service_target") or "")' "$path" 2>/dev/null || true)"
         if [[ "$current" != "$service_target" ]]; then
@@ -1037,35 +1037,35 @@ exomem_write_owned_managed_manifest() {
     fi
     # The unit's own environment names the vault the service serves. The field is optional.
     [[ -n "$vault_root" ]] \
-        || vault_root="$(exomem_unit_env_value "$unit" EVERMATTER_VAULT_PATH "$python")" \
+        || vault_root="$(evermatter_unit_env_value "$unit" EVERMATTER_VAULT_PATH "$python")" \
         || vault_root=""
-    exomem_write_managed_manifest \
+    evermatter_write_managed_manifest \
         "$python" "$service_version" "$service_profile" "$service_target" "$vault_root"
 }
 
 # Verify each PATH-visible console script, not just the first shim.  A stale
 # shadowed command is a split install waiting to reappear after PATH changes.
-exomem_verify_visible_clis() {
+evermatter_verify_visible_clis() {
     local expected="$1" python="$2" require_one="${3:-0}"
     local found=0 command_name executable output actual tool
-    tool="$(exomem_uv_tool_name || echo evermatter)"
+    tool="$(evermatter_uv_tool_name || echo evermatter)"
     for command_name in evermatter exomem kb; do
         while IFS= read -r executable; do
             [[ -n "$executable" ]] || continue
             found=1
             if ! output="$("$executable" --version --json 2>&1)"; then
-                echo "CLI verification failed: $executable does not support --version --json. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
+                echo "CLI verification failed: $executable does not support --version --json. Repair with: $(evermatter_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
             if ! actual="$(printf '%s' "$output" | "$python" -c 'import json,sys; print(json.load(sys.stdin).get("version", ""))')"; then
-                echo "CLI verification failed: $executable returned invalid version JSON. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
+                echo "CLI verification failed: $executable returned invalid version JSON. Repair with: $(evermatter_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
             if [[ "$actual" != "$expected" ]]; then
-                echo "CLI/service split: $executable reports '$actual' while the live service reports '$expected'. Repair with: $(exomem_uv_cli_repair_command "$tool" "$expected")" >&2
+                echo "CLI/service split: $executable reports '$actual' while the live service reports '$expected'. Repair with: $(evermatter_uv_cli_repair_command "$tool" "$expected")" >&2
                 return 1
             fi
-            echo "Verified $executable -> exomem $actual"
+            echo "Verified $executable -> Evermatter $actual"
         done < <(type -a -p "$command_name" 2>/dev/null | awk '!seen[$0]++')
     done
     if [[ "$require_one" == 1 && "$found" == 0 ]]; then
@@ -1078,13 +1078,13 @@ exomem_verify_visible_clis() {
 
 # The supervisor revision of the venv that interpreter $1 runs: a digest of its installed supervisor
 # and operator modules, read as files and never imported. Fails when the venv cannot be read.
-exomem_supervisor_revision() {
+evermatter_supervisor_revision() {
     "$1" -I "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" digest 2>/dev/null
 }
 
 # Whether release $2 is newer than release $3, read by interpreter $1: 0 when it is, 1 when it is not,
 # 2 when either version cannot be read. Never a version comparison by `sort -V`: a pre-release sorts wrong.
-exomem_release_is_newer() {
+evermatter_release_is_newer() {
     local status=0
     "$1" "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" newer "$2" "$3" 2>/dev/null || status=$?
     return "$status"
@@ -1092,29 +1092,29 @@ exomem_release_is_newer() {
 
 # The extras of an install profile, from the one table the managed operator stages releases by. Printed
 # without brackets; empty for `lean`. Fails for a profile that table does not define.
-exomem_profile_extras() {
+evermatter_profile_extras() {
     local python="$1" profile="$2"
     "$python" -c 'import sys; from exomem.service_upgrade import PROFILES; print(PROFILES[sys.argv[1]])' "$profile" 2>/dev/null
 }
 
 # Whether $1 names one unit's cgroup: an absolute path below the root, with no parent step. A caller
 # checks this before a stop, because an empty or malformed value cannot prove anything after it.
-exomem_cgroup_is_usable() {
+evermatter_cgroup_is_usable() {
     [[ "$1" == /* && "$1" != "/" && "$1" != *..* ]]
 }
 
 # Prove that no process remains in the stopped unit's cgroup. The service id's ControlGroup is read
 # before the stop, as it is gone after. An absent cgroup directory is a proof of its own.
-exomem_assert_cgroup_empty() {
+evermatter_assert_cgroup_empty() {
     local group="$1"
-    if ! exomem_cgroup_is_usable "$group"; then
+    if ! evermatter_cgroup_is_usable "$group"; then
         echo "invalid service cgroup '$group'; maintenance refused." >&2
         return 1
     fi
     "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" assert-cgroup-empty "/sys/fs/cgroup$group"
 }
 
-# The report of the latest unattended install, in the managed runtime directory. `exomem doctor`
+# The report of the latest unattended install, in the managed runtime directory. `evermatter doctor`
 # reads it as `upgrade.unattended`. The name is managed_runtime.UNATTENDED_REPORT, which the shell cannot
 # import; tests/test_unattended_install.py fails when the two differ.
 EXOMEM_UNATTENDED_REPORT_NAME="unattended-install.json"
@@ -1122,7 +1122,7 @@ EXOMEM_UNATTENDED_REPORT_NAME="unattended-install.json"
 # Write the report: owner-only (0600) in the owner-only runtime directory, replaced atomically.
 # Args: interpreter, runtime directory, then key=value pairs. `refreshed` is a boolean and `triggers`
 # a comma-separated list; every other value is text. An empty value is left out.
-exomem_write_unattended_report() {
+evermatter_write_unattended_report() {
     local python="$1" runtime="$2"
     shift 2
     "$python" - "$runtime" "$EXOMEM_UNATTENDED_REPORT_NAME" "$@" <<'PY'
@@ -1170,7 +1170,7 @@ PY
 }
 
 # Print the report's outcome, failed step and next step, or nothing when there is no report.
-exomem_print_unattended_report() {
+evermatter_print_unattended_report() {
     local python="$1" runtime="$2"
     "$python" - "$runtime/$EXOMEM_UNATTENDED_REPORT_NAME" <<'PY'
 import json

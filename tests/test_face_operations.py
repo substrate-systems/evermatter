@@ -117,7 +117,7 @@ def test_the_cli_turns_faces_on_only_with_the_typed_confirmation_and_records_the
 
 
 def test_every_faces_command_takes_the_vault_option_that_on_takes(vault, tmp_path, monkeypatch, capsys) -> None:
-    """Catches `exomem faces off --vault` failing, which leaves faces on for an owner who asked to stop them."""
+    """Catches `evermatter faces off --vault` failing, which leaves faces on for an owner who asked to stop them."""
     turn_on(vault)
     other = tmp_path / "another-vault"
     other.mkdir()
@@ -233,7 +233,7 @@ def test_a_hosted_deployment_refuses_turn_on_without_its_operator_setting(vault,
 def test_a_cloud_account_that_never_turned_faces_on_is_told_the_deployment_does_not_run_them(
     doors, vault, monkeypatch
 ) -> None:
-    """Catches a Cloud owner told to run `exomem faces on`, which this deployment would refuse anyway."""
+    """Catches a Cloud owner told to run `evermatter faces on`, which this deployment would refuse anyway."""
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.delenv(face_store.HOSTED_SETTING, raising=False)
 

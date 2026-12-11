@@ -34,9 +34,9 @@ REMOTE_AUDIENCE = normalize_audience(subject=str(BOUND_ID), issuer=BASE_URL)
 
 
 def _session_token_class() -> type:
-    from evermatter.session_oauth import ExomemSessionAccessToken
+    from evermatter.session_oauth import EvermatterSessionAccessToken
 
-    return ExomemSessionAccessToken
+    return EvermatterSessionAccessToken
 
 
 def _claims(user_id: Any = BOUND_ID, *, iss: str = BASE_URL, sub: Any = None) -> dict[str, Any]:

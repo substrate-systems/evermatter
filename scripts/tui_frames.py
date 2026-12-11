@@ -21,14 +21,14 @@ sys.path.insert(0, str(ROOT / "tests" / "tui"))
 
 from _fake import FakeBackend  # noqa: E402
 
-from evermatter.tui.app import ExomemTuiApp  # noqa: E402
+from evermatter.tui.app import EvermatterTuiApp  # noqa: E402
 from evermatter.tui.theme import GLYPHS_ASCII, GLYPHS_UNICODE  # noqa: E402
 
 SAMPLE_VAULT = "/data/sample-vault"
 
 
-def build(backend: FakeBackend | None = None, *, color: bool = True) -> ExomemTuiApp:
-    app = ExomemTuiApp(
+def build(backend: FakeBackend | None = None, *, color: bool = True) -> EvermatterTuiApp:
+    app = EvermatterTuiApp(
         backend or FakeBackend(),
         glyphs=GLYPHS_UNICODE if color else GLYPHS_ASCII,
         color=color,

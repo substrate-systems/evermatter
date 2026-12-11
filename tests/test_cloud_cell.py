@@ -129,7 +129,7 @@ def _door_operations(tools, door: str) -> set[str]:
 
 
 def _teardown_activation(mcp) -> None:
-    activation = mcp._exomem_local_runtime_activation
+    activation = mcp._evermatter_local_runtime_activation
     assert activation._shutdown.is_set() or True
     activation._shutdown.set()
 

@@ -124,8 +124,8 @@ def enabled() -> bool:
 def ledger_dir() -> Path:
     """Host-local, outside the vault, and outside the writer-lease boundary.
 
-    Defaults to the same directory the other journals use, so `exomem logs` and
-    `exomem trace` find it without a second location to explain, and an operator
+    Defaults to the same directory the other journals use, so `evermatter logs` and
+    `evermatter trace` find it without a second location to explain, and an operator
     already looking at `mutations.jsonl` is looking at the ledger too.
     """
     override = os.environ.get("EVERMATTER_CALL_LEDGER_DIR")
