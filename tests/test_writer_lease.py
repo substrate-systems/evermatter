@@ -3357,6 +3357,8 @@ def test_identical_retry_never_replays_an_outcome_unknown_execution(
             idempotency_principal_scope="principal:alice",
         )
     assert repeated.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    # The fail-closed answer leads with the read (OpenSpec settle-unknown-save-outcomes, task 1.3).
+    assert repeated.value.remediation.startswith("Read the target")
     assert calls == []
 
 
@@ -6521,3 +6523,208 @@ def test_a_proved_reference_refusal_waits_for_retry_permission(tmp_path, permiss
                          existing_only=lambda: True) == {"ok": True}
     finally:
         write_intake._REPLAY.reset(token)
+
+
+# --- OpenSpec settle-unknown-save-outcomes, tasks 1.2 and 1.3: a kept save's unknown claim holds only while a row
+# of the call holds it. Each save runs in a real process that dies before its commit, as a crash leaves it.
+
+_DIED_KEY = "the-save-that-died"  # the key that `test_write_intake_sweep._SAVE_THEN_DIE` sends
+_OBSERVATION = {"path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+                "operation": "add", "category": "operating_constraint", "content": "A save that died lands once"}
+
+
+def _died_and_swept(vault: Path, sent: dict, tool: str) -> str:
+    """Run `sent` in a process that dies before its commit, then let the dead-claim sweep keep it; its reference."""
+    from test_write_intake_sweep import _save_and_die
+
+    from evermatter import write_intake, write_intake_sweep
+
+    _save_and_die(vault, "canonical_commit_started", sent, tool=tool)
+    assert write_intake_sweep.sweep(vault) == 1
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        (intake_id,) = conn.execute("SELECT id FROM intake ORDER BY seq DESC LIMIT 1").fetchone()
+    return write_intake.ref_for(intake_id)
+
+
+def _as_an_earlier_release_left_it(vault: Path, ref: str) -> None:
+    """Drop what this release adds to an unknown row: its claim key and its read-first mark."""
+    from evermatter import write_intake
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET claim_key = NULL, read_first = NULL, read_first_at = NULL WHERE id = ?",
+                     (ref.removeprefix(write_intake.REF_PREFIX),))
+
+
+def _the_same_call(vault: Path, sent: dict, tool: str) -> dict:
+    from evermatter import commands
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == tool)
+    with request_scope(local_owner_principal(surface="mcp")):
+        return writer_lease_module.invoke_command(command, vault, idempotency_key=_DIED_KEY, **sent)
+
+
+def _unsettled(vault: Path) -> list[str]:
+    from evermatter import write_intake
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})
+    return [save["ref"] for save in block.get("unsettled_writes", {}).get("saves", [])]
+
+
+def _held_for(vault: Path, sent: dict) -> int:
+    return (vault / sent["path"]).read_text(encoding="utf-8").count(sent["content"])
+
+
+def _statuses(vault: Path, collection: str) -> list[str]:
+    from test_write_intake import _command, _send
+
+    return [row["status"] for row in _send(_command("record_memory"), vault,
+                                           {"action": "query", "collection": collection})["rows"]]
+
+
+def test_the_same_call_after_a_kept_save_ended_unknown_commits_once_and_closes_its_row(vault: Path) -> None:
+    """Defect: the save's own identity answered `MUTATION_OUTCOME_UNKNOWN` to every identical call for its whole
+    retry window, so a kept save that had not landed could not be sent again."""
+    from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
+
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    ref = _died_and_swept(vault, sent, "record_memory")
+    assert ref in _unsettled(vault)
+
+    reply = _the_same_call(vault, sent, "record_memory")
+
+    assert _statuses(vault, collection) == ["published"], reply
+    assert "identical retry" not in json.dumps(reply) and "fail-closed" not in json.dumps(reply)
+    assert ref not in _unsettled(vault)
+
+
+def test_a_covered_append_that_no_row_holds_runs_on_its_same_call_and_names_a_possible_second_copy(
+    vault: Path,
+) -> None:
+    """Defect: with no row kept, the unknown claim held the call for good; now it runs, and the agent learns once that
+    the note may hold the observation twice."""
+    from test_write_intake_sweep import _save_and_die
+
+    from evermatter import write_intake_settle
+
+    _save_and_die(vault, "canonical_commit_started", _OBSERVATION, tool="observe_memory")
+
+    reply = _the_same_call(vault, _OBSERVATION, "observe_memory")
+
+    assert reply["user_summary"].count(write_intake_settle.SECOND_COPY[0]) == 1, reply
+    assert _held_for(vault, _OBSERVATION) == 1
+
+
+@pytest.mark.parametrize("later", ["within-the-window", "past-the-window", "after-the-prune"])
+def test_an_append_settled_as_landed_answers_saved_in_its_window_and_runs_after_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, later: str,
+) -> None:
+    """Defect: a save that the agent found landed still answered `MUTATION_OUTCOME_UNKNOWN` to its identical call;
+    once the window or the row is gone, the call is a new save with no second-copy warning."""
+    from evermatter import write_intake, write_intake_settle
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    ref = _died_and_swept(vault, _OBSERVATION, "observe_memory")
+    with request_scope(local_owner_principal(surface="mcp")):
+        write_intake_settle.prepare(vault, ref, "settle", "landed", "the note holds the observation")
+    if later == "past-the-window":
+        wall = time.time
+        monkeypatch.setattr(time, "time", lambda: wall() + 25 * 3600)
+    if later == "after-the-prune":
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            conn.execute("DELETE FROM intake WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),))
+
+    reply = _the_same_call(vault, _OBSERVATION, "observe_memory")
+
+    if later == "within-the-window":
+        assert reply["user_summary"] == "Saved: an identical save already landed.", reply
+        assert _held_for(vault, _OBSERVATION) == 0
+    elif later == "past-the-window":
+        # The applied row is a known outcome, so the call that runs names no second copy.
+        assert write_intake_settle.SECOND_COPY[0] not in reply["user_summary"], reply
+        assert _held_for(vault, _OBSERVATION) == 1
+    else:
+        # No row is left to say how the earlier attempt ended, so the reply keeps the sentence (design decision 2).
+        assert reply["user_summary"].count(write_intake_settle.SECOND_COPY[0]) == 1, reply
+        assert _held_for(vault, _OBSERVATION) == 1
+
+
+def test_an_earlier_releases_kept_observation_runs_once_on_its_senders_same_call(vault: Path) -> None:
+    """Defect: a kept save that an earlier release left, with no claim key and its claim left running with no owner,
+    held its sender's identical call for good."""
+    ref = _died_and_swept(vault, _OBSERVATION, "observe_memory")
+    _as_an_earlier_release_left_it(vault, ref)
+    with writer_lease_module.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET state = 'executing', owner = NULL WHERE key LIKE ?", (f"%{_DIED_KEY}%",))
+
+    reply = _the_same_call(vault, _OBSERVATION, "observe_memory")
+
+    assert "identical retry" not in json.dumps(reply), reply
+    assert _held_for(vault, _OBSERVATION) == 1
+    assert ref not in _unsettled(vault)
+
+
+@pytest.mark.parametrize("ended_by", ["the-persons-dismissal", "the-agents-superseded"])
+def test_an_earlier_releases_unknown_save_runs_once_after_it_is_dismissed_or_superseded(
+    vault: Path, ended_by: str,
+) -> None:
+    """Defect: a dismissal or a supersession closed the row, yet the claim it left still refused the call; no new row
+    names the save after the call lands."""
+    from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
+
+    from evermatter import write_intake, write_intake_settle
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    collection = None
+    if ended_by == "the-persons-dismissal":
+        sent, tool = _OBSERVATION, "observe_memory"
+    else:
+        collection = _ledger_declaring_a_status(vault)
+        guards, _row_id = _record_a_draft_entry(vault, collection)
+        sent, tool = _status_call(collection, "update", "published", **guards), "record_memory"
+    ref = _died_and_swept(vault, sent, tool)
+    _as_an_earlier_release_left_it(vault, ref)
+    if ended_by == "the-persons-dismissal":
+        write_intake.dismiss(vault, ref, effect_checked=True)
+    else:
+        with request_scope(local_owner_principal(surface="mcp")):
+            settled = write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person moved on")
+        assert settled["settled"] == {"ref": ref, "outcome": "superseded"}
+
+    reply = _the_same_call(vault, sent, tool)
+
+    if collection is None:
+        assert _held_for(vault, sent) == 1, reply
+    else:
+        assert _statuses(vault, collection) == ["published"], reply
+    assert _unsettled(vault) == []
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM intake WHERE id != ? AND state != 'applied'",
+                            (ref.removeprefix(write_intake.REF_PREFIX),)).fetchone() == (0,)
+
+
+def test_a_call_that_ends_unknown_again_after_a_supersession_is_named_by_a_new_row(vault: Path) -> None:
+    """Defect if the superseded row named it: the person would see the old, closed save instead of the new one."""
+    from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
+    from test_write_intake_sweep import _save_and_die
+
+    from evermatter import write_intake_settle, write_intake_sweep
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    ref = _died_and_swept(vault, sent, "record_memory")
+    _as_an_earlier_release_left_it(vault, ref)
+    with request_scope(local_owner_principal(surface="mcp")):
+        write_intake_settle.prepare(vault, ref, "settle", "superseded", "the person moved on")
+
+    _save_and_die(vault, "canonical_commit_started", sent)
+    assert write_intake_sweep.sweep(vault) == 1
+
+    named = _unsettled(vault)
+    assert len(named) == 1 and named != [ref], named

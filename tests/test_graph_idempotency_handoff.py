@@ -585,7 +585,6 @@ def test_pre_receipt_cut_is_retained_as_a_completed_outcome_unknown_terminal(
     with pytest.raises(OpError) as retry:
         manager.invoke(command, (vault,), {}, idempotency_key="receipt-cut")
     assert retry.value.code == "MUTATION_OUTCOME_UNKNOWN"
-    assert "will remain fail-closed" in retry.value.remediation
     assert calls == 1
     with sqlite3.connect(manager.idempotency.path) as connection:
         assert connection.execute("SELECT state FROM mutations").fetchone() == ("completed",)
