@@ -858,10 +858,10 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
     renews while the step runs, because a proof over a whole vault outlasts one lease.
     ``operator=False`` is for a step that may not move a store fence, such as an export: its client
     carries the writer credential and only reads the fence.
-    A step that returns no details gets an empty report so an uncertain lease hand-back can still be recorded.
     ``report_held_publication`` is for a step whose committed result stands without the hand-back's publication,
-    such as setup, init and personalize: a held publication is reported on the result. A step that needs the
-    published head, such as an export that copies it or a release replay that publishes it, leaves it False and refuses.
+    such as setup, init and personalize: a held publication that the runtime flush raises is reported on the
+    result, and a step that returns no details gets an empty report to carry it. Every other step keeps its earlier
+    outcome: that error refuses, and so does any hand-back error when the step returns no mapping to carry it.
     """
     require_owner(vault_root, operation)
     root = Path(vault_root).resolve()
@@ -888,7 +888,8 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
                     raise connection.busy("the live store is still borrowed")
                 writer = writer_scope.enter_context(session.writer(token))
                 result = step(session, token, writer)
-                return {} if result is None else result
+                # Only an opted-in step's report carries a hand-back outcome; another caller must see the error.
+                return {} if result is None and report_held_publication else result
 
     return _offline_owner(root, operation, apply, operator=operator, committed=True,
                           report_held_publication=report_held_publication)
@@ -1135,23 +1136,25 @@ def _offline_owner(root, operation, work, *, operator=True, drain_views=True, co
                 raise
             try:
                 close()
-            # A held publication reaches here as CollectionStoreError (runtime flush), a lost
-            # coordinator answer as OpError; neither undoes what the step already committed.
+            # The runtime flush raises a held publication as CollectionStoreError. Close raises OpError for a lost
+            # coordinator answer and for a hand-back it could not finish, which keeps its earlier report on a mapping.
             except (OpError, connection.CollectionStoreError) as error:
                 held = isinstance(error, connection.CollectionStoreError)
                 if committed:
-                    # Only a mapping can carry the report, and a step that needs the published head refuses.
+                    # Only a mapping can carry the report; a CollectionStoreError refuses unless the step opted in.
                     if not isinstance(result, Mapping) or (held and not report_held_publication):
                         raise
                     result = {**result, "lease": "expires", "lease_reason": error.code}
-                elif operation == "rollback" and result["status"] == "disabled":
-                    # The local disable already committed; a failed handoff must not hide it.
-                    result = {**result, "publication": "pending", "reason": error.code}
-                elif not held and operation == "migrate" and result.get("status") != "marker_admitted":
+                elif held:
+                    raise
+                elif operation == "migrate" and result.get("status") != "marker_admitted":
                     # A migrate that admitted nothing has no head to hand off; the report must not hide.
                     result = {**result, "lease": "expires", "lease_reason": error.code}
-                else:
+                elif operation != "rollback" or result["status"] != "disabled":
                     raise
+                else:
+                    # The local disable already committed; a failed handoff must not hide it.
+                    result = {**result, "publication": "pending", "reason": error.code}
         finally:
             # Close finishes its flush before renewal stops and the producer session releases custody.
             manager._stop.set()

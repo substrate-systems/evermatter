@@ -870,7 +870,7 @@ def run_setup(
                 else "; shipped schema already current"
             )
             if refresh.get("lease") == "expires":
-                suffix += f". Writer lease hand-back is unconfirmed ({refresh['lease_reason']})."
+                suffix += f". Writer lease hand-back is unconfirmed ({refresh['lease_reason']}); the change is saved, and the service publishes it when it next starts."
             status = "existing store" if existing_store else f"{managed_root_label()} already exists"
             report("init", f"[skipped: {status}]{suffix}")
     except OpError as error:
@@ -926,7 +926,7 @@ def run_setup(
         action = "[skipped: saved choices already current]" if unchanged else "[done]"
         status = f"{action} {', '.join(selection['selected_pack_ids'])}"
         if selection.get("lease") == "expires":
-            status += f". Writer lease hand-back is unconfirmed ({selection['lease_reason']})."
+            status += f". Writer lease hand-back is unconfirmed ({selection['lease_reason']}); the change is saved, and the service publishes it when it next starts."
         report("packs", status)
     except OpError as error:
         report("packs", f"[failed: {error.message} {error.remediation}]")
@@ -966,7 +966,7 @@ def run_setup(
                     return finish()
                 status = f"[done] +{len(done.add_readonly)} readonly, +{len(done.add_excluded)} excluded"
                 if done.lease_reason:
-                    status += f". Writer lease hand-back is unconfirmed ({done.lease_reason})."
+                    status += f". Writer lease hand-back is unconfirmed ({done.lease_reason}); the change is saved, and the service publishes it when it next starts."
                 report("personalize", status)
             else:
                 report("personalize", "[skipped: declined]")

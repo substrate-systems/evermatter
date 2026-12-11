@@ -331,7 +331,7 @@ def run_personalize(
         f"excluded to {done.access_path}"
     )
     if done.lease_reason:
-        print_fn(f"personalize: writer lease hand-back is unconfirmed ({done.lease_reason}).")
+        print_fn(f"personalize: writer lease hand-back is unconfirmed ({done.lease_reason}); the change is saved, and the service publishes it when it next starts.")
     return 0
 
 

@@ -174,8 +174,7 @@ ACCESS: dict[str, Declaration] = {
         "Call `manage_memory` with the same operation to apply it.",
     ),
     "collections create": _retired("Call `manage_memory` with operation `records.create` to create the collection."),
-    # Narrows Records summary access through the offline store writer.
-    "collections rollback": _STORE_WITH_LEASE,
+    "collections rollback": _pages(),
     # The service imports a file collection into a store-mode vault's collection store itself.
     "collections migrate": _retired(
         f"Call `inspect_memory` with operation `{IMPORT_OPERATION}` to preview the import. "

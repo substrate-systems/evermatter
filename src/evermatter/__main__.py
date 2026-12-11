@@ -3958,7 +3958,7 @@ def _init_main(argv: list[str]) -> int:
     print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
     if report.get("lease") == "expires":
-        print(f"evermatter init: writer lease hand-back is unconfirmed ({report['lease_reason']}).", file=sys.stderr)
+        print(f"evermatter init: writer lease hand-back is unconfirmed ({report['lease_reason']}); the change is saved, and the service publishes it when it next starts.", file=sys.stderr)
     if (storage := report.get("original_storage")) is not None:
         if storage["layout"] == "shared":
             print("  Originals are stored once, however many filings share their bytes.")
