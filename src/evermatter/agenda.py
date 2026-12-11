@@ -1,6 +1,6 @@
 """The `agenda` block of a recall packet: the owner's dated commitments, whatever the turn resolves.
 
-An untopical turn such as "what's on my hands today?" resolves no anchor, so recall served recently active
+An untopical turn such as "what do I have on today?" resolves no anchor, so recall served recently active
 work and said nothing of the day. This block reads the dated-row index (`collection_store/date_index.py`)
 with one indexed statement per list and serves what the owner has today, what waits on someone, what is
 overdue, what comes in the next seven days and what ended but is still open.

@@ -2,7 +2,7 @@
 
 ## Why
 
-A person asks their agent "What's on my hands today?" in a client that has no memory of its own. Recall returns
+A person asks their agent "What do I have on today?" in a client that has no memory of its own. Recall returns
 the most recently active work and no dated commitments. Three gaps cause this:
 
 - Recall has no time anchor. Nothing in it selects by date.
@@ -45,7 +45,7 @@ The person must get their agenda from Evermatter alone. Host memory may add to i
 - **Capture guidance.** Guidance and two tool descriptions give agents these rules:
   - A booked event that occupies a day or period goes in a Records collection that declares `dated`, when one
     fits. Otherwise it is a plan item with a window.
-  - An intended action is a plan item with a window or `due`.
+  - An intended action is a plan item with a window; a deadline alone sets `window_end`.
   - Anything awaited from someone else, such as an approval, is a plan item in `waiting`. A step that leaves
     something open gets a follow-on item.
   - The item's lifecycle is completed: when the person reports doing, dropping or moving something, the agent

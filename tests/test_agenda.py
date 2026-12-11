@@ -217,7 +217,7 @@ def test_an_untopical_recall_carries_the_agenda_after_positions_and_before_the_m
     """The owner's question about the day resolves no anchor, so only a reserved block can answer it."""
     root, writer = vault
     plan(writer, 1, "Paint the fence", window_start="2026-12-11")
-    packet = recall(root, turn="What's on my hands today?", max_chars=6000)
+    packet = recall(root, turn="What do I have on today?", max_chars=6000)
     order = list(packet)
     assert order.index("positions") < order.index("agenda") < order.index("map")
     assert packet["agenda"]["today"][0]["title"] == "Paint the fence"
@@ -230,7 +230,7 @@ def test_the_smallest_budget_still_carries_the_counts_within_the_agendas_quarter
     root, writer = vault
     for number in range(1, 6):
         plan(writer, number, f"Errand {number}", window_start="2026-12-11")
-    packet = recall(root, turn="What's on my hands today?", max_chars=500)
+    packet = recall(root, turn="What do I have on today?", max_chars=500)
     assert agenda.size(packet["agenda"]) <= 125
     assert packet["agenda"]["counts"]["today"] == 5 and packet["agenda"]["cut"]["rows"] == 5
 
@@ -242,7 +242,7 @@ def test_an_owner_whose_connector_has_a_ceiling_is_told_the_agenda_is_unavailabl
     root, writer = vault
     plan(writer, 1, "Paint the fence", window_start="2026-12-11")
     monkeypatch.setattr(connector_boundary, "unrestricted", lambda *_: False)
-    packet = recall(root, turn="What's on my hands today?", max_chars=6000)
+    packet = recall(root, turn="What do I have on today?", max_chars=6000)
     assert packet["agenda"]["available"] is False and "ceiling" in packet["agenda"]["reason"]
     assert "today" not in packet["agenda"] and "Paint the fence" not in str(packet)
 
@@ -254,7 +254,7 @@ def test_the_hook_renders_the_served_agenda_inside_its_own_ceiling(vault):
     root, writer = vault
     plan(writer, 1, "Paint the fence", window_start="2026-12-11")
     plan(writer, 2, "Wait for the permit", status="waiting", window_start="2026-12-24")
-    block = recall(root, turn="What's on my hands today?", max_chars=6000)["agenda"]
+    block = recall(root, turn="What do I have on today?", max_chars=6000)["agenda"]
     packet = {"map": {"generation": "map", "ref": "exomem://map", "items": []}, "agenda": block}
 
     text, *_ = hook._format_map_with_slice(packet, 6000, "")

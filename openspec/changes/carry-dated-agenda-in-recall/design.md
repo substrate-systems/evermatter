@@ -3,7 +3,7 @@
 ## Context
 
 Recall builds its packet from what the turn resolves, from recent activity and from reserved carriers such as the
-owner's page. An untopical turn such as "What's on my hands today?" resolves no anchor, so the packet fills with
+owner's page. An untopical turn such as "What do I have on today?" resolves no anchor, so the packet fills with
 recently active work. See proposal.md for the gap.
 
 ## Goals / Non-Goals
@@ -84,7 +84,8 @@ UTC.
 | Ended but still open | a count with up to three titles: open items whose window has ended; they are not overdue |
 
 A row appears in the first part, in that order, whose rule it meets, so the counts add up. An open-ended window is
-dated by its start day alone and never counts as ended. Records rows never count as overdue. Closed rows are left out of the
+dated by its start day alone and never counts as ended. A window with only an end is a deadline: it is
+listed before and on its end day, and counts as ended after it. Records rows never count as overdue. Closed rows are left out of the
 lists, and the block counts them.
 
 ### Budget, place and gate

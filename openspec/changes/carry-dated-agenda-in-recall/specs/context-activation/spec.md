@@ -8,7 +8,7 @@ past `due`), `next_days` (the next seven days) and `ended_open`. A row SHALL app
 order, whose rule it meets.
 
 #### Scenario: An untopical question gets the agenda
-- **WHEN** the owner asks "What's on my hands today?" and recent activity is all engineering work
+- **WHEN** the owner asks "What do I have on today?" and recent activity is all engineering work
 - **THEN** the reply carries the agenda with that day's windows, awaited items, overdue items and the next seven
   days, each with its state and id
 
@@ -55,6 +55,10 @@ overdue.
 #### Scenario: An open-ended window
 - **WHEN** an open item has `window_start` and no `window_end`
 - **THEN** it is dated by its start day alone: it is listed on that day and never counts as ended
+
+#### Scenario: A window with only an end
+- **WHEN** an open item has `window_end` and no `window_start`
+- **THEN** it is listed in the next days before its end day and today on that day, and counts as ended after it
 
 ### Requirement: The agenda states what it could not check
 The agenda SHALL state the time zone it used, or that it used the UTC date. It SHALL name each declaring collection
