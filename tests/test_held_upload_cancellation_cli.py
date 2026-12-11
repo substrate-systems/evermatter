@@ -99,7 +99,7 @@ def test_cli_uses_the_holding_local_session_and_releases_its_upload_capacity(vau
                     "--token-file", str(token_file), "--port", "8764", "--json",
                 ], local_transfer_transport=LocalTransport())
 
-            assert await asyncio.to_thread(invoke, other_file, [reference, "exomem-held:" + "x"*43]) == 0
+            assert await asyncio.to_thread(invoke, other_file, [reference, "evermatter-held:" + "x"*43]) == 0
             refused = json.loads(capsys.readouterr().out)["data"]
             assert refused["uploads"] == [
                 {"index": 0, "state": "unavailable"}, {"index": 1, "state": "unavailable"},

@@ -4,6 +4,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -132,9 +133,9 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
                     if event in {"Stop", "UserPromptSubmit"}:
                         assert args[5:] == ["--activation-mode", "mcp"]
         for filename in (
-            "exomem_retrieve_nudge.py",
-            "exomem_capture_nudge.py",
-            "exomem_continuation_checkpoint.py",
+            "evermatter_retrieve_nudge.py",
+            "evermatter_capture_nudge.py",
+            "evermatter_continuation_checkpoint.py",
         ):
             assert (
                 archive.read("hooks/" + filename)
@@ -239,7 +240,7 @@ def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_pat
     # The standard library's network clients; the directory pairs a credential read with a send.
     network_modules = {"urllib", "http", "socket", "ssl"}
     with zipfile.ZipFile(tmp_path / "built/claude-hooks.zip") as archive:
-        assert "hooks/exomem_local_credentials.py" not in archive.namelist()
+        assert "hooks/evermatter_local_credentials.py" not in archive.namelist()
         for name in archive.namelist():
             if name.startswith("hooks/") and name.endswith(".py"):
                 for identifier in credential_identifiers:
@@ -457,8 +458,11 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
     )
     assert release["profile"] == "product-cloud"
     for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
-        payload = package_skills.skill_payload(name)
         for provider in ("claude", "openai"):
+            # The directory edition links the core skill's references instead of copying them.
+            payload = package_skills.skill_payload(
+                name, shared_references=provider == "claude" and name != "evermatter"
+            )
             for relative, content in payload.items():
                 assert (
                     tmp_path / provider / "skills" / name / relative
@@ -469,12 +473,33 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
                 not name.startswith("/") and ".." not in Path(name).parts
                 for name in archive.namelist()
             )
+            owner = "evermatter" if provider == "claude" else "evermatter-capture"
             assert (
-                archive.read("skills/evermatter-capture/references/writing.md")
-                == (
-                    tmp_path / provider / "skills/evermatter-capture/references/writing.md"
-                ).read_bytes()
+                archive.read(f"skills/{owner}/references/writing.md")
+                == (tmp_path / provider / f"skills/{owner}/references/writing.md").read_bytes()
             )
+
+
+def test_directory_edition_workflow_skills_link_the_core_references(tmp_path: Path) -> None:
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    package = tmp_path / "claude"
+    for item in workflow_skills.list_skills():
+        skill = package / "skills" / str(item["name"])
+        assert not (skill / "references").exists()
+        text = (skill / "SKILL.md").read_text()
+        # A link to the skill's own folder would dangle, as no copy ships there.
+        assert "](references/" not in text
+        for target in re.findall(r"\]\((\.\./evermatter/references/[\w-]+\.md)", text):
+            assert (skill / target).is_file()
+    # The other editions keep a full copy in each workflow skill.
+    assert (tmp_path / "claude-hooks/skills/evermatter-capture/references/writing.md").is_file()
+
+
+def test_directory_edition_refuses_text_over_its_limit(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("x" * 1001)
+    (tmp_path / "icon.png").write_bytes(b"\x89PNG" + b"\0" * 5000)
+    with pytest.raises(ValueError, match="1001 bytes of non-image"):
+        cloud_plugins._validate_claude_directory(tmp_path, max_text_bytes=1000)
 
 
 def test_cloud_packages_are_deterministic_and_drift_is_rejected(tmp_path: Path) -> None:
@@ -534,7 +559,20 @@ def test_cloud_openai_schema_and_public_archives(tmp_path: Path) -> None:
     assert extension["publication"]["countries"] == []
     assert extension["publication"]["release_notes"].strip()
     assert json.loads((tmp_path / "openai/mcp.json").read_text())["mcpServers"] == {
-        "evermatter": {"type": "streamable-http", "url": "https://mcp.evermatter.ai/mcp"}
+        "evermatter": {
+            "type": "streamable-http",
+            "url": "https://mcp.evermatter.ai/mcp",
+            "extensions": {
+                "com.openai": {
+                    "auth": {
+                        "type": "oauth",
+                        "client": {"mode": "cimd"},
+                        "authorizationUrl": "https://evermatter.ai/api/evermatter/oauth/authorize",
+                        "tokenUrl": "https://evermatter.ai/api/evermatter/oauth/token",
+                    }
+                }
+            },
+        }
     }
     archives = [
         tmp_path / "claude.zip",

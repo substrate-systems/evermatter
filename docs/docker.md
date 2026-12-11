@@ -1,8 +1,8 @@
 <!-- authority:non-specification -->
 
-# exomem — Docker
+# Evermatter — Docker
 
-The fastest way to try exomem with Claude Code: no `uv`, no Python, no clone.
+The fastest way to try Evermatter with Claude Code: no `uv`, no Python, no clone.
 
 > **Images moved.** Releases publish to `ghcr.io/substrate-systems/evermatter`.
 > The old `ghcr.io/artexis10/exomem` tags stop at the last release before the
@@ -34,7 +34,8 @@ For an always-on remote deployment (mobile/web access via claude.ai), skip to
 no model download, matching a fast zero-Python onboarding path. Opt into
 hybrid search with the `ml` tag (`ghcr.io/substrate-systems/evermatter:ml`); the first
 `find` call downloads the embedding/CLIP model weights into the `/data` volume
-(see below), so later restarts don't re-download them.
+(see below), so later restarts don't re-download them. The volume keeps its
+name `exomem-data`: existing installs keep their volume name, and renaming it would hide your data.
 
 For NVIDIA Linux hosts, use the CUDA-capable image:
 
@@ -47,7 +48,7 @@ docker run --gpus all -i --rm \
 ```
 
 The CUDA image is **capable**, not **resident by default**. It still boots in
-normal mode, where exomem's steady-state torch models select CPU so the container
+normal mode, where Evermatter's steady-state torch models select CPU so the container
 does not grab VRAM at idle. Opt into GPU use explicitly when you want it:
 
 ```bash
@@ -85,12 +86,12 @@ Apple Silicon MPS/MLX.
 
 The image sets its defaults under `EVERMATTER_` names, such as `EVERMATTER_LOG_DIR`.
 To override one with `-e` or in `.env`, use the same `EVERMATTER_` name: an
-`EXOMEM_` override gives the setting two names, so the server warns at every start
+`EVERMATTER_` override gives the setting two names, so the server warns at every start
 and the credential commands, such as `evermatter auth revoke`, refuse to run.
 
 ## Remote compose deployment
 
-The root [`compose.yaml`](../compose.yaml) runs exomem as an always-on HTTP
+The root [`compose.yaml`](../compose.yaml) runs Evermatter as an always-on HTTP
 service with optional tunnel-sidecar ingress, matching the remote tier
 documented in [deployment.md](deployment.md).
 
@@ -186,7 +187,7 @@ your host's volume ownership.
 If you're on Windows, prefer the native install
 ([../QUICKSTART.md](../QUICKSTART.md)) over Docker for day-to-day editing.
 Docker Desktop bind-mounts a `<drive>:\` path through WSL2, and that path does
-**not** propagate `inotify` events — exomem's live file-watcher (which
+**not** propagate `inotify` events — Evermatter's live file-watcher (which
 re-embeds out-of-band `.md` edits) will silently miss changes made outside the
 container. NTFS-backed WSL2 mounts are also noticeably slower than a native
 filesystem for the same reason. Docker remains a good choice for a Linux/macOS
@@ -200,4 +201,4 @@ the recommended default; use Docker CUDA when you accept the watcher tradeoff or
 run against a Linux-native vault path.
 
 On macOS Apple Silicon, Docker Linux containers do not expose Metal/MPS/MLX to
-exomem. Use the native install for GPU-backed bge/CLIP or MLX Whisper.
+Evermatter. Use the native install for GPU-backed bge/CLIP or MLX Whisper.

@@ -325,7 +325,7 @@ def turn_off(vault_root: Path) -> dict[str, Any]:
             # The release that wrote the store still reads faces as on; an off recorded nowhere would be lost there.
             raise OpError(
                 "FACES_UNREADABLE",
-                "A newer release of Exomem wrote the face data, so this release cannot turn faces off. Nothing changed.",
+                "A newer release of Evermatter wrote the face data, so this release cannot turn faces off. Nothing changed.",
                 "Turn faces off in the release that wrote the face data, or the owner erases it with faces.delete.",
                 details={"error": str(error)},
             ) from error

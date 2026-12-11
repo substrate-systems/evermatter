@@ -123,7 +123,7 @@ def server_code(response: httpx2.Response) -> str:
 def cloud_oauth(config: CloudImportClientConfig) -> OAuth:
     """The one OAuth setup for every `exomem cloud` command; share it so that a run signs in once."""
     return OAuth(mcp_url=config.mcp_url, client_id=config.oauth_client_id,
-                 client_name="Evermatter CLI", scopes=["exomem.read", "exomem.write", "offline_access"],
+                 client_name="Evermatter CLI", scopes=["evermatter.read", "evermatter.write", "offline_access"],
                  callback_host="127.0.0.1", callback_port=None)
 
 

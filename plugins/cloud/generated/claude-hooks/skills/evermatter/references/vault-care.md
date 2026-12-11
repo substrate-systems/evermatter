@@ -188,7 +188,7 @@ Evidence, Records, Planning and other owned trees stay untouched. Preview again 
 This operation reports whether each file Records and Planning collection would move into the collection store
 cleanly. It takes only an inventory `cursor`, is owner-only and writes nothing. Each collection reports its rows,
 legacy audit status, round-trip proof, stamped items and any blocker. A stamped item carries the vault's note
-identity (`evermatter_id`, or `exomem_id` on an older page), which the move sets aside. A blocker names its code and, for a failed proof, the check
+identity (`evermatter_id`, or a legacy identity key on an older page), which the move sets aside. A blocker names its code and, for a failed proof, the check
 letter. Datasets are skipped, and every copy of a duplicated collection identity is blocked.
 
 The inventory lists every collection, in the store and in files, one page at a time: pass `next_cursor` as

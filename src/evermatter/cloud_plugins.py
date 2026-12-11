@@ -44,8 +44,9 @@ PACKAGED_EDITION_DIR = Path(__file__).parent / "_plugins"
 # Claude's directory policy fixes this closed set of admitted file types; a licence,
 # readme and .gitignore are admitted by name. ICO is omitted: the published checklist
 # holds it for a reviewer although the portal admits it.
-_CLAUDE_DIRECTORY_SUFFIXES = frozenset(
-    (".md", ".txt", ".json", ".yaml", ".yml", ".png", ".jpg", ".jpeg", ".gif", ".webp")
+_CLAUDE_IMAGE_SUFFIXES = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp"))
+_CLAUDE_DIRECTORY_SUFFIXES = (
+    frozenset((".md", ".txt", ".json", ".yaml", ".yml")) | _CLAUDE_IMAGE_SUFFIXES
 )
 _CLAUDE_DIRECTORY_NAMES = frozenset(("LICENSE", ".gitignore"))
 # claude.ai rejects an uploaded plugin whose description exceeds 500 characters
@@ -155,6 +156,25 @@ def _validate_openai(root: Path, package: Path) -> None:
             (root / "plugins/cloud/schemas" / f"{stem}.schema.json").read_text(encoding="utf-8")
         )
         value = json.loads((package / filename).read_text(encoding="utf-8"))
+        if stem == "mcp":
+            for server in value["mcpServers"].values():
+                auth = server.get("extensions", {}).get("com.openai", {}).get("auth", {})
+                # OpenAI's documented auth types; its portal refuses OAuth without both endpoints.
+                if auth.get("type") not in {"none", "oauth", "mixed", "api_key"}:
+                    raise ValueError("OpenAI MCP auth.type must be none, oauth, mixed or api_key")
+                if auth["type"] in {"oauth", "mixed"} and not (
+                    auth.get("authorizationUrl") and auth.get("tokenUrl")
+                ):
+                    raise ValueError("OpenAI MCP OAuth needs authorizationUrl and tokenUrl")
+            # OpenAI requires each server's extensions["com.openai"].auth, which the
+            # Agent Plugins 1.0.0 schema does not list yet; validate everything else.
+            value = {
+                **value,
+                "mcpServers": {
+                    key: {k: v for k, v in server.items() if k != "extensions"}
+                    for key, server in value["mcpServers"].items()
+                },
+            }
         jsonschema.validate(value, schema)
 
 
@@ -169,7 +189,8 @@ def _validate_claude_manifest(manifest: dict) -> None:
         )
 
 
-def _validate_claude_directory(package: Path) -> None:
+def _validate_claude_directory(package: Path, max_text_bytes: int | None = None) -> None:
+    text_bytes = 0
     for path in sorted(package.rglob("*")):
         if not path.is_file():
             continue
@@ -180,6 +201,13 @@ def _validate_claude_directory(package: Path) -> None:
             path.name not in _CLAUDE_DIRECTORY_NAMES
         ):
             raise ValueError(f"Claude directory edition admits no {name}")
+        if path.suffix.lower() not in _CLAUDE_IMAGE_SUFFIXES:
+            text_bytes += path.stat().st_size
+    if max_text_bytes is not None and text_bytes > max_text_bytes:
+        raise ValueError(
+            f"Claude directory edition holds {text_bytes} bytes of non-image files; "
+            f"the directory admits at most {max_text_bytes}"
+        )
     manifest = json.loads((package / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
     if "hooks" in manifest:
         raise ValueError("Claude directory edition must not declare hooks")
@@ -192,7 +220,7 @@ def _claude_hooks(root: Path, target: Path) -> None:
     for stem in ("retrieve-nudge", "capture-nudge", "continuation-checkpoint"):
         # The registrations use Python exec form; local-install shell launchers
         # are unused here and their computed paths block directory validation.
-        filename = f"exomem_{stem.replace('-', '_')}.py"
+        filename = f"evermatter_{stem.replace('-', '_')}.py"
         shutil.copyfile(root / "src/evermatter/_hooks" / filename, hooks / filename)
     # The self-hosted credential module reads local credentials and builds the
     # authenticated REST requests. The hooks load it only when it is deployed,
@@ -207,7 +235,7 @@ def _claude_hooks(root: Path, target: Path) -> None:
     registrations = {}
     for event, stem, matcher in events:
         args = [
-            f"${{CLAUDE_PLUGIN_ROOT}}/hooks/exomem_{stem.replace('-', '_')}.py",
+            f"${{CLAUDE_PLUGIN_ROOT}}/hooks/evermatter_{stem.replace('-', '_')}.py",
             "--client",
             "claude",
             "--hook-home-env",
@@ -267,7 +295,12 @@ def build_packages(
             workflow_skills.CORE_SKILL_NAME,
             *(str(item["name"]) for item in workflow_skills.list_skills()),
         ):
-            for relative, content in package_skills.skill_payload(name, release=release).items():
+            payload = package_skills.skill_payload(
+                name,
+                release=release,
+                shared_references=bool(identity_override.get("shared_references")),
+            )
+            for relative, content in payload.items():
                 path = skills / name / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8", newline="\n")
@@ -408,6 +441,8 @@ def build_packages(
             }
             path = target / ".claude-plugin/plugin.json"
             path.parent.mkdir()
+            # The Claude directory shows the plugin's logo only from .claude-plugin/icon.png.
+            shutil.copyfile(root / "plugins/cloud/assets/icon.png", path.parent / "icon.png")
             _validate_claude_manifest(manifest)
             path.write_bytes(_json_bytes(manifest))
             # The server key, the plugin name and the address changed together in one release
@@ -419,7 +454,7 @@ def build_packages(
                     _json_bytes({"mcpServers": {server_key: {"type": "http", "url": resource}}})
                 )
             if not hooked:
-                _validate_claude_directory(target)
+                _validate_claude_directory(target, identity_override.get("max_text_bytes"))
         else:
             from .cloud_plugin_evals import directory_cases
 
@@ -476,6 +511,7 @@ def build_packages(
                             definition["server_key"]: {
                                 "type": "streamable-http",
                                 "url": definition["resource"],
+                                "extensions": {"com.openai": {"auth": definition["openai_auth"]}},
                             }
                         },
                     }

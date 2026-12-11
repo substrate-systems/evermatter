@@ -36,7 +36,7 @@ The request writes no note, sidecar or durable processing job; verified hydratio
 
 The child shares the vault media lock and the configured node media slot with extraction.
 A competing owner or refused memory admission returns a retryable busy result.
-The frame reader uses the default media budget unless `EXOMEM_MEDIA_BUDGETS` supplies a `frames` entry.
+The frame reader uses the default media budget unless `EVERMATTER_MEDIA_BUDGETS` supplies a `frames` entry.
 Existing pressure stops, hard limits and the MCP request deadline bound preparation through decoding.
 Cancellation stops the owned process group before it releases the slot.
 Interrupted hydration retains the existing dead-reservation recovery owner.
@@ -53,9 +53,9 @@ Media status and stored originals remain available.
 ## Stored media previews
 
 Add `previews` to the cell's media engine selection to generate previews for new image and video filings.
-On personal installs, include `previews` in `EXOMEM_MEDIA_ENGINES` with the other engines you use.
+On personal installs, include `previews` in `EVERMATTER_MEDIA_ENGINES` with the other engines you use.
 Preview generation is off by default. The existing worker claims due preview jobs after ordinary media work.
-Previews can run with the text and CLIP engines off. `EXOMEM_DISABLE_MEDIA_EXTRACTION` disables the whole worker, including preview generation.
+Previews can run with the text and CLIP engines off. `EVERMATTER_DISABLE_MEDIA_EXTRACTION` disables the whole worker, including preview generation.
 Enabling previews adds no backfill for existing companions. Source and Evidence capture record preview demand for the exact original digest.
 Startup and periodic discovery record demand when they first bind an original or change its binding. A first binding can use an existing prose companion.
 If queue admission fails, media reconciliation can recover that demand while retaining the filing.
@@ -83,7 +83,7 @@ The held proof checks current lifecycle state and byte-bound grants. It can hydr
 With `speech` enabled, ingestion queues transcription through the existing serialized media worker.
 The worker publishes a transcript sidecar that search can read.
 No agent, per-file tool call or manual transcription step is required.
-Cloud sets `EXOMEM_ASR_BACKEND=onnx`; inference uses CPU execution providers without PyTorch or CUDA.
+Cloud sets `EVERMATTER_ASR_BACKEND=onnx`; inference uses CPU execution providers without PyTorch or CUDA.
 The backend detects the language automatically and decodes audio in bounded chunks through PyAV.
 The `media-cpu` extra pins `onnx-asr[cpu]==0.12.0` and uses `av>=11,<19`.
 
@@ -102,7 +102,7 @@ Cloud runs it as a pinned fp32 ONNX build, with the vision tower and its project
 The build reproduces the PyTorch vectors at cosine 0.9999 or above, so stored vectors stay valid and nothing is re-encoded.
 The image vector sidecar records the vector space it holds and refuses vectors from another space.
 Image tags need the PyTorch text tower, so they stay unavailable in the Cloud image.
-Cloud keeps image search disabled with `EXOMEM_DISABLE_CLIP` until its separate acceptance passes; a cell enables it by unsetting that variable.
+Cloud keeps image search disabled with `EVERMATTER_DISABLE_CLIP` until its separate acceptance passes; a cell enables it by unsetting that variable.
 
 The [media model manifest](../../src/evermatter/media_models.json) records source revisions, recipe versions and artifact digests.
 The Cloud build fetches those pinned release artifacts before its offline load gates.
@@ -110,8 +110,8 @@ Runtime loads file-backed weights with prepacking disabled and network access of
 The speech decoder ships with its constants already folded, so a load folds nothing large into private memory and concurrent jobs share the folded tables.
 Rebuilding that artifact needs `onnxruntime>=1.31` in the build environment; the runtime pin does not change.
 New media artifacts never build on a serving host when published bytes are missing or invalid.
-The existing `EXOMEM_MODEL_ARTIFACT_URL` selects the artifact publication or mirror.
-The existing `EXOMEM_MODEL_ARTIFACT_DIR` selects its local cache root.
+The existing `EVERMATTER_MODEL_ARTIFACT_URL` selects the artifact publication or mirror.
+The existing `EVERMATTER_MODEL_ARTIFACT_DIR` selects its local cache root.
 
 ## Check disk space before backfill
 
@@ -231,7 +231,7 @@ Do not set a `documents` VmData budget below 384 MiB. MarkItDown loads an ONNX R
 
 The brakes above see one cell. Two cells that start an engine child at the same time can together use more memory than the node has free, and the kubelet then evicts a pod, possibly a tenant's serving pod. The node media-slot lease closes that gap. It is a small stateless service, off by default. A cell's supervisor asks it for a slot before it starts a media child, and releases the slot when the child exits.
 
-- **One rule.** The anonymous-memory bytes that the service has granted add up to at most `mediaSlotLease.poolMiB`. The cell sends the byte count of the job its child will claim, computed from its own `EXOMEM_MEDIA_BUDGETS` for every engine that child loads (the image tower included), and its job timeout. The service holds no copy of the budgets and branches on no engine name. This is operator data, never tenant data.
+- **One rule.** The anonymous-memory bytes that the service has granted add up to at most `mediaSlotLease.poolMiB`. The cell sends the byte count of the job its child will claim, computed from its own `EVERMATTER_MEDIA_BUDGETS` for every engine that child loads (the image tower included), and its job timeout. The service holds no copy of the budgets and branches on no engine name. This is operator data, never tenant data.
 - **Order.** First in, first out across cells, with one entry per cell and per source address. A request that does not fit blocks the ones behind it. A lease lasts the stated job timeout plus `mediaSlotLease.leaseMarginSeconds`, counted from the moment the cell learns of its grant, because that is when its child and watchdog start. The margin lets the watchdog stop a child before its lease ends. A cell that asks again after a grant never received the grant reply, so the service drops that entry and the cell queues afresh.
 - **What the service sees.** The cell ID, the engine names of the next job, one byte count, one timeout and timing. It stores nothing and mounts no Secret. Its network policy admits only the runtime pods of the selected cells, never a backup or restore Job, and it has no egress. It logs each refusal at info level with its code: `SLOT_ABOVE_POOL`, `SLOT_JOB_TOO_LONG`, `SLOT_LEDGER_FULL`, `SLOT_SOURCE_BUSY`, `SLOT_ENTRY_EXISTS`.
 - **When it waits.** A job waits as pending, exactly as a memory-blocked job does, when the service is unreachable, restarting, or has no room. No stop is counted and the tenant sees nothing. The cell does not fall back to its own brakes: they cannot see the other cells, so a fallback would drop the node rule exactly when the service is down. After a restart the service grants nothing for `maxJobSeconds` plus the margin, because a child started under an earlier lease may still run.
@@ -245,7 +245,7 @@ The brakes above see one cell. Two cells that start an engine child at the same 
 | `mediaSlotLease.maxJobSeconds` | 900 | The longest job timeout a cell may state. It matches the default `EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS`. A larger value also lengthens the grant-free wait after a service restart. |
 | `mediaSlotLease.leaseMarginSeconds` | 60 | Time for the watchdog to stop a child and for the supervisor to release the slot. The schema requires at least 15 s. |
 
-A Cloud cell keeps the image's `EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS`: the variable is not in the closed `cellctl.modelEnvironment` set, so `cellctl` refuses it at startup. If a later image raises its default above `maxJobSeconds`, raise `maxJobSeconds` first, or media waits.
+A Cloud cell keeps the image's `EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS`: the variable is not in the closed `cellctl.modelEnvironment` set, so `cellctl` refuses it at startup. If a later image raises its default above `maxJobSeconds`, raise `maxJobSeconds` first, or media waits.
 
 1. Choose a time outside 02:00-05:00 UTC. Expect no overlap with the nightly backup window.
 2. Deploy the service with `mediaSlotLease.enabled`, `image` and a free private Service address as `endpoint` (port 8768). Leave `cellIds` empty and `allCells` off. Expect one ready pod and no cell change.

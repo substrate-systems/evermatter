@@ -79,8 +79,8 @@ def main() -> None:
     parser.add_argument("--step", type=int, default=144, help="seconds between turns")
     args = parser.parse_args()
 
-    capture = load("exomem_capture_nudge")
-    retrieve = load("exomem_retrieve_nudge")
+    capture = load("evermatter_capture_nudge")
+    retrieve = load("evermatter_retrieve_nudge")
     key = "ep-" + "0" * 32
     sizes = {
         "capture check (Stop)": len(json.dumps({"decision": "block", "reason": capture.REMINDER_SHORT})),
