@@ -40,8 +40,9 @@ SNAPSHOT_SECONDS = 300.0
 BEHIND_COPY_REASON = (
     "this host's collection store lacks rows that the vault's collection copy holds, and an export from it would "
     "drop them. If another host wrote them, export on the host that holds the writer lease: its store holds them. "
-    "If this host's state came from a backup older than the copy, start Evermatter on this host, which takes the "
-    "copy's rows in or reports a divergence that adopt-local resolves, then export again.")
+    "If this host's state came from a backup older than the copy, start Evermatter on this host, then export again. "
+    "The start takes the copy's rows in, or reports a divergence. Adopt-local resolves that divergence: it continues "
+    "from this host's store and keeps the copy as evidence, which its reconcile step holds as corrections.")
 DIVERGED_REASON = (
     "this host's collection store records a divergence from the vault's collection copy, so a restore of this "
     "export would refuse the store. Resolve it with adopt-local, which continues from this host's store past the "
