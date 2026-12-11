@@ -29,8 +29,8 @@
 
 - [ ] 5.1 Pass a real-model capture-then-ask check on an invented vault before merge, and record it in the eval-runs collection.
 - [ ] 5.2 Measure engineering turns before and after the agenda block on the same instrument and decide whether the cap holds. The coordinator runs it.
-- [ ] 5.3 Check whether the owner's ChatGPT connector has a ceiling that withholds the agenda. The coordinator runs it.
+- [ ] 5.3 Check whether a ChatGPT connector has a ceiling that withholds the agenda. The coordinator runs it.
 - [ ] 5.4 Complete the blind reviews, integrated CI and the ordinary release, and record the accepted and released commits.
-- [ ] 5.5 Before the install, take a store backup on the personal cell and verify it.
-- [ ] 5.6 After the backfill, check the agenda live on the personal cell with a fresh client and record pass^3 against the owner's key.
+- [ ] 5.5 Before installing on a deployment with a collection store, take a store backup and verify it.
+- [ ] 5.6 After the backfill, check the agenda live with a fresh client and record pass^3 against an agreed answer key.
 - [ ] 5.7 Synchronize and archive the change; verify strict OpenSpec validation.
