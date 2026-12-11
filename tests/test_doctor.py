@@ -1,4 +1,4 @@
-"""`exomem doctor` install-readiness preflight.
+"""`evermatter doctor` install-readiness preflight.
 
 The checks stay torch-free in the suite: profile-specific dependency availability
 is exercised by stubbing the import-spec seam rather than importing heavy extras.
@@ -1272,7 +1272,7 @@ def test_orphan_remediation_names_the_command_that_actually_reclaims(
 
     `graph_sync.sweep_abandoned_temporaries` is the only thing that removes
     these files, and it has exactly one caller: inside `reconcile.reconcile()`,
-    gated on `not dry_run`. Bare `exomem maintain` is the read-only audit, so an
+    gated on `not dry_run`. Bare `evermatter maintain` is the read-only audit, so an
     operator who followed the old text watched it exit 0, saw nothing reclaimed,
     and had no reason to suspect the command rather than the diagnosis. A remedy
     that reports success while doing nothing is worse than naming no remedy.
@@ -1426,7 +1426,7 @@ def test_models_cache_does_not_demand_torch_models_on_the_onnx_lane(
 ) -> None:
     """#480/#487: the reranker and CLIP can never be cached on an ONNX install.
 
-    `exomem warm` — the stated remediation — cannot fetch them there either, so
+    `evermatter warm` — the stated remediation — cannot fetch them there either, so
     the WARN is permanent noise that no action clears.
     """
     from evermatter import embeddings as embeddings_module
@@ -1631,7 +1631,7 @@ def test_runtime_process_check_warns_for_multiple_stdio_servers(
 ) -> None:
     monkeypatch.setattr(
         doctor_module,
-        "_list_exomem_processes",
+        "_list_evermatter_processes",
         lambda: [
             {"pid": 101, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
             {"pid": 102, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
@@ -1662,7 +1662,7 @@ def test_runtime_process_check_recommends_a_lever_the_reader_can_pull(
     monkeypatch.setattr(mode_module, "resolve_mode", lambda: "performance")
     monkeypatch.setattr(
         doctor_module,
-        "_list_exomem_processes",
+        "_list_evermatter_processes",
         lambda: [
             {"pid": 101, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
             {"pid": 102, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
@@ -1693,7 +1693,7 @@ def test_runtime_process_check_does_not_recommend_the_mode_already_in_use(
     monkeypatch.setattr(mode_module, "resolve_mode", lambda: "quiet")
     monkeypatch.setattr(
         doctor_module,
-        "_list_exomem_processes",
+        "_list_evermatter_processes",
         lambda: [
             {"pid": 101, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
             {"pid": 102, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
@@ -1713,7 +1713,7 @@ def test_runtime_process_check_names_physical_footprint_when_complete(
 ) -> None:
     monkeypatch.setattr(
         doctor_module,
-        "_list_exomem_processes",
+        "_list_evermatter_processes",
         lambda: [
             {
                 "pid": 101,
@@ -1860,7 +1860,7 @@ def test_the_process_census_is_not_disabled_on_windows() -> None:
     """
     import inspect
 
-    source = inspect.getsource(doctor_module._list_exomem_processes)
+    source = inspect.getsource(doctor_module._list_evermatter_processes)
     assert 'os.name == "nt"' in source
     assert "return []" not in source, "the Windows branch is back to answering nothing"
     assert "_windows_process_samples" in source
@@ -1887,7 +1887,7 @@ def test_both_platform_censuses_share_one_filter(
     for platform, attribute in (("nt", "_windows_process_samples"), ("posix", "_posix_process_samples")):
         monkeypatch.setattr(doctor_module.os, "name", platform)
         monkeypatch.setattr(doctor_module, attribute, lambda: samples)
-        seen.append(doctor_module._list_exomem_processes())
+        seen.append(doctor_module._list_evermatter_processes())
 
     windows_rows, posix_rows = seen
     assert windows_rows == posix_rows
@@ -1995,7 +1995,7 @@ def test_a_trimmed_working_set_does_not_read_as_a_free_process(
     """
     monkeypatch.setattr(
         doctor_module,
-        "_list_exomem_processes",
+        "_list_evermatter_processes",
         lambda: [
             {
                 "pid": 101,
@@ -2034,7 +2034,7 @@ def test_the_shared_service_advice_matches_the_gate_that_admits_it(
 
     monkeypatch.setattr(
         doctor_module,
-        "_list_exomem_processes",
+        "_list_evermatter_processes",
         lambda: [
             {
                 "pid": 101,
@@ -2091,7 +2091,7 @@ def test_the_shared_service_advice_appears_in_quiet_mode_too(
     monkeypatch.setattr(mode_module, "resolve_mode", lambda: "quiet")
     monkeypatch.setattr(
         doctor_module,
-        "_list_exomem_processes",
+        "_list_evermatter_processes",
         lambda: [
             {
                 "pid": 101,
@@ -2122,7 +2122,7 @@ def test_a_platform_without_a_commit_figure_says_nothing_about_one(
     """
     monkeypatch.setattr(
         doctor_module,
-        "_list_exomem_processes",
+        "_list_evermatter_processes",
         lambda: [
             {
                 "pid": 101,

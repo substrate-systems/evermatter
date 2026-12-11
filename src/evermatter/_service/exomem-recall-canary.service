@@ -1,6 +1,6 @@
 # Release boundary: every module name here stays `exomem`; a unit written now is read, run and restarted by earlier releases, which have no `evermatter` package; the D5 removal review flips it.
 [Unit]
-Description=exomem read-only recall availability
+Description=Evermatter read-only recall availability
 
 [Service]
 Type=oneshot

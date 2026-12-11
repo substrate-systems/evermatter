@@ -1177,7 +1177,7 @@ def _next_due(record: dict[str, Any] | None, name: str) -> str:
 
 
 def status(vault: Path | None) -> dict[str, Any]:
-    """The `vault_backup` block of `exomem status`: configuration, restic, each activity and its findings.
+    """The `vault_backup` block of `evermatter status`: configuration, restic, each activity and its findings.
 
     It reads the config file and the record and looks for the executable; it starts no restic process.
     """

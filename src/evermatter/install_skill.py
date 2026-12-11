@@ -15,7 +15,7 @@ Both Claude Code (`~/.claude/skills`) and Codex (`~/.codex/skills`) load skills
 from disk with the same SKILL.md format, so both are installed the same way —
 matching how install_hook.py already targets both clients. Web clients
 (claude.ai, ChatGPT) have no filesystem to install into; they take uploaded
-archives from `exomem package-skills` instead.
+archives from `evermatter package-skills` instead.
 """
 
 from __future__ import annotations

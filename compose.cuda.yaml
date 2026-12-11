@@ -1,4 +1,4 @@
-# exomem — NVIDIA CUDA-capable container override.
+# Evermatter — NVIDIA CUDA-capable container override.
 #
 # Usage:
 #   docker compose -f compose.yaml -f compose.cuda.yaml up -d

@@ -1138,7 +1138,7 @@ def test_cgroup_exit_proof_rejects_filesystem_errors(tmp_path: Path, failure: st
         [
             "bash", "-c",
             'source "$1"; fixture_python() { "$TEST_PYTHON" "$1" "$2" "$3" "$TEST_CGROUP"; }; '
-            'VENV_PYTHON=fixture_python exomem_assert_cgroup_empty /slice/unit',
+            'VENV_PYTHON=fixture_python evermatter_assert_cgroup_empty /slice/unit',
             "bash", str(ROOT / "scripts" / "_service-common.sh"),
         ],
         env={**os.environ, "TEST_PYTHON": sys.executable, "TEST_CGROUP": str(group)},

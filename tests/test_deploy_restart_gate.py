@@ -19,8 +19,8 @@ the new code" from "still running the old code".
 Two gates are exercised here, both as pure before/after assertions so they run
 everywhere pwsh does rather than needing a real Windows service:
 
-1. `Assert-ExomemServiceRestarted` — the restart gate this adds.
-2. `Test-ExomemAcceleratedTorch` — the accelerator gate, which read
+1. `Assert-EvermatterServiceRestarted` — the restart gate this adds.
+2. `Test-EvermatterAcceleratedTorch` — the accelerator gate, which read
    `.accelerated` off `install-info --json`. That key has never been emitted, so
    the property was always $null, `[bool]$null` is $false, and the guard
    documented as "a hard failure by default" could not fire at all.
@@ -66,7 +66,7 @@ _RESTART_DRIVER = """
     $ErrorActionPreference = "Stop"
     try {
         . $Common
-        Assert-ExomemServiceRestarted -Before $Before -After $After -ServiceName "exomem"
+        Assert-EvermatterServiceRestarted -Before $Before -After $After -ServiceName "exomem"
     } catch {
         Write-Host "DRIVER-ERROR: $($_.Exception.Message)"
         exit 1
@@ -90,7 +90,7 @@ _STOPPED_DRIVER = """
         return $null
     }
     try {
-        Assert-ExomemServiceStopped -Before $Before -After $After -ServiceName "exomem"
+        Assert-EvermatterServiceStopped -Before $Before -After $After -ServiceName "exomem"
     } catch {
         Write-Host "DRIVER-ERROR: $($_.Exception.Message)"
         exit 1
@@ -104,14 +104,14 @@ _WORKER_FALLBACK_DRIVER = """
     . $Common
     $env:OS = "Windows_NT"
     function Get-CimInstance { throw "injected CIM access denied" }
-    function Get-ExomemServiceEndpoint { return @{ Host = "127.0.0.1"; Port = 8765 } }
+    function Get-EvermatterServiceEndpoint { return @{ Host = "127.0.0.1"; Port = 8765 } }
     function netstat {
         return @(
             "  TCP    127.0.0.1:8765    0.0.0.0:0    LISTENING    4312",
             "  TCP    127.0.0.1:54000   127.0.0.1:8765 ESTABLISHED  9001"
         )
     }
-    $worker = Get-ExomemServiceWorkerPid -ServiceName "exomem"
+    $worker = Get-EvermatterServiceWorkerPid -ServiceName "exomem"
     Write-Host "WORKER=$worker"
     if ($worker -ne 4312) { exit 1 }
 """
@@ -121,9 +121,9 @@ _STATE_BINDING_DRIVER = """
     $ErrorActionPreference = "Stop"
     . $Common
     $env:LOCALAPPDATA = $OperatorLocal
-    $operator = Ensure-ExomemDotenvStateRootBinding -AppDirectory $AppDirectory
+    $operator = Ensure-EvermatterDotenvStateRootBinding -AppDirectory $AppDirectory
     $env:LOCALAPPDATA = $SystemLocal
-    $service = Ensure-ExomemDotenvStateRootBinding -AppDirectory $AppDirectory
+    $service = Ensure-EvermatterDotenvStateRootBinding -AppDirectory $AppDirectory
     if ($operator -ne $service) { exit 1 }
     Write-Host "BOUND=$service"
 """
@@ -137,7 +137,7 @@ _STOPPED_RESUME_DRIVER = """
         param([string]$Name)
         return [pscustomobject]@{ Status = "Stopped" }
     }
-    function Get-ExomemListenerPidsForPort {
+    function Get-EvermatterListenerPidsForPort {
         if ($ListenerPid) { return @($ListenerPid) }
         return @()
     }
@@ -155,7 +155,7 @@ _STOPPED_RESUME_DRIVER = """
             port = 8765
             target_port = 8765
         }
-        Assert-ExomemStoppedResumeAuthority -ServiceName "exomem" -Receipt $receipt
+        Assert-EvermatterStoppedResumeAuthority -ServiceName "exomem" -Receipt $receipt
     } catch {
         Write-Host "DRIVER-ERROR: $($_.Exception.Message)"
         exit 1
@@ -183,11 +183,11 @@ _RECEIPT_RESUME_DRIVER = """
         param([string]$Name)
         return [pscustomobject]@{ Status = "Stopped" }
     }
-    function Get-ExomemConfiguredListenerPids { return @() }
-    function Get-ExomemListenerPidsForPort { return @() }
+    function Get-EvermatterConfiguredListenerPids { return @() }
+    function Get-EvermatterListenerPidsForPort { return @() }
     try {
         if ($Mode -eq "create") {
-            New-ExomemTransitionReceipt `
+            New-EvermatterTransitionReceipt `
                 -PythonPath $Python `
                 -ServiceName "exomem" `
                 -BindingPath $BindingPath `
@@ -198,14 +198,14 @@ _RECEIPT_RESUME_DRIVER = """
                 -WorkerPid $CapturedPid `
                 -ListenerPids @($CapturedPid) | Out-Null
         } else {
-            $receipt = Read-ExomemTransitionReceipt `
+            $receipt = Read-EvermatterTransitionReceipt `
                 -PythonPath $Python `
                 -ServiceName "exomem" `
                 -BindingPath $BindingPath `
                 -StateRoot $StateRoot `
                 -VaultPath $Vault `
                 -TargetPort $TargetPort
-            Assert-ExomemStoppedResumeAuthority `
+            Assert-EvermatterStoppedResumeAuthority `
                 -ServiceName "exomem" `
                 -Receipt $receipt
         }
@@ -242,13 +242,13 @@ _FAILED_START_RECEIPT_DRIVER = """
     $env:EVERMATTER_TRANSITION_RECEIPT_ROOT = $ReceiptRoot
     . $Common
     if ($Mode -eq "publish") {
-        function Get-ExomemListenerPidsForPort {
+        function Get-EvermatterListenerPidsForPort {
             param([int]$Port)
             if ($Port -eq $TargetPort) { return @($TargetListenerPid) }
             return @()
         }
     } elseif ($Mode -eq "enumeration-unavailable") {
-        function Get-ExomemListenerPidsForPort {
+        function Get-EvermatterListenerPidsForPort {
             throw "injected listener enumeration unavailable"
         }
     } elseif ($Mode -eq "listener-hidden") {
@@ -263,13 +263,13 @@ _FAILED_START_RECEIPT_DRIVER = """
             )
         }
     } elseif ($Mode -eq "receipt-write-failure") {
-        function Set-ExomemTransitionReceiptPhase {
+        function Set-EvermatterTransitionReceiptPhase {
             throw "injected receipt write failure"
         }
     } elseif ($Mode -eq "failed-phase-write-failure") {
-        $script:OriginalSetTransitionReceiptPhase = ${function:Set-ExomemTransitionReceiptPhase}
+        $script:OriginalSetTransitionReceiptPhase = ${function:Set-EvermatterTransitionReceiptPhase}
         $script:ReceiptWriteCount = 0
-        function Set-ExomemTransitionReceiptPhase {
+        function Set-EvermatterTransitionReceiptPhase {
             param(
                 [string]$PythonPath,
                 [string]$ServiceName,
@@ -288,7 +288,7 @@ _FAILED_START_RECEIPT_DRIVER = """
         }
     }
     try {
-        $receipt = Publish-ExomemFailedTransitionReceipt `
+        $receipt = Publish-EvermatterFailedTransitionReceipt `
             -PythonPath $Python `
             -ServiceName "exomem" `
             -BindingPath $BindingPath `
@@ -320,15 +320,15 @@ _LIVE_ACCEPTANCE_DRIVER = """
     . $Common
     if (-not $CurrentWorkerPid) { $CurrentWorkerPid = $WorkerPid }
     $script:ListenerReads = 0
-    function Get-ExomemConfiguredListenerPids {
+    function Get-EvermatterConfiguredListenerPids {
         $script:ListenerReads += 1
         if ($ListenerChangesAfterProof -and $script:ListenerReads -gt 1) {
             return @($ListenerPid + 1)
         }
         return @($ListenerPid)
     }
-    function Get-ExomemServiceWorkerPid { return $CurrentWorkerPid }
-    function Test-ExomemProcessTreeMembership {
+    function Get-EvermatterServiceWorkerPid { return $CurrentWorkerPid }
+    function Test-EvermatterProcessTreeMembership {
         param([int]$RootPid, [int]$CandidatePid)
         return $RootPid -eq $CandidatePid -or [bool]$ListenerIsDescendant
     }
@@ -336,8 +336,8 @@ _LIVE_ACCEPTANCE_DRIVER = """
         return [pscustomobject]@{ version = $ServedVersion }
     }
     try {
-        Assert-ExomemListenerOwnedByWorker -ServiceName "exomem" -WorkerPid $WorkerPid
-        Wait-ExomemHealthVersion `
+        Assert-EvermatterListenerOwnedByWorker -ServiceName "exomem" -WorkerPid $WorkerPid
+        Wait-EvermatterHealthVersion `
             -HealthUrl "http://127.0.0.1:8765/health" `
             -ExpectedVersion $ExpectedVersion `
             -TimeoutSec 1 | Out-Null
@@ -380,7 +380,7 @@ _PROCESS_TREE_DRIVER = """
             CreationDate = $created
         }
     }
-    if (Test-ExomemProcessTreeMembership -RootPid $RootPid -CandidatePid $CandidatePid) {
+    if (Test-EvermatterProcessTreeMembership -RootPid $RootPid -CandidatePid $CandidatePid) {
         Write-Host "MEMBER"
         exit 0
     }
@@ -446,12 +446,12 @@ _INSTALL_MCP_FAILURE_CLEANUP_DRIVER = r"""
         if ($Id -eq $ReplacementPid) { return [pscustomobject]@{ Id = $Id } }
         return $null
     }
-    function Get-ExomemServiceWorkerPid {
+    function Get-EvermatterServiceWorkerPid {
         param([string]$ServiceName)
         if ($script:FakeStopped) { return $AcceptedWorkerPid }
         return $ReplacementPid
     }
-    function Get-ExomemListenerPidsForPort {
+    function Get-EvermatterListenerPidsForPort {
         param([int]$Port)
         if (-not $script:FakeStopped -and $Port -eq $TargetPort) {
             return @($ReplacementPid)
@@ -500,11 +500,11 @@ _INSTALL_MCP_FAILURE_CLEANUP_DRIVER = r"""
         Stop-FailedStateRootTransition
     }
 
-    $receipt = Read-ExomemTransitionReceipt @transitionIdentity
+    $receipt = Read-EvermatterTransitionReceipt @transitionIdentity
     Write-Host "PHASE=$($receipt.phase)"
     Write-Host "PROOF=$(@($receipt.proof_pids) -join ',')"
     try {
-        Assert-ExomemStoppedResumeAuthority -ServiceName $ServiceName -Receipt $receipt
+        Assert-EvermatterStoppedResumeAuthority -ServiceName $ServiceName -Receipt $receipt
         Write-Host "RESUME_AUTHORIZED"
     } catch {
         Write-Host "RESUME_REFUSED=$($_.Exception.Message)"
@@ -589,33 +589,33 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         if (-not $script:Registered) { return $null }
         return [pscustomobject]@{ Status = $script:ServiceStatus }
     }
-    function Get-ExomemServiceAppDirectory {
+    function Get-EvermatterServiceAppDirectory {
         param([string]$ServiceName)
         return $repoRoot
     }
-    function Get-ExomemServicePython {
+    function Get-EvermatterServicePython {
         param([string]$ServiceName)
         return $Python
     }
-    function Get-ExomemServiceEndpoint {
+    function Get-EvermatterServiceEndpoint {
         param([string]$ServiceName)
         return @{ Host = "127.0.0.1"; Port = $Port }
     }
-    function Get-ExomemServiceWorkerPid {
+    function Get-EvermatterServiceWorkerPid {
         param([string]$ServiceName)
         if ($script:Registered -and $script:ServiceStatus -eq "Running") {
             return $script:TargetWorkerPid
         }
         return 0
     }
-    function Get-ExomemConfiguredListenerPids {
+    function Get-EvermatterConfiguredListenerPids {
         param([string]$ServiceName)
         if ($script:Registered -and $script:ServiceStatus -eq "Running") {
             return @($script:TargetWorkerPid)
         }
         return @()
     }
-    function Get-ExomemListenerPidsForPort {
+    function Get-EvermatterListenerPidsForPort {
         param([int]$Port)
         if ($script:Registered -and $script:ServiceStatus -eq "Running") {
             return @($script:TargetWorkerPid)
@@ -623,11 +623,11 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         return @()
     }
     function Install-ReleaseVenv { return "Invoke-FakeTargetPython" }
-    function Get-ExomemInstalledVersion {
+    function Get-EvermatterInstalledVersion {
         param([string]$PythonPath)
         return "1.2.3"
     }
-    function Invoke-ExomemNative {
+    function Invoke-EvermatterNative {
         param([string[]]$CommandArgs)
         return [pscustomobject]@{ ExitCode = 0; Output = "{}" }
     }
@@ -663,7 +663,7 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
             }
         }
     }
-    function Wait-ExomemHealthVersion {
+    function Wait-EvermatterHealthVersion {
         param([string]$HealthUrl, [string]$ExpectedVersion, [int]$TimeoutSec)
         return [pscustomobject]@{ version = $ExpectedVersion }
     }
@@ -716,8 +716,8 @@ _TORCH_DRIVER = """
     param([string]$Common, [string]$Python)
     $ErrorActionPreference = "Stop"
     . $Common
-    $version = Get-ExomemTorchVersion -PythonPath $Python
-    $accel = Test-ExomemAcceleratedTorch -PythonPath $Python
+    $version = Get-EvermatterTorchVersion -PythonPath $Python
+    $accel = Test-EvermatterAcceleratedTorch -PythonPath $Python
     Write-Host "VERSION=$version"
     Write-Host "ACCEL=$accel"
 """
@@ -1786,24 +1786,24 @@ class TestScriptsAreWired:
 
     def test_restart_asserts_the_worker_changed_around_the_restart(self) -> None:
         body = RESTART.read_text(encoding="utf-8")
-        assert "Get-ExomemServiceWorkerPid" in body
-        assert "Assert-ExomemServiceRestarted" in body
+        assert "Get-EvermatterServiceWorkerPid" in body
+        assert "Assert-EvermatterServiceRestarted" in body
         # The baseline is worthless if it is read after the stop.
-        assert body.index("$workerBefore = Get-ExomemServiceWorkerPid") < body.index(
+        assert body.index("$workerBefore = Get-EvermatterServiceWorkerPid") < body.index(
             "sc.exe stop"
         ), "the pre-restart worker pid must be captured before the service stops"
 
     def test_restart_resolves_the_log_dir_instead_of_assuming_the_checkout(self) -> None:
         """#569 moved logs off <repo>/logs; the script kept its own stale copy."""
         body = RESTART.read_text(encoding="utf-8")
-        assert "Get-ExomemLogDir" in body
+        assert "Get-EvermatterLogDir" in body
         assert '$logDir = Join-Path (Split-Path -Parent $PSScriptRoot) "logs"' not in body.split(
             "Write-Warning"
         )[0], "the checkout path must be a fallback, not the primary resolution"
 
     def test_deploy_probes_torch_rather_than_a_key_install_info_never_emits(self) -> None:
         body = DEPLOY.read_text(encoding="utf-8")
-        assert "Test-ExomemAcceleratedTorch" in body
+        assert "Test-EvermatterAcceleratedTorch" in body
         assert "$before.accelerated" not in body
         assert "$after.accelerated" not in body
 
@@ -1813,23 +1813,23 @@ class TestScriptsAreWired:
         body = DEPLOY.read_text(encoding="utf-8")
         anchor = body.index("2. STATE-ROOT MAIN TRANSITION")
         stop = body.index("sc.exe stop", anchor)
-        prove_gone = body.index("Assert-ExomemServiceStopped", stop)
+        prove_gone = body.index("Assert-EvermatterServiceStopped", stop)
         install = body.index("uv pip install")
         migrate = body.index("--migrate-state", install)
         doctor = body.index("-m\", \"exomem\", \"doctor", migrate)
         start = body.index("sc.exe start", doctor)
-        prove_new_pid = body.index("Assert-ExomemServiceRestarted", start)
+        prove_new_pid = body.index("Assert-EvermatterServiceRestarted", start)
         assert stop < prove_gone < install < migrate < doctor < start < prove_new_pid
 
     def test_upgrade_disallows_skip_restart_before_any_install(self) -> None:
         body = UPGRADE.read_text(encoding="utf-8")
         refusal = body.index("-SkipRestart is unavailable during state-root migration")
-        assert refusal < body.index("Install-ExomemPackage")
+        assert refusal < body.index("Install-EvermatterPackage")
 
     def test_deploy_dry_run_exits_before_persisting_the_state_root(self) -> None:
         body = DEPLOY.read_text(encoding="utf-8")
         dry_run_exit = body.index("DryRun: resolved target only, no changes made")
-        persist = body.index("Ensure-ExomemDotenvStateRootBinding")
+        persist = body.index("Ensure-EvermatterDotenvStateRootBinding")
         assert dry_run_exit < persist
 
     def test_install_service_stops_before_package_replacement_and_migrates_before_start(
@@ -1838,7 +1838,7 @@ class TestScriptsAreWired:
         body = INSTALL_SERVICE.read_text(encoding="utf-8")
         anchor = body.index("STATE-ROOT MAIN TRANSITION")
         stop = body.index("stop $ServiceName", anchor)
-        prove_gone = body.index("Assert-ExomemServiceStopped", stop)
+        prove_gone = body.index("Assert-EvermatterServiceStopped", stop)
         install = body.index("$python = Install-ReleaseVenv", prove_gone)
         migrate = body.index("--migrate-state", install)
         doctor = body.index('"-m", "exomem", "doctor"', migrate)
@@ -1851,8 +1851,8 @@ class TestScriptsAreWired:
         body = UPGRADE.read_text(encoding="utf-8")
         anchor = body.index("STATE-ROOT MAIN TRANSITION")
         stop = body.index("sc.exe stop", anchor)
-        prove_gone = body.index("Assert-ExomemServiceStopped", stop)
-        install = body.index("Install-ExomemPackage", prove_gone)
+        prove_gone = body.index("Assert-EvermatterServiceStopped", stop)
+        install = body.index("Install-EvermatterPackage", prove_gone)
         migrate = body.index("--migrate-state", install)
         doctor = body.index("& $ServicePy @doctorArgs", migrate)
         start = body.index("sc.exe start", doctor)
@@ -1865,14 +1865,14 @@ class TestScriptsAreWired:
         assert "--resume-stopped-transition" in body
         assert "--skip-restart is unavailable during state-root migration" in body
         anchor = body.index("STATE-ROOT MAIN TRANSITION")
-        stop = body.index("exomem_stop_service", anchor)
-        prove = body.index("exomem_assert_service_stopped", stop)
-        bind = body.index("exomem_bind_service_state_root", prove)
+        stop = body.index("evermatter_stop_service", anchor)
+        prove = body.index("evermatter_assert_service_stopped", stop)
+        bind = body.index("evermatter_bind_service_state_root", prove)
         install = body.index("uv pip install", bind)
         migrate = body.index("--migrate-state", install)
         doctor = body.index("-m exomem doctor", migrate)
-        start = body.index("exomem_start_service", doctor)
-        prove_new = body.index("exomem_assert_service_restarted", start)
+        start = body.index("evermatter_start_service", doctor)
+        prove_new = body.index("evermatter_assert_service_restarted", start)
         assert stop < prove < bind < install < migrate < doctor < start < prove_new
 
     def test_posix_install_update_stops_before_install_and_starts_only_after_doctor(
@@ -1881,14 +1881,14 @@ class TestScriptsAreWired:
         body = INSTALL_SERVICE_SH.read_text(encoding="utf-8")
         assert "--resume-stopped-transition" in body
         anchor = body.index("STATE-ROOT MAIN TRANSITION")
-        stop = body.index("exomem_stop_service", anchor)
-        prove = body.index("exomem_assert_service_stopped", stop)
-        bind = body.index("exomem_bind_service_state_root", prove)
+        stop = body.index("evermatter_stop_service", anchor)
+        prove = body.index("evermatter_assert_service_stopped", stop)
+        bind = body.index("evermatter_bind_service_state_root", prove)
         install = body.index("uv pip install", bind)
         migrate = body.index("--migrate-state", install)
         doctor = body.index("-m exomem doctor", migrate)
-        start = body.index("exomem_start_service", doctor)
-        prove_new = body.index("exomem_assert_service_restarted", start)
+        start = body.index("evermatter_start_service", doctor)
+        prove_new = body.index("evermatter_assert_service_restarted", start)
         live_health = body.index('HEALTH_URL="http://${VERIFY_HOST}:${PORT}/health"', prove_new)
         version_gate = body.index('[[ "$SERVED_VERSION" == "$INSTALLED_VERSION" ]]', live_health)
         assert (
@@ -1906,10 +1906,10 @@ class TestScriptsAreWired:
 
     def test_posix_common_proves_exact_pid_and_listener_absence(self) -> None:
         body = COMMON_SH.read_text(encoding="utf-8")
-        assert "exomem_service_worker_pid" in body
-        assert "exomem_assert_service_stopped" in body
-        assert "exomem_assert_stopped_resume_authority" in body
-        assert "exomem_listener_pids" in body
+        assert "evermatter_service_worker_pid" in body
+        assert "evermatter_assert_service_stopped" in body
+        assert "evermatter_assert_stopped_resume_authority" in body
+        assert "evermatter_listener_pids" in body
         assert '[[ -z "$output" ]] && return 0' in body
         assert '[[ -n "$pids" ]] || return 2' in body
 
@@ -1919,11 +1919,11 @@ class TestScriptsAreWired:
         for path in windows:
             body = path.read_text(encoding="utf-8")
             anchor = body.index("STATE-ROOT MAIN TRANSITION")
-            listener_capture = body.index("Get-ExomemConfiguredListenerPids")
-            new_receipt = body.index("New-ExomemTransitionReceipt", anchor)
-            assert "Read-ExomemTransitionReceipt" in body
-            assert "Set-ExomemTransitionReceiptPhase" in body
-            assert "Remove-ExomemTransitionReceipt" in body
+            listener_capture = body.index("Get-EvermatterConfiguredListenerPids")
+            new_receipt = body.index("New-EvermatterTransitionReceipt", anchor)
+            assert "Read-EvermatterTransitionReceipt" in body
+            assert "Set-EvermatterTransitionReceiptPhase" in body
+            assert "Remove-EvermatterTransitionReceipt" in body
             stop = body.index(
                 "stop $ServiceName" if path == INSTALL_SERVICE else "sc.exe stop",
                 anchor,
@@ -1938,18 +1938,18 @@ class TestScriptsAreWired:
             assert starting < start
         for path in posix:
             body = path.read_text(encoding="utf-8")
-            listener_capture = body.index("exomem_listener_pids")
-            new_receipt = body.index("exomem_create_transition_receipt")
-            stop = body.index("exomem_stop_service", new_receipt)
+            listener_capture = body.index("evermatter_listener_pids")
+            new_receipt = body.index("evermatter_create_transition_receipt")
+            stop = body.index("evermatter_stop_service", new_receipt)
             assert listener_capture < new_receipt < stop
             assert '"$LISTENER_PIDS_BEFORE"' in body[new_receipt:stop]
-            assert "exomem_create_transition_receipt" in body
-            assert "exomem_assert_stopped_resume_authority" in body
-            assert "exomem_update_transition_receipt" in body
-            assert "exomem_clear_transition_receipt" in body
+            assert "evermatter_create_transition_receipt" in body
+            assert "evermatter_assert_stopped_resume_authority" in body
+            assert "evermatter_update_transition_receipt" in body
+            assert "evermatter_clear_transition_receipt" in body
             starting = body.index('"$PORT" starting')
-            assert starting < body.index("exomem_start_service", starting)
-        assert "exomem_verify_transition_receipt" in COMMON_SH.read_text(
+            assert starting < body.index("evermatter_start_service", starting)
+        assert "evermatter_verify_transition_receipt" in COMMON_SH.read_text(
             encoding="utf-8"
         )
 
@@ -1960,8 +1960,8 @@ class TestScriptsAreWired:
             body = path.read_text(encoding="utf-8")
             start = body.index("function Stop-FailedStateRootTransition")
             cleanup = body[start : body.index("\ntrap {", start)]
-            assert "Publish-ExomemFailedTransitionReceipt" in cleanup, path
-            assert 'Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "failed"' not in cleanup
+            assert "Publish-EvermatterFailedTransitionReceipt" in cleanup, path
+            assert 'Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "failed"' not in cleanup
 
         for path, function_name, trap_name in (
             (UPGRADE_SH, "cleanup_transition() {", "trap cleanup_transition EXIT"),
@@ -1970,41 +1970,41 @@ class TestScriptsAreWired:
             body = path.read_text(encoding="utf-8")
             start = body.index(function_name)
             cleanup = body[start : body.index(trap_name, start)]
-            assert "exomem_publish_failed_transition_receipt" in cleanup, path
-            assert "exomem_update_transition_receipt" not in cleanup, path
+            assert "evermatter_publish_failed_transition_receipt" in cleanup, path
+            assert "evermatter_update_transition_receipt" not in cleanup, path
 
         common_ps = COMMON.read_text(encoding="utf-8")
-        start = common_ps.index("function Publish-ExomemFailedTransitionReceipt")
+        start = common_ps.index("function Publish-EvermatterFailedTransitionReceipt")
         helper = common_ps[start : common_ps.index("\nfunction ", start + 1)]
-        assert "Read-ExomemTransitionReceipt" in helper
+        assert "Read-EvermatterTransitionReceipt" in helper
         assert '@("starting", "started") -contains' in helper
         assert "@($receipt.port, $receipt.target_port)" in helper
-        assert "Get-ExomemListenerPidsForPort" in helper
+        assert "Get-EvermatterListenerPidsForPort" in helper
         assert "$proofPhase = [string]$receipt.phase" in helper
         proof_publish = helper.index("-Phase $proofPhase -ObservedPids $observedPids")
         failed_publish = helper.index('-Phase "failed"', proof_publish)
         assert proof_publish < failed_publish
-        assert 'Set-ExomemTransitionReceiptPhase @identity -Phase "failed"' in helper
+        assert 'Set-EvermatterTransitionReceiptPhase @identity -Phase "failed"' in helper
 
         common_sh = COMMON_SH.read_text(encoding="utf-8")
-        start = common_sh.index("exomem_publish_failed_transition_receipt() {")
+        start = common_sh.index("evermatter_publish_failed_transition_receipt() {")
         helper = common_sh[start : common_sh.index("\n}\n", start) + 3]
-        assert "exomem_transition_receipt_field" in helper
+        assert "evermatter_transition_receipt_field" in helper
         assert '[[ "$phase" == "starting" || "$phase" == "started" ]]' in helper
-        assert 'receipt_port="$(exomem_transition_receipt_field' in helper
+        assert 'receipt_port="$(evermatter_transition_receipt_field' in helper
         assert '"$receipt_port" "$target_port"' in helper
-        assert "exomem_listener_pids" in helper
-        assert "exomem_update_transition_receipt" in helper
+        assert "evermatter_listener_pids" in helper
+        assert "evermatter_update_transition_receipt" in helper
         proof_publish = helper.index('"$target_port" "$phase" "$proof_pids"')
         failed_publish = helper.index('"$target_port" failed', proof_publish)
         assert proof_publish < failed_publish
 
         resume_ps = common_ps[common_ps.index(
-            "function Assert-ExomemStoppedResumeAuthority"
+            "function Assert-EvermatterStoppedResumeAuthority"
         ) :]
         assert '@("starting", "started") -contains' in resume_ps
         resume_sh = common_sh.split(
-            "exomem_assert_stopped_resume_authority() {", 1
+            "evermatter_assert_stopped_resume_authority() {", 1
         )[1]
         assert '[[ "$phase" == "starting" || "$phase" == "started" ]]' in resume_sh
 
@@ -2014,12 +2014,12 @@ class TestScriptsAreWired:
         for path in (DEPLOY, UPGRADE, INSTALL_SERVICE):
             body = path.read_text(encoding="utf-8")
             starting = body.index('Phase "starting"')
-            worker = body.index("$workerAfter = Get-ExomemServiceWorkerPid", starting)
+            worker = body.index("$workerAfter = Get-EvermatterServiceWorkerPid", starting)
             worker_proof = body.index(
                 'Phase "starting" -ObservedPids @($workerAfter)', worker
             )
-            listener = body.index("Assert-ExomemListenerOwnedByWorker", worker_proof)
-            version = body.index("Wait-ExomemHealthVersion", listener)
+            listener = body.index("Assert-EvermatterListenerOwnedByWorker", worker_proof)
+            version = body.index("Wait-EvermatterHealthVersion", listener)
             started = body.index('Phase "started"', version)
             assert starting < worker < worker_proof < listener < version < started, path
 
@@ -2028,7 +2028,7 @@ class TestScriptsAreWired:
             starting = body.index('"$PORT" starting')
             worker = body.index("WORKER_AFTER=", starting)
             worker_proof = body.index('"$PORT" starting "$WORKER_AFTER"', worker)
-            listener = body.index("exomem_assert_listener_owned_by_worker", worker_proof)
+            listener = body.index("evermatter_assert_listener_owned_by_worker", worker_proof)
             if path == UPGRADE_SH:
                 version = body.index(
                     'if [[ -n "$AFTER" && "$SERVED" != "$AFTER" ]]', listener
@@ -2042,30 +2042,30 @@ class TestScriptsAreWired:
 
     def test_windows_installer_accepts_only_exact_target_worker_and_version(self) -> None:
         body = INSTALL_SERVICE.read_text(encoding="utf-8")
-        installed = body.index("Get-ExomemInstalledVersion")
+        installed = body.index("Get-EvermatterInstalledVersion")
         start = body.index("start $ServiceName", installed)
-        listener = body.index("Assert-ExomemListenerOwnedByWorker", start)
-        version = body.index("Wait-ExomemHealthVersion", listener)
-        clear = body.index("Remove-ExomemTransitionReceipt", version)
+        listener = body.index("Assert-EvermatterListenerOwnedByWorker", start)
+        version = body.index("Wait-EvermatterHealthVersion", listener)
+        clear = body.index("Remove-EvermatterTransitionReceipt", version)
         assert installed < start < listener < version < clear
 
     def test_posix_upgrade_controls_the_identity_declared_by_selected_unit(self) -> None:
         body = UPGRADE_SH.read_text(encoding="utf-8")
-        assert 'SERVICE_ID="$(exomem_service_id "$UNIT_FILE")"' in body
+        assert 'SERVICE_ID="$(evermatter_service_id "$UNIT_FILE")"' in body
         for call in (
-            'exomem_service_worker_pid "$SERVICE_ID"',
-            'exomem_stop_service "$SERVICE_ID"',
-            'exomem_start_service "$UNIT_FILE" "$SERVICE_ID"',
-            'exomem_wait_worker_pid 60 "$SERVICE_ID"',
+            'evermatter_service_worker_pid "$SERVICE_ID"',
+            'evermatter_stop_service "$SERVICE_ID"',
+            'evermatter_start_service "$UNIT_FILE" "$SERVICE_ID"',
+            'evermatter_wait_worker_pid 60 "$SERVICE_ID"',
         ):
             assert call in body
 
     def test_posix_installer_controls_the_rendered_service_identity(self) -> None:
         body = INSTALL_SERVICE_SH.read_text(encoding="utf-8")
-        assert 'SERVICE_ID="$(exomem_service_id "$SERVICE_DEFINITION")"' in body
-        assert 'RENDERED_SERVICE_ID="$(exomem_service_id "$SERVICE_DEFINITION")"' in body
+        assert 'SERVICE_ID="$(evermatter_service_id "$SERVICE_DEFINITION")"' in body
+        assert 'RENDERED_SERVICE_ID="$(evermatter_service_id "$SERVICE_DEFINITION")"' in body
         assert '[[ "$RENDERED_SERVICE_ID" == "$SERVICE_ID" ]]' in body
-        assert 'exomem_start_service "$SERVICE_DEFINITION" "$SERVICE_ID"' in body
+        assert 'evermatter_start_service "$SERVICE_DEFINITION" "$SERVICE_ID"' in body
 
     def test_desktop_runbook_keeps_failure_stopped_and_proves_new_process(self) -> None:
         body = DEPLOYMENT_DOC.read_text(encoding="utf-8")

@@ -32,12 +32,12 @@ from ..widgets import (
     BarOptionList,
     BarRow,
     ConfirmModal,
-    ExomemModal,
+    EvermatterModal,
     RecoveryPanel,
     continuation,
     receipt,
 )
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 WIKILINK = re.compile(r"\[\[[^\]]+\]\]")
 
@@ -131,7 +131,7 @@ def pack_to_text(pack: dict) -> str:
     return "\n".join(lines)
 
 
-class WriteBackModal(ExomemModal):
+class WriteBackModal(EvermatterModal):
     """Turn a conclusion into durable memory — explicit, editable, governed."""
 
     BINDINGS = [
@@ -176,7 +176,7 @@ class WriteBackModal(ExomemModal):
         self.dismiss(None)
 
 
-class DetailModal(ExomemModal):
+class DetailModal(EvermatterModal):
     """Full-screen detail for layouts too narrow to hold a side pane."""
 
     BINDINGS = [Binding("escape", "cancel", "back", show=False)]
@@ -197,7 +197,7 @@ class DetailModal(ExomemModal):
         self.query_one(VerticalScroll).focus()
 
 
-class AskScreen(ExomemScreen):
+class AskScreen(EvermatterScreen):
     SCREEN_TITLE = "Ask"
 
     FOOTER_KEYS = (
@@ -208,7 +208,7 @@ class AskScreen(ExomemScreen):
     )
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         Binding("escape", "step_back", "back", show=False, priority=True),
         Binding("e", "toggle_preview", "evidence"),
         Binding("y", "copy_context", "copy context"),

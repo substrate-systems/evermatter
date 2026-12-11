@@ -89,15 +89,16 @@ def build_cell_images(run_id: str, workdir: Path, *, prebuilt: str | None) -> tu
             build_cell_image(tag, labels=docker_labels(run_id, image=True))
     broken_dir = workdir / "cell-broken"
     broken_dir.mkdir(parents=True, exist_ok=True)
-    (broken_dir / "exomem-shim").write_text(BROKEN_SHIM, encoding="utf-8")
+    (broken_dir / "cell-shim").write_text(BROKEN_SHIM, encoding="utf-8")
     _derive(
         broken_dir,
         v1,
         broken,
         "USER root\n"
-        "COPY --chmod=0755 exomem-shim /usr/local/lib/exomem-rehearsal-shim\n"
+        "COPY --chmod=0755 cell-shim /usr/local/lib/rehearsal-cell-shim\n"
+        # The cell manifest starts the cell as `exomem cell-init` (cellctl), so the shim stands in for that name.
         'RUN real="$(command -v exomem)" && mv "$real" "$real-real" '
-        '&& ln -s /usr/local/lib/exomem-rehearsal-shim "$real"\n'
+        '&& ln -s /usr/local/lib/rehearsal-cell-shim "$real"\n'
         "USER 10001:10001\n",
         labels=docker_labels(run_id, image=True),
     )

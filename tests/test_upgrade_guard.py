@@ -123,7 +123,7 @@ _UV_CMD = """
     exit /b %FAKE_UV_EXIT%
 """
 
-# Stands in for the service venv's interpreter: `Get-ExomemInstalledVersion` runs
+# Stands in for the service venv's interpreter: `Get-EvermatterInstalledVersion` runs
 # `<python> -c "import importlib.metadata ..."` and reads one line of stdout.
 _PYTHON_SH = """
     #!/bin/sh
@@ -146,7 +146,7 @@ _DRIVER = """
     $ErrorActionPreference = "Stop"
     try {
         . $Common
-        Install-ExomemPackage -Python $Python -Profile $Profile -PackageVersion $PackageVersion
+        Install-EvermatterPackage -Python $Python -Profile $Profile -PackageVersion $PackageVersion
     } catch {
         # Report the failure ourselves. PowerShell's own error formatter hard-wraps
         # to the host width and injects ANSI, so asserting on it is console-width
@@ -347,7 +347,7 @@ def test_nothing_installed_at_all_is_fatal(shell: str, tmp_path: Path) -> None:
 
     assert result.returncode != 0
     combined = _flat(result)
-    assert "no exomem version is importable" in combined
+    assert "no Evermatter version is importable" in combined
     assert "not installed" in combined
 
 
@@ -394,7 +394,7 @@ _PARSE_DRIVER = """
     $ErrorActionPreference = "Stop"
     . $Common
     $lines = @($LinesJson | ConvertFrom-Json)
-    Write-Output (ConvertTo-Json @{ version = (Get-ExomemInstallPlanVersion -Lines $lines) })
+    Write-Output (ConvertTo-Json @{ version = (Get-EvermatterInstallPlanVersion -Lines $lines) })
 """
 
 
@@ -492,7 +492,7 @@ def _bash(tmp_path: Path, body: str, env: dict[str, str] | None = None) -> subpr
 def test_unix_assert_rejects_an_install_that_changed_nothing(tmp_path: Path) -> None:
     result = _bash(
         tmp_path,
-        'exomem_assert_install_applied "exomem[embeddings,media]" "0.52.2" "0.52.2" "0.52.3"',
+        'evermatter_assert_install_applied "exomem[embeddings,media]" "0.52.2" "0.52.2" "0.52.3"',
     )
 
     assert result.returncode != 0
@@ -504,7 +504,7 @@ def test_unix_assert_rejects_an_install_that_changed_nothing(tmp_path: Path) -> 
 def test_unix_assert_accepts_a_box_that_is_already_current(tmp_path: Path) -> None:
     result = _bash(
         tmp_path,
-        'exomem_assert_install_applied "exomem" "0.52.3" "0.52.3" "0.52.3"; echo HARNESS-OK',
+        'evermatter_assert_install_applied "exomem" "0.52.3" "0.52.3" "0.52.3"; echo HARNESS-OK',
     )
 
     assert result.returncode == 0, result.stderr
@@ -513,10 +513,10 @@ def test_unix_assert_accepts_a_box_that_is_already_current(tmp_path: Path) -> No
 
 @pytest.mark.skipif(BASH is None, reason="bash is not available")
 def test_unix_assert_rejects_an_empty_interpreter(tmp_path: Path) -> None:
-    result = _bash(tmp_path, 'exomem_assert_install_applied "exomem" "" "" "0.52.3"')
+    result = _bash(tmp_path, 'evermatter_assert_install_applied "exomem" "" "" "0.52.3"')
 
     assert result.returncode != 0
-    assert "no exomem version is importable" in result.stderr
+    assert "no Evermatter version is importable" in result.stderr
     assert "not installed" in result.stderr
 
 
@@ -526,7 +526,7 @@ def test_unix_target_resolution_reads_uv_and_refreshes_the_index(tmp_path: Path)
     env["FAKE_UV_TARGET"] = "0.52.3"
     result = _bash(
         tmp_path,
-        f'exomem_resolve_target_version "{python.as_posix()}" "exomem[embeddings,media]" "0.52.2"',
+        f'evermatter_resolve_target_version "{python.as_posix()}" "exomem[embeddings,media]" "0.52.2"',
         env=env,
     )
 
@@ -542,7 +542,7 @@ def test_unix_target_resolution_falls_back_to_the_installed_version(tmp_path: Pa
     env["FAKE_UV_TARGET"] = ""
     result = _bash(
         tmp_path,
-        f'exomem_resolve_target_version "{python.as_posix()}" "exomem" "0.52.3"',
+        f'evermatter_resolve_target_version "{python.as_posix()}" "exomem" "0.52.3"',
         env=env,
     )
 
@@ -554,12 +554,12 @@ def test_unix_upgrade_wires_the_stopped_transition_before_cli_sync() -> None:
     """The target only reaches CLI synchronization after a complete stopped transition."""
     upgrade = (ROOT / "scripts" / "upgrade.sh").read_text(encoding="utf-8")
 
-    assert "exomem_resolve_target_version" in upgrade
-    assert "exomem_assert_install_applied" in upgrade
-    assert upgrade.index("exomem_resolve_target_version") < upgrade.index("Installing $REQUIREMENT")
-    assert upgrade.index("Installed version:") < upgrade.index("exomem_assert_install_applied")
-    assert upgrade.index("exomem_assert_install_applied") < upgrade.index("Offline state migration...")
+    assert "evermatter_resolve_target_version" in upgrade
+    assert "evermatter_assert_install_applied" in upgrade
+    assert upgrade.index("evermatter_resolve_target_version") < upgrade.index("Installing $REQUIREMENT")
+    assert upgrade.index("Installed version:") < upgrade.index("evermatter_assert_install_applied")
+    assert upgrade.index("evermatter_assert_install_applied") < upgrade.index("Offline state migration...")
     assert upgrade.index("Offline state migration...") < upgrade.index('-m exomem doctor --profile "$PROFILE"')
     assert upgrade.index('-m exomem doctor --profile "$PROFILE"') < upgrade.index("Starting $SERVICE_ID...")
     assert upgrade.index("Starting $SERVICE_ID...") < upgrade.index("Serving version:")
-    assert upgrade.index("Serving version:") < upgrade.index('exomem_sync_uv_cli "$CLI_SYNC" "$SERVED"')
+    assert upgrade.index("Serving version:") < upgrade.index('evermatter_sync_uv_cli "$CLI_SYNC" "$SERVED"')

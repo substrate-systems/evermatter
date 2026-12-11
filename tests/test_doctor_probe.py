@@ -1,4 +1,4 @@
-"""`exomem doctor --profile remote --probe` contract.
+"""`evermatter doctor --profile remote --probe` contract.
 
 `--probe` is an opt-in flag on `doctor(profile="remote")` (see
 openspec/changes/remote-connector-quickstart) that adds three read-only HTTP

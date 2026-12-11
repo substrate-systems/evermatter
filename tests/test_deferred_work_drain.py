@@ -432,7 +432,7 @@ def test_service_full_drain_retires_receipts_whose_embedding_is_published_or_que
 
     It reported an already-published page as a deferred embedding with no
     semantic receipt to cover it, so every pass kept the full receipt, and
-    status kept naming `exomem index` as the next action.
+    status kept naming `evermatter index` as the next action.
     """
     from evermatter import semantic_drain
 

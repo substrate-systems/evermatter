@@ -4094,7 +4094,7 @@ def _schedule_repair(
                 except (OSError, ValueError, sqlite3.Error):
                     log.warning("could not settle the managed lexical repair record", exc_info=True)
 
-    # Static name, deliberately — every other exomem thread name is a literal
+    # Static name, deliberately — every other Evermatter thread name is a literal
     # too. Thread names now reach the log through `JsonLinesFormatter`'s
     # `thread` key, and `privacy_log._redact_for_hosted_cell` blanks a record's
     # message/fields/content in place rather than rebuilding it from an
@@ -7910,6 +7910,8 @@ class LexicalStore:
             if not missing:
                 if any(value.status == "incomplete" for value in selected.values()):
                     raise TimeoutError("stored family target proofs are incomplete")
+                self._resolve_family_path_history(conn, selected, admit=admit, allowed=allowed,
+                                                  checkpoint=checkpoint, released=released)
                 return selected
             # Lookup axes are the normalizer's closed protocol, never authored SQL identifiers.
             for axis in ("path", "stem", "title"):
@@ -7945,6 +7947,65 @@ class LexicalStore:
                                 del active[key]
                             else:
                                 active[key] = paths[-1]
+
+    def _resolve_family_path_history(
+        self, conn: sqlite3.Connection, selected: dict, *, admit: Callable[[Iterable[str]], None],
+        allowed: Callable[[str], bool], checkpoint: Callable[[], None], released: Released | None,
+    ) -> None:
+        from . import access, prior_claims, vault
+        from .collection_store import aliases
+
+        path_keys = {
+            target: [key for axis, key in vault.wikilink_lookup_stages(target) if axis == "path"]
+            for target, result in selected.items()
+            if (result.status == "missing" or result.axis == "title")
+            and "/" in vault.wikilink_page_key(vault.split_wikilink_target(target)[0])
+        }
+        if not path_keys:
+            return
+        pages = lexical_source(conn, "pages")
+        cut = "" if released is None else f" AND {released.page('p.path')}"
+        _, indexable = access.indexable_filter(self.vault_root)
+        visible: dict[str, vault.WikilinkCandidate] = {}
+        def admitted_paths(paths: set[str]) -> set[str]:
+            checkpoint()
+            rows = conn.execute(
+                f"SELECT p.path, p.title FROM json_each(?) r CROSS JOIN {pages} p ON p.path = r.value "
+                f"WHERE p.in_vault = 1{cut}",
+                (json.dumps(sorted(paths)),),
+            ).fetchall()
+            rows = [(path, title) for path, title in rows if indexable is None or indexable(path)]
+            admit(path for path, _ in rows)
+            found = {path: vault.WikilinkCandidate(path, vault.title_key(title) if title else None, title)
+                     for path, title in rows if allowed(path)}
+            visible.update(found)
+            return set(found)
+
+        claims = prior_claims.claimants_for_keys(
+            self.vault_root, (key for keys in path_keys.values() for key in keys), admitted_paths,
+        )
+
+        titled = {}
+        for target in path_keys:
+            checkpoint()
+
+            def prior_proof(axis: str, key: str) -> vault.WikilinkMatches:
+                paths = sorted(claims.get(key, ())) if axis == "path" else ()
+                witnesses = tuple(visible[path] for path in paths if path in visible)
+                return vault.WikilinkMatches(witnesses, len(witnesses) < 2)
+
+            historical = vault.select_wikilink(target, prior_proof)
+            if historical.status != "missing":
+                selected[target] = historical
+            elif selected[target].axis == "title":
+                titled[target] = vault.wikilink_page_key(vault.split_wikilink_target(target)[0])
+
+        if titled:
+            # Retired rows reserve their names, but cannot supply ordinary graph endpoints.
+            retired = aliases.stored_link_targets(self.vault_root, titled.values())
+            for target, key in titled.items():
+                if key in retired:
+                    selected[target] = vault.WikilinkResolution("missing")
 
     @contextlib.contextmanager
     def _query_connection(self):

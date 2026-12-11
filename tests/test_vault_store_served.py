@@ -168,6 +168,40 @@ def commit(root, **change):
     )
 
 
+@pytest.mark.parametrize("vault", [{"work_item_name": "Observations.v1.md"}], indirect=True)
+def test_recall_does_not_count_a_retired_alias_as_an_ordinary_relation(stored, service):
+    from test_collection_store_migration import WORK
+
+    from evermatter import vault as paths
+    from evermatter.collection_store import conversion, preview
+    from evermatter.governance.principal import library_scope
+
+    with library_scope():
+        (retired,) = store_rows(stored, (
+            "SELECT i.view_path FROM items i JOIN collections c USING(collection_id) "
+            "WHERE c.manifest_path = ? LIMIT 1"
+        ), WORK)[0]
+        assert retired.endswith("/Observations.v1.md")
+        assert conversion.convert(stored, WORK, why="Retire the item view")["phase"] == "complete"
+        title = retired.removesuffix(".md")
+        origin = "Knowledge Base/Notes/Retired origin.md"
+        commit(stored, puts=(
+            write.PagePut("Knowledge Base/Notes/Retired title.md", f"---\ntitle: {title}\n---\n\n# Former item\n".encode()),
+            write.PagePut(origin, (
+                f"# Retired origin\n\n## Claim\n- relations: derived_from: [[{retired}]]\n\n"
+                "The archived signal has no ordinary page endpoint.\n"
+            ).encode()),
+        ))
+        assert preview.bound_writer(stored) is None
+        assert paths.normalize_wikilink(retired, stored)[0] == title
+        with pytest.raises(paths.UnresolvedWikilinkError):
+            paths.normalize_wikilink(retired, stored, strict=True)
+        arguments = dict(query="archived signal", mode="keyword", scope="kb-only", result_level="unit", limit=2, graph=False)
+        assert origin in {hit["parent_path"] for hit in commands.op_ask_memory(stored, **arguments)["hits"]}
+        filtered = commands.op_ask_memory(stored, filters={"unit.dimension": {"$eq": "provenance"}}, **arguments)
+        assert filtered["hits"] == []
+
+
 def test_a_collection_snapshot_and_its_page_reads_share_the_same_commit(stored, service):
     server = runtime._server(stored)
     earlier = b"# Earlier page\n"
@@ -4321,7 +4355,7 @@ STARTS_AND_WAITS = """
 import asyncio, sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from evermatter.server import ExomemFastMCP
+from evermatter.server import EvermatterFastMCP
 
 started = Path(sys.argv[1])
 
@@ -4333,7 +4367,7 @@ async def lifespan(_server):
     yield
     started.with_suffix(".torn-down").touch()
 
-ExomemFastMCP("startup", lifespan=lifespan).run(
+EvermatterFastMCP("startup", lifespan=lifespan).run(
     transport="http", host="127.0.0.1", port=0, show_banner=False
 )
 """
@@ -4377,7 +4411,7 @@ starting, raised = marks.with_suffix(".starting"), marks.with_suffix(".raised")
 blocked = startup in ("masked", "all blocked")
 if blocked:  # the main thread blocks SIGTERM, as an embedding caller can, and so every later thread
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-from evermatter.server import ExomemFastMCP
+from evermatter.server import EvermatterFastMCP
 
 def mark(word):
     with marks.open("a", encoding="utf-8") as out:
@@ -4429,7 +4463,7 @@ async def lifespan(_server):
 earlier = {"handler": lambda _signum, _frame: mark("handler"), "replacing": replacing,
            "ignore": signal.SIG_IGN, "default": signal.SIG_DFL}[action]
 signal.signal(signal.SIGTERM, earlier)
-ExomemFastMCP("earlier", lifespan=lifespan).run(
+EvermatterFastMCP("earlier", lifespan=lifespan).run(
     transport="http", host="127.0.0.1", port=port, show_banner=False
 )
 mark("returned")
@@ -4525,7 +4559,7 @@ ENDS_WITHOUT_UVICORNS_SHUTDOWN = """
 import asyncio, sys
 from contextlib import asynccontextmanager
 import uvicorn
-from evermatter.server import ExomemFastMCP
+from evermatter.server import EvermatterFastMCP
 
 ending, teardown, marks = sys.argv[1], sys.argv[2], []
 tearing = asyncio.Event()
@@ -4554,7 +4588,7 @@ async def main():
         await serve(server)
 
     uvicorn.Server.main_loop = main_loop
-    runner = asyncio.create_task(ExomemFastMCP("embedded", lifespan=lifespan).run_http_async(
+    runner = asyncio.create_task(EvermatterFastMCP("embedded", lifespan=lifespan).run_http_async(
         transport="http", host="127.0.0.1", port=0, show_banner=False))
     if ending.startswith("the caller cancels"):
         await serving.wait()

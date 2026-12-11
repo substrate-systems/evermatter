@@ -1,4 +1,4 @@
-"""`exomem personalize` — scan a vault, classify sibling folders, generate _access.yaml.
+"""`evermatter personalize` — scan a vault, classify sibling folders, generate _access.yaml.
 
 Pure-function tests feed synthetic `overview` dicts; integration tests build a tmp vault
 and assert the emitted file is honored by the real `access` layer.

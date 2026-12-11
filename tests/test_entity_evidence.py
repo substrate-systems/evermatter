@@ -205,10 +205,17 @@ def _stored_sweep(vault: Path, principal: RequestPrincipal | None) -> tuple[str,
     return _findings_text(report.findings), counters
 
 
-def _both_audiences_match_a_full_sweep(vault: Path) -> dict:
-    """Assert store == full for the owner and a restricted audience; return the owner's counters."""
+OWNER_FIRST = (None, RESTRICTED)
+RESTRICTED_FIRST = (RESTRICTED, None)
+
+
+def _both_audiences_match_a_full_sweep(
+    vault: Path, order: tuple[RequestPrincipal | None, ...] = OWNER_FIRST
+) -> dict:
+    """Assert store == full for the owner and a restricted audience, sweeping in `order`;
+    return the owner's counters."""
     counters: dict = {}
-    for principal in (None, RESTRICTED):
+    for principal in order:
         full = _full_sweep(vault, principal)
         stored, fields = _stored_sweep(vault, principal)
         assert stored == full, f"store path diverged for {principal or 'the owner'}"
@@ -281,6 +288,44 @@ def _add_a_cue_noun(vault: Path) -> None:
     )
 
 
+def _link_three_notes(vault: Path, verb: str) -> None:
+    for index in (1, 2, 3):
+        _write(
+            vault,
+            f"{NOTES}/harbour-{index}.md",
+            _page(f"Harbour {index}", f"{verb} [[Harbour/Quill Works]]."),
+        )
+
+
+def _link_into_an_empty_folder(vault: Path) -> None:
+    (vault / KB / "Harbour").mkdir()
+    _link_three_notes(vault, "See")
+
+
+def _create_the_folders_first_page(vault: Path) -> None:
+    _write(vault, f"{KB}/Harbour/plan.md", _page("Plan", "The harbour plan."))
+
+
+def _withhold_the_folder_and_edit_the_links(vault: Path) -> None:
+    scope_id, rule_id = "01ARZ3NDEKTSV4RRFFQ69G5FB1", "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    _write(
+        vault,
+        f"{KB}/_Governance/scopes/harbour.yaml",
+        f'governance_version: 1\nid: {scope_id}\nname: Harbour\npaths: ["Harbour/**"]\n',
+    )
+    _write(
+        vault,
+        f"{KB}/_Governance/rules/harbour.yaml",
+        f'governance_version: 1\nid: {rule_id}\nscope_ids: ["{scope_id}"]\n'
+        f"audience: external\nceiling: {egress.LEVEL_NONE}\n",
+    )
+    _link_three_notes(vault, "Also")
+
+
+def _edit_the_links_again(vault: Path) -> None:
+    _link_three_notes(vault, "Again")
+
+
 def _stored_pages(vault: Path, *, kind: str) -> set[str]:
     """Walk the fixture independently of the store: non-Entities or Entities pages."""
     pages = {
@@ -346,6 +391,52 @@ def test_store_path_matches_a_full_sweep_for_every_audience_across_edits(
         want = expected(vault) if callable(expected) else expected
         assert counters["pages_reextracted"] == want, f"{name}: re-extracted {counters}"
         # A second sweep of the unchanged vault reads no page again.
+        _, again = _stored_sweep(vault, None)
+        assert again["pages_reextracted"] == 0, f"{name}: a repeat sweep re-extracted {again}"
+
+    # `[[Harbour/Quill Works]]` names `Quill Works` under a folder `Harbour/` that holds a page the
+    # audience sees, and the whole title otherwise. Each audience must get its own reading whichever
+    # audience's sweep read the page first, and a folder that gains a page changes the reading.
+    slashed = [
+        (
+            "link a slashed name while its folder holds no page",
+            _link_into_an_empty_folder,
+            OWNER_FIRST,
+            "Harbour/Quill Works",
+            "Harbour/Quill Works",
+            3,
+        ),
+        (
+            "create the first page in that folder",
+            _create_the_folders_first_page,
+            OWNER_FIRST,
+            "Quill Works",
+            "Quill Works",
+            1,
+        ),
+        (
+            "withhold that page from the external audience",
+            _withhold_the_folder_and_edit_the_links,
+            OWNER_FIRST,
+            "Quill Works",
+            "Harbour/Quill Works",
+            3,
+        ),
+        (
+            "edit the links, the external audience sweeping first",
+            _edit_the_links_again,
+            RESTRICTED_FIRST,
+            "Quill Works",
+            "Harbour/Quill Works",
+            0,
+        ),
+    ]
+    for name, mutate, order, owner_reads, restricted_reads, expected in slashed:
+        mutate(vault)
+        assert f'"candidate": "{owner_reads}"' in _full_sweep(vault, None), name
+        assert f'"candidate": "{restricted_reads}"' in _full_sweep(vault, RESTRICTED), name
+        counters = _both_audiences_match_a_full_sweep(vault, order)
+        assert counters["pages_reextracted"] == expected, f"{name}: re-extracted {counters}"
         _, again = _stored_sweep(vault, None)
         assert again["pages_reextracted"] == 0, f"{name}: a repeat sweep re-extracted {again}"
 

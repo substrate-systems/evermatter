@@ -1,4 +1,4 @@
-"""D1-T7: `exomem dreamer` writes the operator setting; there is no run-once."""
+"""D1-T7: `evermatter dreamer` writes the operator setting; there is no run-once."""
 
 from __future__ import annotations
 

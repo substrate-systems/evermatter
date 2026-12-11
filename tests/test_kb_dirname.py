@@ -92,8 +92,13 @@ def test_normalize_wikilink_custom_prefix(monkeypatch, tmp_path: Path) -> None:
     _min_vault(tmp_path, "Brain")
     from evermatter import vault as vault_module
 
-    # An unresolvable KB-relative target canonicalizes under the CUSTOM prefix.
-    canonical, _warn = vault_module.normalize_wikilink("Notes/Insights/foo", tmp_path, strict=False)
+    # An unresolvable KB-relative target under a folder that holds a page canonicalizes under
+    # the CUSTOM prefix.
+    (tmp_path / "Brain" / "Notes" / "Insights").mkdir(parents=True)
+    (tmp_path / "Brain" / "Notes" / "Insights" / "bar.md").write_text("# bar\n", encoding="utf-8")
+    canonical, _warn = vault_module.normalize_wikilink(
+        "Notes/Insights/foo", tmp_path, resolver=vault_module.WikilinkResolver(tmp_path), strict=False
+    )
     assert canonical == "Brain/Notes/Insights/foo"
 
     # A target already carrying the custom prefix is preserved.

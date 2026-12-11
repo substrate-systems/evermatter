@@ -1728,7 +1728,7 @@ def ensure_media_sidecar(
     `.md` sidecar, so `find()` can't surface them (a CLIP/text match maps to `<file>.md`,
     which doesn't exist). This writes a minimal stub (`media_type` + `evidence_file` pointer,
     `extracted_by: none`) and embeds it. Idempotent: returns (existing_sidecar, False) if one
-    already exists, else (new_sidecar, True). Used by `exomem backfill-media`.
+    already exists, else (new_sidecar, True). Used by `evermatter backfill-media`.
     """
     extract = _extract_module()
     media_type = extract.media_type_for(binary_path)

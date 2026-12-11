@@ -107,23 +107,23 @@ unattended_resume_command() {
 # and keeps the previous report so doctor can show the same resume advice.
 unattended_refuse_after_stop() {
     local receipt binding state_root vault port record phase forward_install captured_boot
-    receipt="$(exomem_launcher_receipt_path "$VENV_PYTHON" "$RUNTIME_DIR")" \
+    receipt="$(evermatter_launcher_receipt_path "$VENV_PYTHON" "$RUNTIME_DIR")" \
         || die "could not resolve launcher recovery in the managed runtime"
     if [[ -e "$receipt" || -L "$receipt" ]]; then
-        if exomem_service_is_stopped "$SERVICE_ID"; then
-            exomem_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" >&2 || true
+        if evermatter_service_is_stopped "$SERVICE_ID"; then
+            evermatter_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" >&2 || true
             die "an earlier launcher refresh left $SERVICE_ID stopped; finish it with: $(unattended_resume_command)"
         fi
         die "finish recovering the interrupted refresh with: $(unattended_resume_command)"
     fi
-    receipt="$(exomem_transition_receipt_path "$SERVICE_ID")" || return 0
+    receipt="$(evermatter_transition_receipt_path "$SERVICE_ID")" || return 0
     [[ -e "$receipt" ]] || return 0
-    if ! exomem_service_is_stopped "$SERVICE_ID"; then
-        binding="$(exomem_service_binding_path "$UNIT_FILE" "$VENV_PYTHON")" || return 0
-        state_root="$(exomem_select_service_state_root "$UNIT_FILE" "$VENV_PYTHON" "")" || return 0
-        vault="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")" || return 0
-        port="$(exomem_service_port "$UNIT_FILE")" || return 0
-        record="$(exomem_verify_transition_receipt "$VENV_PYTHON" "$receipt" "$SERVICE_ID" "$binding" \
+    if ! evermatter_service_is_stopped "$SERVICE_ID"; then
+        binding="$(evermatter_service_binding_path "$UNIT_FILE" "$VENV_PYTHON")" || return 0
+        state_root="$(evermatter_select_service_state_root "$UNIT_FILE" "$VENV_PYTHON" "")" || return 0
+        vault="$(evermatter_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")" || return 0
+        port="$(evermatter_service_port "$UNIT_FILE")" || return 0
+        record="$(evermatter_verify_transition_receipt "$VENV_PYTHON" "$receipt" "$SERVICE_ID" "$binding" \
             "$state_root" "$vault" "$port" 2>/dev/null)" || return 0
         read -r phase forward_install captured_boot < <(json_get "$record" 'print(s["phase"], "forward_install" in s, s.get("captured_boot", ""))')
         if [[ "$phase" == superseded || "$forward_install" == True ]] \
@@ -132,7 +132,7 @@ unattended_refuse_after_stop() {
         fi
         return 0
     fi
-    exomem_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" >&2 || true
+    evermatter_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" >&2 || true
     die "an earlier launcher refresh left $SERVICE_ID stopped (receipt: $receipt); this run changed nothing and kept its report. Correct the cause, then finish that refresh with: $(unattended_resume_command)"
 }
 
@@ -151,7 +151,7 @@ unattended_in_transient_unit() {
     done
     systemctl --user reset-failed "$unit" 2>/dev/null || true
     caller_directory="$(pwd -P)"
-    backup_config="$(exomem_process_setting EVERMATTER_VAULT_BACKUP_CONFIG)"
+    backup_config="$(evermatter_process_setting EVERMATTER_VAULT_BACKUP_CONFIG)"
     if [[ -n "$backup_config" && "$backup_config" != /* ]]; then
         backup_config="$caller_directory/$backup_config"
     fi
@@ -169,7 +169,7 @@ unattended_in_transient_unit() {
         MANAGED_UNIT_LOCK_FD=""
     fi
     systemd-run --user --quiet --unit="$unit" --service-type=exec \
-        --description="Unattended exomem upgrade of $SERVICE_ID" \
+        --description="Unattended Evermatter upgrade of $SERVICE_ID" \
         --working-directory="$REPO_ROOT" "${setenv[@]}" \
         -- bash "$SCRIPT_DIR/upgrade.sh" "$@" \
         || die "could not start the transient unit $unit"
@@ -183,7 +183,7 @@ unattended_in_transient_unit() {
         esac
         sleep "$UNATTENDED_POLL"
     done
-    exomem_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" || true
+    evermatter_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" || true
     outcome="$(json_get "$(cat "$RUNTIME_DIR/$EXOMEM_UNATTENDED_REPORT_NAME" 2>/dev/null || echo '{}')" 'print(s.get("outcome", ""))' 2>/dev/null || true)"
     [[ "$state" != "failed" && "$outcome" == "completed" ]] && exit 0
     echo "upgrade: the unattended install did not complete; the transient unit $unit stays failed until the next run." >&2
@@ -214,7 +214,7 @@ unattended_report() {
             next+="run bash scripts/upgrade.sh --unattended again"
         fi
     fi
-    exomem_write_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" \
+    evermatter_write_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" \
         "outcome=$outcome" "step=$UNATT_STEP" "detail=$UNATT_DETAIL" "unit_state=$UNATT_UNIT_STATE" \
         "journal_unit=$SERVICE_ID" "run_unit=$(unattended_unit_name)" "next_step=$next" \
         "refreshed=$([[ "$UNATT_REFRESHED" == 1 ]] && echo true || echo false)" "triggers=$UNATT_TRIGGERS" \
@@ -290,10 +290,10 @@ unattended_mcp_status() {
 # and the unit's own setting. A shorter wait here would stop a unit that the supervisor would still let warm.
 unattended_cold_start_window() {
     local configured
-    configured="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_COLD_START_SECONDS "$VENV_PYTHON")" || return 1
+    configured="$(evermatter_unit_env_value "$UNIT_FILE" EVERMATTER_COLD_START_SECONDS "$VENV_PYTHON")" || return 1
     (
         # An unset value keeps the supervisor's own default, which cold_start_window() applies.
-        if [[ -n "$configured" ]]; then exomem_export_setting EVERMATTER_COLD_START_SECONDS "$configured"; else unset EVERMATTER_COLD_START_SECONDS; fi
+        if [[ -n "$configured" ]]; then evermatter_export_setting EVERMATTER_COLD_START_SECONDS "$configured"; else unset EVERMATTER_COLD_START_SECONDS; fi
         "$VENV_PYTHON" -c 'from exomem.service_manager import cold_start_window; print(int(cold_start_window()))'
     )
 }
@@ -312,13 +312,13 @@ unattended_triggers() {
     serving_python="$(json_get "$STATUS" 'print((s.get("active") or {}).get("python") or "")')" || serving_python=""
     serving_version="$(json_get "$STATUS" 'print((s.get("active") or {}).get("version") or "")')" || serving_version=""
     if [[ -n "$serving_python" && "$serving_python" != "$VENV_PYTHON" ]]; then
-        launcher_version="$(exomem_installed_version "$VENV_PYTHON" -I || true)"
-        launcher_digest="$(exomem_supervisor_revision "$VENV_PYTHON" || true)"
-        serving_digest="$(exomem_supervisor_revision "$serving_python" || true)"
+        launcher_version="$(evermatter_installed_version "$VENV_PYTHON" -I || true)"
+        launcher_digest="$(evermatter_supervisor_revision "$VENV_PYTHON" || true)"
+        serving_digest="$(evermatter_supervisor_revision "$serving_python" || true)"
         if [[ -z "$launcher_version" || -z "$launcher_digest" || -z "$serving_digest" ]]; then
             echo "Supervisor revision: unreadable (launcher '${launcher_version:-?}', serving '${serving_version:-?}'); that trigger is not evaluated." >&2
         elif [[ "$launcher_digest" != "$serving_digest" ]]; then
-            exomem_release_is_newer "$VENV_PYTHON" "$serving_version" "$launcher_version" || newer=$?
+            evermatter_release_is_newer "$VENV_PYTHON" "$serving_version" "$launcher_version" || newer=$?
             case "$newer" in
                 0) triggers+=(supervisor_revision) ;;
                 1) echo "Supervisor revision: differs, but serving $serving_version is not newer than launcher $launcher_version; no refresh." ;;
@@ -340,9 +340,9 @@ unattended_backup_command() (
     local config="$1" directory="$2"
     shift 2
     cd -- "$directory" || return
-    exomem_export_setting EVERMATTER_VAULT_PATH "$VAULT"
-    exomem_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
-    exomem_export_setting EVERMATTER_VAULT_BACKUP_CONFIG "$config"
+    evermatter_export_setting EVERMATTER_VAULT_PATH "$VAULT"
+    evermatter_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
+    evermatter_export_setting EVERMATTER_VAULT_BACKUP_CONFIG "$config"
     # The caller directory is for backup data paths. Import the worker's installed package.
     "$ACTIVE_PYTHON" -I -m exomem backup "$@" --json
 )
@@ -351,9 +351,9 @@ unattended_backup_command() (
 unattended_backup() {
     local config directory="$PWD" checked started result
     unattended_step precondition:backup
-    config="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
+    config="$(evermatter_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
     if [[ -z "$config" ]]; then
-        config="$(exomem_process_setting EVERMATTER_VAULT_BACKUP_CONFIG)"
+        config="$(evermatter_process_setting EVERMATTER_VAULT_BACKUP_CONFIG)"
         directory="${EVERMATTER_UNATTENDED_BACKUP_CWD:-${EXOMEM_UNATTENDED_BACKUP_CWD:-$PWD}}"
     fi
     [[ -n "$config" ]] || unattended_die unchanged \
@@ -463,8 +463,8 @@ unattended_preconditions() {
     esac
 
     unattended_step precondition:sole_listener
-    main_pid="$(exomem_service_worker_pid "$SERVICE_ID")"
-    listeners="$(exomem_listener_pids "$PORT")" \
+    main_pid="$(evermatter_service_worker_pid "$SERVICE_ID")"
+    listeners="$(evermatter_listener_pids "$PORT")" \
         || unattended_die unchanged "check the listeners on port $PORT by hand" "the listeners on port $PORT could not be read"
     [[ "$main_pid" =~ ^[1-9][0-9]*$ && "$listeners" == "$main_pid" ]] \
         || unattended_die unchanged "find what else listens on port $PORT" \
@@ -497,7 +497,7 @@ unattended_preconditions() {
     cache_dir="$(uv cache dir 2>/dev/null)" && [[ -n "$cache_dir" && "$cache_dir" != *$'\n'* ]] &&
         UNATT_ROLLBACK_CACHE="$(realpath -m -- "$cache_dir")" \
         || unattended_die unchanged "check UV_CACHE_DIR and rerun the upgrade" "the offline rollback cache could not be resolved"
-    UNATT_ROLLBACK_VERSION="$(exomem_installed_version "$VENV_PYTHON" -I || true)"
+    UNATT_ROLLBACK_VERSION="$(evermatter_installed_version "$VENV_PYTHON" -I || true)"
     if ! { [[ -n "$UNATT_ROLLBACK_VERSION" ]] \
         && uv pip freeze --python "$VENV_PYTHON" >"$freeze" 2>/dev/null \
         && uv venv --python "$VENV_PYTHON" "$UNATT_SCRATCH/rollback-proof" >/dev/null 2>&1 \
@@ -584,18 +584,18 @@ unattended_start_and_verify() {
     unattended_verify_unit_launcher \
         || unattended_die stopped "restore the loaded unit's Python import settings and resume" \
             "the loaded unit cannot prove that it will import the installed launcher"
-    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" starting
     UNATT_UNIT_STATE=unknown
     unattended_report running || true
     systemctl --user start "$SERVICE_ID" \
         || unattended_die stopped "" "the unit failed to start after the launcher install"
-    worker="$(exomem_wait_worker_pid 60 "$SERVICE_ID")" \
+    worker="$(evermatter_wait_worker_pid 60 "$SERVICE_ID")" \
         || unattended_die stopped "" "the unit started without an observable main process"
     UNATT_STARTED_MAIN="$worker"
-    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" starting "$worker"
-    exomem_assert_listener_owned_by_worker "$PORT" "$worker" \
+    evermatter_assert_listener_owned_by_worker "$PORT" "$worker" \
         || unattended_die stopped "" "the unit's main process $worker does not own port $PORT"
     unattended_step verify
     status_json="$(unattended_wait_ready_status)" \
@@ -616,7 +616,7 @@ unattended_start_and_verify() {
     unattended_verify_unit_launcher "$worker" \
         || unattended_die unknown "check the loaded unit's Python import settings" \
             "the supervisor's Python launch changed during startup verification"
-    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" started
     UNATT_UNIT_STATE="serving"
 }
@@ -650,7 +650,7 @@ unattended_observe_worker_generation() {
 }
 
 unattended_lock_operator() {
-    [[ -n "$UNATT_OPERATOR_FD" ]] || exomem_lock_managed_operator "$RUNTIME_DIR" UNATT_OPERATOR_FD
+    [[ -n "$UNATT_OPERATOR_FD" ]] || evermatter_lock_managed_operator "$RUNTIME_DIR" UNATT_OPERATOR_FD
 }
 
 unattended_unlock_stop() {
@@ -715,7 +715,7 @@ unattended_withdraw_unit_stop() {
         if [[ "$UNATT_STOP_EXACT_WORKER" != True ]]; then
             json_get "$receipt" 'sys.exit(0 if s["phase"] == "captured" and s.get("stop_attempt") == sys.argv[1] else 1)' \
                 "$UNATT_STOP_ATTEMPT" || return 1
-            exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+            evermatter_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
                 "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
             UNATT_RECEIPT_OPEN=0
         fi
@@ -726,7 +726,7 @@ unattended_withdraw_unit_stop() {
 }
 
 unattended_read_receipt() {
-    exomem_verify_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+    evermatter_verify_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
         "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
 }
 
@@ -741,7 +741,7 @@ unattended_read_unit_stop() {
     [[ "$unit" == "$SERVICE_ID" ]] || return 1
     UNATT_STOP_BINDING="$(unattended_unit_binding)" || return 1
     [[ "$binding" == "$UNATT_STOP_BINDING" ]] || return 1
-    exomem_cgroup_is_usable "$UNATT_STOP_GROUP"
+    evermatter_cgroup_is_usable "$UNATT_STOP_GROUP"
 }
 
 unattended_record_proved_stop() {
@@ -764,7 +764,7 @@ unattended_finish_superseded_stop() {
         UNATT_STOP_ATTEMPT=""
         unattended_unlock_stop
     fi
-    exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
     UNATT_STOP_SUPERSEDED=1
     UNATT_NEXT=""
@@ -784,7 +784,7 @@ unattended_post_stop_phase() {
 }
 
 unattended_finish_installed_refresh() {
-    exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
     UNATT_RECEIPT_OPEN=0
     UNATT_UNIT_STATE="serving"
@@ -799,10 +799,10 @@ unattended_verify_ready_replacement() {
     current="$(managed_status 2>/dev/null || true)"
     replacement="$(json_get "$current" 'print(s.get("worker_pid") or "") if s.get("phase") == "ready" and s.get("pending") is None else None' 2>/dev/null || true)"
     if ! [[ "$replacement" =~ ^[1-9][0-9]*$ ]]; then
-        exomem_service_is_stopped "$SERVICE_ID" && return 2
+        evermatter_service_is_stopped "$SERVICE_ID" && return 2
         return 1
     fi
-    receipt_port="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+    receipt_port="$(evermatter_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
         "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" port)" || return 1
     [[ "$receipt_port" == "$PORT" ]] || return 1
     [[ -x "$ACTIVE_PYTHON" ]] || return 1
@@ -811,11 +811,11 @@ active = s.get("active") or {}
 same = active.get("python") == sys.argv[1] and active.get("version") == sys.argv[2]
 sys.exit(0 if same and s.get("launcher_python") == sys.argv[3] else 1)' \
         "$ACTIVE_PYTHON" "$SERVING_VERSION" "$VENV_PYTHON" || return 1
-    supervisor="$(exomem_service_worker_pid "$SERVICE_ID")" || return 1
+    supervisor="$(evermatter_service_worker_pid "$SERVICE_ID")" || return 1
     [[ "$supervisor" =~ ^[1-9][0-9]*$ ]] || return 1
     unattended_verify_unit_launcher "$supervisor" || return 1
     generation="$(unattended_verify_unit_binding "$supervisor" "$current" "" --worker-generation)" || return 1
-    exomem_assert_listener_owned_by_worker "$PORT" "$supervisor" 1 || return 1
+    evermatter_assert_listener_owned_by_worker "$PORT" "$supervisor" 1 || return 1
     health="$(curl -fsS --max-time 10 "http://127.0.0.1:$PORT/health" 2>/dev/null)" || return 1
     [[ "$(json_get "$health" 'print(s.get("version") or "")')" == "$SERVING_VERSION" ]] || return 1
     ready="$(unattended_readiness)" || return 1
@@ -829,14 +829,14 @@ sys.exit(0 if same and s.get("launcher_python") == sys.argv[3] else 1)' \
 
 unattended_supersede_ready_replacement() {
     unattended_verify_ready_replacement || return $?
-    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" superseded || return 1
     unattended_finish_superseded_stop
 }
 
 unattended_record_launcher_install() {
     local proof="$1" version="$2" digest active_version=()
-    digest="$(exomem_supervisor_revision "$VENV_PYTHON")" || return 1
+    digest="$(evermatter_supervisor_revision "$VENV_PYTHON")" || return 1
     [[ "$proof" != --rollback-install ]] || active_version+=("$SERVING_VERSION")
     "$VENV_PYTHON" "$EXOMEM_TRANSITION_RECEIPT_TOOL" phase \
         --path "$TRANSITION_RECEIPT" --service-id "$SERVICE_ID" --binding-path "$BINDING_PATH" \
@@ -852,13 +852,13 @@ unattended_assert_incomplete_start_stopped() {
     [[ -n "$group" ]] || return 1
     loaded="$(systemctl --user show "$SERVICE_ID" --property ControlGroup --value)" || return 1
     [[ -z "$loaded" || "$loaded" == "$group" ]] || return 1
-    exomem_assert_cgroup_empty "$group" || return 1
+    evermatter_assert_cgroup_empty "$group" || return 1
     captured="$(json_get "$receipt" 'print(*s["proof_pids"], sep="\n")')" || return 1
     if [[ -n "$captured" ]]; then
-        exomem_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID"
+        evermatter_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID"
     else
         # A previous boot's captured processes cannot still be present.
-        exomem_assert_listener_unbound "$PORT"
+        evermatter_assert_listener_unbound "$PORT"
     fi
 }
 
@@ -868,7 +868,7 @@ unattended_publish_proved_start_failure() {
     unattended_assert_incomplete_start_stopped "$receipt" "$UNATT_STOP_GROUP" || return 1
     unattended_verify_unit_binding || return 1
     UNATT_UNIT_STATE=stopped
-    exomem_publish_failed_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_publish_failed_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
     if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
         unattended_clear_unit_stop || return 1
@@ -880,14 +880,14 @@ unattended_publish_proved_start_failure() {
 unattended_cleanup_failed_refresh() {
     local current generation group receipt phase observed="$UNATT_STARTED_MAIN" before_dispatch dispatch_status=0
     UNATT_UNIT_STATE=unknown
-    if exomem_service_is_stopped "$SERVICE_ID"; then
+    if evermatter_service_is_stopped "$SERVICE_ID"; then
         unattended_publish_proved_start_failure
         return
     fi
-    [[ "$observed" =~ ^[1-9][0-9]*$ && "$(exomem_service_worker_pid "$SERVICE_ID")" == "$observed" ]] || return 1
+    [[ "$observed" =~ ^[1-9][0-9]*$ && "$(evermatter_service_worker_pid "$SERVICE_ID")" == "$observed" ]] || return 1
     current="$(managed_status)" || return 1
     generation="$(unattended_verify_unit_binding "$observed" "$current" "" --worker-generation)" || return 1
-    exomem_assert_listener_owned_by_worker "$PORT" "$observed" 1 || return 1
+    evermatter_assert_listener_owned_by_worker "$PORT" "$observed" 1 || return 1
     if [[ "$(json_get "$current" 'print(s.get("phase"))')" == ready ]]; then
         UNATT_UNIT_STATE=serving
     fi
@@ -895,7 +895,7 @@ unattended_cleanup_failed_refresh() {
     unattended_verify_unit_launcher "$observed" || return 1
     [[ "$("$ACTIVE_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" == supported ]] || return 1
     group="$(systemctl --user show "$SERVICE_ID" --property ControlGroup --value)" || return 1
-    exomem_cgroup_is_usable "$group" || return 1
+    evermatter_cgroup_is_usable "$group" || return 1
     receipt="$(unattended_read_receipt)" || return 1
     phase="$(json_get "$receipt" 'print(s["phase"])')" || return 1
     unattended_prepare_protected_stop "$group" "$observed" "$current" \
@@ -932,10 +932,10 @@ unattended_cleanup_failed_refresh() {
 
 unattended_resume_launcher_install() {
     local receipt="$1" phase="$2" install_proof="$3" unit_state=unknown version digest
-    exomem_service_is_stopped "$SERVICE_ID" && unit_state=stopped
+    evermatter_service_is_stopped "$SERVICE_ID" && unit_state=stopped
     unattended_step resume:installed
-    if ! version="$(exomem_installed_version "$VENV_PYTHON" -I)" \
-        || ! digest="$(exomem_supervisor_revision "$VENV_PYTHON")" \
+    if ! version="$(evermatter_installed_version "$VENV_PYTHON" -I)" \
+        || ! digest="$(evermatter_supervisor_revision "$VENV_PYTHON")" \
         || ! json_get "$receipt" '
 proof = s[sys.argv[6]]
 same = proof["version"] == sys.argv[4] and s["port"] == s["target_port"]
@@ -955,7 +955,7 @@ sys.exit(0 if same and proof["digest"] == sys.argv[5] else 1)' \
                 || unattended_die unknown "inspect the unit and retry: $(unattended_resume_command)" \
                     "the installed launcher could not be proven safe to start"
         else
-            exomem_assert_stopped_resume_authority "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+            evermatter_assert_stopped_resume_authority "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
                 "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" \
                 || unattended_die stopped "inspect the unit and retry: $(unattended_resume_command)" \
                     "the installed launcher could not be proven safe to start"
@@ -978,9 +978,9 @@ sys.exit(0 if same and proof["digest"] == sys.argv[5] else 1)' \
 }
 
 unattended_finish_rollback_refresh() {
-    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted
-    exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
     UNATT_RECEIPT_OPEN=0
     UNATT_STEP="launcher_install"
@@ -1022,9 +1022,9 @@ unattended_resume_unit_stop() {
             4) unattended_supersede_ready_replacement; return ;;
             *) return 1 ;;
         esac
-        captured="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+        captured="$(evermatter_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
             "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)" || return 1
-        exomem_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" || return 1
+        evermatter_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" || return 1
     else
         # A previous boot's intent cannot authorise a stop in this boot.
         unattended_supersede_ready_replacement || retired=$?
@@ -1032,9 +1032,9 @@ unattended_resume_unit_stop() {
         [[ "$retired" == 2 ]] || return 1
         unattended_stop_tool verify-unit-stop "$RUNTIME_DIR" "$SERVICE_ID" "$UNIT_FILE" "$VENV_PYTHON" --prior-boot \
             || return 1
-        exomem_assert_listener_unbound "$PORT" || return 1
+        evermatter_assert_listener_unbound "$PORT" || return 1
     fi
-    exomem_assert_cgroup_empty "$UNATT_STOP_GROUP" || return 1
+    evermatter_assert_cgroup_empty "$UNATT_STOP_GROUP" || return 1
     unattended_record_proved_stop "$UNATT_STOP_GROUP" || return 1
     unattended_clear_unit_stop || return 1
     UNATT_STOP_ATTEMPT=""
@@ -1045,7 +1045,7 @@ unattended_retire_cleanup_stop() {
     local current="${1:-}" supervisor held=0
     if [[ -n "$current" ]] && json_get "$current" '
 sys.exit(0 if s.get("phase") == "cleanup-held" and s.get("worker_pid") == 0 and s.get("pending") is None else 1)'; then
-        supervisor="$(exomem_service_worker_pid "$SERVICE_ID")" || return 1
+        supervisor="$(evermatter_service_worker_pid "$SERVICE_ID")" || return 1
         [[ "$supervisor" =~ ^[1-9][0-9]*$ ]] || return 1
         unattended_verify_unit_binding "$supervisor" "$current" "$UNATT_STOP_ATTEMPT" || return 1
         held=1
@@ -1066,7 +1066,7 @@ sys.exit(0 if s.get("phase") == "cleanup-held" and s.get("worker_pid") == 0 and 
 unattended_resume_cleanup_stop() {
     local current_boot="$1" current supervisor observation=0
     if [[ "$UNATT_STOP_BOOT" != "$current_boot" ]]; then
-        if ! exomem_service_is_stopped "$SERVICE_ID"; then
+        if ! evermatter_service_is_stopped "$SERVICE_ID"; then
             unattended_retire_cleanup_stop
             return
         fi
@@ -1079,7 +1079,7 @@ unattended_resume_cleanup_stop() {
         elif [[ "$observation" == 3 ]]; then
             current="$(managed_status)" || return 1
             [[ -n "$UNATT_STOP_WORKER" && "$(json_get "$current" 'print(s.get("worker_pid"))')" == "$UNATT_STOP_WORKER" ]] || return 1
-            supervisor="$(exomem_service_worker_pid "$SERVICE_ID")" || return 1
+            supervisor="$(evermatter_service_worker_pid "$SERVICE_ID")" || return 1
             [[ "$supervisor" =~ ^[1-9][0-9]*$ ]] || return 1
             unattended_verify_unit_binding "$supervisor" "$current" || return 1
             unattended_dispatch_unit_stop --resume || return 1
@@ -1113,7 +1113,7 @@ same = active.get("python") == sys.argv[1] and active.get("version") == sys.argv
 sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
             || unattended_die unchanged "run the refresh again so it checks the current worker and backup" \
                 "the serving release changed before the stop"
-        [[ "$(exomem_service_worker_pid "$SERVICE_ID")" == "$UNATT_MAIN_PID" ]] \
+        [[ "$(evermatter_service_worker_pid "$SERVICE_ID")" == "$UNATT_MAIN_PID" ]] \
             || unattended_die unchanged "run the refresh again so it checks the current supervisor" \
                 "the supervisor changed before the stop"
         STATUS="$current"
@@ -1126,7 +1126,7 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         # The cgroup proves the stop afterwards, and it is gone by then. A value that cannot prove it stops nothing.
         unattended_step precondition:control_group
         group="$(systemctl --user show "$SERVICE_ID" --property ControlGroup --value 2>/dev/null || true)"
-        exomem_cgroup_is_usable "$group" \
+        evermatter_cgroup_is_usable "$group" \
             || unattended_die unchanged "check the unit with: systemctl --user show $SERVICE_ID --property ControlGroup" \
                 "the unit's control group could not be read (got '$group'), so the stop could not be proven; nothing was stopped"
         # The preconditions proved that the serving worker supports stop reservation.
@@ -1150,7 +1150,7 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
             printf '# uv-cache-dir: %s\n' "$UNATT_ROLLBACK_CACHE" >>"$ROLLBACK_SET"
             cat "$UNATT_SCRATCH/launcher-freeze.txt" >>"$ROLLBACK_SET"
         )
-        exomem_create_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+        evermatter_create_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" "$PORT" "$UNATT_MAIN_PID" "$LISTENER_PIDS_BEFORE" \
             "$UNATT_STOP_ATTEMPT" "$UNATT_STOP_BOOT" \
             || unattended_die unchanged "" "the transition receipt could not be created"
@@ -1167,11 +1167,11 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         [[ "$stop_status" == 0 ]] || unattended_die unknown \
             "inspect the unit and finish the recorded stop with: $(unattended_resume_command)" \
             "systemd did not confirm the protected stop"
-        captured="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+        captured="$(evermatter_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
             "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)"
-        exomem_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" \
+        evermatter_assert_service_stopped "$captured" "$PORT" "$SERVICE_ID" \
             || unattended_die unknown "" "the stop could not be proven: the main process or the listener remains"
-        exomem_assert_cgroup_empty "$group" \
+        evermatter_assert_cgroup_empty "$group" \
             || unattended_die unknown "" "the unit's cgroup still holds processes after the stop"
         unattended_record_proved_stop "$group" || unattended_die unknown "" "could not record the proved stop"
         unattended_clear_unit_stop || unattended_die stopped "" "the stopped unit's reservation could not be cleared"
@@ -1206,7 +1206,7 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
                 "the replacement worker could not be verified"
         fi
         UNATT_UNIT_STATE="stopped"
-        exomem_assert_stopped_resume_authority "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+        evermatter_assert_stopped_resume_authority "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" \
             || unattended_die stopped "inspect the receipt at $TRANSITION_RECEIPT and the unit; once the unit and its listeners are stopped, run: $(unattended_resume_command)" \
                 "the stopped transition could not be proven safe to resume"
@@ -1214,7 +1214,7 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
             || unattended_die stopped "restore the loaded unit's recorded vault and state root, then resume" \
                 "the stopped unit no longer matches the recorded vault binding"
         UNATT_RECEIPT_OPEN=1
-        UNATT_MAIN_PID="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
+        UNATT_MAIN_PID="$(evermatter_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
             "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" worker_pid)"
         [[ -s "$ROLLBACK_SET" ]] \
             || unattended_die stopped "restore the launcher by hand and start the unit, as docs/managed-service-upgrades.md describes; the resume cannot roll back without that set" \
@@ -1231,8 +1231,8 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
     unattended_step launcher_install
     echo "Installing $LAUNCHER_REQUIREMENT into the stopped launcher..."
     if uv pip install --refresh-package exomem --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" --compile-bytecode \
-        && installed="$(exomem_installed_version "$VENV_PYTHON" -I || true)" \
-        && exomem_assert_install_applied "$LAUNCHER_REQUIREMENT" "$UNATT_ROLLBACK_VERSION" "$installed" "$SERVING_VERSION"; then
+        && installed="$(evermatter_installed_version "$VENV_PYTHON" -I || true)" \
+        && evermatter_assert_install_applied "$LAUNCHER_REQUIREMENT" "$UNATT_ROLLBACK_VERSION" "$installed" "$SERVING_VERSION"; then
         unattended_record_launcher_install --forward-install "$installed" \
             || unattended_die stopped "" "the installed launcher's identity could not be recorded"
         unattended_start_and_verify
@@ -1247,7 +1247,7 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
         ) >/dev/null \
             || unattended_die stopped "read the install error in the journal (journalctl --user -u $(unattended_unit_name)); when the package index or the uv cache answers again, run: $(unattended_resume_command). Or restore the launcher by hand from $ROLLBACK_SET, as docs/managed-service-upgrades.md describes" \
                 "the launcher install failed and the offline reinstall of ${UNATT_ROLLBACK_VERSION:-the recorded set} failed too"
-        UNATT_RESTORED_VERSION="$(exomem_installed_version "$VENV_PYTHON" -I || true)"
+        UNATT_RESTORED_VERSION="$(evermatter_installed_version "$VENV_PYTHON" -I || true)"
         [[ -n "$UNATT_RESTORED_VERSION" && "$UNATT_RESTORED_VERSION" == "$UNATT_ROLLBACK_VERSION" ]] \
             || unattended_die stopped "restore the recorded launcher and resume" "the restored launcher version could not be verified"
         unattended_record_launcher_install --rollback-install "$UNATT_RESTORED_VERSION" \
@@ -1255,7 +1255,7 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
         unattended_start_and_verify
         unattended_finish_rollback_refresh
     fi
-    exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+    evermatter_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted
     unattended_finish_installed_refresh
 }
@@ -1274,10 +1274,10 @@ unattended_run() {
     UNATT_STOP_SUPERSEDED=0; UNATT_REFRESH_DEFERRED=0
     UNATT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ACTIVE_PYTHON=""; SERVING_VERSION=""; LISTENER_PIDS_BEFORE=""
-    PORT="$(exomem_service_port "$UNIT_FILE")"
-    TRANSITION_RECEIPT="$(exomem_launcher_receipt_path "$VENV_PYTHON" "$RUNTIME_DIR")" \
+    PORT="$(evermatter_service_port "$UNIT_FILE")"
+    TRANSITION_RECEIPT="$(evermatter_launcher_receipt_path "$VENV_PYTHON" "$RUNTIME_DIR")" \
         || die "could not resolve launcher recovery in the managed runtime"
-    LEGACY_TRANSITION_RECEIPT="$(exomem_transition_receipt_path "$SERVICE_ID" || true)"
+    LEGACY_TRANSITION_RECEIPT="$(evermatter_transition_receipt_path "$SERVICE_ID" || true)"
     ROLLBACK_SET="$RUNTIME_DIR/unattended-rollback.txt"
     trap unattended_exit EXIT
     trap 'unattended_signalled TERM 143' TERM
@@ -1285,9 +1285,9 @@ unattended_run() {
     unattended_report running || die "the report could not be written to $RUNTIME_DIR"
     UNATT_SCRATCH="$(mktemp -d "$RUNTIME_DIR/unattended.XXXXXX")"
 
-    VAULT="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")" || VAULT=""
-    BINDING_PATH="$(exomem_service_binding_path "$UNIT_FILE" "$VENV_PYTHON")" || BINDING_PATH=""
-    MANAGED_STATE_ROOT="$(exomem_select_service_state_root "$UNIT_FILE" "$VENV_PYTHON" "")" || MANAGED_STATE_ROOT=""
+    VAULT="$(evermatter_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")" || VAULT=""
+    BINDING_PATH="$(evermatter_service_binding_path "$UNIT_FILE" "$VENV_PYTHON")" || BINDING_PATH=""
+    MANAGED_STATE_ROOT="$(evermatter_select_service_state_root "$UNIT_FILE" "$VENV_PYTHON" "")" || MANAGED_STATE_ROOT=""
     [[ -n "$VAULT" && -n "$BINDING_PATH" && -n "$MANAGED_STATE_ROOT" ]] \
         || unattended_die unchanged "check EVERMATTER_VAULT_PATH and EVERMATTER_STATE_ROOT in the service environment" \
             "the vault or the state root could not be read from the service environment"
@@ -1324,7 +1324,7 @@ unattended_run() {
         || unattended_die unchanged "check EVERMATTER_COLD_START_SECONDS in the service environment" \
             "the cold-start window could not be read"
     local extras active_record
-    extras="$(exomem_profile_extras "$VENV_PYTHON" "$PROFILE")" \
+    extras="$(evermatter_profile_extras "$VENV_PYTHON" "$PROFILE")" \
         || unattended_die unchanged "pass a profile the launcher's operator knows" "the profile '$PROFILE' has no extras table entry"
 
     if [[ "$RESUME_STOPPED_TRANSITION" == 1 ]]; then

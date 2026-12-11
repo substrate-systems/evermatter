@@ -19,10 +19,10 @@
 # Service names to try, in order, when the caller doesn't pin one. 'kb-mcp' is the
 # pre-rename name still registered on boxes provisioned before the exomem rename;
 # see docs/deployment.md "Renaming an existing kb-mcp service".
-$script:ExomemServiceNames = @("evermatter", "exomem", "kb-mcp")
+$script:EvermatterServiceNames = @("evermatter", "exomem", "kb-mcp")
 
 
-function Get-ExomemLinkTargetPath {
+function Get-EvermatterLinkTargetPath {
     <# One link's target as a full path, with Windows junction device prefixes stripped. #>
     param(
         [Parameter(Mandatory)][System.IO.FileSystemInfo]$Item
@@ -38,17 +38,17 @@ function Get-ExomemLinkTargetPath {
     return [System.IO.Path]::GetFullPath($target).TrimEnd('\', '/')
 }
 
-function Test-ExomemLinkTo {
+function Test-EvermatterLinkTo {
     param([string]$Link, [string]$Target)
 
     $item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
     if (-not $item -or -not $item.LinkType) { return $false }
-    $resolved = Get-ExomemLinkTargetPath -Item $item
+    $resolved = Get-EvermatterLinkTargetPath -Item $item
     return $null -ne $resolved -and
         $resolved -eq [System.IO.Path]::GetFullPath($Target).TrimEnd('\', '/')
 }
 
-function Test-ExomemLinksThrough {
+function Test-EvermatterLinksThrough {
     <# Whether following Path's own links reaches Waypoint itself, not merely where it resolves. #>
     param([string]$Path, [string]$Waypoint)
 
@@ -61,7 +61,7 @@ function Test-ExomemLinksThrough {
         $key = [System.IO.Path]::GetFullPath($current).TrimEnd('\', '/')
         if ($seen.ContainsKey($key)) { return $false }
         $seen[$key] = $true
-        $target = Get-ExomemLinkTargetPath -Item $item
+        $target = Get-EvermatterLinkTargetPath -Item $item
         if (-not $target) { return $false }
         if ($target -eq $waypointFull) { return $true }
         $current = $target
@@ -69,7 +69,7 @@ function Test-ExomemLinksThrough {
 }
 
 
-function Get-ExomemMachineDir {
+function Get-EvermatterMachineDir {
     <# The machine-wide folder's own decision, anchored on %PROGRAMDATA% and never on one account's
        state home. A mirror of evermatter.install_names.windows_machine_dir, kept in step by
        tests/test_install_names.py. -Root exists so the mirror test can exercise any host layout. #>
@@ -83,14 +83,14 @@ function Get-ExomemMachineDir {
     $newItem = Get-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
     $oldItem = Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
     if (($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) -or
-        ((Test-ExomemLinkTo -Link $old -Target $new) -and -not (Test-ExomemLinksThrough -Path $new -Waypoint $old))) {
+        ((Test-EvermatterLinkTo -Link $old -Target $new) -and -not (Test-EvermatterLinksThrough -Path $new -Waypoint $old))) {
         return $new
     }
     if ($oldItem) { return $old }
     return $new
 }
 
-function Get-ExomemInstallServiceName {
+function Get-EvermatterInstallServiceName {
     <# The service name the installer uses: an installed evermatter service wins, then an installed
        exomem one, else a fresh install takes evermatter. Installs never adopt kb-mcp. #>
     $serviceCommand = Get-Command Get-Service -ErrorAction SilentlyContinue
@@ -99,14 +99,14 @@ function Get-ExomemInstallServiceName {
     return "evermatter"
 }
 
-function Resolve-ExomemServiceName {
+function Resolve-EvermatterServiceName {
     <#
     .SYNOPSIS
       Return the first installed service name, or $null when none is registered.
     #>
     param([string]$ServiceName = "")
 
-    $candidates = if ($ServiceName) { @($ServiceName) } else { $script:ExomemServiceNames }
+    $candidates = if ($ServiceName) { @($ServiceName) } else { $script:EvermatterServiceNames }
     $serviceCommand = Get-Command Get-Service -ErrorAction SilentlyContinue
     if (-not $serviceCommand) { return $null }
     foreach ($name in $candidates) {
@@ -115,7 +115,7 @@ function Resolve-ExomemServiceName {
     return $null
 }
 
-function Get-ExomemServicePython {
+function Get-EvermatterServicePython {
     <#
     .SYNOPSIS
       Return the interpreter path NSSM launches for $ServiceName, or $null.
@@ -146,7 +146,7 @@ function Get-ExomemServicePython {
     return $application
 }
 
-function Get-ExomemServiceAppDirectory {
+function Get-EvermatterServiceAppDirectory {
     <# Return NSSM's dotenv/application directory without reading its contents. #>
     param([string]$ServiceName)
 
@@ -167,7 +167,7 @@ function Get-ExomemServiceAppDirectory {
     return $directory
 }
 
-function Resolve-ExomemSetting {
+function Resolve-EvermatterSetting {
     <#
     .SYNOPSIS
       Read EVERMATTER_X, else EXOMEM_X, else KB_MCP_X from one source.
@@ -203,7 +203,7 @@ function Resolve-ExomemSetting {
     return $legacy
 }
 
-function Get-ExomemDotenvLiteral {
+function Get-EvermatterDotenvLiteral {
     <# One literal name out of an exact dotenv file: its last value (as python-dotenv takes it), or $null when unset. #>
     param([string]$EnvPath, [string]$Name)
 
@@ -221,27 +221,27 @@ function Get-ExomemDotenvLiteral {
     return $found
 }
 
-function Get-ExomemMapSetting {
+function Get-EvermatterMapSetting {
     <# Read EVERMATTER_X under any of its names out of a parsed dotenv map, or $null. #>
     param([System.Collections.IDictionary]$Map, [string]$Name, [string]$Source)
 
     $lookup = { param($literal) if ($Map.Contains($literal)) { [string]$Map[$literal] } else { $null } }.GetNewClosure()
-    return Resolve-ExomemSetting -Name $Name -Source $Source -Lookup $lookup
+    return Resolve-EvermatterSetting -Name $Name -Source $Source -Lookup $lookup
 }
 
-function Get-ExomemProcessSetting {
+function Get-EvermatterProcessSetting {
     <# Read EVERMATTER_X under any of its names out of the process environment, or $null. #>
     param([string]$Name)
 
     $lookup = { param($literal) [Environment]::GetEnvironmentVariable($literal, "Process") }
-    return Resolve-ExomemSetting -Name $Name -Source "the process environment" -Lookup $lookup
+    return Resolve-EvermatterSetting -Name $Name -Source "the process environment" -Lookup $lookup
 }
 
 # The prefixes a setting's name may carry: EVERMATTER_X is the name the package reads, the others are its
 # aliases (the package's env_compat holds the rule).
-$script:ExomemSettingPrefixes = @("EVERMATTER_", "EXOMEM_", "KB_MCP_")
+$script:EvermatterSettingPrefixes = @("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 
-function Set-ExomemProcessSetting {
+function Set-EvermatterProcessSetting {
     <#
     .SYNOPSIS
       Force EVERMATTER_X to a value for every process this script starts.
@@ -255,12 +255,12 @@ function Set-ExomemProcessSetting {
         [AllowEmptyString()][string]$Value
     )
 
-    $own = $script:ExomemSettingPrefixes[0]
+    $own = $script:EvermatterSettingPrefixes[0]
     if (-not $Name.StartsWith($own, [System.StringComparison]::Ordinal) -or $Name.Length -eq $own.Length) {
-        throw "Set-ExomemProcessSetting takes an $own name, not $Name"
+        throw "Set-EvermatterProcessSetting takes an $own name, not $Name"
     }
     $suffix = $Name.Substring($own.Length)
-    foreach ($prefix in $script:ExomemSettingPrefixes | Select-Object -Skip 1) {
+    foreach ($prefix in $script:EvermatterSettingPrefixes | Select-Object -Skip 1) {
         # Remove-Item, not SetEnvironmentVariable($null): on Linux the latter leaves an empty
         # variable in a child's environment, which the package still counts as a second name.
         Remove-Item -LiteralPath "Env:$prefix$suffix" -ErrorAction SilentlyContinue
@@ -268,7 +268,7 @@ function Set-ExomemProcessSetting {
     [Environment]::SetEnvironmentVariable($Name, $Value, "Process")
 }
 
-function Set-ExomemProcessEnvFromMap {
+function Set-EvermatterProcessEnvFromMap {
     <#
     .SYNOPSIS
       Load a parsed dotenv map into the process environment.
@@ -281,7 +281,7 @@ function Set-ExomemProcessEnvFromMap {
 
     $loaded = @{}
     foreach ($key in @($Map.Keys)) {
-        $prefix = $script:ExomemSettingPrefixes | Where-Object { ([string]$key).StartsWith($_, [System.StringComparison]::Ordinal) } | Select-Object -First 1
+        $prefix = $script:EvermatterSettingPrefixes | Where-Object { ([string]$key).StartsWith($_, [System.StringComparison]::Ordinal) } | Select-Object -First 1
         if (-not $prefix) {
             [Environment]::SetEnvironmentVariable([string]$key, [string]$Map[$key], "Process")
             continue
@@ -289,11 +289,11 @@ function Set-ExomemProcessEnvFromMap {
         $canonical = "EVERMATTER_" + ([string]$key).Substring($prefix.Length)
         if ($loaded.ContainsKey($canonical)) { continue }
         $loaded[$canonical] = $true
-        Set-ExomemProcessSetting -Name $canonical -Value (Get-ExomemMapSetting -Map $Map -Name $canonical -Source $Source)
+        Set-EvermatterProcessSetting -Name $canonical -Value (Get-EvermatterMapSetting -Map $Map -Name $canonical -Source $Source)
     }
 }
 
-function ConvertTo-ExomemPublishedSettings {
+function ConvertTo-EvermatterPublishedSettings {
     <#
     .SYNOPSIS
       A parsed dotenv map with each setting once, under its published name EVERMATTER_X.
@@ -306,19 +306,19 @@ function ConvertTo-ExomemPublishedSettings {
 
     $published = [ordered]@{}
     foreach ($key in @($Map.Keys)) {
-        $prefix = $script:ExomemSettingPrefixes | Where-Object { ([string]$key).StartsWith($_, [System.StringComparison]::Ordinal) } | Select-Object -First 1
+        $prefix = $script:EvermatterSettingPrefixes | Where-Object { ([string]$key).StartsWith($_, [System.StringComparison]::Ordinal) } | Select-Object -First 1
         if (-not $prefix) {
             $published[[string]$key] = $Map[$key]
             continue
         }
         $suffix = ([string]$key).Substring($prefix.Length)
         if ($published.Contains("EVERMATTER_$suffix")) { continue }
-        $published["EVERMATTER_$suffix"] = Get-ExomemMapSetting -Map $Map -Name "EVERMATTER_$suffix" -Source $Source
+        $published["EVERMATTER_$suffix"] = Get-EvermatterMapSetting -Map $Map -Name "EVERMATTER_$suffix" -Source $Source
     }
     return $published
 }
 
-function Get-ExomemStateHome {
+function Get-EvermatterStateHome {
     <# The state home under the machine's one product name: evermatter when that state home is a
        real directory or the exomem one links to it without the new one linking back; else exomem
        when it exists; else evermatter. A mirror of evermatter.machine_paths.name_for, kept in step
@@ -334,8 +334,8 @@ function Get-ExomemStateHome {
     $oldItem = Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
     if (($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) -or
         ($newItem -and $newItem.PSIsContainer -and
-            (Test-ExomemLinkTo -Link $old -Target $new) -and
-            -not (Test-ExomemLinksThrough -Path $new -Waypoint $old))) {
+            (Test-EvermatterLinkTo -Link $old -Target $new) -and
+            -not (Test-EvermatterLinksThrough -Path $new -Waypoint $old))) {
         return $new
     }
     if ($oldItem) {
@@ -344,12 +344,12 @@ function Get-ExomemStateHome {
     return $new
 }
 
-function Get-ExomemDefaultManagedStateRoot {
+function Get-EvermatterDefaultManagedStateRoot {
     <# Pin the installer/operator user's platform default for LocalSystem too. #>
-    return Join-Path (Get-ExomemStateHome) "state"
+    return Join-Path (Get-EvermatterStateHome) "state"
 }
 
-function Get-ExomemDotenvStateRootBinding {
+function Get-EvermatterDotenvStateRootBinding {
     <# Read and validate the existing managed binding without changing it. #>
     param([string]$AppDirectory)
 
@@ -376,7 +376,7 @@ function Get-ExomemDotenvStateRootBinding {
         }
         if ($observed.Count) { [string]$observed[-1] } else { $null }
     }.GetNewClosure()
-    $bound = Resolve-ExomemSetting -Name "EVERMATTER_STATE_ROOT" -Source $envPath -Lookup $lookup
+    $bound = Resolve-EvermatterSetting -Name "EVERMATTER_STATE_ROOT" -Source $envPath -Lookup $lookup
     if (-not $bound) { return "" }
     if (-not [System.IO.Path]::IsPathFullyQualified($bound)) {
         throw "The managed EVERMATTER_STATE_ROOT binding must be absolute."
@@ -384,22 +384,22 @@ function Get-ExomemDotenvStateRootBinding {
     return [System.IO.Path]::GetFullPath($bound)
 }
 
-function Resolve-ExomemDotenvStateRootBinding {
+function Resolve-EvermatterDotenvStateRootBinding {
     <# Select the sticky binding without writing it. #>
     param(
         [string]$AppDirectory,
         [string]$PreferredRoot = ""
     )
 
-    $existing = Get-ExomemDotenvStateRootBinding -AppDirectory $AppDirectory
-    $selected = if ($existing) { $existing } elseif ($PreferredRoot) { $PreferredRoot } else { Get-ExomemDefaultManagedStateRoot }
+    $existing = Get-EvermatterDotenvStateRootBinding -AppDirectory $AppDirectory
+    $selected = if ($existing) { $existing } elseif ($PreferredRoot) { $PreferredRoot } else { Get-EvermatterDefaultManagedStateRoot }
     if (-not [System.IO.Path]::IsPathFullyQualified($selected)) {
         throw "The managed EVERMATTER_STATE_ROOT binding must be absolute."
     }
     return [System.IO.Path]::GetFullPath($selected)
 }
 
-function Assert-ExomemHostedStateRootUnambiguous {
+function Assert-EvermatterHostedStateRootUnambiguous {
     <#
     .SYNOPSIS
       Refuse an EVERMATTER_/EXOMEM_ conflict on the hosted state root, in the dotenv or the process.
@@ -410,11 +410,11 @@ function Assert-ExomemHostedStateRootUnambiguous {
     #>
     param([string]$AppDirectory)
 
-    $null = Get-ExomemDotenvValue -RepoRoot $AppDirectory -Name "EVERMATTER_HOSTED_STATE_ROOT"
-    $null = Get-ExomemProcessSetting -Name "EVERMATTER_HOSTED_STATE_ROOT"
+    $null = Get-EvermatterDotenvValue -RepoRoot $AppDirectory -Name "EVERMATTER_HOSTED_STATE_ROOT"
+    $null = Get-EvermatterProcessSetting -Name "EVERMATTER_HOSTED_STATE_ROOT"
 }
 
-function Ensure-ExomemDotenvStateRootBinding {
+function Ensure-EvermatterDotenvStateRootBinding {
     <#
       Persist one no-secret-output state-root authority in the service dotenv.
       python-dotenv loads AppDirectory/.env with override=True before readiness,
@@ -427,8 +427,8 @@ function Ensure-ExomemDotenvStateRootBinding {
     )
 
     $envPath = Join-Path $AppDirectory ".env"
-    $existing = Get-ExomemDotenvStateRootBinding -AppDirectory $AppDirectory
-    $bound = Resolve-ExomemDotenvStateRootBinding -AppDirectory $AppDirectory -PreferredRoot $ExpectedStateRoot
+    $existing = Get-EvermatterDotenvStateRootBinding -AppDirectory $AppDirectory
+    $bound = Resolve-EvermatterDotenvStateRootBinding -AppDirectory $AppDirectory -PreferredRoot $ExpectedStateRoot
     if ($ExpectedStateRoot) {
         $expected = [System.IO.Path]::GetFullPath($ExpectedStateRoot)
         if ($bound -ne $expected) {
@@ -442,11 +442,11 @@ function Ensure-ExomemDotenvStateRootBinding {
         # so the dotenv never holds two names for the state root.
         $named = '(?m)^([ \t]*)(?:EVERMATTER_STATE_ROOT|EXOMEM_STATE_ROOT|KB_MCP_STATE_ROOT)[ \t]*=[^\r\n]*(\r?\n)?'
         if ($raw -match $named) {
-            $script:ExomemStateRootWritten = $false
+            $script:EvermatterStateRootWritten = $false
             $filled = [regex]::Replace($raw, $named, {
                 param($m)
-                if ($script:ExomemStateRootWritten) { return "" }
-                $script:ExomemStateRootWritten = $true
+                if ($script:EvermatterStateRootWritten) { return "" }
+                $script:EvermatterStateRootWritten = $true
                 "$($m.Groups[1].Value)EVERMATTER_STATE_ROOT=$bound$($m.Groups[2].Value)"
             })
             [System.IO.File]::WriteAllText($envPath, $filled, [System.Text.UTF8Encoding]::new($false))
@@ -462,7 +462,7 @@ function Ensure-ExomemDotenvStateRootBinding {
     return $bound
 }
 
-function Get-ExomemServiceRoot {
+function Get-EvermatterServiceRoot {
     <#
     .SYNOPSIS
       Given <root>\.venv\Scripts\python.exe, return <root>. $null if it doesn't match.
@@ -483,7 +483,7 @@ function Get-ExomemServiceRoot {
     return Split-Path -Parent $venv                     # ...\<root>
 }
 
-function Get-ExomemInstalledVersion {
+function Get-EvermatterInstalledVersion {
     <#
     .SYNOPSIS
       Return the exomem version installed in a given interpreter, or $null.
@@ -502,7 +502,7 @@ function Get-ExomemInstalledVersion {
     return $version.Trim()
 }
 
-function Get-ExomemDotenvValue {
+function Get-EvermatterDotenvValue {
     <#
     .SYNOPSIS
       Read a single setting out of <repo>\.env under any of its names, or $null.
@@ -513,11 +513,11 @@ function Get-ExomemDotenvValue {
     )
 
     $envPath = Join-Path $RepoRoot ".env"
-    $lookup = { param($literal) Get-ExomemDotenvLiteral -EnvPath $envPath -Name $literal }.GetNewClosure()
-    return Resolve-ExomemSetting -Name $Name -Source $envPath -Lookup $lookup
+    $lookup = { param($literal) Get-EvermatterDotenvLiteral -EnvPath $envPath -Name $literal }.GetNewClosure()
+    return Resolve-EvermatterSetting -Name $Name -Source $envPath -Lookup $lookup
 }
 
-function Get-ExomemServiceEndpoint {
+function Get-EvermatterServiceEndpoint {
     <#
     .SYNOPSIS
       Return @{ Host; Port } parsed from the service's registered AppParameters.
@@ -548,7 +548,7 @@ function Get-ExomemServiceEndpoint {
     return $result
 }
 
-function Assert-ExomemPowerShell7 {
+function Assert-EvermatterPowerShell7 {
     <#
     .SYNOPSIS
       Refuse to run under Windows PowerShell 5.1, which cannot execute these scripts.
@@ -564,7 +564,7 @@ function Assert-ExomemPowerShell7 {
     throw "$ScriptName requires PowerShell 7+ (pwsh); this is Windows PowerShell $($PSVersionTable.PSVersion). Re-run with: pwsh -File scripts/$ScriptName"
 }
 
-function Invoke-ExomemNative {
+function Invoke-EvermatterNative {
     <#
     .SYNOPSIS
       Run a native command, return its exit code and captured output, and never let
@@ -618,10 +618,10 @@ function Invoke-LoggedNative {
     #>
     param([string[]]$CommandArgs)
 
-    return (Invoke-ExomemNative -CommandArgs $CommandArgs).ExitCode
+    return (Invoke-EvermatterNative -CommandArgs $CommandArgs).ExitCode
 }
 
-function Get-ExomemPackageSpec {
+function Get-EvermatterPackageSpec {
     <#
     .SYNOPSIS
       Map a doctor profile to the PyPI requirement string, with optional pin.
@@ -641,7 +641,7 @@ function Get-ExomemPackageSpec {
     return "exomem$extras$pin"
 }
 
-function Get-ExomemInstallPlanVersion {
+function Get-EvermatterInstallPlanVersion {
     <#
     .SYNOPSIS
       Pull the exomem version out of a `uv pip install` plan, or $null.
@@ -659,7 +659,7 @@ function Get-ExomemInstallPlanVersion {
     return $null
 }
 
-function Resolve-ExomemTargetVersion {
+function Resolve-EvermatterTargetVersion {
     <#
     .SYNOPSIS
       Return the concrete version an install of $PackageSpec would land, or $null.
@@ -681,7 +681,7 @@ function Resolve-ExomemTargetVersion {
         [string]$Installed = ""
     )
 
-    $result = Invoke-ExomemNative -Quiet -CommandArgs @(
+    $result = Invoke-EvermatterNative -Quiet -CommandArgs @(
         "uv", "pip", "install", "--dry-run", "--upgrade",
         "--refresh-package", "exomem", "--python", $Python, $PackageSpec
     )
@@ -690,14 +690,14 @@ function Resolve-ExomemTargetVersion {
         foreach ($line in $result.Lines) { Write-Host "  uv: $line" }
         return $null
     }
-    $planned = Get-ExomemInstallPlanVersion -Lines $result.Lines
+    $planned = Get-EvermatterInstallPlanVersion -Lines $result.Lines
     if ($planned) { return $planned }
-    # uv planned no change to exomem, so the resolved target is the installed one.
+    # uv planned no change to Evermatter, so the resolved target is the installed one.
     if ($Installed) { return $Installed }
     return $null
 }
 
-function Assert-ExomemInstallApplied {
+function Assert-EvermatterInstallApplied {
     <#
     .SYNOPSIS
       Fail when an install reported success without changing what is installed.
@@ -717,7 +717,7 @@ function Assert-ExomemInstallApplied {
 
     $was = if ($Before) { $Before } else { "not installed" }
     if (-not $After) {
-        throw "Install of '$PackageSpec' reported success but no exomem version is importable from that interpreter (was: $was). Nothing was deployed."
+        throw "Install of '$PackageSpec' reported success but no Evermatter version is importable from that interpreter (was: $was). Nothing was deployed."
     }
     if (-not $Target) {
         Write-Warning "Target version unresolved, so this run can only assert that SOMETHING is installed ($After). Re-run with -PackageVersion <version> for a checked upgrade."
@@ -728,7 +728,7 @@ function Assert-ExomemInstallApplied {
     }
 }
 
-function Install-ExomemPackage {
+function Install-EvermatterPackage {
     <#
     .SYNOPSIS
       Install/upgrade exomem into an existing interpreter. Throws on failure, and
@@ -740,9 +740,9 @@ function Install-ExomemPackage {
         [string]$PackageVersion = ""
     )
 
-    $pkg = Get-ExomemPackageSpec -Profile $Profile -PackageVersion $PackageVersion
-    $before = Get-ExomemInstalledVersion -PythonPath $Python
-    $target = Resolve-ExomemTargetVersion -Python $Python -PackageSpec $pkg -Installed $before
+    $pkg = Get-EvermatterPackageSpec -Profile $Profile -PackageVersion $PackageVersion
+    $before = Get-EvermatterInstalledVersion -PythonPath $Python
+    $target = Resolve-EvermatterTargetVersion -Python $Python -PackageSpec $pkg -Installed $before
     # A pin stays assertable even when the resolve could not run at all.
     if (-not $target -and $PackageVersion) { $target = $PackageVersion }
     Write-Host "  target:    $(if ($target) { $target } else { 'unresolved' })"
@@ -751,8 +751,8 @@ function Install-ExomemPackage {
     $code = Invoke-LoggedNative @("uv", "pip", "install", "--upgrade", "--refresh-package", "exomem", "--python", $Python, $pkg, "--compile-bytecode")
     if ($code -ne 0) { throw "uv pip install failed for $pkg (uv exit $code)" }
 
-    $after = Get-ExomemInstalledVersion -PythonPath $Python
-    Assert-ExomemInstallApplied -PackageSpec $pkg -Before $before -After $after -Target $target
+    $after = Get-EvermatterInstalledVersion -PythonPath $Python
+    Assert-EvermatterInstallApplied -PackageSpec $pkg -Before $before -After $after -Target $target
 }
 
 function Repair-TorchCuda {
@@ -816,7 +816,7 @@ function Repair-TorchCuda {
     }
 }
 
-function Get-ExomemRepoVersion {
+function Get-EvermatterRepoVersion {
     <#
     .SYNOPSIS
       Return the version declared in the repo's pyproject.toml, or $null.
@@ -835,7 +835,7 @@ function Get-ExomemRepoVersion {
     return $null
 }
 
-function Get-ExomemUvToolName {
+function Get-EvermatterUvToolName {
     <#
     .SYNOPSIS
       Return the name of the uv tool that owns the CLI, or $null.
@@ -853,7 +853,7 @@ function Get-ExomemUvToolName {
     return $null
 }
 
-function Sync-ExomemUvCli {
+function Sync-EvermatterUvCli {
     <# Align only the lean uv-tool command; the service keeps its selected extras. #>
     param(
         [ValidateSet("auto", "always", "never")]
@@ -865,7 +865,7 @@ function Sync-ExomemUvCli {
         Write-Host "CLI sync disabled (-CliSync never)."
         return $false
     }
-    $tool = Get-ExomemUvToolName
+    $tool = Get-EvermatterUvToolName
     if ($Mode -eq "auto" -and -not $tool) {
         Write-Host "No uv tool named evermatter or exomem is installed; auto mode will not install one."
         return $false
@@ -883,7 +883,7 @@ function Sync-ExomemUvCli {
     return $true
 }
 
-function Get-ExomemManagedManifestPath {
+function Get-EvermatterManagedManifestPath {
     if ($env:EVERMATTER_MANAGED_INSTALL_MANIFEST) {
         return $env:EVERMATTER_MANAGED_INSTALL_MANIFEST
     }
@@ -895,7 +895,7 @@ function Get-ExomemManagedManifestPath {
     return Join-Path $root "managed-install.json"
 }
 
-function Write-ExomemManagedManifest {
+function Write-EvermatterManagedManifest {
     param(
         [string]$ServiceVersion,
         [string]$ServiceProfile,
@@ -903,7 +903,7 @@ function Write-ExomemManagedManifest {
         [string]$VaultRoot = ""
     )
 
-    $path = Get-ExomemManagedManifestPath
+    $path = Get-EvermatterManagedManifestPath
     $parent = Split-Path -Parent $path
     if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
     $payload = [ordered]@{
@@ -922,7 +922,7 @@ function Write-ExomemManagedManifest {
     Write-Host "Managed install manifest: $path"
 }
 
-function Backup-ExomemAppLog {
+function Backup-EvermatterAppLog {
     <#
     .SYNOPSIS
       Archive logs/exomem.log to logs/archive/ (keep newest N) instead of
@@ -951,7 +951,7 @@ function Backup-ExomemAppLog {
     }
 }
 
-function Limit-ExomemServiceLogPile {
+function Limit-EvermatterServiceLogPile {
     <#
     .SYNOPSIS
       Prune NSSM's online-rotated service.out.log.*/service.err.log.* pile,
@@ -974,13 +974,13 @@ function Limit-ExomemServiceLogPile {
     }
 }
 
-function Assert-ExomemVisibleCliVersions {
+function Assert-EvermatterVisibleCliVersions {
     param(
         [string]$ExpectedVersion,
         [bool]$RequireOne = $false
     )
 
-    $tool = Get-ExomemUvToolName
+    $tool = Get-EvermatterUvToolName
     if (-not $tool) { $tool = "evermatter" }
     $commands = @(
         Get-Command evermatter, exomem, kb -All -CommandType Application -ErrorAction SilentlyContinue |
@@ -1002,11 +1002,11 @@ function Assert-ExomemVisibleCliVersions {
         if ($identity.version -ne $ExpectedVersion) {
             throw "CLI/service split: '$executable' reports '$($identity.version)' while the live service reports '$ExpectedVersion'. Repair with: uv tool install --force $tool==$ExpectedVersion"
         }
-        Write-Host "Verified $executable -> exomem $($identity.version)"
+        Write-Host "Verified $executable -> Evermatter $($identity.version)"
     }
 }
 
-function Get-ExomemListenerPidsForPort {
+function Get-EvermatterListenerPidsForPort {
     param([int]$Port)
 
     try {
@@ -1044,16 +1044,16 @@ function Get-ExomemListenerPidsForPort {
     return @($pids | Sort-Object -Unique)
 }
 
-function Get-ExomemConfiguredListenerPids {
+function Get-EvermatterConfiguredListenerPids {
     param([string]$ServiceName = "exomem")
 
-    $endpoint = Get-ExomemServiceEndpoint -ServiceName $ServiceName
-    return @(Get-ExomemListenerPidsForPort -Port $endpoint.Port)
+    $endpoint = Get-EvermatterServiceEndpoint -ServiceName $ServiceName
+    return @(Get-EvermatterListenerPidsForPort -Port $endpoint.Port)
 }
 
-$script:ExomemTransitionReceiptTool = Join-Path $PSScriptRoot "service-transition-receipt.py"
+$script:EvermatterTransitionReceiptTool = Join-Path $PSScriptRoot "service-transition-receipt.py"
 
-function Get-ExomemTransitionReceiptPath {
+function Get-EvermatterTransitionReceiptPath {
     param([string]$ServiceName = "exomem")
 
     if ($ServiceName -notmatch '^[A-Za-z0-9_.@-]+$') {
@@ -1062,7 +1062,7 @@ function Get-ExomemTransitionReceiptPath {
     $root = if ($env:EVERMATTER_TRANSITION_RECEIPT_ROOT) {
         $env:EVERMATTER_TRANSITION_RECEIPT_ROOT
     } else {
-        Join-Path (Get-ExomemStateHome) "transitions"
+        Join-Path (Get-EvermatterStateHome) "transitions"
     }
     if (-not [System.IO.Path]::IsPathFullyQualified($root)) {
         throw "Transition receipt root must be absolute."
@@ -1070,17 +1070,17 @@ function Get-ExomemTransitionReceiptPath {
     return Join-Path ([System.IO.Path]::GetFullPath($root)) "$ServiceName.json"
 }
 
-function Invoke-ExomemTransitionReceiptTool {
+function Invoke-EvermatterTransitionReceiptTool {
     param(
         [string]$PythonPath,
         [string[]]$Arguments
     )
 
-    if (-not (Test-Path -LiteralPath $script:ExomemTransitionReceiptTool -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $script:EvermatterTransitionReceiptTool -PathType Leaf)) {
         throw "Transition receipt tool is missing."
     }
-    $command = @($PythonPath, $script:ExomemTransitionReceiptTool) + $Arguments
-    $result = Invoke-ExomemNative -Quiet -CommandArgs $command
+    $command = @($PythonPath, $script:EvermatterTransitionReceiptTool) + $Arguments
+    $result = Invoke-EvermatterNative -Quiet -CommandArgs $command
     if ($result.ExitCode -ne 0) {
         $detail = ($result.Lines -join " ").Trim()
         if (-not $detail) { $detail = "transition receipt operation failed" }
@@ -1089,7 +1089,7 @@ function Invoke-ExomemTransitionReceiptTool {
     return @($result.Lines)
 }
 
-function Get-ExomemTransitionReceiptIdentityArguments {
+function Get-EvermatterTransitionReceiptIdentityArguments {
     param(
         [string]$ServiceName,
         [string]$BindingPath,
@@ -1099,7 +1099,7 @@ function Get-ExomemTransitionReceiptIdentityArguments {
     )
 
     return @(
-        "--path", (Get-ExomemTransitionReceiptPath -ServiceName $ServiceName),
+        "--path", (Get-EvermatterTransitionReceiptPath -ServiceName $ServiceName),
         "--service-id", $ServiceName,
         "--binding-path", $BindingPath,
         "--state-root", $StateRoot,
@@ -1108,7 +1108,7 @@ function Get-ExomemTransitionReceiptIdentityArguments {
     )
 }
 
-function New-ExomemTransitionReceipt {
+function New-EvermatterTransitionReceipt {
     param(
         [string]$PythonPath,
         [string]$ServiceName,
@@ -1125,18 +1125,18 @@ function New-ExomemTransitionReceipt {
         ServiceName = $ServiceName; BindingPath = $BindingPath; StateRoot = $StateRoot
         VaultPath = $VaultPath; TargetPort = $TargetPort
     }
-    $identity = Get-ExomemTransitionReceiptIdentityArguments @identityParameters
+    $identity = Get-EvermatterTransitionReceiptIdentityArguments @identityParameters
     $arguments = @("create") + $identity + @(
         "--port", [string]$Port, "--worker-pid", [string]$WorkerPid
     )
     foreach ($listenerPid in @($ListenerPids)) {
         $arguments += @("--listener-pid", [string]$listenerPid)
     }
-    Invoke-ExomemTransitionReceiptTool -PythonPath $PythonPath -Arguments $arguments | Out-Null
-    return Read-ExomemTransitionReceipt -PythonPath $PythonPath @identityParameters
+    Invoke-EvermatterTransitionReceiptTool -PythonPath $PythonPath -Arguments $arguments | Out-Null
+    return Read-EvermatterTransitionReceipt -PythonPath $PythonPath @identityParameters
 }
 
-function Read-ExomemTransitionReceipt {
+function Read-EvermatterTransitionReceipt {
     param(
         [string]$PythonPath,
         [string]$ServiceName,
@@ -1146,13 +1146,13 @@ function Read-ExomemTransitionReceipt {
         [int]$TargetPort
     )
 
-    $identity = Get-ExomemTransitionReceiptIdentityArguments `
+    $identity = Get-EvermatterTransitionReceiptIdentityArguments `
         -ServiceName $ServiceName `
         -BindingPath $BindingPath `
         -StateRoot $StateRoot `
         -VaultPath $VaultPath `
         -TargetPort $TargetPort
-    $lines = Invoke-ExomemTransitionReceiptTool -PythonPath $PythonPath -Arguments (@("verify") + $identity + @("--json"))
+    $lines = Invoke-EvermatterTransitionReceiptTool -PythonPath $PythonPath -Arguments (@("verify") + $identity + @("--json"))
     try {
         return (($lines -join "`n") | ConvertFrom-Json -ErrorAction Stop)
     } catch {
@@ -1160,7 +1160,7 @@ function Read-ExomemTransitionReceipt {
     }
 }
 
-function Set-ExomemTransitionReceiptPhase {
+function Set-EvermatterTransitionReceiptPhase {
     param(
         [string]$PythonPath,
         [string]$ServiceName,
@@ -1176,14 +1176,14 @@ function Set-ExomemTransitionReceiptPhase {
         ServiceName = $ServiceName; BindingPath = $BindingPath; StateRoot = $StateRoot
         VaultPath = $VaultPath; TargetPort = $TargetPort
     }
-    $arguments = @("phase") + (Get-ExomemTransitionReceiptIdentityArguments @identityParameters) + @("--phase", $Phase)
+    $arguments = @("phase") + (Get-EvermatterTransitionReceiptIdentityArguments @identityParameters) + @("--phase", $Phase)
     foreach ($observedPid in @($ObservedPids)) {
         if ($observedPid) { $arguments += @("--observed-pid", [string]$observedPid) }
     }
-    Invoke-ExomemTransitionReceiptTool -PythonPath $PythonPath -Arguments $arguments | Out-Null
+    Invoke-EvermatterTransitionReceiptTool -PythonPath $PythonPath -Arguments $arguments | Out-Null
 }
 
-function Publish-ExomemFailedTransitionReceipt {
+function Publish-EvermatterFailedTransitionReceipt {
     param(
         [string]$PythonPath,
         [string]$ServiceName,
@@ -1198,30 +1198,30 @@ function Publish-ExomemFailedTransitionReceipt {
         PythonPath = $PythonPath; ServiceName = $ServiceName; BindingPath = $BindingPath
         StateRoot = $StateRoot; VaultPath = $VaultPath; TargetPort = $TargetPort
     }
-    $receipt = Read-ExomemTransitionReceipt @identity
+    $receipt = Read-EvermatterTransitionReceipt @identity
     $observedPids = @(@($ObservedWorkerPid) | Where-Object { $_ })
     if (@("starting", "started") -contains [string]$receipt.phase) {
         $proofPhase = [string]$receipt.phase
         foreach ($port in @($receipt.port, $receipt.target_port) | Where-Object { $_ } | Select-Object -Unique) {
-            $observedPids += @(Get-ExomemListenerPidsForPort -Port $port)
+            $observedPids += @(Get-EvermatterListenerPidsForPort -Port $port)
         }
         $observedPids = @($observedPids | Where-Object { $_ } | Select-Object -Unique)
-        Set-ExomemTransitionReceiptPhase @identity -Phase $proofPhase -ObservedPids $observedPids
-        $receipt = Read-ExomemTransitionReceipt @identity
+        Set-EvermatterTransitionReceiptPhase @identity -Phase $proofPhase -ObservedPids $observedPids
+        $receipt = Read-EvermatterTransitionReceipt @identity
         foreach ($observedPid in $observedPids) {
             if (@($receipt.proof_pids) -notcontains $observedPid) {
                 throw "The durable failed-start process proof is incomplete; the receipt remains non-resumable."
             }
         }
-        Set-ExomemTransitionReceiptPhase @identity -Phase "failed"
+        Set-EvermatterTransitionReceiptPhase @identity -Phase "failed"
     } else {
         $observedPids = @($observedPids | Where-Object { $_ } | Select-Object -Unique)
-        Set-ExomemTransitionReceiptPhase @identity -Phase "failed" -ObservedPids $observedPids
+        Set-EvermatterTransitionReceiptPhase @identity -Phase "failed" -ObservedPids $observedPids
     }
-    return Read-ExomemTransitionReceipt @identity
+    return Read-EvermatterTransitionReceipt @identity
 }
 
-function Remove-ExomemTransitionReceipt {
+function Remove-EvermatterTransitionReceipt {
     param(
         [string]$PythonPath,
         [string]$ServiceName,
@@ -1231,16 +1231,16 @@ function Remove-ExomemTransitionReceipt {
         [int]$TargetPort
     )
 
-    $identity = Get-ExomemTransitionReceiptIdentityArguments `
+    $identity = Get-EvermatterTransitionReceiptIdentityArguments `
         -ServiceName $ServiceName `
         -BindingPath $BindingPath `
         -StateRoot $StateRoot `
         -VaultPath $VaultPath `
         -TargetPort $TargetPort
-    Invoke-ExomemTransitionReceiptTool -PythonPath $PythonPath -Arguments (@("clear") + $identity) | Out-Null
+    Invoke-EvermatterTransitionReceiptTool -PythonPath $PythonPath -Arguments (@("clear") + $identity) | Out-Null
 }
 
-function Get-ExomemServiceWorkerPid {
+function Get-EvermatterServiceWorkerPid {
     <#
     .SYNOPSIS
       Return the pid of the interpreter the service actually runs, or 0.
@@ -1275,7 +1275,7 @@ function Get-ExomemServiceWorkerPid {
     # closed observable: a unique pid on the service's configured port is the
     # worker to capture. Ambiguous or unreadable output stays a refusal (0).
     try {
-        $pids = @(Get-ExomemConfiguredListenerPids -ServiceName $ServiceName)
+        $pids = @(Get-EvermatterConfiguredListenerPids -ServiceName $ServiceName)
     } catch {
         return 0
     }
@@ -1283,7 +1283,7 @@ function Get-ExomemServiceWorkerPid {
     return [int]$pids[0]
 }
 
-function Assert-ExomemServiceStopped {
+function Assert-EvermatterServiceStopped {
     <#
     .SYNOPSIS
       Prove that the service is stopped and its Python worker pid is gone.
@@ -1319,7 +1319,7 @@ function Assert-ExomemServiceStopped {
         }
     }
     foreach ($port in @($Ports) | Where-Object { $_ } | Select-Object -Unique) {
-        $listeners = @(Get-ExomemListenerPidsForPort -Port $port)
+        $listeners = @(Get-EvermatterListenerPidsForPort -Port $port)
         if ($listeners.Count) {
             throw "Service '$ServiceName' is stopped but listener port $port is still owned by pid(s): $($listeners -join ', '). Offline state migration is refused."
         }
@@ -1327,7 +1327,7 @@ function Assert-ExomemServiceStopped {
     Write-Host "Service stopped and every captured process pid is gone: $ServiceName"
 }
 
-function Assert-ExomemStoppedResumeAuthority {
+function Assert-EvermatterStoppedResumeAuthority {
     <# Prove an explicitly requested recovery of a transition already left stopped. #>
     param(
         [string]$ServiceName = "exomem",
@@ -1352,7 +1352,7 @@ function Assert-ExomemStoppedResumeAuthority {
         }
     }
     foreach ($port in @($Receipt.port, $Receipt.target_port) | Where-Object { $_ } | Select-Object -Unique) {
-        $listeners = @(Get-ExomemListenerPidsForPort -Port $port)
+        $listeners = @(Get-EvermatterListenerPidsForPort -Port $port)
         if ($listeners.Count -ne 0) {
             throw "Service '$ServiceName' is stopped but listener port $port is still owned by pid(s): $($listeners -join ', '). Stopped-transition recovery is refused."
         }
@@ -1360,7 +1360,7 @@ function Assert-ExomemStoppedResumeAuthority {
     Write-Host "Explicit stopped-transition recovery authority proven: $ServiceName"
 }
 
-function Test-ExomemProcessTreeMembership {
+function Test-EvermatterProcessTreeMembership {
     <# Prove that CandidatePid is RootPid or one of its descendants. #>
     param(
         [int]$RootPid,
@@ -1397,7 +1397,7 @@ function Test-ExomemProcessTreeMembership {
     return $false
 }
 
-function Assert-ExomemListenerOwnedByWorker {
+function Assert-EvermatterListenerOwnedByWorker {
     param(
         [string]$ServiceName = "exomem",
         [int]$WorkerPid,
@@ -1406,16 +1406,16 @@ function Assert-ExomemListenerOwnedByWorker {
 
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
-        $listeners = @(Get-ExomemConfiguredListenerPids -ServiceName $ServiceName)
+        $listeners = @(Get-EvermatterConfiguredListenerPids -ServiceName $ServiceName)
         if ($listeners.Count -eq 1) {
             $listenerPid = [int]$listeners[0]
-            $currentWorkerPid = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
+            $currentWorkerPid = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
             $belongsToTree = $listenerPid -eq $WorkerPid -or (
-                Test-ExomemProcessTreeMembership -RootPid $WorkerPid -CandidatePid $listenerPid
+                Test-EvermatterProcessTreeMembership -RootPid $WorkerPid -CandidatePid $listenerPid
             )
             if ($currentWorkerPid -eq $WorkerPid -and $belongsToTree) {
-                $confirmedWorkerPid = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
-                $confirmedListeners = @(Get-ExomemConfiguredListenerPids -ServiceName $ServiceName)
+                $confirmedWorkerPid = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
+                $confirmedListeners = @(Get-EvermatterConfiguredListenerPids -ServiceName $ServiceName)
                 if (
                     $confirmedWorkerPid -ne $WorkerPid -or
                     $confirmedListeners.Count -ne 1 -or
@@ -1435,7 +1435,7 @@ function Assert-ExomemListenerOwnedByWorker {
     throw "The newly selected service worker pid $WorkerPid never bound the configured listener."
 }
 
-function Wait-ExomemHealthVersion {
+function Wait-EvermatterHealthVersion {
     param(
         [string]$HealthUrl,
         [string]$ExpectedVersion,
@@ -1457,16 +1457,16 @@ function Wait-ExomemHealthVersion {
     throw "The live health version '$observed' does not equal target interpreter version '$ExpectedVersion'."
 }
 
-function Assert-ExomemConfiguredPortUnbound {
+function Assert-EvermatterConfiguredPortUnbound {
     param(
         [string]$ServiceName = "exomem",
         [int]$Port = 0
     )
 
     $listeners = if ($Port) {
-        @(Get-ExomemListenerPidsForPort -Port $Port)
+        @(Get-EvermatterListenerPidsForPort -Port $Port)
     } else {
-        @(Get-ExomemConfiguredListenerPids -ServiceName $ServiceName)
+        @(Get-EvermatterConfiguredListenerPids -ServiceName $ServiceName)
     }
     if ($listeners.Count -ne 0) {
         throw "The configured service listener is already owned by pid(s): $($listeners -join ', '). Offline initialization is refused."
@@ -1474,7 +1474,7 @@ function Assert-ExomemConfiguredPortUnbound {
     Write-Host "Configured service listener is unbound: $ServiceName"
 }
 
-function Assert-ExomemServiceRestarted {
+function Assert-EvermatterServiceRestarted {
     <#
     .SYNOPSIS
       Fail when a deploy reports success without the worker process changing.
@@ -1515,7 +1515,7 @@ function Assert-ExomemServiceRestarted {
     Write-Host "Worker process restarted: pid $Before -> $After"
 }
 
-function Get-ExomemLogDir {
+function Get-EvermatterLogDir {
     <#
     .SYNOPSIS
       Return the log directory the app actually writes to, or $null.
@@ -1540,7 +1540,7 @@ function Get-ExomemLogDir {
     return $dir.Trim()
 }
 
-function Test-ExomemAcceleratedTorch {
+function Test-EvermatterAcceleratedTorch {
     <#
     .SYNOPSIS
       True when the torch installed in an interpreter is an accelerator build.
@@ -1558,7 +1558,7 @@ function Test-ExomemAcceleratedTorch {
     #>
     param([string]$PythonPath)
 
-    $version = Get-ExomemTorchVersion -PythonPath $PythonPath
+    $version = Get-EvermatterTorchVersion -PythonPath $PythonPath
     if (-not $version) { return $false }
     foreach ($tag in @("+cu", "+rocm", "+xpu")) {
         if ($version.Contains($tag)) { return $true }
@@ -1566,7 +1566,7 @@ function Test-ExomemAcceleratedTorch {
     return $false
 }
 
-function Get-ExomemTorchVersion {
+function Get-EvermatterTorchVersion {
     <#
     .SYNOPSIS
       Return the torch version string from distribution metadata, or $null.
@@ -1581,7 +1581,7 @@ function Get-ExomemTorchVersion {
     return $version.Trim()
 }
 
-function Get-ExomemServiceStatus {
+function Get-EvermatterServiceStatus {
     <# The service's state as Get-Service reports it ("Running", "Stopped", ...), or "" when it is not
        registered. Read through Get-Service as the rest of these scripts do: nssm's own status output
        is SERVICE_RUNNING-style text, written UTF-16 when redirected. #>
@@ -1591,23 +1591,23 @@ function Get-ExomemServiceStatus {
     return [string]$service.Status
 }
 
-function Wait-ExomemNssmServiceState {
+function Wait-EvermatterNssmServiceState {
     param([string]$Name, [string]$Target, [int]$TimeoutSec = 30)
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
-        if ((Get-ExomemServiceStatus -Name $Name) -eq $Target) { return $true }
+        if ((Get-EvermatterServiceStatus -Name $Name) -eq $Target) { return $true }
         Start-Sleep -Milliseconds 200
     } while ((Get-Date) -lt $deadline)
-    return ((Get-ExomemServiceStatus -Name $Name) -eq $Target)
+    return ((Get-EvermatterServiceStatus -Name $Name) -eq $Target)
 }
 
-function New-ExomemDirectoryLink {
+function New-EvermatterDirectoryLink {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Target)
     $type = if ($IsWindows) { "Junction" } else { "SymbolicLink" }
     New-Item -ItemType $type -Path $Path -Target $Target | Out-Null
 }
 
-function Get-ExomemRegistryKeyNode {
+function Get-EvermatterRegistryKeyNode {
     <# Copy one registry key's values and subkeys into plain hashtables, preserving value kinds. #>
     param([Parameter(Mandatory)]$Key)
 
@@ -1622,7 +1622,7 @@ function Get-ExomemRegistryKeyNode {
         $subkey = $Key.OpenSubKey($subkeyName, $false)
         if ($null -eq $subkey) { throw "could not open registry subkey $subkeyName" }
         try {
-            $node["Subkeys"][$subkeyName] = Get-ExomemRegistryKeyNode -Key $subkey
+            $node["Subkeys"][$subkeyName] = Get-EvermatterRegistryKeyNode -Key $subkey
         } finally {
             $subkey.Close()
         }
@@ -1630,34 +1630,34 @@ function Get-ExomemRegistryKeyNode {
     return $node
 }
 
-function Get-ExomemServiceParameterValues {
+function Get-EvermatterServiceParameterValues {
     param([Parameter(Mandatory)][string]$ServiceName)
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
     $item = Get-Item -Path $key -ErrorAction Stop
-    return Get-ExomemRegistryKeyNode -Key $item
+    return Get-EvermatterRegistryKeyNode -Key $item
 }
 
-function ConvertTo-ExomemMovedValue {
+function ConvertTo-EvermatterMovedValue {
     param($Value, [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
     if ($Value -is [string]) {
         return [regex]::Replace($Value, "(?i)" + [regex]::Escape($From) + '(?=[\\/"''<;\s]|$)', $To.Replace('$', '$$'))
     }
-    if ($Value -is [array]) { return ,[string[]]@($Value | ForEach-Object { ConvertTo-ExomemMovedValue -Value $_ -From $From -To $To }) }
+    if ($Value -is [array]) { return ,[string[]]@($Value | ForEach-Object { ConvertTo-EvermatterMovedValue -Value $_ -From $From -To $To }) }
     return $Value
 }
 
-function ConvertTo-ExomemMovedParameterNode {
+function ConvertTo-EvermatterMovedParameterNode {
     param([Parameter(Mandatory)][hashtable]$Node, [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
     foreach ($entry in @($Node["Entries"].GetEnumerator())) {
-        $Node["Entries"][$entry.Key].Value = ConvertTo-ExomemMovedValue -Value $entry.Value.Value -From $From -To $To
+        $Node["Entries"][$entry.Key].Value = ConvertTo-EvermatterMovedValue -Value $entry.Value.Value -From $From -To $To
     }
     foreach ($entry in @($Node["Subkeys"].GetEnumerator())) {
-        $Node["Subkeys"][$entry.Key] = ConvertTo-ExomemMovedParameterNode -Node $entry.Value -From $From -To $To
+        $Node["Subkeys"][$entry.Key] = ConvertTo-EvermatterMovedParameterNode -Node $entry.Value -From $From -To $To
     }
     return $Node
 }
 
-function Write-ExomemRegistryKeyNode {
+function Write-EvermatterRegistryKeyNode {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Node)
 
     New-Item -Path $Path -Force | Out-Null
@@ -1665,17 +1665,17 @@ function Write-ExomemRegistryKeyNode {
         New-ItemProperty -Path $Path -Name $entry.Key -Value $entry.Value.Value -PropertyType $entry.Value.Kind -Force | Out-Null
     }
     foreach ($entry in $Node["Subkeys"].GetEnumerator()) {
-        Write-ExomemRegistryKeyNode -Path (Join-Path $Path $entry.Key) -Node $entry.Value
+        Write-EvermatterRegistryKeyNode -Path (Join-Path $Path $entry.Key) -Node $entry.Value
     }
 }
 
-function Set-ExomemServiceParameterValues {
+function Set-EvermatterServiceParameterValues {
     param([Parameter(Mandatory)][string]$ServiceName, [Parameter(Mandatory)][hashtable]$Node)
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
-    Write-ExomemRegistryKeyNode -Path $key -Node $Node
+    Write-EvermatterRegistryKeyNode -Path $key -Node $Node
 }
 
-function Invoke-ExomemInstallNameMove {
+function Invoke-EvermatterInstallNameMove {
     param(
         [Parameter(Mandatory)][string]$NssmPath,
         [switch]$Undo,
@@ -1699,7 +1699,7 @@ function Invoke-ExomemInstallNameMove {
         return 1
     }
     # The receipt is keyed by the service name and names its paths, so the transition must finish first.
-    if (Test-Path -LiteralPath (Get-ExomemTransitionReceiptPath -ServiceName $src)) {
+    if (Test-Path -LiteralPath (Get-EvermatterTransitionReceiptPath -ServiceName $src)) {
         Write-Host "Cannot move this install: a failed install transition is waiting to resume. Finish it with -ResumeStoppedTransition, then ask for the move again."
         return 1
     }
@@ -1721,11 +1721,11 @@ function Invoke-ExomemInstallNameMove {
     $actions = @()
     $createdDst = $false
     try {
-        $wasRunning = ((Get-ExomemServiceStatus -Name $src) -eq "Running")
+        $wasRunning = ((Get-EvermatterServiceStatus -Name $src) -eq "Running")
         if ($wasRunning) {
             & $NssmPath stop $src | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "could not stop the service; nothing moved" }
-            if (-not (Wait-ExomemNssmServiceState -Name $src -Target "Stopped")) {
+            if (-not (Wait-EvermatterNssmServiceState -Name $src -Target "Stopped")) {
                 throw "could not stop the service; nothing moved"
             }
         }
@@ -1748,7 +1748,7 @@ function Invoke-ExomemInstallNameMove {
             if (Test-Path -LiteralPath $srcDir) {
                 [IO.Directory]::Move($srcDir, $dstDir)
                 $actions += @{Kind="move"; Source=$dstDir; Target=$srcDir}
-                New-ExomemDirectoryLink -Path $srcDir -Target $dstDir
+                New-EvermatterDirectoryLink -Path $srcDir -Target $dstDir
                 $actions += @{Kind="newlink"; Path=$srcDir}
             }
         }
@@ -1756,9 +1756,9 @@ function Invoke-ExomemInstallNameMove {
         & $NssmPath install $dst $application | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "could not register the renamed service" }
         $createdDst = $true
-        $values = Get-ExomemServiceParameterValues -ServiceName $src
-        $values = ConvertTo-ExomemMovedParameterNode -Node $values -From $srcDir -To $dstDir
-        Set-ExomemServiceParameterValues -ServiceName $dst -Node $values
+        $values = Get-EvermatterServiceParameterValues -ServiceName $src
+        $values = ConvertTo-EvermatterMovedParameterNode -Node $values -From $srcDir -To $dstDir
+        Set-EvermatterServiceParameterValues -ServiceName $dst -Node $values
         foreach ($property in @("Start", "Description", "DisplayName")) {
             $value = [string](& $NssmPath get $src $property 2>$null)
             if ($value) {
@@ -1775,10 +1775,10 @@ function Invoke-ExomemInstallNameMove {
         if ($wasRunning) {
             & $NssmPath start $dst | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "the renamed service did not start" }
-            if (-not (Wait-ExomemNssmServiceState -Name $dst -Target "Running")) { throw "the renamed service did not start" }
-            $settleMs = if ($script:ExomemInstallNameMoveSettleMs) { [int]$script:ExomemInstallNameMoveSettleMs } else { 2000 }
+            if (-not (Wait-EvermatterNssmServiceState -Name $dst -Target "Running")) { throw "the renamed service did not start" }
+            $settleMs = if ($script:EvermatterInstallNameMoveSettleMs) { [int]$script:EvermatterInstallNameMoveSettleMs } else { 2000 }
             Start-Sleep -Milliseconds $settleMs
-            if ((Get-ExomemServiceStatus -Name $dst) -ne "Running") { throw "the renamed service did not stay running" }
+            if ((Get-EvermatterServiceStatus -Name $dst) -ne "Running") { throw "the renamed service did not stay running" }
         }
         & $NssmPath remove $src confirm | Out-Null
         if ($LASTEXITCODE -ne 0 -or (Get-Service -Name $src -ErrorAction SilentlyContinue)) { throw "could not remove the source service" }
@@ -1804,13 +1804,13 @@ function Invoke-ExomemInstallNameMove {
             try {
                 if ($action.Kind -eq "newlink" -and (Test-Path -LiteralPath $action.Path)) { Remove-Item -LiteralPath $action.Path -Force }
                 elseif ($action.Kind -eq "move" -and (Test-Path -LiteralPath $action.Source)) { [IO.Directory]::Move($action.Source, $action.Target) }
-                elseif ($action.Kind -eq "link" -and -not (Test-Path -LiteralPath $action.Path)) { New-ExomemDirectoryLink -Path $action.Path -Target $action.Target }
+                elseif ($action.Kind -eq "link" -and -not (Test-Path -LiteralPath $action.Path)) { New-EvermatterDirectoryLink -Path $action.Path -Target $action.Target }
             } catch { $rollbackErrors += $_.Exception.Message }
         }
         if ($wasRunning) {
             & $NssmPath start $src 2>$null | Out-Null
             $startExit = $LASTEXITCODE
-            if (($startExit -ne 0) -or -not (Wait-ExomemNssmServiceState -Name $src -Target "Running")) {
+            if (($startExit -ne 0) -or -not (Wait-EvermatterNssmServiceState -Name $src -Target "Running")) {
                 $rollbackErrors += "the original service did not restart"
             }
         }
