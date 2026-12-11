@@ -2,7 +2,7 @@
 
 # Evermatter Cloud key custody
 
-Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
 
 Each cell reads and writes its backups with one object-store key. The key custodian creates
 that key. `cellctl` holds no credential that creates or deletes keys. In the founder account it holds no credential that
@@ -60,7 +60,7 @@ as unpinned. Those alerts are expected for that window.
 7. In `infra/contracts/active-secret-selection-v1.json`, set `k3s.cloud.exomem-cloud-cell-data-staging.active` to `v2`.
 8. Have the secret-release custodian sign a new registry pair, as "Signed active-secret registry" in [Secret handoff and rotation](cloud-secrets.md#signed-active-secret-registry) says.
 9. Merge the new ciphertext, the selection and the new pair under `infra/contracts/active-secret-registries/` through a pull request.
-10. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
+10. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
 11. Restart `cellctl` so that it reads the new Secret, and wait for the rollout:
     `kubectl --namespace exomem-cloud rollout restart deployment/cellctl && kubectl --namespace exomem-cloud rollout status deployment/cellctl --timeout=10m`
 12. Start an export of a running cell through the product. Expect it to reach `ready`. An import and a deletion's staging sweep use the same key under `cells/`.
@@ -276,7 +276,7 @@ Keep the source `stdin`, the value shape `json-object` and the key set `keyId`, 
     Expect the barrier to link to "Deliver the Secret".
 16. Merge the pull request as the repository's delivery rules say.
     Expect the merge on `main`.
-17. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair's `.json` and `.public.pem` files.
+17. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair's `.json` and `.public.pem` files.
     Expect both variables name existing files.
 18. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
     Expect `Applied active destination k3s.lock-extension.exomem-lock-extender-b2.active at v1`.
@@ -693,7 +693,7 @@ each new cell. Run release B right after release A.
    `kubectl label namespace exomem-key-custody app.kubernetes.io/managed-by=Helm`
 8. Annotate the namespace with the release name and the release namespace.
    `kubectl annotate namespace exomem-key-custody meta.helm.sh/release-name=exomem-platform meta.helm.sh/release-namespace=exomem-platform`
-9. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the
+9. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the
    `cloud-production-v2` pair under `infra/contracts/active-secret-registries/`.
    The pair adds the three cell-data credentials and drops `exomem-cloud-b2-key-management`.
    Dropping a destination does not delete its Secret. The old controller Secret stays until "Destroy the old controller key".
