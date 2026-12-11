@@ -2,7 +2,7 @@
 
 # Cloud operator access
 
-Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
 
 **Status:** the identity and audit procedures are rehearsed on the disposable
 K3s cluster of the cellctl live suite (`infra/cellctl/tests/test_k3s_integration.py`),
