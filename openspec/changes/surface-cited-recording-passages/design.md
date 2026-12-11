@@ -15,7 +15,7 @@
 - The added cost of a search stays bounded and does not grow with the number of sources that a note lists.
 - An agent that stops after `recall_context` gets the recording's lines on the note that cites it, even when that note fused past the lead limit.
 
-Out of scope: recordings that no compiled note lists, changes to the transcript lift, the governed projected path, the retrieve-inject hook's render, and translation. The proposal lists the deferred parts of the general defect.
+Out of scope: recordings that no compiled note or page lists, changes to the transcript lift, the governed projected path, the retrieve-inject hook's render, and translation. The proposal lists the deferred parts of the general defect.
 
 ## Decisions
 
@@ -81,65 +81,71 @@ No word list, vocabulary constant or special case decides anything in this step.
 
 `working_set.task_candidates` finds the recall leads, and `context_task.compile_context` serves them. The context catalogue keeps Evidence pages out of the leads (`vault.in_append_only_tree`), and this change keeps that rule. The recall policy admits Evidence pages (`recall_policy.is_recall_candidate`), so a recording's segments are rows of the resident recall matrix.
 
-The dense reading (`_resident_vector_paths`) scores every row of that matrix with one product, then masks the scores to the catalogue's allowed pages. It now also keeps the unmasked scores for the request, beside the turn vector that it already keeps (`remember_turn_vector`). The step encodes nothing and scores no row a second time.
+The dense reading (`_resident_vector_paths`) scores every row of that matrix with one product, then masks the scores to the catalogue's allowed pages. It now keeps the unmasked scores and the threshold for the request. The step encodes nothing and scores no row a second time.
 
-The step runs in `task_candidates` after fusion, where the leads are cut to the lead limit (`MAX_CANDIDATES`). It reads the turn's dense reading, or the focus's when the turn is empty. It runs only when that reading's state is `ready`. A restricted caller gets no dense reading, so the step does not run for it.
+The step runs in `task_candidates` after fusion, where the leads are cut to the lead limit (`MAX_CANDIDATES`). It reads the turn's dense reading, or the focus's when the turn is empty. It runs whenever that reading produced scores. Its stale rows are already left out, so a `lane_failed` state that a stale page elsewhere caused does not stop the step. A restricted caller gets no dense reading, so the step does not run for it.
+
+Like the other lanes, the step runs under `request_budget.leaving` with the projection reserve of the leads found so far, and under `lexstore.stopping_at_budget`.
 
 The evidence for this place: in a reproduced recall, the note that cites the recording ranked high in the dense reading and low in the keyword reading. It fused just past the lead limit. A step that only read the served leads would have served nothing.
 
 ### D8. Which recording qualifies
 
-The step ranks the pages outside the allowed set by their best row's score. It keeps the first `depth` of them, the dense reading's own depth. It reads their media type from the lexical catalogue's stored ranking rows (`lexstore.eligibility_metadata_result` with `ordering_only`), in the snapshot of the lexical reading. So no page is read to find a recording. A candidate is a recording when its media type is in `media_engines.SPEECH_KINDS`.
+The step uses the reading's own threshold. `chance_band.semantic_threshold` returns the level that `semantic_band` applies, computed over the admitted catalogue rows alone. A recording row is tested against that same level, so it neither moves the threshold nor gets a band of its own. When the admitted rows are too few to calibrate a threshold, the outcome is `dense_unavailable`.
 
-A recording must pass the admission legs of a lead, except the catalogue's eligibility rule. These legs are the caller's view, the release filter, the store's indexability and `egress.quick_page_visible`. A stale row answers for nothing, as in the dense reading.
+The step lists the pages outside the allowed set whose best row clears the threshold. On most calls no such page exists, and the step reads nothing. It applies the admission legs of a lead first, except the catalogue's eligibility rule. These legs are the caller's view, the release filter and the store's indexability, all path tests. A stale row answers for nothing, as in the dense reading.
 
-A recording qualifies when its best row clears `chance_band.semantic_band` at the dense reading's settings, and that row's segment holds a timed line. The band is computed over the admitted catalogue rows plus the rows of the admitted candidate recordings. This is the reading's own rule, applied as if those recordings were catalogue pages. A page that the caller may not read neither qualifies nor moves the band.
+A recording must also rank within the lead limit, as search's step requires a vector-lane rank within the call's `limit` (D2). Its rank counts the admitted catalogue pages and the admitted recordings whose best row scores higher. So the step reads stored ranking rows (`lexstore.eligibility_metadata_result` with `ordering_only`) only for admitted outside pages that fewer than `MAX_CANDIDATES` catalogue pages outrank. A candidate is a recording when its stored media type is in `media_engines.SPEECH_KINDS`. No page is read to find a recording.
 
-The step reads the segments of the cleared best rows in one read through the matrix's chunk proof, as search reads a selected chunk. It reads no page. A segment without a timed line would give a passage without a time, so its recording does not qualify.
-
-### D9. Which note carries the passage
+### D9. Which page carries the passage
 
 The step takes the qualifying recordings in score order. It asks the epistemic graph which pages name them in their `sources` field: the front-matter edges with origin `frontmatter` and anchor `sources`. A new helper beside `named_in_field` reads them in one query. The graph keys a link target by its path under the managed root, with `.md` supplied (`_page_rel`). So one key per recording matches a link by its vault path or by its path under the managed root, as `transcript_passages.cites_path` does. A bare file name does not match, as in search (D2).
 
-A citing note counts only when it is in the allowed set and its page type ranks as compiled (`note_types.ranks_as_compiled`). The step reads that type from the same stored ranking rows. The first recording with such a note wins, and a call serves at most one passage.
+A citing page counts only when it is in the allowed set, the turn slice does not serve it, and its page type ranks as compiled (`note_types.ranks_as_compiled`). That role covers compiled notes and entity pages. The step reads the page type from the stored ranking rows. The first recording with such a page wins, and a call serves at most one passage.
 
-If a citing note is among the leads, the passage rides the highest-ranked one. Otherwise the citing note whose best row scores highest joins the leads with the passage, at the end of the list. In a full list it takes the last place. The block then reports `lane_truncated`, and its diagnostics name the displaced lead. The recording itself never becomes a lead.
+If a citing page is among the leads, the passage rides the highest-ranked one. If the method-fit judgment selects a citing page, its method item carries the passage instead, because that item replaces the lead. Otherwise the citing page whose best row scores highest joins the leads with the passage, at the end of the list. In a full list it takes the last place. The block then reports `lane_truncated`, and `cited_recording.displaced` names the displaced lead. The recording itself never becomes a lead.
+
+The turn slice is another block with its own guard, so its items carry no passage. When the slice serves every citing page, the outcome is `left_out`.
 
 ### D10. The passage and the room
 
-`compile_context` projects the recording with a light `project_source`, which applies the admission legs again and records its version. `find_parts.matched_passage` then cuts the window that search would show for the best row's segment, which the step already read. So the window keeps whole timed lines and leaves out `provenance.withheld_spans`, as a search hit does.
+`compile_context` projects the recording with a light `project_source`, which applies the admission legs again and records its version. It reads the best row's segment text through the matrix's chunk proof, as search reads a selected chunk. That is a read of the vector store, not of the transcript. `find_parts.passage_in` with `whole_lines` then cuts the window once, from the projected body that the projection already read. It leaves out `provenance.withheld_spans`, as a search hit does. A window without a timed matched line gives no passage, and the outcome is `left_out`.
 
-Recall serves that window from its matched line on. The lines before it belong to the previous segment, and the reply's room is better spent on the lines that matched. The lead carries `recording_passage`:
+Recall serves that window from its matched line on. The lines before it belong to the previous segment, and the reply's room is better spent on the lines that matched. The carrier gets `recording_passage`:
 
 - `ref`, `read_ref` and `title` of the recording;
 - `at`, the matched line's time;
 - `text`, whole timed lines, each with its time and its speaker label when present;
-- `offset` and `length`, which count the recording's stored text.
+- `offset` and `length`, which count the recording's stored text, and `complete`;
+- `extracted_by`, `speaker_verification` and `asr_language` as the recording's front matter holds them, when present;
+- `reason`, one sentence that says the lines come from the cited recording's machine transcript.
 
-The passage counts against the task-context allowance, as `item_line` renders it. Recall seats the carrying lead and the matched line right after the selected methods. The passage then grows by whole lines into the room that the leads, their methods and first links leave, before the other links. This follows the pattern of a selected method: its plain line takes its seat first, and its contract fills the room that is left. The block still lists leads in rank order.
+The sentence rides the passage, not the lead's `reason`, because the compact reply keeps the passage and drops a lead's `reason`.
 
-The passage outranks the other leads because the step fires only when a recording clears the band and a note vouches for it. The passage then holds what the turn asks and the note leaves out. When even the matched line does not fit, the lead is served without the passage. The block reports `budget`, so `limits` says that more matched than the reply could hold.
+The passage counts against the task-context allowance, which already excludes the room that other blocks reserve. Recall seats the carrier and the matched line right after the selected methods. The matched line is cut with the existing line cutter (`_cut_lines`) to the size of its carrier without the passage, and then `complete` is false. So the matched line can push out about one lead. The passage then grows by whole lines into the room that the leads, their methods and first links leave, before the other links. This follows the pattern of a selected method: its plain line takes its seat first, and its contract fills the room that is left. The block still lists leads in rank order.
 
-The compact reply keeps `recording_passage` on its lead. The agenda change that is in flight edits `recall_summary.py`. This change adds the key to `ITEM_KEEP` after that change, or within it, by agreement.
+The passage outranks the other leads because the step fires only when a recording clears the reading's threshold within the lead limit and a compiled page vouches for it. The passage then holds what the turn asks and the page leaves out. `cited_recording.evicted` names each lead that the room did not hold while the passage was seated. When even the cut matched line does not fit, no item carries the passage, the outcome is `left_out`, and the block reports `budget`. So `limits` says that more matched than the reply could hold.
+
+The compact reply keeps `recording_passage` on its item through `recall_summary.ITEM_KEEP`. That one key is added with the agreement of the change that owns that file.
 
 ### D11. Access and the final guard
 
-The final guard rechecks the source version of each served lead. A lead that carries a passage passes only when its recording also passes the same light recheck. A failed recheck withholds the whole block, as a failed lead does. A deadline keeps the prefix of rechecked leads, so a lead and its passage stay together. `pin` keeps the recording's raw hash with the leads' hashes, and the reach of the reply adds the recording's path.
+The final guard rechecks the source version of each served item. An item that carries a passage passes only when its recording also passes the same light recheck. A failed recheck withholds the whole block, as a failed lead does. Under the deadline, the guard keeps the rechecked prefix: an item and its passage stay only when both rechecks passed, and otherwise both drop. `pin` keeps the recording's raw hash with the leads' hashes. The reach of the reply and the served context both record the recording's path, so a later read of it counts as a read of served context.
 
 ### D12. Visible outcome in recall
 
 The task-context block carries `cited_recording.outcome`, which the compact reply moves to `diagnostics` with every other block field:
 
-- `attached`: the passage rides a lead that discovery found.
-- `brought_in`: the citing note joined the leads with the passage. `cited_recording.displaced` names the lead that it displaced, if any.
-- `left_out`: the step chose a passage, and the reply did not hold its matched line, or the deadline stopped its lead's projection. The block reports `budget`.
-- `none_qualified`: no admitted candidate recording cleared the band.
-- `not_cited`: recordings qualified, and no allowed compiled note lists one by path.
-- `read_failed`: the lexical catalogue, the graph, the segments or the recording could not be read, or the recording's window no longer holds a timed line. The block reports `lane_failed`.
-- `dense_unavailable`: the turn has no `ready` dense reading. The reading's own state already reports why.
+- `attached`: the passage rides a lead that discovery found, or the method item that replaced it.
+- `brought_in`: the citing page joined the leads with the passage. `cited_recording.displaced` names the lead that it displaced, if any.
+- `left_out`: the step chose a recording, and no served item carries its passage. The turn slice serves every citing page, the window holds no timed line, the room cannot hold the cut matched line, or the deadline stopped the carrier's projection. The block reports `budget` when room or time was short.
+- `none_qualified`: no admitted recording cleared the threshold within the lead limit.
+- `not_cited`: recordings qualified, and no allowed compiled page lists one by path.
+- `read_failed`: the lexical catalogue, the graph, the segment or the recording could not be read. The block reports `lane_failed`.
+- `dense_unavailable`: the dense reading produced no scores, or too few admitted rows to calibrate its threshold. The reading's own state reports why.
 - `skipped_deadline`: the request deadline passed before the step's first read. The reply's `request_budget.skipped` names the step, so `limits` reports that time ran out.
 
-The step adds no `limits` sentence. The existing reasons `budget`, `lane_truncated` and `lane_failed` fire the existing sentences. Agent-facing text stays on the lead, and the outcome stays in the diagnostics part.
+The step adds no `limits` sentence. The existing reasons `budget`, `lane_truncated` and `lane_failed` fire the existing sentences. Agent-facing text stays on the carrier, and the outcome stays in the diagnostics part.
 
 ## Scale
 
@@ -147,7 +153,7 @@ The store target is 20,000 pages. The bar is the public MCP latency bar on the `
 
 A paired latency run, before and after, measures the cost on a reference where the step fires: notes that list timed recordings, with queries that reach them through the vector lane. A generated reference without cited timed recordings proves nothing about the step's cost. The goldens comparison reports how often the step fires.
 
-In recall, the step reuses the dense reading's scores. The pass that masks the rows to the allowed set also ranks the other pages by best row, so the rows are walked once. The step adds one band over the admitted rows plus the candidate recordings' rows, which costs what the reading's own band costs. It reads at most `depth` stored ranking rows, one graph query, one read of the cleared recordings' best segments, the ranking rows of the allowed citing notes, and the recording page for its projection and its passage. It runs only when the dense reading is `ready`. A paired latency run of `recall_context`, before and after, measures it on a reference where it fires.
+In recall, the step reuses the dense reading's scores and threshold. Listing the outside pages that clear the threshold costs one pass over the cleared rows. On most calls none clears, and the step reads nothing more. Otherwise it reads the stored ranking rows of the admitted outside pages that could rank within the lead limit, one graph query, the ranking rows of the allowed citing pages, one segment text, and the recording page for its projection. The passage is cut once from that projection. A paired latency run of `recall_context`, before and after, measures the step on a reference where it fires, including a recording with a 512 KB transcript.
 
 ## Risks
 
@@ -155,7 +161,8 @@ In recall, the step reuses the dense reading's scores. The pass that masks the r
 - **A weak vector match lands next to its note.** The rank gate admits only what a vector-mode search would return. The passage lets the agent judge it, and the explanation shows its similarity.
 - **The trim removes context that an agent used.** The trim removes at most one partial line on each side. `read_memory` at the offset still opens the full text.
 - **A note links its recording by bare file name.** The step does not match such a link. The note keeps its rank, and the recording behaves as today.
-- **A weak match in recall displaces a lead.** The band, the citation and the compiled role bound it, and a call serves one passage. The displaced lead is named in the diagnostics, and `lane_truncated` reports it.
-- **Many pages outside the catalogue outrank a recording.** The depth cut then leaves the recording out, and the outcome is `none_qualified`. The cut keeps the step's cost bounded.
-- **The graph lags a note's new `sources` link.** The outcome is `not_cited` until the graph catches up, as for every graph reader.
-- **The passage takes room from later leads.** Its matched line is one line, and the rest of the passage takes only the room that leads, methods and first links leave.
+- **A weak match in recall displaces a lead.** The threshold, the lead-limit rank, the citation and the compiled role bound it, and a call serves one passage. The diagnostics name the displaced lead, and `lane_truncated` reports it. The recall goldens count how often the step fires and what it displaces.
+- **Many pages outside the catalogue clear the threshold.** The step reads ranking rows only for admitted pages that could rank within the lead limit, so its reads stay bounded.
+- **The graph lags a page's new `sources` link.** The outcome is `not_cited` until the graph catches up, as for every graph reader.
+- **A machine transcript mishears a word.** The passage names the transcript engine, the speaker check and the language as the page records them, and says the lines come from a machine transcript.
+- **The passage takes room from later leads.** Its matched line is cut to the size of its carrier, so it can push out about one lead. The rest of the passage takes only the room that leads, methods and first links leave. The diagnostics name every lead that the room did not hold.

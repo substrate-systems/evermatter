@@ -17,28 +17,32 @@
 - [x] 3.2 Test the refusals: a recording outside the rank gate, a recording that the caller may not read, and an explicit `prefer_compiled`. Expect no placement and the outcome that the spec names.
 - [x] 3.3 Test that `passage_in` without `whole_lines` returns what it returned before, so projected passages do not change.
 - [x] 3.4 Test the outcomes `none_listed` and `skipped_deadline`.
-- [ ] 3.5 Run the real-model incident replay case `rainwater-recollection-reports-the-recordings-passage-with-time-and-label` on `main` and on this change, after section 4. Expect it to fail on `main` and pass on this change.
+- [ ] 3.5 Run the real-model incident replay case `rainwater-recollection-reports-the-recordings-passage-with-time-and-label` over repeats on `main` and on this change, after section 4. Compare the pass rate and how directly the answer quotes the moment. Assert `cited_recording.outcome` from each run's recall reply. Expect the agent to paraphrase the moment from the passage.
 - [ ] 3.6 Compare the retrieval goldens before and after, and report how often the step fires. Run a paired latency measurement, before and after, on a reference where the step fires. Evidence: a run file, noted in the PR.
 
 ## 4. Cited recording in recall
 
-- [ ] 4.1 In `_resident_vector_paths`, keep the unmasked row scores and the stale set for the request, beside the turn vector. In the same pass, rank the pages outside the allowed set by their best row.
-- [ ] 4.2 Beside `epistemic_graph.named_in_field`, add a reverse lookup. It returns the pages that name each given page in one front-matter field, in one query. It returns `None` while the graph cannot say.
-- [ ] 4.3 In `task_candidates`, after the lead cut, check the request deadline. Then take the first `depth` outside pages and read their media and page types from the stored ranking rows.
-- [ ] 4.4 Admit recordings through the lead admission legs, except catalogue eligibility. Compute the band over admitted rows plus recording rows. Read the cleared best segments in one read, and keep the timed ones.
-- [ ] 4.5 Find allowed compiled notes that cite a qualifying recording. Attach the passage to the highest-ranked citing lead, or bring in the best-scoring citing note in the last place. Record `cited_recording`, the displaced lead and `lane_truncated`.
-- [ ] 4.6 In `compile_context`, project the recording light and read the best row's chunk text. Cut the whole-line window from the matched line, without withheld spans.
-- [ ] 4.7 Seat the carrying lead and the matched line after the selected methods. Grow the passage by whole lines into the room left before other links. Otherwise report `left_out` and `budget`.
-- [ ] 4.8 Make `pin` and the final guard recheck the recording with its lead. Add the recording to the reply's reach.
-- [ ] 4.9 Keep `recording_passage` among the compact reply's lead keys in `recall_summary.ITEM_KEEP`. Land it after the agenda change that owns that file, or within it by agreement.
+- [ ] 4.1 Add `chance_band.semantic_threshold`, which returns the level that `semantic_band` applies, or `None` when it cannot calibrate. Make `semantic_band` use it.
+- [ ] 4.2 In `_resident_vector_paths`, keep the threshold and the unmasked scores. List the outside pages whose best non-stale row clears the threshold, with that row.
+- [ ] 4.3 Beside `epistemic_graph.named_in_field`, add a reverse lookup. It returns the pages that name each given page in one front-matter field, in one query. It returns `None` while the graph cannot say.
+- [ ] 4.4 In `task_candidates`, after the lead cut, run the step whenever the dense reading produced scores. Run it under `request_budget.leaving` and `lexstore.stopping_at_budget`.
+- [ ] 4.5 Apply the lead admission legs, except catalogue eligibility, to the outside pages. Read stored ranking rows only for pages within the lead-limit rank, and keep the recordings.
+- [ ] 4.6 Find the allowed compiled pages that cite a qualifying recording and that the turn slice does not serve. Choose the carrier: a citing lead, a selected method, or the best citing page in the last place.
+- [ ] 4.7 In `compile_context`, project the recording light and read the best row's segment text through the matrix's chunk proof. Cut the whole-line window once from the projected body, without withheld spans.
+- [ ] 4.8 Seat the carrier and the matched line, cut to the carrier's size, after the selected methods. Grow the passage into the room left before other links. Name every evicted lead.
+- [ ] 4.9 Pass the recording's `extracted_by`, `speaker_verification` and `asr_language` through, and say that the lines come from a machine transcript.
+- [ ] 4.10 Make `pin` and the final guard recheck the recording with its carrier. Record the recording in the reply's reach and in the served context.
+- [ ] 4.11 Keep `recording_passage` among the compact reply's lead keys in `recall_summary.ITEM_KEEP`. Land it after the agenda change that owns that file, or within it by agreement.
 
 ## 5. Recall proof
 
-- [ ] 5.1 Test through `recall_context` on a temporary vault with English distractor notes. A compiled note lists a timed recording in another language and fuses past the lead limit.
-- [ ] 5.2 In that test, a turn paraphrases a moment that the note omits. Expect `brought_in`, the displaced lead named, and a passage that opens on the matched line. Show that the test fails on `main` first.
-- [ ] 5.3 Test the refusals: a recording that the caller may not read, a recording that no compiled note cites by path, and a restricted caller. Expect no passage and the outcome that the spec names.
-- [ ] 5.4 Test a reply too small for the matched line, and a recording that changes before the final guard. Expect `left_out` with `budget`, and a withheld block.
-- [ ] 5.5 Run a paired latency measurement of `recall_context`, before and after, on a reference where the step fires. Evidence: a run file, noted in the PR.
+- [ ] 5.1 Test through `recall_context` on a temporary vault with more catalogue pages than the lexical depth. A compiled page cites a timed recording in another language, and it fuses past the lead limit.
+- [ ] 5.2 In that test, expect `brought_in`, the displaced lead named, and a passage that opens on the matched line with its transcript fields. Show that the test fails on `main` first.
+- [ ] 5.3 Test the refusals: a recording past the lead-limit rank, one that the caller may not read, one that no compiled page cites, and a restricted caller. Expect the outcomes that the spec names.
+- [ ] 5.4 Test a citing page that only the turn slice serves, and a selected method of a citing page. Expect `left_out`, and a passage on the method item.
+- [ ] 5.5 Test a reply too small for the matched line, and a recording that changes before the final guard. Expect `left_out` with `budget`, and a withheld block.
+- [ ] 5.6 Run the recall goldens before and after. Report how often the step fires and which leads it displaces. Evidence: a run file, noted in the PR.
+- [ ] 5.7 Run a paired latency measurement of `recall_context`, before and after, on a reference where the step fires. Include a recording with a 512 KB transcript. Evidence: a run file, noted in the PR.
 
 ## 6. Delivery
 

@@ -2,60 +2,84 @@
 
 ### Requirement: A recording can qualify by the dense reading in recall
 
-Recall SHALL rank the pages outside the context catalogue by a ready dense reading's scores, within its depth. It SHALL use the turn's reading, or the focus's when the turn is empty. An audio or video page that passes the caller's admission legs, except catalogue eligibility, SHALL qualify when its best row clears the reading's chance band. That row's segment SHALL hold a timed line. The band SHALL be computed over the admitted catalogue rows plus those recordings' rows.
+When the dense reading scores the turn, recall SHALL test the rows of pages outside the context catalogue against that reading's own chance threshold. An audio or video page that passes the caller's admission legs, except catalogue eligibility, SHALL qualify when its best row clears that threshold. That row SHALL also rank within the lead limit among the admitted catalogue pages and admitted recordings.
 
-#### Scenario: A recording that the turn paraphrases
+#### Scenario: A recording within the lead limit
 
-- **WHEN** the caller may read a timed recording, and the turn paraphrases one of its segments
-- **THEN** that segment's row clears the band, and the recording qualifies
+- **WHEN** a readable recording's best row clears the threshold, and fewer admitted pages and recordings than the lead limit score higher
+- **THEN** the recording qualifies
+
+#### Scenario: A recording past the lead limit
+
+- **WHEN** as many admitted catalogue pages as the lead limit score above a recording's best row
+- **THEN** the recording does not qualify
 
 #### Scenario: A recording that the caller may not read
 
-- **WHEN** a recording's segment would clear the band, and the caller's view hides the recording
-- **THEN** the recording does not qualify, and its rows do not enter the band
+- **WHEN** a recording's best row clears the threshold, and the caller's view hides the recording
+- **THEN** the recording does not qualify, and it takes no rank
 
-#### Scenario: A caller without a dense reading
+#### Scenario: A reading without a threshold
 
-- **WHEN** a restricted caller calls `recall_context`
+- **WHEN** the dense reading produced no scores, or too few admitted rows to calibrate its threshold
 - **THEN** no recording qualifies, and the outcome is `dense_unavailable`
 
-### Requirement: A cited recording's passage rides the note that cites it
+### Requirement: A cited recording's passage rides the page that cites it
 
-Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible compiled note that lists it in `sources` by path. It SHALL take the first such recording by score. If a citing note is a lead, the passage SHALL ride the highest-ranked one. Otherwise the best-scoring citing note SHALL join the leads with it, in the last place of a full list. A call SHALL serve at most one passage, and a recording SHALL never be a lead.
+Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible compiled page that lists it in `sources` by path. It SHALL take the best-scoring such recording. A citing lead SHALL carry the passage, else a selected method of a citing page. Otherwise the best-scoring citing page SHALL join the leads with it, in the last place of a full list. A call SHALL serve at most one passage, and a recording SHALL never be a lead.
 
-#### Scenario: The citing note is a lead
+#### Scenario: The citing page is a lead
 
 - **WHEN** a recording qualifies, and a lead lists it in `sources`
 - **THEN** that lead carries `recording_passage`, and the outcome is `attached`
 
-#### Scenario: The citing note fused past the lead limit
+#### Scenario: The citing page fused past the lead limit
 
-- **WHEN** a recording qualifies, the lead list is full, and its citing note is not a lead
-- **THEN** the citing note takes the last place and carries `recording_passage`
-- **AND** the outcome is `brought_in`, `cited_recording.displaced` names the lead that it displaced, and the block reports `lane_truncated`
+- **WHEN** a recording qualifies, the lead list is full, and no citing page is a lead
+- **THEN** the best-scoring citing page takes the last place and carries `recording_passage`
+- **AND** the outcome is `brought_in`, `cited_recording.displaced` names the displaced lead, and the block reports `lane_truncated`
 
-#### Scenario: No note cites the recording
+#### Scenario: No page cites the recording
 
-- **WHEN** a recording qualifies, and no catalogue-eligible compiled note lists it by path
-- **THEN** no lead carries a passage, and the outcome is `not_cited`
+- **WHEN** a recording qualifies, and no catalogue-eligible compiled page lists it by path
+- **THEN** no item carries a passage, and the outcome is `not_cited`
+
+#### Scenario: Only the turn slice serves the citing page
+
+- **WHEN** a recording qualifies, and the turn slice serves its only citing page
+- **THEN** no item carries a passage, and the outcome is `left_out`
 
 ### Requirement: The recall passage keeps whole timed lines within the reply's room
 
-The passage SHALL start at the matched line of the best row's whole-line window. It SHALL keep whole timed lines, each with its time and its speaker label when present. It SHALL leave out withheld spans. Its text SHALL count against the task-context allowance. The carrying lead and the matched line SHALL be seated after the selected methods, and later lines only in the room left before other links.
+Recall SHALL cut the passage once from the projected recording, from the matched timed line on. It SHALL keep whole timed lines with their times and speaker labels, and leave out withheld spans. The passage SHALL count against the task-context allowance. Its matched line SHALL be seated after the selected methods, cut to the size of its carrying item when longer and marked incomplete. Later lines SHALL take only room that the leads leave.
 
 #### Scenario: The passage opens on the matched line
 
-- **WHEN** a lead carries `recording_passage`
+- **WHEN** an item carries `recording_passage`
 - **THEN** its text starts with the matched line's time, `at` equals that time, and `read_memory` at its `offset` starts with that line
+
+#### Scenario: The passage takes room from leads
+
+- **WHEN** the room cannot hold every lead once the matched line is seated
+- **THEN** `cited_recording.evicted` names each lead that the room did not hold, and the block reports `budget`
 
 #### Scenario: The matched line does not fit
 
-- **WHEN** a passage qualifies, and the reply's room cannot hold its matched line
-- **THEN** the lead is served without `recording_passage`, the outcome is `left_out`, and the block reports `budget`
+- **WHEN** the room cannot hold even the cut matched line
+- **THEN** no item carries `recording_passage`, the outcome is `left_out`, and the block reports `budget`
 
-### Requirement: The final guard rechecks the cited recording with its lead
+### Requirement: A recall passage names its transcript
 
-A lead that carries a passage SHALL pass the final guard only when its recording also passes the same recheck. A failed recheck SHALL withhold the whole block, as a failed lead does. When the deadline cuts the rechecked prefix, a lead and its passage SHALL stay together. The reply's reach SHALL include the recording.
+`recording_passage` SHALL carry the recording's `extracted_by`, `speaker_verification` and `asr_language` front-matter values when the page has them, unchanged. It SHALL also say that its lines come from the cited recording's machine transcript.
+
+#### Scenario: A transcript with a recorded engine
+
+- **WHEN** a recording's front matter names `extracted_by` and `asr_language`
+- **THEN** `recording_passage` carries both values as the page holds them
+
+### Requirement: The final guard rechecks the cited recording with its carrier
+
+An item that carries a passage SHALL pass the final guard only when its recording also passes the same recheck. A failed recheck SHALL withhold the whole block, as a failed lead does. Under the deadline, the guard SHALL keep the item and its passage only when both rechecks passed, and drop both otherwise. The served context SHALL record the recording, so that a later read of it counts as a read of served context.
 
 #### Scenario: The recording changes before the guard
 
@@ -68,7 +92,7 @@ The task-context block SHALL carry `cited_recording.outcome`, which the compact 
 
 #### Scenario: A read fails
 
-- **WHEN** the graph cannot say which notes cite a qualifying recording
+- **WHEN** the graph cannot say which pages cite a qualifying recording
 - **THEN** the outcome is `read_failed`, the block reports `lane_failed`, and the leads stay as discovery found them
 
 #### Scenario: The deadline passes first
