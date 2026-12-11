@@ -11,7 +11,12 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(cd -- "${script_dir}/../.." && pwd -P)"
 sops_bin="${SOPS_BIN:-sops}"
 ansible_playbook_bin="${ANSIBLE_PLAYBOOK_BIN:-ansible-playbook}"
-tmpfs_root="${EXOMEM_SECRET_TMPFS_DIR:-${XDG_RUNTIME_DIR:-}}"
+# Same rule as operator_settings.py, which shell cannot import; the EXOMEM_ name goes when task 5.1 of rename-agent-surfaces-to-evermatter removes the old names.
+if [[ -n "${EVERMATTER_SECRET_TMPFS_DIR:-}" && -n "${EXOMEM_SECRET_TMPFS_DIR:-}" && "${EVERMATTER_SECRET_TMPFS_DIR}" != "${EXOMEM_SECRET_TMPFS_DIR}" ]]; then
+  echo "EVERMATTER_SECRET_TMPFS_DIR and EXOMEM_SECRET_TMPFS_DIR are both set to different values: unset one of them" >&2
+  exit 2
+fi
+tmpfs_root="${EVERMATTER_SECRET_TMPFS_DIR:-${EXOMEM_SECRET_TMPFS_DIR:-${XDG_RUNTIME_DIR:-}}}"
 inventory=""
 playbook="${repo_root}/infra/ansible/site.yml"
 ansible_config="${repo_root}/infra/ansible/ansible.cfg"
@@ -76,7 +81,7 @@ if [[ -z "${inventory}" || ! -f "${inventory}" || ! -f "${playbook}" || ! -f "${
   exit 2
 fi
 if [[ -z "${tmpfs_root}" || ! -d "${tmpfs_root}" ]]; then
-  echo "EXOMEM_SECRET_TMPFS_DIR or XDG_RUNTIME_DIR must name an existing tmpfs" >&2
+  echo "EVERMATTER_SECRET_TMPFS_DIR or XDG_RUNTIME_DIR must name an existing tmpfs" >&2
   exit 2
 fi
 

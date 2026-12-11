@@ -360,7 +360,7 @@ First complete "Deliver the Secret", "Pin the key in the watcher", "Rehearse on 
    Set `lockExtender.enabled` to `true`. Keep `retentionDays` equal to the bucket's default retention and `marginDays` equal to the watcher's margin.
    Expect the file to hold `lockExtender.enabled: true` and a digest for the image.
 2. Render the chart.
-   `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c 'keycustodian.lock_extender'`
+   `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" | grep -c 'keycustodian.lock_extender'`
    Expect `1`. The chart refuses a threshold at or above R, an image without a digest, and a namespace that `cellctl` can write.
 3. Do "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release).
    Expect the extender's objects and a custodian Deployment image change if the digest changes. Review other release changes separately.
@@ -679,7 +679,7 @@ each new cell. Run release B right after release A.
 
 ### Prepare release A
 
-1. Set `EXOMEM_PLATFORM_VALUES` and `EXOMEM_UPGRADE_DIR`, as "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release) says.
+1. Set `EVERMATTER_PLATFORM_VALUES` and `EVERMATTER_UPGRADE_DIR`, as "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release) says.
 2. Run this read-only query for exports on the control database. Expect no rows.
    `SELECT export_id, cell_id, observed_state FROM exomem_cloud_exports WHERE observed_state IS NULL OR observed_state IN ('packing','ready') OR upload_id IS NOT NULL OR archive_version_id IS NOT NULL;`
 3. Run this read-only query for imports. Expect no rows.
@@ -703,7 +703,7 @@ each new cell. Run release B right after release A.
 12. List the Secret of the key custodian. Release B needs it.
     `kubectl --namespace exomem-key-custody get secret exomem-key-custodian-b2`
 13. Save the live values of the release as a reference. They are private: keep them out of tickets and chat.
-    `helm get values exomem-platform --namespace exomem-platform > "$EXOMEM_UPGRADE_DIR/live-values.yaml"`
+    `helm get values exomem-platform --namespace exomem-platform > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/live-values.yaml"`
 14. Remove `cellctl.b2AccountId` and `cellctl.b2KeyManagementSecretName` from the private values file. The chart schema refuses both keys.
 15. Set `cellData.backupBucketName`, `cellData.backupBucketId` and `cellData.stagingBucketName` from the `infra/terraform/cell-data` outputs.
     The staging bucket must differ from the backup bucket.
@@ -716,7 +716,7 @@ each new cell. Run release B right after release A.
 21. If the release has a key custodian image of its own, set `keyCustodian.image` to `ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>`, the digest from "Choose the releases". The schema refuses the key custodian without it.
 
 Expected result: the private values file holds the keys above. Its render has no `key-custod` object.
-`helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c key-custod`
+`helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" | grep -c key-custod`
 prints `0`.
 
 ### Run release A
@@ -736,7 +736,7 @@ prints `0`.
 11. Do "Verify" in the same runbook.
 12. Read the `cellctl` pod again. If `RESTARTS` is above 0, find the cause before release B.
 13. Compare the converted cells with all cells, for each desired state.
-   `psql "$EXOMEM_CELLCTL_DSN" --command "SELECT desired_state, count(*) AS cells, count(cell_root_key_wrapped) AS converted FROM exomem_cloud_cells GROUP BY desired_state ORDER BY desired_state"`
+   `psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT desired_state, count(*) AS cells, count(cell_root_key_wrapped) AS converted FROM exomem_cloud_cells GROUP BY desired_state ORDER BY desired_state"`
 
 Expected result: the `cellctl` pod is Ready and has 0 restarts. Every cell pod is Ready and was replaced once.
 In the query of step 13, `converted` equals `cells` for each `running` and `read_only` row, and it is 0 for `deleted`.

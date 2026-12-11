@@ -289,7 +289,7 @@ is [Rotate the agent token](cloud-dedicated-host.md#rotate-the-agent-token). Run
 the wrapper with the selected versions:
 
 ```bash
-export EXOMEM_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}"
+export EVERMATTER_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}"
 export SOPS_AGE_KEY_FILE=/secure/operator/exomem-hosted.agekey
 
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"

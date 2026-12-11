@@ -166,10 +166,9 @@ def deploy_settings(deploy: ModuleType, deploy_token: str) -> Any:
     """The workflow's settings, read from its own environment keys. The GitHub keys are required by the
     parser and unused by the Substrate client."""
 
-    # `Settings.from_env` and the cloud-deploy workflow's secret and variable names read these as EXOMEM_ only.
     return deploy.Settings.from_env({
         "GITHUB_REPOSITORY": "rehearsal/rehearsal", "GH_TOKEN": "not-used-by-the-rehearsal",
-        "EXOMEM_SUBSTRATE_URL": PUBLIC_BASE_URL, "EXOMEM_DEPLOY_TOKEN": deploy_token,
+        "EVERMATTER_SUBSTRATE_URL": PUBLIC_BASE_URL, "EVERMATTER_DEPLOY_TOKEN": deploy_token,
     })
 
 
@@ -1116,8 +1115,9 @@ class Rollout:
         runner = RunbookRunner(blocks, kubeconfig, ctx.stack.workdir / "runbook-home", os.environ["PATH"],
                                (secrets.admin_token, secrets.deploy_token))
         runner.configure_curl(ctx.resolver, tls.SUBSTRATE_HOST)
-        # The runbook's blocks read the operator's variables, which carry the control plane's EXOMEM_ names.
-        loaded = {"EXOMEM_ADMIN_TOKEN": secrets.admin_token, "EXOMEM_SUBSTRATE_URL": PUBLIC_BASE_URL}
+        # The runbook's blocks read the operator's variables. The admin token keeps the control plane's own
+        # EXOMEM_ name, because the runbook has the operator load it under the name of the control plane setting.
+        loaded = {"EXOMEM_ADMIN_TOKEN": secrets.admin_token, "EVERMATTER_SUBSTRATE_URL": PUBLIC_BASE_URL}
         fix_forward = {**loaded, "FIXED_IMAGE": canary_image, "FIXED_TAG": RELEASE_RESUMED}
         held_cell = {**loaded, "CELL_ID": b, "FIXED_IMAGE": canary_image}
         # (heading, block counted from 1, the variables loaded, what it must print)
