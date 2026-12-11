@@ -651,7 +651,7 @@ def test_a_restored_replica_that_says_store_does_not_lock_out_a_root_that_saw_th
     """A sync that brings back an old replica: the root that already merged the rollback starts,
     because it knows the decision is older. Its next publication meets the publisher's own digest
     guard, which flags a replica that this store did not write; the replica republishes only
-    through `exomem collections adopt-local`. That guard is separate and is not under test."""
+    through `evermatter collections adopt-local`. That guard is separate and is not under test."""
     join_as_other_root(vault, tmp_path, monkeypatch)
     assert migrate_apply(vault) == 0
     saved = replica.replica_path(vault).read_bytes()

@@ -141,7 +141,7 @@ def structured(result):
     return getattr(result, "structuredContent", None) or getattr(result, "structured_content", None) or {}
 
 async def main(mode, marker):
-    headers = {"Authorization": "Bearer " + os.environ["EXOMEM_CLOUD_CELL_TOKEN"]}
+    headers = {"Authorization": "Bearer " + (os.environ.get("EVERMATTER_CLOUD_CELL_TOKEN") or os.environ["EXOMEM_CLOUD_CELL_TOKEN"])}
     async with httpx.AsyncClient(headers=headers, timeout=180) as http, streamable_http_client(
         "http://127.0.0.1:8765/mcp", http_client=http
     ) as streams:
@@ -1460,7 +1460,7 @@ def check_provider_process_chain(cluster: drill_cluster.Cluster, agent: drill_cl
             "lvm_version": drill_cluster.agent_shell(agent, "/sbin/lvm version").stdout.strip(),
         }
         result = cluster.server.kubectl(
-            *prefix, "env", "EXOMEM_RESERVATION_RUNNER=disposable-github-runner",
+            *prefix, "env", "EVERMATTER_RESERVATION_RUNNER=disposable-github-runner",
             "PROOF_VG=cells", "PROOF_POOL=pool0", f"PROOF_FENCE_TAG=proof.{run_id}",
             "PROOF_PROVIDER_LOCKS=/run/topolvm", f"PROOF_NATIVE_LOCKS=/proc/1/root{host_root}/native-locks",
             f"PROOF_EVIDENCE=/proc/1/root{host_root}/evidence", f"LVM_SYSTEM_DIR={host_root}/lvm",

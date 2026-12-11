@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 DEBOUNCE_SECONDS = 1.0
 
 #: Fallback poll with no local signal, so debt enqueued by another process (a
-#: CLI `exomem index`, a second server) is still picked up here.
+#: CLI `evermatter index`, a second server) is still picked up here.
 IDLE_POLL_SECONDS = 30.0
 
 #: First retry after a drain that made no progress.

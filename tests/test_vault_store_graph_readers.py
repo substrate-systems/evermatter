@@ -1978,6 +1978,7 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
     """A legacy alias still resolves to its row but cannot qualify a unit through a removed item file."""
     from test_collection_store_migration import WORK
 
+    from evermatter import semantic_contract
     from evermatter.collection_store import aliases, conversion
 
     (retired,) = writer.connection.execute(
@@ -1987,12 +1988,19 @@ def test_a_retired_collection_alias_cannot_supply_an_ordinary_family_endpoint(se
     assert conversion.convert(served, WORK, why="Retire item files for a boundary check")["phase"] == "complete"
     assert not (served / retired).exists()
     assert aliases.retired(writer.connection, retired) is not None
+    title = retired.removesuffix(".md")
+    write.commit(writer, put("Knowledge Base/Notes/Retired title.md", (
+        f"---\ntitle: {title}\n---\n\n# Former item\n"
+    ).encode()))
     with read.request_snapshot(served):
         canonical, warning = vaults.normalize_wikilink(
-            retired.removesuffix(".md"), served,
-            resolver=vaults.WikilinkResolver.from_entries(served, ()),
+            title, served,
+            resolver=vaults.WikilinkResolver.from_entries(served, (("Knowledge Base/Notes/Retired title.md", title),)),
         )
-    assert (canonical, warning) == (retired.removesuffix(".md"), None)
+        corpus = semantic_contract.build_corpus_context(served)
+        resolved = semantic_contract.resolve_corpus_wikilinks(corpus, (title,))[title]
+    assert (canonical, warning) == (title, None)
+    assert (resolved.status, resolved.path) == ("retired", None)
     source = "Knowledge Base/Notes/Retired origin.md"
     write.commit(writer, put(source, (
         "# Retired origin\n\n## Claim\n- relations: derived_from: [[" + retired + "]]\n\n"
@@ -2158,6 +2166,38 @@ def test_relation_matching_keeps_units_symmetry_unavailable_instances_and_withhe
     assert answers() == before["owner"]
     with request_scope(EXTERNAL):
         assert answers() == before["external"]
+
+
+@pytest.mark.parametrize("twin_withheld", [True, False])
+@pytest.mark.parametrize("title", ["Garden greenhouse plan", "Garden / greenhouse plan"])
+def test_a_link_to_a_title_keeps_its_edge_for_a_reader_whether_or_not_a_withheld_page_shares_it(
+    vault, title, twin_withheld,  # noqa: F811
+):
+    """A restricted reader's graph answers as the vault without the withheld pages would.
+
+    The link resolves to the visible page for this reader either way, so the page that links it
+    stays a participant. A title that holds "/" must be read like any other title.
+    """
+    visible = "Knowledge Base/Notes/Greenhouse.md"
+    source = "Knowledge Base/Notes/Planner.md"
+    pages = {
+        visible: f'---\ntitle: "{title}"\ntype: note\n---\n# Plan\n\nThe visible plan.\n',
+        source: f"---\ntitle: Planner\ntype: note\n---\n# Planner\n\nSee [[{title}]].\n",
+    }
+    if twin_withheld:
+        pages["Knowledge Base/Notes/Hidden/Greenhouse.md"] = (
+            f'---\ntitle: "{title}"\ntype: note\ntags: [secret]\n---\n# Plan\n\nA withheld plan.\n'
+        )
+    write_pages(vault, pages)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    with request_scope(EXTERNAL):
+        answer = index.relation_participants(
+            [], anchor=visible, keep=egress.edge_view(vault, None),
+            resolver=lambda: find.recall_resolver_snapshot(vault),
+        )
+    assert answer.paths == frozenset({source})
 
 
 @pytest.mark.parametrize("change", ["store commit", "policy", "caller"])
@@ -3061,6 +3101,11 @@ def test_a_store_commit_advances_the_resident_resolver_to_what_a_rebuild_holds(s
         "title shared with another page": put(beacon, b"---\ntitle: Rival Theory\n---\n# Beacon\n"),
         "stem shared with another page": put(twin, b"---\ntitle: Beacon twin\n---\n# Beacon\n"),
         "stem no longer shared": change(deletes=(write.PageDelete(twin),)),
+        # A title with "/" is a link name too: this one reads as the path of another page.
+        "title reads as another page's path": put(
+            beacon, b"---\ntitle: Knowledge Base/Notes/Tide\n---\n# Beacon\n"
+        ),
+        "title no longer reads as that path": put(beacon, b"---\ntitle: Beacon\n---\n# Beacon\n"),
         "move": change(moves=(write.PageMove(beacon, f"{INSIGHTS}/Beacon Moved.md"),)),
         "Unicode name": put(
             "Knowledge Base/Notes/Café Fähre.md",

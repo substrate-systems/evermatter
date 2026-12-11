@@ -37,7 +37,7 @@ from .governance import principal, raw_protection
 
 TOKEN_PREFIX = "exomem-upload:"
 RESUMABLE_PREFIX = "exomem-upload-resumable:"
-#: Lanes a ticket may name. The import lane is a ticket's alone: bearer tokens and `exomem attach` stay on the two lanes.
+#: Lanes a ticket may name. The import lane is a ticket's alone: bearer tokens and `evermatter attach` stay on the two lanes.
 HANDOFF_LANES = (*upload_tokens.UPLOAD_LANES, held_uploads.IMPORT_LANE)
 _TICKET_BYTES = 32
 STORE_DIRNAME = "upload-handoffs"
@@ -613,7 +613,7 @@ def prepare_upload(
         who = replace(principal.effective_principal(), administrative_ingress=False)
         cloud = cloud_cell.is_cloud_issuer_family(who.issuer_family)
         if cloud and lane == held_uploads.IMPORT_LANE:
-            # A Cloud cell takes an import as an encrypted archive from `exomem cloud import`; this unpacker is not on that path.
+            # A Cloud cell takes an import as an encrypted archive from `evermatter cloud import`; this unpacker is not on that path.
             raise ValueError(
                 "UPLOAD_LANE_UNAVAILABLE: lane import is for a personal server. "
                 "A folder reaches Evermatter Cloud with `evermatter cloud import <folder>` on the person's computer")

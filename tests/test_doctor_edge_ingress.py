@@ -1,4 +1,4 @@
-"""`exomem doctor`'s `edge-ingress` section (design.md Decision 3): verifies the
+"""`evermatter doctor`'s `edge-ingress` section (design.md Decision 3): verifies the
 public apex is fronted by the HA edge worker rather than tunnel-direct.
 Network probes are stubbed at the same module-level seams as the `ha` profile
 tests (`_probe_get`, `_probe_get_authorized`, `urllib.request.urlopen`)."""

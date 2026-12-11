@@ -822,7 +822,7 @@ class SessionAuthority:
         # of any other account is suspended: it is refused while that account is
         # not allowed and validates again if it is re-allowed, so a mistaken edit
         # of EVERMATTER_GITHUB_USER_ID never forces every client to re-authorize.
-        # Ending a former account's sessions for good is `exomem auth revoke
+        # Ending a former account's sessions for good is `evermatter auth revoke
         # --all` (a generation bump). None (no configured account) keeps
         # validating exactly as before.
         self.allowed_github_user_id = allowed_github_user_id

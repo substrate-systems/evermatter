@@ -1449,17 +1449,25 @@ def store_reader(path: Path, pool: ReaderPool | None = None, *, oldest: int | No
     return pool.lend(head=False, oldest=oldest)
 
 
+def apply_query_memory_policy(conn: sqlite3.Connection) -> None:
+    """Bound a query connection's memory: a small page cache, no memory map, and TEMP on disk.
+
+    Changing `temp_store` deletes every TEMP object, so a caller creates its TEMP objects after this.
+    """
+    conn.execute("PRAGMA cache_size=-8192")
+    conn.execute("PRAGMA mmap_size=0")
+    conn.execute("PRAGMA temp_store=FILE")
+    conn.execute("PRAGMA temp.cache_size=-1024")
+
+
 def open_query_reader(path: Path, *, busy_timeout_ms: int = 200) -> sqlite3.Connection:
     """A dedicated read-only main database with private, disk-backed TEMP."""
     # This is a new connection, never a pooled reader whose protection changes.
     conn = open_reader(path, busy_timeout_ms=busy_timeout_ms, governed=False)
     try:
         conn.execute("PRAGMA query_only=OFF")
-        conn.execute("PRAGMA cache_size=-8192")
-        conn.execute("PRAGMA mmap_size=0")
-        conn.execute("PRAGMA temp_store=FILE")
-        conn.execute("PRAGMA temp.cache_size=-1024")
-        # Changing `temp_store` deletes every TEMP object, so the governed views come after it.
+        apply_query_memory_policy(conn)
+        # The governed views are TEMP objects, so they come after the memory policy.
         from ..vault_store import governed_views
 
         governed_views.install(conn)

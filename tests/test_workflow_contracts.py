@@ -321,6 +321,34 @@ def test_contract_storage_uses_configured_kb_name_and_rejects_casefolded_filenam
         workflow_contracts.save_contract(tmp_path, second, why="reviewed")
 
 
+def test_a_contract_save_is_refused_beside_a_file_that_only_nfkc_tells_apart(tmp_path: Path) -> None:
+    """A path opens one name per NFKC spelling, so `A（B）.md` and `A(B).md` together make both unreadable."""
+    from evermatter import workflow_contracts
+    from evermatter.init import init_vault
+
+    init_vault(tmp_path)
+    # A contract title is NFKC-stable, so the full-width file is one that a person named by hand.
+    older = _write_contract(
+        tmp_path,
+        _proposal(
+            contract_id="123e4567-e89b-12d3-a456-426614174001", key="delivery-one", title="Older"
+        ),
+        "検索の契約（RRF）.md",
+    )
+    second = workflow_contracts.parse_proposal(
+        _proposal(
+            contract_id="123e4567-e89b-12d3-a456-426614174002",
+            key="delivery-two",
+            title="検索の契約(RRF)",
+        )
+    )
+
+    with pytest.raises(workflow_contracts.WorkflowContractError, match="PATH_CONFLICT"):
+        workflow_contracts.save_contract(tmp_path, second, why="reviewed")
+
+    assert sorted(path.name for path in older.parent.glob("*RRF*")) == [older.name]
+
+
 def test_manual_filename_rename_preserves_identity_and_body_edit_only_causes_drift(tmp_path: Path) -> None:
     from evermatter import workflow_contracts
     from evermatter.init import init_vault

@@ -38,7 +38,7 @@ from evermatter.service_ingress import (
     LocalListener,
     ServiceIngress,
 )
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example"
 AUDIENCE = f"{ISSUER}/mcp"
@@ -60,7 +60,7 @@ class _NeverExternalVerifier:
 
 
 def _probe_app(vault: Path, *, auth: Any, middleware: list | None = None) -> Any:
-    mcp = server.ExomemFastMCP("local-ingress-probe", auth=auth)
+    mcp = server.EvermatterFastMCP("local-ingress-probe", auth=auth)
     mcp.add_middleware(AuthorizationSessionMiddleware(vault))
 
     @mcp.tool(name=TOOL_NAME)
@@ -104,8 +104,8 @@ def _authorities(tmp_path: Path) -> tuple[SessionAuthority, SessionAuthority]:
     return public, local
 
 
-def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> ExomemSessionOAuthProxy:
-    return ExomemSessionOAuthProxy(
+def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> EvermatterSessionOAuthProxy:
+    return EvermatterSessionOAuthProxy(
         session_authority=public,
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",
@@ -739,6 +739,87 @@ async def test_rest_on_local_ingress_does_not_need_the_rest_key_configured(
     assert local.status_code == 200, local.text
     assert public.status_code == 503
     assert kinds == ["owner-local"]
+
+
+@pytest.mark.anyio
+async def test_signed_rest_withholds_a_settlement_refusal_after_issuer_failure(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from evermatter import (
+        auth_sessions,
+        write_intake,
+        write_intake_kept,
+        write_intake_redeem,
+        writer_lease,
+    )
+
+    identifier = "c" * 32
+    ref = write_intake.ref_for(identifier)
+    prepare_outage = issuer_unreadable = seeded = marked_refusal = False
+    revalidate = auth_sessions.origin_login_state_sync
+    reaches = write_intake_redeem.reaches
+    invoke = writer_lease.invoke_command
+
+    def authority(who, *, require_owner=False):
+        if issuer_unreadable and require_owner:
+            return auth_sessions.OriginLogin.UNREADABLE
+        return revalidate(who, require_owner=require_owner)
+
+    def check_reach(*args, **kwargs):
+        nonlocal issuer_unreadable
+        permitted = reaches(*args, **kwargs)
+        if prepare_outage:
+            issuer_unreadable = True
+        return permitted
+
+    def seed_and_settle(command, vault, *args, **kwargs):
+        nonlocal seeded, issuer_unreadable
+        if marked_refusal:
+            write_intake.require_receipt_release(principal_module.effective_principal())
+            issuer_unreadable = True
+            raise write_intake_kept.held_read_first_refusal("Fixture note", ref=ref)
+        if command.name == "triage_memory" and not seeded:
+            caller = principal_module.effective_principal()
+            with write_intake._write(vault, create=True) as database:
+                database.execute(
+                    "INSERT INTO intake (id, command, principal, state, kept_custody, error_code, "
+                    "accepted_at, updated_at, next_attempt_at) VALUES (?, 'remember', ?, 'kept', 1, 'SCHEMA_ENUM', 1, 1, 1)",
+                    (identifier, json.dumps(write_intake.principal_record(caller))),
+                )
+            seeded = True
+        return invoke(command, vault, *args, **kwargs)
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
+    monkeypatch.setattr(write_intake_redeem, "reaches", check_reach)
+    monkeypatch.setattr(writer_lease, "invoke_command", seed_and_settle)
+
+    async with _real_doors(real_worker) as doors:
+        headers = {"authorization": f"Bearer {real_worker.local_token}"}
+
+        async def settle(selected):
+            response = await doors.local.post("/api/triage_memory", headers=headers, json={
+                "ref": selected, "action": "settle", "outcome": "superseded", "why": "Check the earlier save.",
+            })
+            assert selected not in response.text
+            return {key: value for key, value in response.json()["error"].items() if key != "request_id"}
+
+        assert (await settle(ref))["code"] == "KEPT_SAVE_NOT_UNKNOWN"
+        missing_ref = write_intake.ref_for("f" * 32)
+        assert (await settle(missing_ref))["code"] == "QUEUED_WRITE_NOT_FOUND"
+        prepare_outage = True
+        existing = await settle(ref)
+        assert issuer_unreadable
+        issuer_unreadable = False
+        missing = await settle(missing_ref)
+        assert existing == missing
+        assert missing["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+
+        # A regular receipt refusal can carry details even when it did not originate in settlement.
+        issuer_unreadable = False
+        marked_refusal = True
+        assert await settle(ref) == missing
 
 
 @pytest.mark.anyio

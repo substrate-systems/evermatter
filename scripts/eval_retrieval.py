@@ -1,4 +1,4 @@
-"""Offline retrieval-quality eval harness for exomem.
+"""Offline retrieval-quality eval harness for Evermatter.
 
 Runs `find()` against the REAL vault (embeddings ENABLED) over a golden query
 set and reports NDCG@5/@10, MRR, recall@10 — so every ranking change becomes a
@@ -11,7 +11,7 @@ Usage:
     uv run python scripts/eval_retrieval.py --sweep          # rrf_k x compiled_boost grid
     uv run python scripts/eval_retrieval.py --sweep --include-rerank --markdown
 
-This is a dev/eval tool: it imports exomem directly and needs the bge model
+This is a dev/eval tool: it imports Evermatter directly and needs the bge model
 (it force-enables embeddings). It writes nothing to the vault.
 """
 
@@ -34,8 +34,10 @@ SRC = HERE.parent / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-# The eval MUST run with live vectors — undo any inherited test/service disable.
-os.environ.pop("EVERMATTER_DISABLE_EMBEDDINGS", None)
+# The eval MUST run with live vectors — undo any inherited test/service disable. The package is not imported
+# yet, so an earlier spelling would be adopted as EVERMATTER_ on import: clear every spelling first.
+for _prefix in ("EVERMATTER_", "EXOMEM_", "KB_MCP_"):
+    os.environ.pop(_prefix + "DISABLE_EMBEDDINGS", None)
 
 from evermatter import __version__ as EXOMEM_VERSION  # noqa: E402
 from evermatter import eval_metrics as metrics  # noqa: E402

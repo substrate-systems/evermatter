@@ -101,7 +101,7 @@ def cell(vault, monkeypatch):
     try:
         yield key, app, vault
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 @contextmanager
@@ -118,7 +118,7 @@ def _cell_with_keys(monkeypatch, *, upload_key: bool, proof_key: bool):
     try:
         yield key, app
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 @pytest.fixture
@@ -131,7 +131,7 @@ def enforcing_cell(vault, monkeypatch):
     try:
         yield key, app
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 def _run(app, scenario):
@@ -296,7 +296,7 @@ _ADOPTING = {
 
 
 def _hold_through_the_cli(key, app, tmp_path, capsys, lane):
-    """The agent's `exomem attach`: a held handle for the original, issued to LOGIN_A."""
+    """The agent's `evermatter attach`: a held handle for the original, issued to LOGIN_A."""
     descriptor = _run(app, lambda client: _tool(
         client, "upload_files", _prepare_arguments(lane), _mcp_origin(key, LOGIN_A)))
     (tmp_path / "handoff.json").write_text(json.dumps(descriptor))
@@ -709,7 +709,7 @@ def test_stateful_cloud_mcp_keeps_the_bearer_gate(vault, monkeypatch, caplog):
         assert _run(app, scenario) == (401, 200)
         assert _credential_events(caplog) == []
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 @pytest.mark.parametrize("transport", ["http", "sse"])
@@ -721,7 +721,7 @@ def test_bearer_free_cell_refuses_a_stateful_transport(vault, monkeypatch, trans
         with pytest.raises(cloud_cell.CloudConfigError, match="requires a cell bearer"):
             mcp.http_app(transport=transport, stateless_http=False)
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 def test_cell_without_a_bearer_starts_and_accepts_a_proof(vault, monkeypatch):
@@ -739,7 +739,7 @@ def test_cell_without_a_bearer_starts_and_accepts_a_proof(vault, monkeypatch):
 
         handoff, neither = _run(app, scenario)
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
     assert handoff["upload_url"] == UPLOAD_URL and handoff["committed"] is False
     assert neither.status_code == 401
@@ -754,7 +754,7 @@ def test_a_gateway_proof_must_satisfy_the_routes_required_scopes(vault, monkeypa
         app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
         response = _run(app, lambda client: _list_tools(client, bearer=False, headers=_mcp_origin(key, LOGIN_A)))
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
     assert response.status_code == 403
     assert response.json()["error"] == "insufficient_scope"

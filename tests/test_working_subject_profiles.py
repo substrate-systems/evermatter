@@ -42,7 +42,7 @@ from evermatter import (
     unit_corrections,
     vocabulary_topics,
 )
-from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.cli_ops import OpError
 from evermatter.governance import principal
 from evermatter.writer_lease import invoke_command
@@ -374,6 +374,23 @@ def test_binding_a_folder_outside_git_serves_that_folder_and_unbinding_restores_
     assert list(_served(served)) == ["cooking"]
     assert after["domain_profiles"]["state"] == "empty"
     assert (profiles_vault / REGISTRY).read_text(encoding="utf-8") == registry_before
+
+
+def test_the_vault_the_command_binds_in_comes_from_the_vault_path_setting(
+    profiles_vault, tmp_path, monkeypatch, capsys
+) -> None:
+    """With no `--vault`, `project bind` finds the vault by `EVERMATTER_VAULT_PATH`, the name that the rest of the CLI reads."""
+    _registry(profiles_vault, ATLAS.replace("    repositories:\n      - github.com/acme/atlas\n", ""))
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    monkeypatch.chdir(loose)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(profiles_vault))
+
+    bound = cli._dispatch_main(["project", "bind", "atlas"])
+
+    assert bound == 0
+    assert "VAULT_NOT_FOUND" not in capsys.readouterr().err
+    assert "workspaces:" in (profiles_vault / REGISTRY).read_text(encoding="utf-8")
 
 
 NO_REPOSITORY = ATLAS.replace("    repositories:\n      - github.com/acme/atlas\n", "")

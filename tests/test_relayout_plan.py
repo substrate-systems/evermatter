@@ -1,4 +1,4 @@
-"""The relayout plan, read through `exomem store-mode relayout --plan` from a generated nested vault.
+"""The relayout plan, read through `evermatter store-mode relayout --plan` from a generated nested vault.
 
 Every expected value below is the fixture's own arithmetic or a walk of the generated files,
 never the planner's output. The fixture sits in `relayout_fixture.py`.

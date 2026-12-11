@@ -673,11 +673,18 @@ def register_rest_facade(
                         origin = authorization_request.WireOrigin(
                             asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound_principal),
                         )
+                        receipt_refusal = None
                         with (authorization_request.wire_origin_scope(origin),
                               authorization_request.records_release_scope(records_release)
                               if records_release else nullcontext()):
-                            result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
-                        if write_intake.drainer_for(vault_root) is not None:
+                            try:
+                                result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
+                            except cli_ops.OpError as exc:
+                                if not signed or not delivery.receipt:
+                                    raise
+                                # A stored receipt's refusal needs the same wire checks as its successful reply.
+                                receipt_refusal, result = exc, None
+                        if receipt_refusal is None and write_intake.drainer_for(vault_root) is not None:
                             from . import write_intake_notice
 
                             notice = await run_in_threadpool(
@@ -715,7 +722,7 @@ def register_rest_facade(
                             else:
                                 await run_in_threadpool(check_boundary)
                         preview_response = None
-                        if check is not None:
+                        if check is not None and receipt_refusal is None:
                             with request_budget.checking(check):
                                 if await run_in_threadpool(managed_preview_stop, vault_root, bound_principal) is None:
                                     raise authorization_request.AuthorizationContextUnavailable
@@ -753,6 +760,8 @@ def register_rest_facade(
                     async def finalize():
                         def release(response):
                             def rewrite(change):
+                                if receipt_refusal is not None:
+                                    return response
                                 named = change(result)
                                 return response if named is result else RestJSONResponse(
                                     cli_ops.envelope(True, data=named),
@@ -767,11 +776,13 @@ def register_rest_facade(
 
                         try:
                             response = preview_response
-                            if response is None:
+                            if response is None and receipt_refusal is None:
                                 response = await run_in_threadpool(RestJSONResponse, cli_ops.envelope(True, data=result))
                             await check_origin()
                             response = await run_in_threadpool(release, response)
                         except write_intake._ReceiptCountsUnavailable:
+                            if receipt_refusal is not None:
+                                return await refuse(authorization_request.AuthorizationContextUnavailable(), "OP_ERROR")
                             response = RestJSONResponse(cli_ops.envelope(
                                 True, data=write_intake.withhold_receipt_counts(result),
                             ))
@@ -785,6 +796,8 @@ def register_rest_facade(
                         except response_errors as exc:
                             return await refuse(exc, "OP_ERROR")
 
+                        if receipt_refusal is not None:
+                            return await refuse(receipt_refusal, "OP_ERROR")
                         return observe_after_send(response, log_success)
 
                     send_receipt = observation_deferred = True

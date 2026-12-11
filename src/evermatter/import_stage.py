@@ -1,7 +1,7 @@
 """The member manifest of a staged import: which files of `_Imports/<import_id>/` adoption may remove.
 
 Two writers record the same list, one for each route that stages a folder: the Cloud import Job in
-its receipt, and `exomem import` in a stage record when an import finishes. Both live in the vault's
+its receipt, and `evermatter import` in a stage record when an import finishes. Both live in the vault's
 state folder, outside the vault. A restore, a moved vault and a hand-made `_Imports/` folder have
 none, so nothing in them is consumable.
 """

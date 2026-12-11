@@ -214,7 +214,7 @@ def test_serving_runtime_reclaims_abandoned_parts_and_receipts_without_a_request
         base_url=f"http://{host}:{port}", trust_env=False, timeout=10,
     ) as client:
         assert client.get("/health").status_code == 200
-        activation = mcp._exomem_local_runtime_activation
+        activation = mcp._evermatter_local_runtime_activation
         startup_deadline = time.monotonic() + 10
         # The runtime publishes and starts its thread under its lock, so read the thread under it.
         while True:

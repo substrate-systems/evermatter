@@ -657,16 +657,17 @@ CLI_REST_POINTER = (
 )
 
 
-#: The write surface's own carrier for `write-time-identity-candidates`
-#: (design D2): the only text every connected client -- one with no hook, no
-#: skill, nothing but the tool schema -- is certain to read. One sentence,
-#: on `remember` and `replace_memory`'s `content` parameter only: those are
-#: the two whole-page writers a note's full set of named identities passes
-#: through, where `observe_memory`'s single-unit `content` and `edit_memory`'s
-#: `operation` are not the note's own prose.
+#: The write surface's own carrier for linking and creating identities
+#: (`write-time-identity-candidates` design D2; `teach-linking-on-public-writes`): the only
+#: text every connected client -- one with no hook, no skill, nothing but the tool schema --
+#: is certain to read. One sentence, read by the `remember` and `replace_memory` `content`
+#: parameters and by the listed `create_note.content` and `add_observation.text` descriptions.
+#: The leaf `observe_memory` `content` and `edit_memory` `operation` do not read it.
+#: It names no entity types: those live in the vocabulary registry, which an owner extends.
 LINK_NAMED_IDENTITIES_GUIDANCE = (
-    "Wikilink the people, organisations, places, equipment and products this "
-    "note names, whether or not a page exists yet."
+    "Wikilink each person or thing the text names that could have an Entity page, "
+    "even with no page yet; if the text is about one with no page, resolve it and "
+    "create its Entity, as capture allows."
 )
 
 
@@ -732,7 +733,7 @@ def render_concise(
     metadata = ", ".join(f"`{row}`" for row in rich["metadata_syntax"])
     breadth_block = "\n".join(portable["examples"]["breadth"])
     return (
-        f"<!-- exomem-semantic-authoring:v{contract.version} "
+        f"<!-- evermatter-semantic-authoring:v{contract.version} "
         f"{contract.content_digest} -->\n"
         "## Semantic authoring contract\n\n"
         f"{routes['destination_fitness']}\n\n"

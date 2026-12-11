@@ -141,23 +141,24 @@ def evaluate(
     resolver: Callable[[], vault.WikilinkResolver],
     status_basis: lifecycle_statuses.Basis,
     type_basis: note_types.Basis,
+    visible: Callable[[str], bool] | None = None,
 ) -> Coverage:
     """Judge every page `source` names in `ingested_into`.
 
-    `lookup` returns the parsed page at a vault-relative path, or None when the
-    caller has no such page to see. The audit passes its admitted pages, so a page
-    a caller may not read reports as missing, exactly as it would in a vault
-    without it. `resolver` is called only when the Source names a derivative.
+    `lookup` reads pages in scope for coverage. `visible` controls which resolver candidates the
+    caller may see. A ranking can omit a page from coverage even though it can compete for a title.
+    `resolver` is called only when the Source names a derivative.
     """
     references = _entries(source.frontmatter.get("ingested_into"))
     if not references:
         return Coverage(())
     snapshot = resolver()
+
     # A note that cites a Source this one corrects cites the same stored bytes, so it counts as citing this one.
-    accepted = (source.rel_path, *_corrected_paths(root, source, lookup=lookup, resolver=snapshot))
+    accepted = (source.rel_path, *_corrected_paths(root, source, lookup=lookup, resolver=snapshot, visible=visible))
     derivatives: list[Derivative] = []
     for reference in references:
-        path = source_closure.locate(root, reference, resolver=snapshot)
+        path = source_closure.locate(root, reference, resolver=snapshot, visible=visible)
         page = lookup(path) if path is not None else None
         if page is None:
             derivatives.append(Derivative(reference, None, MISSING, None, False))
@@ -165,7 +166,7 @@ def evaluate(
         status_class = status_basis.classify(
             page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter
         ).lifecycle_class
-        claim_resolved = _claims(root, page, accepted, snapshot, type_basis)
+        claim_resolved = _claims(root, page, accepted, snapshot, type_basis, visible)
         derivatives.append(
             Derivative(reference, page.rel_path, _reason(status_class, claim_resolved), status_class, claim_resolved)
         )
@@ -178,6 +179,7 @@ def _corrected_paths(
     *,
     lookup: Callable[[str], ParsedPage | None],
     resolver: vault.WikilinkResolver,
+    visible: Callable[[str], bool] | None,
 ) -> tuple[str, ...]:
     """The pages `source` corrects, nearest first, as far as the caller can see them.
 
@@ -185,9 +187,13 @@ def _corrected_paths(
     """
     paths: list[str] = []
     page: ParsedPage | None = source
+
     while page is not None and len(paths) < source_corrections.MAX_HOPS:
         reference = page.frontmatter.get("supersedes")
-        path = source_closure.locate(root, reference, resolver=resolver) if isinstance(reference, str) else None
+        path = (
+            source_closure.locate(root, reference, resolver=resolver, visible=visible)
+            if isinstance(reference, str) else None
+        )
         if path is None or path in paths or path == source.rel_path:
             break
         paths.append(path)
@@ -201,10 +207,11 @@ def _claims(
     source_paths: Sequence[str],
     resolver: vault.WikilinkResolver,
     type_basis: note_types.Basis,
+    visible: Callable[[str], bool] | None,
 ) -> bool:
     """Whether the page's `sources:` claim resolves to one of `source_paths` under source closure."""
     return any(
-        source_closure.resolve_reference(root, value, resolver=resolver) in source_paths
+        source_closure.resolve_reference(root, value, resolver=resolver, visible=visible) in source_paths
         for value in source_closure.claims_in(page.frontmatter, type_basis)
     )
 

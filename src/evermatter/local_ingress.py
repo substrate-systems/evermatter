@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 #: The local door's issuer and audience. Neither can be a public base URL, so
 #: the public authority refuses every local session and vice versa.
+# Protocol strings that stay `exomem` (D0): issued tokens and registered clients carry them.
 LOCAL_ISSUER = "urn:exomem:local-ingress"
 LOCAL_AUDIENCE = "urn:exomem:local-ingress/mcp"
 LOCAL_SCOPES = ("exomem:read", "exomem:write")
@@ -54,11 +55,11 @@ LOCAL_SCOPES = ("exomem:read", "exomem:write")
 class LocalIngressAccessToken(AccessToken):
     """An access token only the local-ingress branch constructs.
 
-    Deliberately not an `ExomemSessionAccessToken`: it can never satisfy the
+    Deliberately not an `EvermatterSessionAccessToken`: it can never satisfy the
     remote-owner provenance rule.
     """
 
-    EXOMEM_LOCAL_INGRESS_PROVENANCE: ClassVar[bool] = True
+    EVERMATTER_LOCAL_INGRESS_PROVENANCE: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,7 @@ def is_local_grant_token(token: object) -> bool:
     return (
         grant is not None
         and token is grant.access_token
-        and getattr(type(token), "EXOMEM_LOCAL_INGRESS_PROVENANCE", False) is True
+        and getattr(type(token), "EVERMATTER_LOCAL_INGRESS_PROVENANCE", False) is True
     )
 
 

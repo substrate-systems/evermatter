@@ -1,4 +1,4 @@
-"""`exomem cell-original-offer`: offer one original from a backup snapshot to a serving cell's fixity.
+"""`evermatter cell-original-offer`: offer one original from a backup snapshot to a serving cell's fixity.
 
 The operator's offer Job runs this beside the serving pod. It mounts only the volume's host root, never the vault, so
 the volume itself keeps this command from writing the vault. It reads its request (snapshot, vault-relative path,

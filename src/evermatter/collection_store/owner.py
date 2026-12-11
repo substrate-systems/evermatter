@@ -45,7 +45,7 @@ def _live(root: Path) -> Path:
 
 
 def backup(vault_root, *, destination=None, stream=None, timeout=300.0, include_derived=False) -> dict:
-    """`exomem collections backup`: a validated single-file snapshot, never a copy of the live files.
+    """`evermatter collections backup`: a validated single-file snapshot, never a copy of the live files.
 
     The snapshot passes integrity, foreign-key, schema, identity and lineage checks
     before it replaces ``destination`` atomically or streams to ``stream``. The

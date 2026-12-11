@@ -809,7 +809,7 @@ def test_ss_socket_without_visible_pid_is_not_reported_unbound(tmp_path: Path) -
                 builtin command "$@"
             }
             . "$1"
-            exomem_assert_listener_unbound 8765
+            evermatter_assert_listener_unbound 8765
             ''',
             "listener-proof",
             str(COMMON_SH),
@@ -854,7 +854,7 @@ def test_ss_mixed_visible_and_hidden_listeners_are_not_a_complete_pid_proof(
                 builtin command "$@"
             }
             . "$1"
-            exomem_listener_pids 8765
+            evermatter_listener_pids 8765
             ''',
             "ambiguous-listener-proof",
             str(COMMON_SH),
@@ -933,9 +933,9 @@ def test_posix_resume_refuses_a_detached_non_listening_writer_until_it_exits(
     assert created.returncode == 0, created.stderr
     driver = """
         . "$1"
-        exomem_service_is_stopped() { return 0; }
-        exomem_listener_pids() { return 0; }
-        exomem_assert_stopped_resume_authority \
+        evermatter_service_is_stopped() { return 0; }
+        evermatter_listener_pids() { return 0; }
+        evermatter_assert_stopped_resume_authority \
             "$2" "$3" exomem "$4" "$5" "$6" 8765
     """
 
@@ -1054,11 +1054,11 @@ def test_posix_failed_start_publishes_new_listener_before_resume_can_be_authoriz
     assert transitioned.returncode == 0, transitioned.stderr
     publish_driver = r'''
         . "$1"
-        exomem_listener_pids() {
+        evermatter_listener_pids() {
             [[ "$1" == 8765 ]] && printf '%s\n' "$LISTENER_PID"
             return 0
         }
-        exomem_publish_failed_transition_receipt \
+        evermatter_publish_failed_transition_receipt \
             "$2" "$3" exomem "$4" "$5" "$6" 8765 "$TARGET_WORKER_PID"
     '''
     env = os.environ.copy()
@@ -1097,9 +1097,9 @@ def test_posix_failed_start_publishes_new_listener_before_resume_can_be_authoriz
 
     resume_driver = r'''
         . "$1"
-        exomem_service_is_stopped() { return 0; }
-        exomem_listener_pids() { return 0; }
-        exomem_assert_stopped_resume_authority \
+        evermatter_service_is_stopped() { return 0; }
+        evermatter_listener_pids() { return 0; }
+        evermatter_assert_stopped_resume_authority \
             "$2" "$3" exomem "$4" "$5" "$6" 8765
     '''
 
@@ -1199,14 +1199,14 @@ def test_posix_failed_start_proof_failure_retains_preaccepted_phase(
         driver = r'''
             . "$1"
             if [[ "$FAILURE_MODE" == unavailable ]]; then
-                exomem_listener_pids() { return 2; }
+                evermatter_listener_pids() { return 2; }
             elif [[ "$FAILURE_MODE" == unattributable ]]; then
-                exomem_listener_pids() { printf 'hidden\n'; return 0; }
+                evermatter_listener_pids() { printf 'hidden\n'; return 0; }
             else
-                exomem_listener_pids() { return 0; }
-                exomem_update_transition_receipt() { return 1; }
+                evermatter_listener_pids() { return 0; }
+                evermatter_update_transition_receipt() { return 1; }
             fi
-            exomem_publish_failed_transition_receipt \
+            evermatter_publish_failed_transition_receipt \
                 "$2" "$3" exomem "$4" "$5" "$6" 8765 2147482999
         '''
         env = os.environ.copy()
@@ -1238,9 +1238,9 @@ def test_posix_failed_start_proof_failure_retains_preaccepted_phase(
                 "-c",
                 r'''
                 . "$1"
-                exomem_service_is_stopped() { return 0; }
-                exomem_listener_pids() { return 0; }
-                exomem_assert_stopped_resume_authority \
+                evermatter_service_is_stopped() { return 0; }
+                evermatter_listener_pids() { return 0; }
+                evermatter_assert_stopped_resume_authority \
                     "$2" "$3" exomem "$4" "$5" "$6" 8765
                 ''',
                 "posix-failed-start-resume-refusal",
@@ -1901,7 +1901,7 @@ def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path, isolation_flag
         encoding="utf-8",
     )
     result = subprocess.run(
-        ["bash", "-c", '. "$1"; exomem_managed_runtime_dir "$2" "$3"', "bash", str(COMMON_SH), str(unit), sys.executable],
+        ["bash", "-c", '. "$1"; evermatter_managed_runtime_dir "$2" "$3"', "bash", str(COMMON_SH), str(unit), sys.executable],
         text=True,
         capture_output=True,
         check=False,
@@ -2039,13 +2039,13 @@ def test_windows_installer_gates_remote_and_verifies_before_success() -> None:
     # upgrade.ps1 performs them identically instead of duplicating them.
     common = (ROOT / "scripts" / "_service-common.ps1").read_text(encoding="utf-8")
 
-    assert "Install-ExomemPackage" in text
+    assert "Install-EvermatterPackage" in text
     assert '[string]$Profile = "standard"' in text
     assert '"uv", "pip", "install", "--upgrade", "--refresh-package", "exomem", "--python", $Python, $pkg' in common
     assert '"[embeddings,media]"' in common
     # #578: installing is not deploying. The installer shares this helper, so a
     # fresh venv that ends up with nothing in it has to fail here too.
-    assert "Assert-ExomemInstallApplied" in common
+    assert "Assert-EvermatterInstallApplied" in common
     assert "function Test-McpEndpoint" in text
     assert "-SkipHttpErrorCheck" in text
     assert "OAuth is not enforced" in text

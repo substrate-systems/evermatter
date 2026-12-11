@@ -1,4 +1,4 @@
-"""`exomem cell-media-manifest`: what one backup snapshot can still reach in the media store.
+"""`evermatter cell-media-manifest`: what one backup snapshot can still reach in the media store.
 
 The backup Job runs this on the clone that restic backs up, and stores the output inside the
 snapshot (collect-released-media D5). The manifest lists every stored reference, Trash included,

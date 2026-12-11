@@ -215,10 +215,10 @@ function Get-IdentitySetting {
     # names: the installer publishes the service environment as EVERMATTER_X while an operator's
     # dotenv may still say EXOMEM_X, and both name one setting. Any other name is read as written.
     param([hashtable]$Values, [string]$Name, [string]$Source)
-    $prefix = $script:ExomemSettingPrefixes | Where-Object { $Name.StartsWith($_, [StringComparison]::Ordinal) } | Select-Object -First 1
+    $prefix = $script:EvermatterSettingPrefixes | Where-Object { $Name.StartsWith($_, [StringComparison]::Ordinal) } | Select-Object -First 1
     $canonical = if ($prefix) { 'EVERMATTER_' + $Name.Substring($prefix.Length) } else { $Name }
     $lookup = { param($literal) if ($Values.ContainsKey($literal)) { [string]$Values[$literal] } else { $null } }.GetNewClosure()
-    return Resolve-ExomemSetting -Name $canonical -Source $Source -Lookup $lookup
+    return Resolve-EvermatterSetting -Name $canonical -Source $Source -Lookup $lookup
 }
 
 function Get-IdentityContract {

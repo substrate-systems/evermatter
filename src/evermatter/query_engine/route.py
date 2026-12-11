@@ -34,7 +34,7 @@ from . import (
 from .runtime import QueryError, QueryLimits
 
 VERSION = 1
-CHAPTERS = ("collections", "import")
+CHAPTERS = ("collections", "import", "sql")  # nosemgrep: ep-word-set -- the chapters chapter() implements
 #: Where a refusal points the caller, and whether the same request can succeed later.
 _REPAIRS = {
     "QUERY_BUSY": ("query", store_connection.READ_REMEDIES["QUERY_BUSY"], True),
@@ -287,6 +287,7 @@ def contract() -> dict:
                 {"action": "query", "collection": "<collection>", "query": {"version": VERSION}}),
             "grammar": {"tool": "schema_memory",
                         "args": {"subject": "query-engine", "operation": "inspect", "name": "collections"}},
+            "sql": _sql_pointer(),
             "modes": list(validation.MODES), "execution_profiles": list(validation.PROFILES),
             "item_keys": {
                 "default_order": (
@@ -302,6 +303,17 @@ def contract() -> dict:
                 "key_range": (
                     f"On an {item_keys.ORDERED_V1} collection, a key range bound must be the exact spelling "
                     "of an item key (lowercase base32hex); an equality that no key spells matches no row.")}}
+
+
+def _sql_pointer() -> dict:
+    """Where the SQL mode starts: its route without a collection, and its chapter."""
+    from . import governed_sql
+
+    return {"route": capabilities.active_call_route(
+                "record_memory", {"action": "query", "query": {"version": VERSION, "sql": "<one SELECT>"}}),
+            "chapter": capabilities.active_call_route(
+                "schema_memory", {"operation": "inspect", "subject": "query-engine", "name": "sql"}),
+            "when": governed_sql.WHEN, "setting": governed_sql.setting()}
 
 
 def chapter(name: str | None) -> dict:
@@ -329,6 +341,10 @@ def chapter(name: str | None) -> dict:
                               "totals by rollup. omitted lists each recommendation a budget stopped.",
                 },
                 "unavailable": ["import into a file-mode collection: IMPORT_UNAVAILABLE"]}
+    if name == "sql":
+        from . import governed_sql
+
+        return {**head, "capability": "collection-sql", **governed_sql.sql_contract()}
     limits = validation.LIMITS
     return {
         **head, "capability": "collection-query",
@@ -401,7 +417,8 @@ def chapter(name: str | None) -> dict:
                                     "QUERY_INPUT_LIMIT", "QUERY_ARGUMENT_CONFLICT", "QUERY_UNAVAILABLE",
                                     *_REPAIRS})},
         "unavailable": [
-            "joins, having, text and graph: use dotted reference paths instead of joins",
+            "joins and having in this grammar: use dotted reference paths, or a SQL statement (the sql chapter)",
+            "text and graph",
             "percentile and distinct_count",
             "a path through a many-valued reference: expand it in related",
             "execution_profile analytics on row queries",

@@ -37,7 +37,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
-from functools import cache, cached_property, partial, wraps
+from functools import cached_property, partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -319,6 +319,9 @@ def _unapplied_of(result: Any) -> dict[str, Any] | None:
 class _ResendCommit:
     # A store thread gets a copy of the request context. Both threads share this evidence.
     complete: bool = False
+    #: The title of a save whose earlier attempt may have added this call's content already ("" names its target):
+    #: the committed reply tells the agent once (OpenSpec settle-unknown-save-outcomes, decision 6).
+    second_copy: str | None = None
 
 
 _RESEND_COMMIT: ContextVar[_ResendCommit | None] = ContextVar("exomem_resend_commit", default=None)
@@ -2933,7 +2936,7 @@ class LeaseCoordinatorClient:
 
     def release_holder(self, holder_replica_id: str, fencing_token: int) -> LeaseRecord:
         """Release on behalf of ANY holder, not just this client's own
-        configured `replica_id` — the ops-only `exomem lease release`
+        configured `replica_id` — the ops-only `evermatter lease release`
         cross-device path (R6). No coordinator change needed: the server
         already keys `/release` on the body's `replica_id` + `fencing_token`
         rather than the caller's own identity (the bearer token is a single
@@ -3423,8 +3426,9 @@ def _mutation_outcome_unknown_error() -> OpError:
     return OpError(
         "MUTATION_OUTCOME_UNKNOWN",
         "the executing process terminated before recording this mutation's outcome",
-        "Verify whether the mutation landed and reconcile before submitting any new mutation; "
-        "retries with this identity will remain fail-closed.",
+        "Read the target to check whether the change landed before you send anything. An identical retry cannot "
+        "run. If the change is missing and still wanted, use a current target version or a new request key "
+        "when the client offers one.",
         details={"status": "uncertain", "committed": None, "abandoned": True},
     )
 
@@ -3959,10 +3963,15 @@ class IdempotencyStore:
             return None if terminal is None else terminal.get("state") == "committed"
         return None
 
-    def has_identity(self, key: str) -> bool:
+    def has_identity(self, key: str, *, deadline: float | None = None) -> bool:
         """Choose an existing replay namespace without reserving or decoding it."""
+        query = "SELECT 1 FROM mutations WHERE key = ?"
+        if deadline is not None:
+            if not self.path.exists():
+                return False
+            return self._foreground_row(query, (key,), subject="the replay namespace", deadline=deadline) is not None
         with self._connect() as conn:
-            return conn.execute("SELECT 1 FROM mutations WHERE key = ?", (key,)).fetchone() is not None
+            return conn.execute(query, (key,)).fetchone() is not None
 
     def has_retained_claim(self, origin: ReplayOrigin) -> bool:
         """Inspect an original mutation without taking over its execution or reconciling it."""
@@ -3981,6 +3990,28 @@ class IdempotencyStore:
         if type(row[3]) in {int, float} and math.isfinite(row[3]) and row[3] > threshold:
             return True
         return not self._expired_row(row, now, origin.expires_after)
+
+    def completed_claim(self, origin: ReplayOrigin) -> Any | None:
+        """The original identity's completed result within its retry window, else None. Takes no claim.
+
+        A give-up that its sender sends again runs under its own login: this read finds a landing that another
+        sign-in's identical call made meanwhile (OpenSpec settle-unknown-save-outcomes, decision 4).
+        """
+        now = self.clock()
+        row = self._foreground_row(
+            "SELECT digest, state, result, updated_at FROM mutations WHERE key = ? AND state = 'completed' "
+            "AND updated_at > ?", (origin.key, now - origin.expires_after),
+            subject="the original mutation claim",
+        )
+        if row is None or row[0] != origin.digest:
+            return None
+        try:
+            completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
+        except Exception:  # noqa: BLE001 - an unreadable result proves nothing here
+            return None
+        if completed == _OUTCOME_UNKNOWN_TERMINAL or _write_effect(completed) is not WriteEffect.COMPLETE:
+            return None
+        return project_terminal(completed)
 
     def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
         """Whether a queued save's attempt under this replay identity left a retained refusal.
@@ -4018,15 +4049,19 @@ class IdempotencyStore:
         )
 
     def _foreground_row(
-        self, sql: str, parameters: tuple[Any, ...], *, subject: str,
+        self, sql: str, parameters: tuple[Any, ...], *, subject: str, deadline: float | None = None,
     ) -> tuple[Any, ...] | None:
         """One row read without the writer and within the foreground claim allowance.
 
         TimeoutError means the allowance ran out; any other error means the read itself failed.
         """
-        deadline = time.monotonic() + _FOREGROUND_CLAIM_READ_SECONDS
+        now = time.monotonic()
+        limit = now + _FOREGROUND_CLAIM_READ_SECONDS
+        deadline = limit if deadline is None else min(limit, deadline)
+        if deadline <= now:
+            raise TimeoutError(f"{subject} could not be checked in time")
         try:
-            with self._connect(timeout=_FOREGROUND_CLAIM_READ_SECONDS, read_only=True) as conn:
+            with self._connect(timeout=deadline - now, read_only=True) as conn:
                 conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
                 row = conn.execute(sql, parameters).fetchone()
         except sqlite3.OperationalError as error:
@@ -4224,12 +4259,16 @@ class IdempotencyStore:
         on_rollback: Callable[[Exception], None] | None = None,
         claim_input: tuple[str, str | None] | None = None,
         on_unsettled_refusal: Callable[[Exception], None] | None = None,
+        unknown_hold: Callable[[], Any] | None = None,
     ) -> Any:
         """Run `operation` once under the idempotency claim for `key`.
 
         `claim_input` is the covered save's input (its capture text and receipt vault root), stored on the claim for
         a dead owner's sweep; the terminal update clears it. `on_unsettled_refusal` hears an uncommitted refusal at
-        the claim's delete site, where an abandoned request keeps its input.
+        the claim's delete site, where an abandoned request keeps its input. `unknown_hold` is given for a call that
+        the intake can keep: when the call meets its own unknown terminal, it reads the intake rows that may hold the
+        call and returns their answer, a result or a refusal to raise, or None, which ends the terminal and runs the
+        call (OpenSpec settle-unknown-save-outcomes, decision 2).
         """
         from . import source_result_custody
 
@@ -4248,6 +4287,7 @@ class IdempotencyStore:
             except _PostCommitOutcomeUncertain as acknowledgement_error:
                 return _derived_acknowledgement_pending(result, acknowledgement_error)
 
+        replace_unknown = False
         while True:
             with call_spans.span("mutation.idempotency_claim"):
                 disposition, stored = self._claim_or_inspect(
@@ -4259,9 +4299,20 @@ class IdempotencyStore:
                     reconcile_abandoned=reconcile_abandoned,
                     existing_only=existing_only,
                     claim_input=claim_input,
+                    replace_unknown=replace_unknown,
                 )
             if disposition == "owner":
                 break
+            if disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown:
+                # Read for a hold outside the claim's transaction: the intake is never read under this write lock.
+                held = unknown_hold()
+                if isinstance(held, BaseException):
+                    raise held
+                if held is not None:
+                    return held
+                # One replacement: a terminal that a replacement meets again answers as unknown below.
+                replace_unknown = True
+                continue
             if disposition == "pending":
                 waited = self._wait_for_terminal(
                     key,
@@ -4560,6 +4611,7 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
+        replace_unknown: bool = False,
     ) -> tuple[str, Any]:
         from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
@@ -4604,10 +4656,18 @@ class IdempotencyStore:
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
                                      and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay))
                     if not retry_refused:
-                        if disposition[0] != "outcome_unknown" or not reconcile_abandoned:
+                        if disposition[0] != "outcome_unknown" or not (reconcile_abandoned or replace_unknown):
                             return disposition
                         if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
                             return disposition
+                        if replace_unknown:
+                            # No intake row holds the call: its unknown terminal ends as an expired row does, and
+                            # the call takes a fresh attempt in this transaction.
+                            from .source_result_custody import close_rows
+
+                            close_rows(conn, kind="mutation", keys=(key,))
+                            conn.execute("DELETE FROM mutations WHERE key = ?", (key,))
+                            row = None
             if not retry_refused and existing_only is not None and existing_only():
                 return "outcome_unknown", None
             self._ensure_private_runtime_state()
@@ -4697,27 +4757,32 @@ class IdempotencyStore:
             return False
         return not _probe_owner_liveness(self.state_dir, owner)
 
-    def dead_redeem_claim(self, key: str, commit_evidence: Any) -> tuple[str, Any]:
+    def dead_redeem_claim(
+        self, key: str, commit_evidence: Any, *, read_timeout: float | None = None,
+    ) -> tuple[str, Any]:
         """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
         "missing" when no claim exists, "open" while its owner may still run it, "applied" after a complete save
         or a commit whose result was lost, "partial" after a save that left parts unapplied, "uncommitted" after a
         known no-write, and "unknown" otherwise. The evidence is the stored public reply for "applied" and
         "partial", the stored refusal for a refused "uncommitted", else `None`. An open claim whose owner is gone
-        first takes the retry path's transition (`_abandon_if_dead`).
+        first takes the retry path's transition (`_abandon_if_dead`). A foreground read supplies a timeout
+        and leaves that recovery to the sweep so a reply needs no idempotency write lock.
         """
         if not self.path.exists():
             return "missing", None
-        now = self.clock()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                "commit_secret FROM mutations WHERE key = ?",
-                (key,),
-            ).fetchone()
-            if row is not None:
-                row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+        select = ("SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
+                  "commit_secret FROM mutations WHERE key = ?")
+        if read_timeout is not None:
+            with self._connect(timeout=read_timeout, read_only=True) as conn:
+                row = conn.execute(select, (key,)).fetchone()
+        else:
+            now = self.clock()
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(select, (key,)).fetchone()
+                if row is not None:
+                    row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
         if row is None:
             return "missing", None
         try:
@@ -5826,6 +5891,11 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
     capture_attempt_operation = capture_attempt_control or (
         command.name == "capture_source" and kwargs.get("capture_reservation") is not None
     )
+    settles_save = False
+    if command.name == "triage_memory":
+        from .write_intake_settle import settles_immediately
+
+        settles_save = settles_immediately(str(kwargs.get("action") or "").strip().lower(), kwargs.get("outcome"))
     return _ReplayRoute(
         kwargs=kwargs,
         response_detail=response_detail,
@@ -5833,9 +5903,9 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         session_open_admission=session_open_admission,
         capture_attempt_control=capture_attempt_control,
         capture_attempt_operation=capture_attempt_operation,
-        # Erasure binds each operation_id to one target and reports fresh progress on every retry.
+        # Erasure reports current progress. Save settlement checks receipt access again on every call.
         bypass_generic_replay=(authorization_issuance or capture_attempt_operation
-                               or command.name == "erase_captured_source"),
+                               or command.name == "erase_captured_source" or settles_save),
     )
 
 
@@ -5879,19 +5949,27 @@ def replay_origin(
 
 
 def explicit_claim_key(
-    vault_root: Path, idempotency_key: str, principal_scope: str | None
+    vault_root: Path, idempotency_key: str, principal_scope: str | None, *, intake_replay: bool = False,
+    deadline: float | None = None,
 ) -> str | None:
     """The claim key that `invoke_command` derives on `vault_root` for this caller's explicit key.
 
     An explicit key's identity does not depend on the call's payload, so a caller can name the
-    claim before it builds the call (a redeem records it on its row for the sweep).
+    claim before it builds the call (a redeem records it on its row for the sweep). An intake replay read uses
+    the replay's namespace and the same fallback to an earlier release's claim as the writer.
     """
     manager = get_manager()
     key, _expires_after, _on_replay = _effective_idempotency_key(
         manager, command=None, mutation_subject=manager._mutation_subject((vault_root,)), digest="",
-        idempotency_key=idempotency_key, principal_scope=principal_scope,
+        idempotency_key=idempotency_key, principal_scope=principal_scope, intake_replay=intake_replay,
     )
-    return key
+    return (_existing_intake_claim(manager.idempotency, key, deadline=deadline)
+            if intake_replay and key is not None else key)
+
+
+def _existing_intake_claim(store: IdempotencyStore, key: str, *, deadline: float | None = None) -> str:
+    # Earlier drainers hashed the same inputs in the public explicit namespace.
+    return key if store.has_identity(key, deadline=deadline) else f"explicit:{key.partition(':')[2]}"
 
 
 def _is_receipt_vault_root(root: Path) -> bool:
@@ -7461,9 +7539,7 @@ class LeaseManager:
                 key = intake_replay.claim.replay_key
                 digest = intake_replay.claim.replay_digest or digest
             elif key is not None and intake_replay is not None and intake_replay.commit_reached:
-                if not self.idempotency.has_identity(key):
-                    # Old drainer attempts hashed the same inputs in the public explicit namespace.
-                    key = f"explicit:{key.partition(':')[2]}"
+                key = _existing_intake_claim(self.idempotency, key)
         # The receipt hooks below are reached only through the idempotent
         # state-machine path; unkeyed writes bypass `IdempotencyStore.run`'s
         # durable receipt protocol.
@@ -7570,6 +7646,19 @@ class LeaseManager:
                 from . import write_intake_kept
 
                 write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error)
+
+        def hold_unknown() -> Any:
+            # A call that the intake can keep ends its own unknown terminal unless an intake row holds it.
+            from . import write_intake_kept
+
+            held = write_intake_kept.claim_hold(
+                receipt_vault_root, kept_capture, key, command,
+                window=expires_after or _IMPLICIT_RETRY_TTL_SECONDS,
+            )
+            proof = _RESEND_COMMIT.get()
+            if held.answer is None and held.second_copy is not None and proof is not None:
+                proof.second_copy = held.second_copy
+            return held.answer
         # The graph handoff joins this gate for the reason the corpus is on it:
         # a write admitted before its delta origin exists does not merely run
         # slower, it registers a whole-vault rebuild for a lineage it could
@@ -8604,6 +8693,7 @@ class LeaseManager:
                         on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
                         claim_input=claim_input,
                         on_unsettled_refusal=keep_unsettled_refusal,
+                        unknown_hold=hold_unknown if key is not None and kept_capture is not None else None,
                 )
 
             try:
@@ -8659,6 +8749,10 @@ class LeaseManager:
                     error.details.setdefault("retry_after_ms", 750)
                 elif error.code == "MUTATION_ACKNOWLEDGEMENT_PENDING":
                     error.details.update(status="uncertain", committed=None)
+                elif error.code == "MUTATION_OUTCOME_UNKNOWN" and key is not None and kept_capture is not None:
+                    # The seam's unknown row names the call's claim, so the call's next identical call finds it
+                    # (`write_intake_kept.claim_hold`).
+                    error.claim_key = key  # type: ignore[attr-defined]
                 error.details.update(request_id=request_id, receipt_id=receipt)
                 error.details.pop("idempotency_key", None)
                 if effective_public_idempotency_key is not None:
@@ -10367,12 +10461,15 @@ def _busy_write_intake(
                     raise answer from error
         if admission is None or admission.claim_only:
             # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
-            _settle_committed(command, injected, kwargs, admission, result, proof)
+            result = _settle_committed(command, injected, kwargs, admission, result, proof)
         return result
 
     def _settle_committed(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any,
-                          result: Any, proof: _ResendCommit) -> None:
-        """A committed covered save closes, supersedes or marks the intake rows it answers."""
+                          result: Any, proof: _ResendCommit) -> Any:
+        """A committed covered save closes, supersedes or marks the intake rows it answers; returns its reply.
+
+        The reply tells the agent once when an earlier attempt of the same save may have added its content already.
+        """
         from . import write_intake, write_intake_kept
 
         queued = result.get("queued_write") if isinstance(result, Mapping) else None
@@ -10385,8 +10482,20 @@ def _busy_write_intake(
                 and unapplied_projection(result.get("unapplied")) is None
             )
         if injected and committed:
-            write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
-                                            result if isinstance(result, Mapping) else None)
+            closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
+                                                     result if isinstance(result, Mapping) else None)
+            if proof.second_copy is None:
+                proof.second_copy = closed
+        if committed and proof.second_copy is not None and isinstance(result, Mapping):
+            from .write_intake_settle import second_copy
+
+            sentence = second_copy(proof.second_copy)
+            proof.second_copy = None  # once
+            summary = result.get("user_summary")
+            joined = (f"{summary} {sentence}" if isinstance(summary, str) and summary.endswith(".")
+                      else f"{summary}. {sentence}" if isinstance(summary, str) and summary else sentence)
+            return {**result, "user_summary": joined}
+        return result
 
     def _answer_admission(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         from . import write_intake
@@ -10468,7 +10577,7 @@ def _busy_write_intake(
         proof = _RESEND_COMMIT.get()
         if proof is not None:
             # Before the block is read, so the reply already names a failed save that this save answered.
-            _settle_committed(command, injected, kwargs, admission, result, proof)
+            result = _settle_committed(command, injected, kwargs, admission, result, proof)
         try:
             return write_intake.with_unsettled_writes(
                 admission.drainer.vault_root, result, scopes=admission.receipt_scopes,
@@ -11834,13 +11943,16 @@ def rerun_safe(command: Any, kwargs: Mapping[str, Any]) -> bool:
     return not narrow
 
 
-@cache
+# Capture the dispatcher signature before instrumentation can replace the callable.
+_INVOKE_CONTROL_ARGUMENTS = frozenset(
+    parameter.name for parameter in inspect.signature(invoke_command).parameters.values()
+    if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+)
+
+
 def invoke_control_arguments() -> frozenset[str]:
     """The keyword arguments `invoke_command` takes for itself; a command leaf never receives them."""
-    parameters = inspect.signature(invoke_command).parameters.values()
-    return frozenset(
-        parameter.name for parameter in parameters if parameter.kind is inspect.Parameter.KEYWORD_ONLY
-    )
+    return _INVOKE_CONTROL_ARGUMENTS
 
 
 def _coordination_readiness_status(

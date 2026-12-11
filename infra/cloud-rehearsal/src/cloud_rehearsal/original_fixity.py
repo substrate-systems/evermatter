@@ -29,6 +29,7 @@ from cellctl.cell_readiness import (
     originals_verdict,
 )
 from cellctl.manifests import namespace_name
+from cellctl.setting_alias import CANONICAL_PREFIX, canonical_name, emitted_name
 
 from . import images
 from .report import StepFailure
@@ -54,6 +55,7 @@ READINESS_PREFIX = "originals "
 KIND = "file"
 # The cell's fixity pass interval during the run, so each restore waits seconds, not the default hour.
 PASS_SECONDS = 20
+PASS_SECONDS_SETTING = "EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS"
 PASSES_TO_WAIT = 2  # a pass that was already running when the offer landed can miss it
 BLOCK_TIMEOUT = 3900  # above the offer Job's own deadline, which the first block's wait follows
 ROLLOUT_TIMEOUT = 300
@@ -70,6 +72,8 @@ DEVIATIONS = (
     "the rehearsal waits on the cell's own passes between the blocks, which the runbook says to do for up to an hour",
 )
 
+# The cell's settings carry EVERMATTER_ names from release 0.206.0 and EXOMEM_ names before it, so the
+# in-cell scripts read either.
 # Runs inside the cell: governed preserves of random bytes with an exponential size distribution.
 SEED = """
 import io, json, os, random, sys
@@ -78,7 +82,7 @@ from evermatter.governance.principal import library_scope
 from evermatter.preserve import preserve_stream
 # The largest drawn original: one request's limit, which every release's preserve accepts.
 MAX_ORIGINAL_BYTES = 100 * 1024 * 1024
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 start, stop, mean, category = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 count, total = 0, 0
 with library_scope():
@@ -98,7 +102,7 @@ NOTES = r"""
 import json, os, sys
 from pathlib import Path
 from evermatter.vault import kb_root
-folder = kb_root(Path(os.environ['EXOMEM_VAULT_PATH'])) / 'Notes' / sys.argv[2]
+folder = kb_root(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))) / 'Notes' / sys.argv[2]
 folder.mkdir(parents=True, exist_ok=True)
 for index in range(int(sys.argv[1])):
     (folder / f'note-{index:05d}.md').write_text(f'# Note {index}\n\nA plain note with no stored original.\n')
@@ -110,7 +114,7 @@ MEASURE = """
 import json, os, sys, time
 from pathlib import Path
 from evermatter import original_fixity as fixity
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 
 def timed(call):
     wall, cpu = time.perf_counter(), time.process_time()
@@ -148,7 +152,7 @@ import hashlib, io, json, os, sys
 from pathlib import Path
 from evermatter.governance.principal import library_scope
 from evermatter.preserve import preserve_stream
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 size = int(sys.argv[1])
 payloads = {'plain': os.urandom(size), 'shared': os.urandom(size), 'pooled': os.urandom(size)}
 filings = {'plain': ('plain-original', 'plain'), 'shared_a': ('shared-a.bin', 'shared'),
@@ -169,7 +173,7 @@ MUTATE = """
 import json, os, stat, sys
 from pathlib import Path
 from evermatter import original_pool
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 mode, relative, digest = sys.argv[1:4]
 if mode == 'delete-file':
     (vault / relative).unlink()
@@ -197,7 +201,7 @@ READ = """
 import hashlib, json, os, sys
 from pathlib import Path
 from evermatter import originals
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 found = {}
 for relative in sys.argv[1:]:
     pooled = originals.pooled(vault, relative)
@@ -220,7 +224,7 @@ ROWS = """
 import json, os, sqlite3, sys
 from pathlib import Path
 from evermatter import original_fixity as fixity
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 connection = sqlite3.connect(f'file:{fixity.table_path(vault)}?mode=ro', uri=True, timeout=5)
 print(json.dumps({relative: [row[0] for row in connection.execute('SELECT state FROM originals WHERE path = ?', (relative,))]
                   for relative in sys.argv[1:]}))
@@ -231,7 +235,7 @@ STATUS = """
 import json, os
 from pathlib import Path
 from evermatter import original_fixity as fixity
-print(json.dumps({'off': fixity.disabled(), 'status': fixity.status(Path(os.environ['EXOMEM_VAULT_PATH']))}))
+print(json.dumps({'off': fixity.disabled(), 'status': fixity.status(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH'])))}))
 """
 
 # Runs inside the cell: whether the cell answers ready, and the `originals` block of the answer cellctl reads.
@@ -372,12 +376,27 @@ def _pod_identity(ctx: Context, cell_id: str) -> dict[str, Any]:
             "restart_count": status["restartCount"]}
 
 
+def cell_setting_name(statefulset: dict[str, Any], setting: str) -> str:
+    """`setting`, an EXOMEM_ name, under the prefix this cell's manifest uses.
+
+    cellctl chose that prefix from the cell's image release, and its admission policy holds the pod's other
+    setting names to it. The cell's own CLOUD_CELL_ID entry shows which one it is, so an old image keeps its names.
+    """
+
+    suffix = "CLOUD_CELL_ID"
+    for container in statefulset["spec"]["template"]["spec"]["containers"]:
+        for entry in container.get("env", []):
+            if canonical_name(entry["name"]) == CANONICAL_PREFIX + suffix:
+                return emitted_name(setting, entry["name"][: -len(suffix)])
+    raise StepFailure("the cell's StatefulSet names no cell ID setting, so its setting prefix is unknown")
+
+
 def _shorten_pass_interval(ctx: Context, cell_id: str) -> None:
     """Set the cell's pass interval on its StatefulSet and wait for the one restart that this causes."""
 
     namespace = namespace_name(cell_id)
-    ctx.kubectl("set", "env", "statefulset/cell", "--namespace", namespace,
-                f"EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS={PASS_SECONDS}")
+    name = cell_setting_name(ctx.kube_json("get", "statefulset/cell", "--namespace", namespace), PASS_SECONDS_SETTING)
+    ctx.kubectl("set", "env", "statefulset/cell", "--namespace", namespace, f"{name}={PASS_SECONDS}")
     ctx.kubectl("rollout", "status", "statefulset/cell", "--namespace", namespace, f"--timeout={ROLLOUT_TIMEOUT}s")
 
 

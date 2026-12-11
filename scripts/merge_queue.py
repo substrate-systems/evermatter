@@ -190,8 +190,19 @@ def _time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+# GitHub returns at most 100 contexts a page. A head with more checks than that
+# can put the queue's own status on a later page, so every page is read.
+_CONTEXTS = """contexts(first: 100, after: $contexts) {
+  pageInfo { hasNextPage endCursor }
+  nodes {
+    __typename
+    ... on CheckRun { name conclusion }
+    ... on StatusContext { context state description createdAt targetUrl }
+  }
+}"""
+
 _OPEN_PULLS = """
-query($owner: String!, $name: String!, $cursor: String) {
+query($owner: String!, $name: String!, $cursor: String, $contexts: String) {
   repository(owner: $owner, name: $name) {
     ref(qualifiedName: "refs/heads/main") { target { oid } }
     pullRequests(states: OPEN, baseRefName: "main", first: 50, after: $cursor) {
@@ -200,16 +211,31 @@ query($owner: String!, $name: String!, $cursor: String) {
         number title isDraft isCrossRepository headRefOid headRefName
         labels(first: 20) { nodes { name } }
         autoMergeRequest { enabledAt }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
-          __typename
-          ... on CheckRun { name conclusion }
-          ... on StatusContext { context state description createdAt targetUrl }
-        } } } } } }
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { CONTEXTS } } } }
       }
     }
   }
 }
-"""
+""".replace("CONTEXTS", _CONTEXTS)
+
+_MORE_CONTEXTS = """
+query($owner: String!, $name: String!, $oid: GitObjectID!, $contexts: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) { ... on Commit { statusCheckRollup { CONTEXTS } } }
+  }
+}
+""".replace("CONTEXTS", _CONTEXTS)
+
+
+def all_contexts(owner: str, name: str, oid: str, page: dict) -> list[dict]:
+    """Every check and status on commit `oid`, from its first rollup page onwards."""
+    contexts = list(page["nodes"])
+    while page["pageInfo"]["hasNextPage"]:
+        args = ["gh", "api", "graphql", "-f", f"query={_MORE_CONTEXTS}", "-f", f"owner={owner}", "-f", f"name={name}"]
+        args += ["-f", f"oid={oid}", "-f", f"contexts={page['pageInfo']['endCursor']}"]
+        page = json.loads(run(*args))["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]
+        contexts += page["nodes"]
+    return contexts
 
 
 def open_pulls() -> tuple[str, list[PullRequest]]:
@@ -228,7 +254,7 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
             # Statuses are written to the head, so read them only from the head.
             current = commits and commits[0]["commit"]["oid"] == node["headRefOid"]
             rollup = commits[0]["commit"]["statusCheckRollup"] if current else None
-            contexts = rollup["contexts"]["nodes"] if rollup else []
+            contexts = all_contexts(owner, name, node["headRefOid"], rollup["contexts"]) if rollup else []
             passed = {c.get("name") for c in contexts if c.get("conclusion") == "SUCCESS"}
             statuses = [c for c in contexts if c.get("context") == CONTEXT]
             queue = None

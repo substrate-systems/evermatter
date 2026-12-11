@@ -10,7 +10,7 @@ exists before its image and attestation are published.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from .attestation import BundleRefused, Claim, GhUnknown, ShareSpent, verify_bundle
 from .registry import Registry, RegistryError
@@ -64,22 +64,22 @@ def verify_digest(
         return Pending(str(error))
     if not bundles:
         return Pending(f"{pair.repository}@{digest} has no family bundle yet")
-    claim = Claim(
-        repository=pair.repository,
-        digest=digest,
-        version=version,
-        commit=commit,
-        builder=pair.builder,
-        workflow=settings.workflow,
-        family=settings.family,
-        predicate_type="",  # set per bundle below, to the type that bundle carries
-    )
     reasons = []
     for predicate_type, bundle in bundles:
+        claim = Claim(
+            repository=pair.repository,
+            digest=digest,
+            version=version,
+            commit=commit,
+            builder=pair.builder,
+            workflow=settings.workflow,
+            family=settings.family,
+            predicate_type=predicate_type,
+        )
         try:
             # gh checks the signed statement's own type against the one passed here, so the registry
             # annotation that picked the type is not trusted: a bundle signed as another type is refused.
-            verify_bundle(settings.gh, replace(claim, predicate_type=predicate_type), bundle, deadline)
+            verify_bundle(settings.gh, claim, bundle, deadline)
         except (ShareSpent, GhUnknown) as error:
             # Timing and a gh that never answered are unknown, not a verdict on the proof.
             return Pending(str(error))

@@ -61,7 +61,7 @@ def _entries(data: dict) -> list[dict]:
 
 
 def _ours(data: dict) -> list[dict]:
-    return [hook for hook in _entries(data) if hook_module._is_exomem_entry(hook)]
+    return [hook for hook in _entries(data) if hook_module._is_evermatter_entry(hook)]
 
 
 def _add_foreign(settings: Path) -> None:
@@ -130,9 +130,9 @@ def test_uninstall_removes_the_scripts_it_deployed_and_only_those(
 
     report = hook_module.uninstall_hook(hook_dir=hook_dir, settings_path=settings)
 
-    assert not (hook_dir / "exomem_capture_nudge.py").exists()
-    assert not (hook_dir / "exomem-retrieve-nudge.sh").exists()
-    assert not (hook_dir / "exomem_continuation_checkpoint.py").exists()
+    assert not (hook_dir / "evermatter_capture_nudge.py").exists()
+    assert not (hook_dir / "evermatter-retrieve-nudge.sh").exists()
+    assert not (hook_dir / "evermatter_continuation_checkpoint.py").exists()
     assert stranger.exists()
     assert all(row["removed"] for row in report["scripts"])
     assert hook_dir.is_dir()
@@ -154,7 +154,7 @@ def test_keep_scripts_unwires_without_deleting_a_synced_hook_tree(
     )
 
     assert report["scripts"] == []
-    assert (hook_dir / "exomem_capture_nudge.py").exists()
+    assert (hook_dir / "evermatter_capture_nudge.py").exists()
     assert _ours(json.loads(settings.read_text(encoding="utf-8"))) == []
 
 
@@ -182,7 +182,7 @@ def test_a_second_uninstall_changes_nothing_and_writes_no_backup(
 def test_uninstall_takes_the_learning_instruction_out_of_claude_md_and_nothing_else(
     tmp_path: Path,
 ) -> None:
-    """`exomem setup` may have placed the learning instruction in the user's own
+    """`evermatter setup` may have placed the learning instruction in the user's own
     CLAUDE.md. Uninstall must take back exactly that span: the rest of the file
     is the user's, and leaving the span would keep agents saving after the user
     removed Evermatter.
@@ -365,7 +365,7 @@ def test_codex_hooks_json_is_uninstalled_the_same_way(tmp_path: Path) -> None:
 
     assert report["success"] is True
     assert _ours(json.loads(settings.read_text(encoding="utf-8"))) == []
-    assert not (hook_dir / "exomem_capture_nudge.py").exists()
+    assert not (hook_dir / "evermatter_capture_nudge.py").exists()
 
 
 def test_the_cli_uninstalls_and_reports_json(tmp_path: Path) -> None:

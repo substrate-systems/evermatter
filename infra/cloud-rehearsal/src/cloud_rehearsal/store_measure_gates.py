@@ -175,13 +175,16 @@ def idle_gate(store: Sequence[float], file_a: Sequence[float], file_b: Sequence[
 def ladder_fit(points: Sequence[tuple[float, float]]) -> tuple[float, float] | None:
     """Least squares of added backup bytes on writes since the last backup: (fixed bytes, bytes per write)."""
 
-    if len({writes for writes, _ in points}) < 2:
+    if len({writes for writes, _ in points}) < 2 or any(size < 0 for _, size in points):
         return None
     mean_x = statistics.fmean(x for x, _ in points)
     mean_y = statistics.fmean(y for _, y in points)
     slope = (sum((x - mean_x) * (y - mean_y) for x, y in points)
              / sum((x - mean_x) ** 2 for x, _ in points))
-    return mean_y - slope * mean_x, slope
+    fixed_bytes = mean_y - slope * mean_x
+    if fixed_bytes < 0 or slope < 0:
+        return None  # The monthly estimate needs both fitted costs to be non-negative.
+    return fixed_bytes, slope
 
 
 def backup_cost_gate(store: Sequence[tuple[float, float]], file: Sequence[tuple[float, float]], *,

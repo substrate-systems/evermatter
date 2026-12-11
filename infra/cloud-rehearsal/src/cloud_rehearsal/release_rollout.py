@@ -168,7 +168,7 @@ def deploy_settings(deploy: ModuleType, deploy_token: str) -> Any:
 
     return deploy.Settings.from_env({
         "GITHUB_REPOSITORY": "rehearsal/rehearsal", "GH_TOKEN": "not-used-by-the-rehearsal",
-        "EXOMEM_SUBSTRATE_URL": PUBLIC_BASE_URL, "EXOMEM_DEPLOY_TOKEN": deploy_token,
+        "EVERMATTER_SUBSTRATE_URL": PUBLIC_BASE_URL, "EVERMATTER_DEPLOY_TOKEN": deploy_token,
     })
 
 
@@ -1115,7 +1115,9 @@ class Rollout:
         runner = RunbookRunner(blocks, kubeconfig, ctx.stack.workdir / "runbook-home", os.environ["PATH"],
                                (secrets.admin_token, secrets.deploy_token))
         runner.configure_curl(ctx.resolver, tls.SUBSTRATE_HOST)
-        loaded = {"EXOMEM_ADMIN_TOKEN": secrets.admin_token, "EXOMEM_SUBSTRATE_URL": PUBLIC_BASE_URL}
+        # The runbook's blocks read the EVERMATTER_ names. Only the control-plane process (substrate.py) keeps
+        # EXOMEM_ADMIN_TOKEN.
+        loaded = {"EVERMATTER_ADMIN_TOKEN": secrets.admin_token, "EVERMATTER_SUBSTRATE_URL": PUBLIC_BASE_URL}
         fix_forward = {**loaded, "FIXED_IMAGE": canary_image, "FIXED_TAG": RELEASE_RESUMED}
         held_cell = {**loaded, "CELL_ID": b, "FIXED_IMAGE": canary_image}
         # (heading, block counted from 1, the variables loaded, what it must print)

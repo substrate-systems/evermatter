@@ -103,8 +103,8 @@ def test_posix_name_and_every_mirror_agree(
     }
     script = (
         '. "$1/_service-common.sh"; '
-        'printf "%s\\n" "$(exomem_installer_name)" "$(exomem_config_root)" '
-        '"$(exomem_default_service_root)" "$(exomem_unit_file)"'
+        'printf "%s\\n" "$(evermatter_installer_name)" "$(evermatter_config_root)" '
+        '"$(evermatter_default_service_root)" "$(evermatter_unit_file)"'
     )
     shell = subprocess.run(
         ["bash", "-c", script, "bash", str(ROOT / "scripts")],
@@ -125,7 +125,7 @@ def test_posix_name_and_every_mirror_agree(
     monkeypatch.setenv("XDG_CONFIG_HOME", environ["XDG_CONFIG_HOME"])
     monkeypatch.setenv("XDG_DATA_HOME", environ["XDG_DATA_HOME"])
     monkeypatch.delenv("EVERMATTER_SERVICE_ENV", raising=False)
-    credentials = _load_hook("exomem_local_credentials")
+    credentials = _load_hook("evermatter_local_credentials")
     assert credentials.service_env_path(platform=platform) == install.config_root / "service.env"
 
 
@@ -159,7 +159,7 @@ def test_windows_machine_dir_and_hook_mirrors_agree(state: str, expected: str, t
 
     decided = install_names.windows_machine_dir(root)
     assert decided == root / expected
-    for hook in ("exomem_capture_nudge", "exomem_retrieve_nudge"):
+    for hook in ("evermatter_capture_nudge", "evermatter_retrieve_nudge"):
         assert _load_hook(hook)._windows_machine_dir(root) == decided, hook
 
 
@@ -175,7 +175,7 @@ def test_windows_machine_dir_powershell_mirror_agrees(tmp_path: Path) -> None:
     script = (
         f". '{ROOT / 'scripts' / '_service-common.ps1'}'\n"
         "foreach ($root in @(" + ", ".join(f"'{row}'" for row in rows) + ")) {\n"
-        "    Get-ExomemMachineDir -Root $root\n"
+        "    Get-EvermatterMachineDir -Root $root\n"
         "}\n"
     )
 

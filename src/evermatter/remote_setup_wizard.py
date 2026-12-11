@@ -1,9 +1,9 @@
-"""`exomem setup --remote` — one-command guided remote-connector onboarding.
+"""`evermatter setup --remote` — one-command guided remote-connector onboarding.
 
 Collapses the six sharp manual steps of docs/remote-quickstart.md (pick a
 tunnel, generate a signing key, populate `.env`, create the GitHub OAuth App,
 verify the live triple, add the connector) into a single interactive,
-idempotent wizard, so a non-engineer can expose exomem for claude.ai / iOS.
+idempotent wizard, so a non-engineer can expose Evermatter for claude.ai / iOS.
 
 Every step is a converger: existing `.env` values are read back as defaults and
 an already-set `EVERMATTER_JWT_SIGNING_KEY` is preserved (rotating it would orphan

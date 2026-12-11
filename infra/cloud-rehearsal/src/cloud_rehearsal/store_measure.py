@@ -46,6 +46,7 @@ import httpx
 from cellctl.export_layout import ARCHIVE_BOUND, PAUSE, staging_claim_name
 from cellctl.imports import ImportRow
 from cellctl.manifests import (
+    BackupRetention,
     render_backup_job,
     render_export_job,
     render_import_job,
@@ -460,25 +461,24 @@ def held(spec: Any, kind: str) -> Any:
     return replace(spec, hold_kind=kind, hold_started_at=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"))
 
 
-def backup(job: Job, arm: Arm, clone: str, repo: str, *, timeout: float) -> dict[str, Any]:
-    """cellctl's hourly backup Job over a hot clone, against a local restic repository; the bytes it added."""
+def backup(job: Job, arm: Arm, clone: str, repo: str, *, retention: BackupRetention,
+           timeout: float) -> dict[str, Any]:
+    """Run cellctl's backup Job over a hot clone against a local restic repository."""
 
     spec = held(arm.spec(), "backup")
     rendered = render_backup_job(spec, bucket_name="rehearsal", endpoint="https://objects.rehearsal.invalid",
-                                 claim_name=CELL_DIRECTORY_CLAIM, retention="hourly")
+                                 claim_name=CELL_DIRECTORY_CLAIM, retention=retention)
     pod = rendered["spec"]["template"]["spec"]
     flags, env, argv = translate(pod, pod["containers"][0], secrets_by_name=arm.secrets(spec),
                                  volumes=Volumes(claims={CELL_DIRECTORY_CLAIM: clone}),
                                  env_override={"RESTIC_REPOSITORY": "/repo"})
-    before = du_bytes(job.docker, arm.image, repo)
     outcome = run_wrapped(job.docker, job.docker.name(f"{arm.label}-backup"), arm.image, [*flags, "-v", f"{repo}:/repo"],
                           env, argv, timeout=timeout)
     if outcome["exit"] != 0:
         raise RuntimeError(f"the backup of {arm.label} exited {outcome['exit']}")
     # The Job's termination message: the snapshot id, then the used and total bytes and the census lines.
     snapshot = outcome["termination"].split()[0]
-    return {"snapshot": snapshot, "added_bytes": du_bytes(job.docker, arm.image, repo) - before,
-            "seconds": outcome["seconds"]}
+    return {"snapshot": snapshot, "seconds": outcome["seconds"]}
 
 
 async def ladder(job: Job, arm: Arm, phase: gates.PhaseRun) -> dict[str, Any]:
@@ -488,7 +488,11 @@ async def ladder(job: Job, arm: Arm, phase: gates.PhaseRun) -> dict[str, Any]:
     steps = []
     arm.clone(clone)
     listing = arm.listing(clone)
-    first = backup(job, arm, clone, repo, timeout=phase.remaining())
+    empty_bytes = du_bytes(job.docker, arm.image, repo)
+    # Pruning a previous snapshot can hide bytes that the new backup added.
+    backup(job, arm, clone, repo, retention="none", timeout=phase.remaining())
+    previous_bytes = du_bytes(job.docker, arm.image, repo)
+    full_backup_bytes = previous_bytes - empty_bytes
     written = 0
     async with mcp(arm) as session:
         for writes in job.settings.ladder:
@@ -501,11 +505,14 @@ async def ladder(job: Job, arm: Arm, phase: gates.PhaseRun) -> dict[str, Any]:
             clone = job.docker.volume(f"{arm.label}-clone")
             arm.clone(clone)
             new_listing = arm.listing(clone)
-            taken = backup(job, arm, clone, repo, timeout=phase.remaining())
-            steps.append({"writes": writes, **taken, "changed_bytes": changed_bytes(listing, new_listing)})
+            taken = backup(job, arm, clone, repo, retention="none", timeout=phase.remaining())
+            repository_bytes = du_bytes(job.docker, arm.image, repo)
+            steps.append({"writes": writes, **taken, "added_bytes": repository_bytes - previous_bytes,
+                          "changed_bytes": changed_bytes(listing, new_listing)})
+            previous_bytes = repository_bytes
             listing = new_listing
     job.docker.remove_volume(clone)
-    return {"full_backup_bytes": first["added_bytes"], "backups": steps, "repo": repo}
+    return {"full_backup_bytes": full_backup_bytes, "backups": steps, "repo": repo}
 
 
 def markdown_share(steps: Sequence[Mapping[str, Any]]) -> float | None:
@@ -559,7 +566,7 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
                               row.error_code or ("TOOL_ERROR" if row.is_error else "not_visible")}
     clone = job.docker.volume("store-final-clone")
     store.clone(clone)
-    taken = backup(job, store, clone, repo, timeout=phase.remaining())
+    taken = backup(job, store, clone, repo, retention="hourly", timeout=phase.remaining())
     restored = job.arm("restored", store.image, cell_id=store.cell_id, token=store.token,
                        backup_password=store.backup_password)
     spec = held(restored.spec(), "restore")

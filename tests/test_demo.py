@@ -1,4 +1,4 @@
-"""`exomem demo` — the packaged 30-second proof (OpenSpec: add-one-command-onboarding).
+"""`evermatter demo` — the packaged 30-second proof (OpenSpec: add-one-command-onboarding).
 
 Pins the demo.py contract: the bundled sample vault ships inside the package,
 `run_demo`/CLI dispatch runs the four timed steps against a temp copy of it
@@ -119,13 +119,13 @@ def test_temp_isolation_no_leftover_dir_and_sample_vault_unmodified(
 
     monkeypatch.setattr(lexstore, "get_store", slow_repair_open)
     tmp_root = Path(tempfile.gettempdir())
-    before_dirs = set(tmp_root.glob("exomem-demo-*"))
+    before_dirs = set(tmp_root.glob("evermatter-demo-*"))
     before_vault = _vault_signature(demo.SAMPLE_VAULT)
 
     code = demo.run_demo(echo=lambda *_: None)
 
     repairs = [t for t in threading.enumerate() if t.name == "exomem-lexical-repair" and t.is_alive()]
-    after_dirs = set(tmp_root.glob("exomem-demo-*"))
+    after_dirs = set(tmp_root.glob("evermatter-demo-*"))
     assert code == 0
     assert repairs == []  # no repair still writing once the copy is gone
     assert after_dirs - before_dirs == set()  # temp copy was removed

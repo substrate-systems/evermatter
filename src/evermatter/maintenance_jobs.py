@@ -1772,7 +1772,9 @@ def _commit_chunk(
             batch = window[reached : reached + BATCH_PAGES]
             began = time.monotonic()
             unknown = [rel for rel, _, _ in batch]
-            _write_batch(vault_root, batch, rewrite, receipt_value, wrote, moved, commit)
+            # One scope per batch: the write's index and graph fan-out asks for the vault's canonical path again and again.
+            with state_paths.resolution_scope():
+                _write_batch(vault_root, batch, rewrite, receipt_value, wrote, moved, commit)
             unknown = []
             reached += len(batch)
             slowest = max(slowest, time.monotonic() - began)

@@ -93,6 +93,19 @@ def temporaries(root):
     )
 
 
+def test_an_idle_projector_opens_no_held_filesystem(stored, writer, projecting, monkeypatch):
+    def unexpected_acquire(*args, **kwargs):
+        pytest.fail("an empty projection queue needed a held filesystem")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(held_fs, "acquire", unexpected_acquire)
+        assert not projecting.run_pass().settled
+
+    commit(writer, **put(ALPHA, EDITED))
+    assert projecting.run_pass().projected == 1
+    assert (stored / ALPHA).read_bytes() == EDITED
+
+
 def test_committed_pages_a_delete_and_a_move_reach_the_disk_byte_exact(stored, writer, projecting):
     """A projector that leaves a committed page, delete or move off the disk, writes other bytes
     than the store holds, or records a manifest that differs from the file it wrote."""

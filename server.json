@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.substrate-systems/evermatter",
   "title": "Evermatter",
-  "description": "Long-term memory for AI assistants: Evermatter Cloud, or your own local Markdown vault.",
-  "version": "0.234.2",
+  "description": "Long-term memory for AI assistants: Evermatter Cloud, or your own local Markdown/Obsidian vault.",
+  "version": "0.235.1",
   "websiteUrl": "https://evermatter.ai",
   "repository": {
     "url": "https://github.com/substrate-systems/evermatter",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "evermatter",
-      "version": "0.234.2",
+      "version": "0.235.1",
       "transport": {
         "type": "stdio"
       }

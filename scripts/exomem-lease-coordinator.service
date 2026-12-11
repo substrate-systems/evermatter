@@ -3,7 +3,7 @@
 # Render the marked inputs before installation; do not install this template directly.
 
 [Unit]
-Description=exomem: local writer-lease coordinator
+Description=Evermatter: local writer-lease coordinator
 
 [Service]
 Type=simple

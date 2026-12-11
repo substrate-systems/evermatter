@@ -33,8 +33,8 @@ if TYPE_CHECKING:
 # Exercise the existing CLI archive and selection code, including age, in its shipped image.
 ENCRYPT = """import sys
 from pathlib import Path
-from exomem.cloud_import_client import _inventory, _ciphertext
-from exomem.cli_progress import Progress
+from evermatter.cloud_import_client import _inventory, _ciphertext
+from evermatter.cli_progress import Progress
 source = Path('/fixture/source')
 progress = Progress()
 plan = _inventory(source, None, include_hidden=False, use_gitignore=True, progress=progress)

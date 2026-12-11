@@ -28,7 +28,7 @@ One command, no install, no config, no vault of your own needed:
 
 ```text
 Evermatter demo — bundled sample vault, keyword mode, fully local
-vault: /tmp/exomem-demo-XXXXXX
+vault: /tmp/evermatter-demo-XXXXXX
 
 1. doctor: PASS (0.8s)
 2. find "retrieval": PASS (0.1s)
@@ -79,7 +79,7 @@ Claude Code session:
 
 ```
 /plugin marketplace add substrate-systems/evermatter
-/plugin install evermatter@exomem
+/plugin install evermatter@evermatter
 ```
 
 Then choose the route. If you already run Evermatter as a service for phone or
@@ -93,9 +93,10 @@ For local-only use, run `evermatter setup --vault "/path/to/vault" --stdio`.
 Stdio is intentionally explicit because each client session owns its process
 and can load its own embedding runtime.
 
-The plugin was called `exomem` before the rename, and the marketplace keeps that name.
-Claude Code moves the plugin settings from `exomem` to `evermatter`.
-If Claude Code reports that `evermatter` is not cached, run `/plugin install evermatter@exomem`.
+The plugin was called `exomem` before the rename, and so was the marketplace. If
+you added the marketplace earlier you need do nothing: your install keeps
+updating. Claude Code moves the plugin settings from `exomem` to `evermatter`.
+If Claude Code reports that `evermatter` is not cached, run `/plugin install evermatter@evermatter`.
 Then run `/reload-plugins` or restart Claude Code before you rerun setup.
 
 The plugin's server key changed from `exomem` to `evermatter` too. Claude Code stores a
@@ -215,7 +216,7 @@ The individual steps (`evermatter init` / `doctor` / `install-skill` /
 `install-hook`, plus `claude mcp add`) still exist as the manual path — see
 [QUICKSTART.md](QUICKSTART.md).
 
-The skill installs under the Claude Code name `exomem` — the same name as the
+The skill installs under the Claude Code name `evermatter` — the same name as the
 connector, so skill, server, and tools all read as one product. The skill is
 recommended for Claude Code —
 the server gives Claude the tools, the skill is what makes it use them. Hooks
@@ -286,6 +287,7 @@ uv run evermatter demo
 | Claude Code | `evermatter setup` registers it for you (see above) |
 | Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` - see [docs/ai-assistant-guide.md#codex-cli](docs/ai-assistant-guide.md#codex-cli) |
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
+| Gemini CLI or Google Antigravity (Evermatter Cloud) | Extension or remote MCP address - see "Evermatter Cloud in Gemini CLI and Antigravity" below |
 | Any MCP client | Generic stdio config - see below and [docs/ai-assistant-guide.md#generic-stdio-mcp-clients](docs/ai-assistant-guide.md#generic-stdio-mcp-clients); call `read_instructions()` first |
 | Docker (no Python) | One `docker run` line — see below and [docs/docker.md](docs/docker.md) |
 
@@ -293,7 +295,7 @@ uv run evermatter demo
 <summary>Codex CLI</summary>
 
 ```bash
-codex mcp add exomem --env EVERMATTER_VAULT_PATH="/path/to/vault" -- exomem --transport stdio
+codex mcp add evermatter --env EVERMATTER_VAULT_PATH="/path/to/vault" -- evermatter --transport stdio
 ```
 
 Optional local hooks, using the same Evermatter scripts as Claude Code:
@@ -315,7 +317,7 @@ Or add it directly to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.evermatter]
-command = "exomem"
+command = "evermatter"
 args = ["--transport", "stdio"]
 env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 ```
@@ -323,10 +325,39 @@ env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 </details>
 
 <details>
+<summary>Evermatter Cloud in Gemini CLI and Antigravity</summary>
+
+Both clients sign you in to your Evermatter account in a browser. Neither needs a key.
+
+Gemini CLI installs the Evermatter extension, which adds the Cloud MCP server and the Evermatter skills. It installs the latest release and updates with later ones:
+
+```bash
+gemini extensions install https://github.com/substrate-systems/evermatter
+```
+
+Then start `gemini` and run `/mcp auth evermatter` once to sign in.
+
+Antigravity has no extension step. Open its MCP server settings and its raw config file, `mcp_config.json`, then add this entry. This entry and the sign-in behaviour below are not yet checked against Antigravity's documentation:
+
+```json
+{
+  "mcpServers": {
+    "evermatter": {
+      "serverUrl": "https://mcp.evermatter.ai/mcp"
+    }
+  }
+}
+```
+
+Antigravity then opens the sign-in page when it first connects. This entry adds the Evermatter tools without the Evermatter skills, so ask your assistant to call `read_instructions(profile="compact")` at the start of a session.
+
+</details>
+
+<details>
 <summary>Any MCP client (generic stdio)</summary>
 
 ```json
-{"mcpServers": {"evermatter": {"command": "exomem", "args": ["--transport", "stdio"], "env": {"EVERMATTER_VAULT_PATH": "/path/to/vault"}}}}
+{"mcpServers": {"evermatter": {"command": "evermatter", "args": ["--transport", "stdio"], "env": {"EVERMATTER_VAULT_PATH": "/path/to/vault"}}}}
 ```
 
 After connecting, ask the agent to call `read_instructions()` before using the KB. Claude
@@ -358,7 +389,7 @@ tunnel sidecar — see [docs/docker.md](docs/docker.md). Windows users with a li
 vault should usually prefer the native install (WSL2 bind mounts miss live
 file-watch events). macOS cannot serve a vault today: Evermatter's held-filesystem
 substrate, which every governed write acquires a reserved-path root through, has
-a Linux backend and a Windows backend and no darwin implementation, so `exomem`
+a Linux backend and a Windows backend and no darwin implementation, so `evermatter`
 refuses there and `evermatter doctor` says why.
 
 </details>
@@ -615,8 +646,8 @@ substitute. What "absent" means, per tier:
 
 Every setting takes the `EVERMATTER_` prefix. The earlier `EXOMEM_` and `KB_MCP_`
 prefixes still work as aliases, so an existing `.env` or service file needs no
-change. When one setting holds different values under two names, `EXOMEM_` wins
-over `EVERMATTER_`, and `EVERMATTER_` wins over `KB_MCP_`. The service logs a
+change. When one setting holds different values under two names, `EVERMATTER_` wins
+over `EXOMEM_`, and `EXOMEM_` wins over `KB_MCP_`. The service logs a
 warning only when an `EVERMATTER_` and an `EXOMEM_` name differ; a `KB_MCP_` name
 that loses is ignored silently. For `VAULT_PATH`, `STATE_ROOT` and
 `HOSTED_STATE_ROOT`, that difference stops the service instead. To settle it, set
