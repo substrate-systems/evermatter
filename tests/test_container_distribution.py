@@ -40,9 +40,9 @@ def test_dockerfile_has_a_fixed_nonroot_immutable_cloud_target() -> None:
         "FROM python:3.12-slim AS lean", 1
     )[0]
 
-    assert "ARG EXOMEM_RELEASE_BUILD_TIME" in cell
-    assert 'test -n "$EXOMEM_RELEASE_BUILD_TIME"' in cell
-    assert "EVERMATTER_RELEASE_BUILD_TIME=${EXOMEM_RELEASE_BUILD_TIME}" in cell
+    assert "ARG EVERMATTER_RELEASE_BUILD_TIME" in cell
+    assert 'test -n "$EVERMATTER_RELEASE_BUILD_TIME"' in cell
+    assert "EVERMATTER_RELEASE_BUILD_TIME=${EVERMATTER_RELEASE_BUILD_TIME}" in cell
     assert "EVERMATTER_CONTAINER_VARIANT=cloud" in cell
     assert "PYTHONDONTWRITEBYTECODE=1" in cell
     assert "USER 10001:10001" in cell

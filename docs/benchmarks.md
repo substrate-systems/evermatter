@@ -261,7 +261,7 @@ Reading it honestly:
   changes no ranking.
 - **Binary quantization diverges at scale.** overlap@10 fell from 0.86 (10k) to
   0.68 (50k) on this corpus. It stays strictly opt-in
-  (`EXOMEM_VEC_QUANT=binary`, default off); the golden retrieval floors are its
+  (`EVERMATTER_VEC_QUANT=binary`, default off); the golden retrieval floors are its
   promotion gate (it clears them on the fixture corpus — both parametrized
   passes of `tests/test_retrieval_golden.py`).
 - **The loudest finding is about a different lane entirely:** at 50k notes the
@@ -332,7 +332,7 @@ exact and rank-identical (the golden floors and the f32 parity tests still hold)
 so recall is unaffected; this is purely a latency/robustness decision. The trigger
 was also operational: the old probe-and-activate `auto` silently flipped production
 onto vec0 the moment a `uv sync` installed the extension — a behavior change no one
-requested. `EXOMEM_VEC_BACKEND` now defaults to `numpy`, and vec0 activates ONLY on
+requested. `EVERMATTER_VEC_BACKEND` now defaults to `numpy`, and vec0 activates ONLY on
 the explicit value `sqlite-vec`; there is no `auto`. The at-scale synthetic numbers
 in the table above are unchanged and still measured by naming both backends
 explicitly (`--vec-backend numpy,sqlite-vec,binary`).

@@ -6,6 +6,17 @@ This runbook converges the K3s fleet and upgrades the `exomem-platform` Helm
 release: cellctl, the Cloud gateway and ingress, storage, the scheduler and its
 observability. Cell images roll out through cellctl, not through this release.
 
+## Setting names
+
+The chart, cellctl and the cells take every Evermatter setting under the `EVERMATTER_` prefix.
+A reader still accepts the earlier `EXOMEM_` prefix. The Cloud runbooks keep an `EXOMEM_` name
+where you type one for something that reads only that name:
+
+- The Substrate control plane's settings, such as `EXOMEM_ADMIN_TOKEN`, `EXOMEM_DEPLOY_TOKEN` and
+  `EXOMEM_SUBSTRATE_URL`, and the GitHub, Vercel and Bitwarden Secrets Manager names of their values.
+- The scheduler's secret `EXOMEM_HOSTED_SCHEDULER_SECRET`, whose name the control-plane contract file fixes.
+- Your own shell variables for the operator scripts, such as `EXOMEM_PLATFORM_VALUES` and `EXOMEM_UPGRADE_DIR`.
+
 ## Preconditions
 
 Production mutation always uses a saved plan; a second plan is never computed
@@ -1185,7 +1196,7 @@ These are the causes:
 3. If both namespaces exist, list the claims and pods in each: `kubectl -n "<name>" get persistentvolumeclaim,pods`.
 4. If `exo-cell-$CELL_ID` holds the cell's `cell-data` claim, delete `evm-cell-$CELL_ID`. Delete it only when it holds no claim and no pod.
 5. If `evm-cell-$CELL_ID` holds the claim, stop and escalate. No procedure moves a cell between names.
-6. If a namespace has no label for the cell, or a volume does not match, stop. Find the cell's data first, as step 5 says. Never relabel to clear the code.
+6. If a namespace has no label for the cell, or a volume does not match, stop. Find the cell's data first, as "Row error codes" in [Cloud node loss](cloud-node-loss.md#row-error-codes) says. Never relabel to clear the code.
 7. After you remove the cause, raise the row's generation so that cellctl looks at the cell again. Only the control database's owner can do this, and it is a production write: run it only with that authority.
 
    ```sql

@@ -61,6 +61,9 @@ LIVE_ENV = {
     "EVERMATTER_HOOK_HOME": "/live/hook-home",
     "EVERMATTER_HOST": "live.example",
     "KB_VAULT_PATH": "/live/kb-vault",
+    # The names the product still reads for the same settings: a shell set up before the rename has these.
+    "EXOMEM_VAULT_PATH": "/live/earlier-vault",
+    "KB_MCP_STATE_ROOT": "/live/legacy-state",
 }
 LIVE_XDG = "/live/xdg-state"
 ENVELOPE = AgentEnvelope(executable=Path("/usr/bin/claude-under-test"), version="0.0-test")

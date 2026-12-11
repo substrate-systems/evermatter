@@ -295,10 +295,10 @@ print(json.dumps({'memory_current': current, 'memory_anon': anon, 'memory_peak':
                   'io_pressure_full_usec': io_pressure.get('full'), 'io_read_bytes': io_read, 'io_write_bytes': io_write,
                   'volume_total': total, 'volume_used': used, 'ready': ready, 'threads': threads}))
 """
-# The last bytes of each file in the cell's log folder (EXOMEM_LOG_DIR, set by the cell's manifest), compressed
+# The last bytes of each file in the cell's log folder (EVERMATTER_LOG_DIR or the earlier EXOMEM_LOG_DIR, set by the cell's manifest), compressed
 # and encoded so that any byte survives the text channel of `kubectl exec`.
 APP_LOG_SCRIPT = """import base64, gzip, json, os, sys
-root = os.environ.get('EXOMEM_LOG_DIR') or '/tmp/exomem-logs'
+root = os.environ.get('EVERMATTER_LOG_DIR') or os.environ.get('EXOMEM_LOG_DIR') or '/tmp/exomem-logs'
 found = {}
 for name in sorted(os.listdir(root)):
     full = os.path.join(root, name)

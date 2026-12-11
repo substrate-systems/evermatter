@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from evermatter import recall_summary
+from evermatter.env_compat import SETTING_PREFIXES
 from import_guidance import session_close
 
 SEED_WORKER = Path(__file__).with_name("session_seed.py")
@@ -51,7 +52,7 @@ def parse_arm(value: str) -> Arm:
 def arm_env(arm: Arm, work: Path) -> dict[str, str]:
     """The arm's interpreter path and a private state tree; no real vault, service state or credential is reachable."""
     state = work / "state"
-    env = {key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_") and key != "VIRTUAL_ENV"}
+    env = {key: value for key, value in os.environ.items() if not key.startswith(SETTING_PREFIXES) and key != "VIRTUAL_ENV"}
     env.update({
         "PYTHONPATH": str(arm.root / "src"), "EVERMATTER_VAULT_PATH": str(work / "vault"), "EVERMATTER_STATE_ROOT": str(state),
         "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state / "lease"), "EVERMATTER_CONFIG_PATH": str(work / "exomem-config.json"),

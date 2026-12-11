@@ -29,6 +29,7 @@ from cellctl.cell_readiness import (
     originals_verdict,
 )
 from cellctl.manifests import namespace_name
+from cellctl.setting_alias import CANONICAL_PREFIX, canonical_name, emitted_name
 
 from . import images
 from .report import StepFailure
@@ -54,6 +55,7 @@ READINESS_PREFIX = "originals "
 KIND = "file"
 # The cell's fixity pass interval during the run, so each restore waits seconds, not the default hour.
 PASS_SECONDS = 20
+PASS_SECONDS_SETTING = "EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS"
 PASSES_TO_WAIT = 2  # a pass that was already running when the offer landed can miss it
 BLOCK_TIMEOUT = 3900  # above the offer Job's own deadline, which the first block's wait follows
 ROLLOUT_TIMEOUT = 300
@@ -374,12 +376,27 @@ def _pod_identity(ctx: Context, cell_id: str) -> dict[str, Any]:
             "restart_count": status["restartCount"]}
 
 
+def cell_setting_name(statefulset: dict[str, Any], setting: str) -> str:
+    """`setting`, an EXOMEM_ name, under the prefix this cell's manifest uses.
+
+    cellctl chose that prefix from the cell's image release, and its admission policy holds the pod's other
+    setting names to it. The cell's own CLOUD_CELL_ID entry shows which one it is, so an old image keeps its names.
+    """
+
+    suffix = "CLOUD_CELL_ID"
+    for container in statefulset["spec"]["template"]["spec"]["containers"]:
+        for entry in container.get("env", []):
+            if canonical_name(entry["name"]) == CANONICAL_PREFIX + suffix:
+                return emitted_name(setting, entry["name"][: -len(suffix)])
+    raise StepFailure("the cell's StatefulSet names no cell ID setting, so its setting prefix is unknown")
+
+
 def _shorten_pass_interval(ctx: Context, cell_id: str) -> None:
     """Set the cell's pass interval on its StatefulSet and wait for the one restart that this causes."""
 
     namespace = namespace_name(cell_id)
-    ctx.kubectl("set", "env", "statefulset/cell", "--namespace", namespace,
-                f"EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS={PASS_SECONDS}")
+    name = cell_setting_name(ctx.kube_json("get", "statefulset/cell", "--namespace", namespace), PASS_SECONDS_SETTING)
+    ctx.kubectl("set", "env", "statefulset/cell", "--namespace", namespace, f"{name}={PASS_SECONDS}")
     ctx.kubectl("rollout", "status", "statefulset/cell", "--namespace", namespace, f"--timeout={ROLLOUT_TIMEOUT}s")
 
 

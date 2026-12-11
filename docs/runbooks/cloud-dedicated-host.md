@@ -2,6 +2,8 @@
 
 # Dedicated K3s agents (servers Terraform does not create)
 
+Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 Add, unlock, repair or remove an Evermatter Cloud K3s agent on a machine Terraform
 does not create: a Hetzner dedicated or auction server, or a server at another
 provider (openspec `move-cloud-cells-to-local-storage` D2 and D8). You install
