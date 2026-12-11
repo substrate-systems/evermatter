@@ -43,6 +43,18 @@ def test_a_fresh_vault_preview_lists_the_whole_install_and_writes_nothing(servic
     assert result["plan_id"] and result["preconditions"] == [] and result["needs"] == []
 
 
+def test_a_skill_the_page_writer_refuses_fails_at_preview_before_install_can_start(service, tmp_path):  # noqa: F811
+    files = edited(files_of("v1"), "skills/reading/SKILL.md", "description:", "confidence: high\ndescription:")
+    source = write_folder(tmp_path, files)
+    before = tree(service.root)
+
+    with pytest.raises(PackError) as refused:
+        preview_in_store(service, source)
+
+    assert refused.value.code == "PACK_SKILL_REFUSED" and "reading" in str(refused.value)
+    assert tree(service.root) == before
+
+
 def test_a_skill_written_on_disk_is_a_collision_found_by_its_path(service, tmp_path):  # noqa: F811
     source = write_folder(tmp_path, files_of("v1"))
     page = service.root / SKILL_PAGE

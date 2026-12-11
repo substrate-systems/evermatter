@@ -145,6 +145,23 @@ def export_rel(pack_id: str, version: str) -> str:
     return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{EXPORTS_DIR}/{pack_id}-{version}.zip")
 
 
+def is_pack_state_path(rel: str) -> bool:
+    """Whether ``rel`` is a file a domain pack operation keeps under ``_Packs``: the record, the kept sources and the export ZIPs.
+
+    The guidance-pack selection file beside them is not pack state and stays readable. The egress gate refuses these paths to
+    every caller that lacks whole-corpus access: a ZIP and a kept source hold text copied from pages that governance may
+    withhold, and the record names pages that it may withhold.
+    """
+    folded = rel.replace("\\", "/").casefold()
+    if f"{knowledge_packs.PACK_SELECTION_DIR}/".casefold() not in folded:  # the hot gate: most paths stop here
+        return False
+    base = kbdir.managed_join(knowledge_packs.PACK_SELECTION_DIR).casefold() + "/"
+    if not folded.startswith(base):
+        return False
+    rest = folded[len(base):]
+    return rest == RECORD_FILE or rest.startswith((f"{SOURCES_DIR}/", f"{EXPORTS_DIR}/"))
+
+
 def read(root: Path) -> Record:
     raw, guard = read_documents(root)
     try:

@@ -297,7 +297,6 @@ function renderContext(data) {
   byId("target-heading").textContent = packDiff ? "Pack changes" : "Target";
   byId("target-body").textContent = packDiff || target.body || "No readable body was returned.";
   for (const control of document.querySelectorAll("[data-page-context]")) control.hidden = Boolean(packDiff);
-  if (packDiff && item.proposed_fix) byId("item-reasons").append(element("p", item.proposed_fix, "reason"));
   if (target.body_truncated) byId("target-body").append("\n\nTarget body was truncated by the requested bound.");
   renderRelated(data.related);
   renderProvenance(data.provenance);

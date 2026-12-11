@@ -649,9 +649,9 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     """
     from .governance import egress
     from .governance.principal import effective_principal
-    from .governance.raw_protection import has_unrestricted_access
 
-    if any(finding.category == HOLD_REVIEW_CATEGORY for finding in findings) and not has_unrestricted_access(vault_root, effective_principal()):
+    # The same whole-corpus test as every other pack gate: raw authority and the connector ceiling.
+    if any(finding.category == HOLD_REVIEW_CATEGORY for finding in findings) and not egress.unrestricted_content_access(vault_root, effective_principal()):
         findings = [finding for finding in findings if finding.category != HOLD_REVIEW_CATEGORY]
 
     if any(finding.category == audit_module.RELATIONSHIP_ORPHAN for finding in findings):

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -194,15 +194,30 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
         for match in links.match(text.value) or ():
             add(Finding(LISTED, "url", text.part, _place(text, match.index), match.url,
                         "Accept it when the pack may carry this address, or remove it."))
-        for mention in name_mentions.find_mentions(text.value, names.owner_index, ()):
+        for mention in _spaced(text.value, lambda value: name_mentions.find_mentions(value, names.owner_index, ())):
             add(Finding(REFUSED, "owner_name", text.part, _place(text, mention.start), mention.written,
                         "Replace the owner's name with a neutral example, or remove it.", of=Path(mention.path).stem))
-        for mention in _mentions(text.value, names.index):
+        for mention in _spaced(text.value, lambda value: _mentions(value, names.index)):
             if mention.path != names.owner_path:
                 add(Finding(LISTED, "name", text.part, _place(text, mention.start), mention.written,
                             "Accept it when the pack may carry this person or organisation, or replace it with a neutral example.",
                             of=Path(mention.path).stem))
     return list(found.values())
+
+
+# A folder path or an id slug writes a name's words with these in place of spaces, and the name matcher reads words that spaces
+# separate. Each is replaced by one space, so every offset of the spaced text is an offset of the original.
+_WORD_JOINERS = str.maketrans("/\\_-", "    ")
+
+
+def _spaced(value: str, find: Callable[[str], list[name_mentions.Mention]]) -> list[name_mentions.Mention]:
+    """The mentions in ``value`` and in ``value`` with its path and slug joiners read as spaces, each reported as written."""
+    found = {mention.start: mention for mention in find(value)}
+    spaced = value.translate(_WORD_JOINERS)
+    if spaced != value:
+        for mention in find(spaced):
+            found.setdefault(mention.start, replace(mention, written=value[mention.start:mention.end]))
+    return sorted(found.values(), key=lambda mention: mention.start)
 
 
 def _place(text: Text, offset: int) -> str:

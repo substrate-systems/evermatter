@@ -117,6 +117,10 @@ Preview SHALL validate each collection part, with symbols resolved, by the manif
 - **WHEN** Reading sessions references `@books` and the Books part's natural key has two fields
 - **THEN** preview refuses with the code that create gives for that target
 
+#### Scenario: A skill the page writer refuses fails at preview
+- **WHEN** a skill part's frontmatter carries a field that the schema excludes
+- **THEN** preview refuses with `PACK_SKILL_REFUSED`, names the part and the writer's reason, and install never starts
+
 ### Requirement: Preview validates against the pack's own vocabulary additions
 
 One function SHALL build the registries that validation sees: the vault's effective registries with the entries that install will add applied in memory, which are the pack's `upsert` entries minus keys resolved by `skip`. Preview SHALL validate collection parts against that view, and install SHALL add vocabulary before it creates collections, so create sees the same entries.
@@ -482,6 +486,14 @@ Disable and enable SHALL record a pending switch before changing skill statuses,
 - **WHEN** the current path cannot be verified
 - **THEN** the switch stays pending and says how to resume
 
+### Requirement: Disable does not depend on the kept source
+
+Disable SHALL NOT depend on the kept source, so a missing or unverifiable kept source never leaves a skill on. When a created skill keeps a status that the owner set by hand, the result SHALL say that the skill stays on.
+
+#### Scenario: Disable with the kept source gone
+- **WHEN** the kept source of an installed pack is missing and the owner disables the pack
+- **THEN** every created skill takes the off status and the result names the pack by its id
+
 ### Requirement: Export builds a pack from selected parts
 
 `pack.export` SHALL package selected collections, skills and vocabulary with the pack metadata. It SHALL read no rows and remove system fields, identities, `storage` and skill `status`. Link substitution SHALL require an exact path or full reference with a uniquely verified destination in the selection.
@@ -525,6 +537,12 @@ Export SHALL list, each with an id: a URL in prose or a YAML string value; a lit
 ### Requirement: Export's name check reads prose and YAML values
 
 Export SHALL run the existing name-mention matcher over prose and over every string value in frontmatter and manifest YAML, a skill's `description` included. It SHALL select the pages whose names it matches by the `self_identity` entity-type attribute, never by entry keys.
+
+The matcher SHALL also read each string with `/`, `\`, `_` and `-` as spaces, so a name inside a folder path or an id slug is found as a name written in prose is.
+
+#### Scenario: The owner's name in a folder path refuses the export
+- **WHEN** a selected skill sits in a folder named for the owner, or its id is a slug of the owner's name
+- **THEN** export refuses with an `owner_name` finding at the manifest field that carries it
 
 #### Scenario: A person's name in a manifest field description is listed
 - **WHEN** a selected manifest's field `description` names a person page of the vault
@@ -577,6 +595,14 @@ The system SHALL expose `pack.preview` on `inspect_memory`, and `pack.install`, 
 #### Scenario: A scoped owner cannot access whole-vault packs
 - **WHEN** the owner connects through a client whose ceiling covers only part of the vault
 - **THEN** the client cannot manage packs, list installed packs, or read their held parts
+
+### Requirement: Pack state is owner-only at the egress boundary
+
+The record, the kept sources and the export ZIPs under `<managed root>/_Packs` SHALL be released only to a caller with whole-corpus access: raw authority and the connector ceiling. A ZIP and a kept source hold text copied from pages that governance may withhold, and the record names such pages. The guidance-pack selection file beside them SHALL stay readable.
+
+#### Scenario: A restricted audience cannot download an export
+- **WHEN** governance withholds the skills from an audience and the owner exports one
+- **THEN** that audience's download of the ZIP, the kept sources and the record is refused, and the owner's is allowed
 
 ### Requirement: Pack results lead with their outcome
 

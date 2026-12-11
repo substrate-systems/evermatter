@@ -75,7 +75,7 @@ as the part's resolution. Dismissing the item resolves nothing.
 | Move an installed pack to a higher version | `pack.preview`, then `manage_memory(operation="pack.upgrade", ...)` with the same arguments as install. Your edits stay, and a part that you and the pack both changed is held |
 | Switch a pack off without losing data | `manage_memory(operation="pack.disable", arguments={"pack": "<pack id>"})`. Its skills leave the catalogue and capture routing; collections and rows stay readable |
 | Switch it back on | `manage_memory(operation="pack.enable", arguments={"pack": "<pack id>"})` |
-| Share parts of the vault as a pack | `manage_memory(operation="pack.export", arguments={"pack": "<new pack id>", "selection": {"version": "1.0.0", "title": "<title>", "description": "<text>", "collections": [...], "skills": [...], "vocabulary": [...]}})` |
+| Share parts of the vault as a pack | `manage_memory(operation="pack.export", arguments={"pack": "<new pack id>", "selection": {"version": "1.0.0", "title": "<title>", "description": "<text>", "collections": [...], "skills": [...], "vocabulary": {"<registry>": ["<key>", ...]}}})` |
 
 Export reads no rows. A refused finding blocks the zip and names the fix. For each listed finding, ask the
 owner, then pass the accepted ids as `accept`. Read the exported text before the owner shares it: the

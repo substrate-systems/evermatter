@@ -33,6 +33,9 @@ MAX_PARTS = 64
 MAX_PART_BYTES = 256 * 1024
 MAX_TOTAL_BYTES = 4 * 1024 * 1024
 MAX_ENTRIES = 256
+# The bounds as messages spell them, so a changed bound changes the message with it.
+_TOTAL_MIB = f"{MAX_TOTAL_BYTES // (1024 * 1024)} MiB"
+_PART_KIB = f"{MAX_PART_BYTES // 1024} KiB"
 #: A zip of at most MAX_TOTAL_BYTES of content, stored or deflated, plus its directory.
 MAX_ZIP_BYTES = MAX_TOTAL_BYTES + MAX_ENTRIES * 1024
 
@@ -143,7 +146,7 @@ def read_zip(data: bytes) -> Pack:
     """Read a pack from the bytes of a zip, under the shared archive checks and the pack bounds."""
     if len(data) > MAX_ZIP_BYTES:
         raise PackError("PACK_TOO_LARGE", f"the zip is larger than {MAX_ZIP_BYTES:,} bytes.",
-                        "Remove files from the pack so its content stays within 4 MiB.")
+                        f"Remove files from the pack so its content stays within {_TOTAL_MIB}.")
     try:
         with archive_members.open_zip(io.BytesIO(data), max_entries=MAX_ENTRIES) as archive:
             entries = archive_members.central_directory(archive, max_entries=MAX_ENTRIES)
@@ -154,7 +157,7 @@ def read_zip(data: bytes) -> Pack:
                 if entry.info.file_size > MAX_PART_BYTES and entry.path != PACK_FILE:
                     raise _too_large(entry.path)
                 if total > MAX_TOTAL_BYTES:
-                    raise PackError("PACK_TOO_LARGE", "the pack holds more than 4 MiB.", "Remove files from the pack.")
+                    raise PackError("PACK_TOO_LARGE", f"the pack holds more than {_TOTAL_MIB}.", "Remove files from the pack.")
             files = {entry.path: b"".join(archive_members.member_chunks(archive, entry)) for entry in entries}
     except archive_members.ArchiveError as error:
         raise PackError("PACK_SOURCE_INVALID", f"the zip is refused: {error.reason}.",
@@ -190,14 +193,14 @@ def read_folder(folder: Path) -> Pack:
                     raise _too_large(str(relative))
                 total += info.st_size
                 if len(files) >= MAX_ENTRIES or total > MAX_TOTAL_BYTES:
-                    raise PackError("PACK_TOO_LARGE", "the pack holds more than 256 files or 4 MiB.",
+                    raise PackError("PACK_TOO_LARGE", f"the pack holds more than {MAX_ENTRIES} files or {_TOTAL_MIB}.",
                                     "Remove files from the pack.")
                 files[str(relative)] = Path(entry.path).read_bytes()
     return parse(files)
 
 
 def _too_large(path: str) -> PackError:
-    return PackError("PACK_TOO_LARGE", f"{path} is larger than 256 KiB.", "Split the file or shorten it.", member=path)
+    return PackError("PACK_TOO_LARGE", f"{path} is larger than {_PART_KIB}.", "Split the file or shorten it.", member=path)
 
 
 def check_identity(pack_id: str, version: str) -> None:

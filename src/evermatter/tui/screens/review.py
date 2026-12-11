@@ -188,9 +188,8 @@ def context_lines(item: dict, context: dict, skin: Skin, budget: int) -> Text:
         f"d dismiss {skin.g('bullet')} s snooze — bound to the fingerprint",
         style_value=skin.secondary,
     )
-    if pack_diff:
-        prose("resolve", str(detail_item.get("proposed_fix") or ""), style_value=skin.secondary)
-    else:
+    # A held pack item's proposed_fix is the agent's call recipe; a screen shows labels and numbers, so it never prints it.
+    if not pack_diff:
         prose(
             "studio",
             f"supersede or reconcile {skin.g('arrow')} evermatter --transport http, then /studio/",

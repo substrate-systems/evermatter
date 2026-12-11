@@ -30,7 +30,8 @@ def enable(root: Path, pack_id: str) -> dict[str, Any]:
 def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     record = record_mod.read(root)
     entry = _installed(record, pack_id, action)
-    pack = switch.kept_pack(root, entry)
+    # Switching off reads no pack text, so a missing kept source cannot keep a skill on; switching on checks the held collections.
+    pack = switch.kept_pack(root, entry) if action == ENABLE else None
     target = record_mod.DISABLED if action == DISABLE else record_mod.INSTALLED
     changed = entry.state != target
     if entry.switch_pending is None:
@@ -38,11 +39,19 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
         entry.switch_pending = action
         record = record_mod.write(root, record)
         entry = record.packs[pack_id]
-    summary = switch.apply(root, record, pack, why=f"pack {pack.id} {entry.version}: {action}", enabled=action == ENABLE)
+    summary = switch.apply(root, record, pack, pack_id=pack_id, why=f"pack {pack_id} {entry.version}: {action}", enabled=action == ENABLE)
     entry.state = target
     entry.switch_pending = None
     record_mod.write(root, record)
-    return _result(pack.title, action, changed, summary)
+    return _result(pack.title if pack is not None else _title(root, entry), action, changed, summary)
+
+
+def _title(root: Path, entry: record_mod.PackRecord) -> str:
+    """The pack's title for the result when its kept source is readable, else its id; the switch itself never waits on it."""
+    try:
+        return switch.kept_pack(root, entry).title
+    except PackError:
+        return entry.id
 
 
 def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_mod.PackRecord:
@@ -59,14 +68,18 @@ def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_m
                         resume, pack=pack_id)
     if entry.state not in (record_mod.INSTALLED, record_mod.DISABLED):
         raise PackError("PACK_NOT_SETTLED", f"{entry.id} {entry.version} is still {entry.state}, so its skills are not switched yet.",
-                        f"Run pack.install again with the same source and plan_id to finish it, then call pack.{action}.",
+                        f"Run pack.{'upgrade' if entry.state == record_mod.UPGRADING else 'install'} again with the same source and plan_id to finish it, "
+                        f"then call pack.{action}.",
                         pack=pack_id, state=entry.state)
     return entry
 
 
 def _result(title: str, action: str, changed: bool, summary: dict[str, Any]) -> dict[str, Any]:
     written, held, kept = summary["written"], summary["held"], summary["left_alone"]
-    if action == DISABLE:
+    if action == DISABLE and any(item.get("cause") == "set_by_hand" and item.get("status") != switch.off_status() for item in kept):
+        outcome = (f"{title} is marked disabled, but a skill stays on because its status was set by hand. "
+                   "Every collection, row, view and vocabulary entry stays and reads as before; pack.enable clears the mark.")
+    elif action == DISABLE:
         outcome = (f"Switched off {title}. "
                    "Every collection, row, view and vocabulary entry stays and reads as before; pack.enable switches it back on."
                    if changed or written else f"{title} is already switched off; nothing changed.")

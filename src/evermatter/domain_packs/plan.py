@@ -13,7 +13,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .. import automatic_collection, record_memory, records, relation_registry, vault, vault_skills
+from .. import (
+    automatic_collection,
+    create_file,
+    record_memory,
+    records,
+    relation_registry,
+    vault,
+    vault_skills,
+)
 from ..cli_ops import OpError
 from ..collection_store import admission, reference_declarations
 from ..structured_collections import CollectionError, parse_manifest_bytes
@@ -267,6 +275,7 @@ def _plan_parts(root: Path, plan: Plan, resolved: dict[str, tuple[str, Any]]) ->
     assign_symbols(plan)
     check_needs(plan)
     validate_collections(root, plan)
+    validate_skills(root, plan)
     plan.notes.append("The skills of this pack stay switched off until install finishes and no mapped collection is held.")
 
 
@@ -433,6 +442,24 @@ def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str, relations: Any
                                  identities=plan.identities, methods=plan.methods, links=plan.links,
                                  leave_out=leave_out, strategy=strategy)
     return parse_manifest_bytes(root, build.manifest_page(part), text.encode("utf-8"))
+
+
+def validate_skills(root: Path, plan: Plan) -> None:
+    """Run the page writer's own checks on each skill that the plan creates, so install refuses nothing that preview accepted."""
+    for item in plan.parts:
+        if item.kind != KIND_SKILL or item.action != CREATE:
+            continue
+        front, body = build.skill_content(plan.pack.part(item.id), plan.links, status=None)
+        try:
+            create_file.create_file(root, path=str(item.page), content=body, frontmatter=front, validate_only=True, _assign_identity=True)
+        except create_file.CreateFileError as error:
+            raise refused_skill(item.id, error) from error
+
+
+def refused_skill(part_id: str, error: create_file.CreateFileError) -> PackError:
+    """The pack error for a skill page that the page writer refuses, naming the part and what the writer says to change."""
+    return PackError("PACK_SKILL_REFUSED", f"the part {part_id!r} is refused as a skill page: {error.reason}",
+                     "Correct the skill part's frontmatter or text, or the access rule over its path, then preview again.", part=part_id)
 
 
 def validate_collections(root: Path, plan: Plan) -> None:

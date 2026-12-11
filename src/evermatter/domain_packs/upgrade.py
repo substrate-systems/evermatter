@@ -201,6 +201,7 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     plan.links.update(bindings.links)
     plan_mod.check_needs(plan)
     plan_mod.validate_collections(root, plan)
+    plan_mod.validate_skills(root, plan)
     plan.notes.append("A collection change applies only where the collection accepts it with the rows it holds now; any other change is held for your review.")
     plan.notes.append("New skills of this pack arrive switched off, and the closing step applies the one switch rule.")
     plan_mod.digest(root, plan)

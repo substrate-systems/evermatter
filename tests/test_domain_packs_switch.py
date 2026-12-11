@@ -97,6 +97,27 @@ def test_disable_switches_the_skill_off_and_enable_restores_the_declared_status_
     assert data == {path: path.read_bytes() for path in sorted((vault / "Knowledge Base/Records").rglob("*")) if path.is_file()}
 
 
+def test_disable_switches_the_skill_off_even_when_the_kept_source_is_gone(vault, tmp_path):
+    install(vault, tmp_path)
+    (vault / pack_record.source_rel("note-pack", "1.0.0")).unlink()
+
+    off = pack_disable.disable(vault, "note-pack")
+
+    assert status_of(vault) == lifecycle_statuses.pack_status_for_class("retired") and record_of(vault).state == "disabled"
+    assert off["outcome"].startswith("Switched off note-pack")
+
+
+def test_disable_says_so_when_a_status_set_by_hand_keeps_the_skill_on(vault, tmp_path):
+    install(vault, tmp_path)
+    page = vault / SKILL_PAGE
+    page.write_text(page.read_text().replace("status: active", "status: published", 1))
+
+    off = pack_disable.disable(vault, "note-pack")
+
+    assert status_of(vault) == "published"
+    assert not off["outcome"].startswith("Switched off") and "stays on" in off["outcome"]
+
+
 def test_enable_after_a_fixed_blocking_difference_gives_the_declared_status_never_the_placeholder(vault, tmp_path):
     mine = my_notes(vault)
     held = install(vault, tmp_path, {"notes": {"map": MY_NOTES}})

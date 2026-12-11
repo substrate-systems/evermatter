@@ -45,7 +45,7 @@ from evermatter.domain_packs import plan as pack_plan
 from evermatter.domain_packs import upgrade as pack_upgrade
 from evermatter.domain_packs.errors import PackError
 from evermatter.governance import egress
-from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.vault import content_hash
 
 NOTES_PAGE = "Knowledge Base/Records/Notes/_collection.md"
@@ -268,6 +268,18 @@ def test_the_owner_name_in_a_skill_description_refuses_the_export_and_names_the_
     (refusal,) = result["refused"]
     assert (refusal["kind"], refusal["part"], refusal["where"], refusal["found"]) == ("owner_name", "keeper", "description", "Ada Lovelace")
     assert "neutral example" in refusal["fix"]
+
+
+def test_the_owner_name_in_a_folder_path_or_an_id_slug_refuses_the_export(vault):
+    identify_owner(vault)
+    write_skill(vault, "ada-lovelace-reading", "Keep a small note.", "Keep it.", rel="Knowledge Base/Skills/Ada Lovelace/SKILL.md")
+
+    result = export(vault, collections=[], skills=[{"ref": "Knowledge Base/Skills/Ada Lovelace/SKILL.md", "id": "ada-lovelace-reading"}])
+
+    assert not result["written"] and not (vault / EXPORT_ZIP).exists()
+    found = {(item["kind"], item["where"], item["found"]) for item in result["refused"]}
+    assert ("owner_name", "parts[0].path", "Ada Lovelace") in found
+    assert ("owner_name", "parts[0].id", "ada-lovelace") in found
 
 
 def test_an_alias_of_the_owner_in_prose_refuses_the_export(vault):
@@ -813,3 +825,37 @@ def test_a_collection_that_references_another_and_a_vault_relation_exports_only_
 
     assert linked["written"], linked
     assert "See [[@books]]." in exported_pack(service.root, READING_ZIP).part("reading").body
+
+
+def test_a_restricted_audience_cannot_download_what_a_pack_operation_keeps_under_packs(vault, tmp_path):
+    identify_owner(vault)
+    write_skill(vault, "note-keeper", "Keep a small note.", "A private instruction.")
+    governance = vault / "Knowledge Base/_Governance"
+    (governance / "scopes").mkdir(parents=True, exist_ok=True)
+    (governance / "rules").mkdir(exist_ok=True)
+    (governance / "scopes/skill.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths: ["Skills/**"]\n'
+    )
+    (governance / "rules/external.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+        'audience: external\nceiling: 0\n'
+    )
+    (governance / "rules/owner.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+        'audience: owner\nceiling: 6\n'
+    )
+    owner = owner_principal(surface="mcp")
+    with request_scope(owner):
+        exported = export(vault, collections=[], skills=[SKILL_PAGE])
+    assert exported["written"]
+    other = {name: data.replace(b"note-keeper", b"other-keeper") for name, data in NOTE_PACK.items()}
+    source = write_folder(tmp_path, other)
+    with request_scope(owner):
+        pack_install.install(vault, source, None, pack_plan.preview(vault, source, None, surface="local")["plan_id"], surface="local")
+    kept = sorted(path.relative_to(vault).as_posix() for path in (vault / "Knowledge Base/_Packs").rglob("*") if path.is_file())
+    external = RequestPrincipal(audience_id="external", surface="mcp", resolved=True)
+
+    assert any("/exports/" in path for path in kept) and any("/sources/" in path for path in kept)
+    for path in kept:
+        assert not egress.release_allows_download(vault, path, principal=external, snapshot=(vault / path).read_bytes())
+        assert egress.release_allows_download(vault, path, principal=owner, snapshot=(vault / path).read_bytes())

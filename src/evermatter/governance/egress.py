@@ -2307,6 +2307,13 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
     return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
 
 
+def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
+    """Whether `who` may read the files a domain pack operation keeps; only whole-corpus access may (design D11)."""
+    from ..domain_packs import record as pack_record
+
+    return not pack_record.is_pack_state_path(path) or unrestricted_content_access(vault_root, who)
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
@@ -2314,6 +2321,8 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
+        return False
+    if not _pack_state_permitted(vault_root, path, who):
         return False
     with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
         if snapshot is None and artifact_copy is None and not derived:

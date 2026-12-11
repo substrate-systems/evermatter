@@ -216,7 +216,10 @@ class _Run:
                     raise _unexpected(part.id, f"{page} holds a page that is not this pack's skill")
             else:
                 front, body = build.skill_content(part, self.plan.links, status=placeholder)
-                create_file.create_file(self.root, path=page, content=body, frontmatter=front, _assign_identity=True)
+                try:
+                    create_file.create_file(self.root, path=page, content=body, frontmatter=front, _assign_identity=True)
+                except create_file.CreateFileError as error:
+                    raise plan_mod.refused_skill(part.id, error) from error
             # The base is the page as the vault stored it, so an unedited page compares equal to it later.
             source = _page_text(self.root, page) or ""
             front, body = build.page_parts(source)

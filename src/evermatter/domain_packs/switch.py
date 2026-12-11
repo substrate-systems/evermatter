@@ -62,11 +62,18 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
     return held
 
 
-def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str, enabled: bool | None = None) -> dict[str, Any]:
-    """Apply the rule, committing each changed status with its pack provenance."""
+def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str, enabled: bool | None = None,
+          pack_id: str | None = None) -> dict[str, Any]:
+    """Apply the rule, committing each changed status with its pack provenance.
+
+    Switching off needs no pack text: with ``pack`` None every created skill takes the off status and no collection is checked,
+    so a missing kept source never leaves a skill on.
+    """
     root = Path(root)
-    entry = record.packs[pack.id]
-    held = refresh_holds(root, entry, pack)
+    entry = record.packs[pack.id if pack is not None else str(pack_id)]
+    if pack is None and enabled is not False:
+        raise ValueError("a switch that reads no pack text can only switch off")
+    held = [] if pack is None else refresh_holds(root, entry, pack)
     on = (entry.state != record_mod.DISABLED if enabled is None else enabled) and not held
     placeholder = off_status()
     written: list[dict[str, Any]] = []
@@ -78,7 +85,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str, enable
         page = find_skill(root, part_record)
         if page is None:
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": None,
-                               "note": "the installed skill no longer has a live skill page"})
+                               "note": "the installed skill no longer has a live skill page", "cause": "missing_page"})
             continue
         path, text, guard = page
         part_record.target = path
@@ -92,7 +99,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str, enable
             continue
         elif current == part_record.written_status or interrupted:
             # No status to restore: remove the key the placeholder added, unless the pack's own file carries an empty one.
-            drop = wanted is None and canonical.STATUS_KEY not in pack.part(part_record.id).frontmatter
+            drop = wanted is None and pack is not None and canonical.STATUS_KEY not in pack.part(part_record.id).frontmatter
             # A retry may decide the opposite status. Record who wrote this status in the same governed batch.
             part_record.written_status = wanted
             part_record.switch_before_hash = guard.expected_content_hash
@@ -107,7 +114,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack, *, why: str, enable
             written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
         else:
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": current,
-                               "note": "the status was set by hand, so no pack operation changed it"})
+                               "note": "the status was set by hand, so no pack operation changed it", "cause": "set_by_hand"})
     return {"on": on, "held": held, "written": written, "left_alone": left_alone}
 
 
