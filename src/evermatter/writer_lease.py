@@ -11784,7 +11784,9 @@ def invoke_command(
                         raise
                     if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
                         raise timeout
-                    result = store_preview.note_withheld_pages(command.name, result, injected[0])
+                    result = store_preview.note_withheld_pages(
+                        command.name, result, injected[0], empty_turn=not str(kwargs.get("turn") or "").strip(),
+                    )
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
                 if snapshot_release is None:
