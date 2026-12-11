@@ -13,11 +13,10 @@ from __future__ import annotations
 import difflib
 import functools
 import json
-import math
 import sqlite3
 from collections import Counter
 from collections.abc import Mapping
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 
 from .. import capabilities, mode, vault
@@ -25,7 +24,7 @@ from .. import structured_collections as collections
 from ..collection_store import capability, derived_rows, field_admission, ownership
 from ..collection_store import connection as store_connection
 from ..collection_store.types import reference_fields
-from . import cursors, reference_resolution, runtime, sql_copy, validation
+from . import cursors, reference_resolution, runtime, sql_copy, sql_policy, sql_worker, validation
 from .route import Refusal
 from .runtime import MAX_RESULT_BYTES, Deadline, QueryError, QueryLimits, wire_bytes
 from .sql_copy import Column, Need, Relation
@@ -48,8 +47,6 @@ _RETRYABLE = frozenset({derived_rows.QUERY_REBUILDING, "QUERY_BUSY"})
 #: Refusals that say a reference cannot be resolved for this caller, so its relation has no ``__ref`` column.
 _NO_REFERENCE = frozenset({"COLLECTION_NOT_FOUND", "QUERY_FIELD_UNAVAILABLE", "QUERY_UNAVAILABLE"})
 _SQL_REPAIR = "Revise the statement; describe lists the relations, columns and functions it can use."
-#: The columns of an EXPLAIN program: addr, opcode, p1 to p5 and comment (SQLite's EXPLAIN output format).
-_PROGRAM_COLUMNS = 8
 #: When an agent should write SQL rather than the JSON grammar; the route contract and the chapter both say it.
 WHEN = ("Use SQL for joins, computed values, windows and set operations. Use the JSON grammar for paged listing, "
         "saved views and telling a null from a missing field.")
@@ -74,7 +71,7 @@ def availability_error() -> QueryError | None:
     if not enabled():
         return QueryError("QUERY_UNAVAILABLE", f"the SQL mode is off: the setting {SETTING} turns it on",
                           repair=f"Read with the JSON query grammar. {setting()['turn_on']}")
-    if not sql_copy.STRICT_NAMES:
+    if not sql_policy.STRICT_NAMES:
         return QueryError("QUERY_UNAVAILABLE", "the SQL mode needs Python 3.12 or later: this Python's SQLite reads "
                           "a misspelled double-quoted name as text and cannot be told not to",
                           repair="Read with the JSON query grammar. The machine's owner runs Evermatter on Python "
@@ -199,7 +196,7 @@ class Catalogue:
             return "it spells a relation's alias"
         if folded.endswith(":text") and (self._alias(folded[:-5]) is not None or self._readable_titled(folded[:-5])):
             return "it spells a relation's :text name"
-        if sql_copy.virtual_table_name(folded):
+        if sql_policy.virtual_table_name(folded):
             return "SQLite reserves it for a virtual table or table-valued function"
         return None
 
@@ -263,8 +260,8 @@ class Catalogue:
                 continue
             declared = relation.text_columns if text else relation.columns
             # BLOB_<index> keeps BLOB affinity, as the sandbox's untyped columns have, and names the column's type.
-            conn.execute(f"CREATE TABLE {sql_copy.quote(table)}("
-                         + ", ".join(f"{sql_copy.quote(column.name)} BLOB_{self.types[column.type]}"
+            conn.execute(f"CREATE TABLE {sql_policy.quote(table)}("
+                         + ", ".join(f"{sql_policy.quote(column.name)} BLOB_{self.types[column.type]}"
                                      for column in declared) + ")")
             self.tables[table] = (relation, text)
             added = True
@@ -420,66 +417,59 @@ class Discovery:
                    for need in self.needs.values())
 
 
-#: Discovery compiles with the sandbox's bounds, plus room for the ``EXPLAIN`` and view prefixes it adds.
-_DISCOVERY_LIMITS = tuple((category, value + 64 if category == sqlite3.SQLITE_LIMIT_SQL_LENGTH else value)
-                          for category, value in sql_copy.STATEMENT_LIMITS)
-_STATEMENT_BYTES = dict(sql_copy.STATEMENT_LIMITS)[sqlite3.SQLITE_LIMIT_SQL_LENGTH]
-
-
 def _program_too_large() -> Refusal:
     return sql_copy.refusal_at_sql(
         "QUERY_COST_LIMIT", "a statement that compiles to a smaller program",
         "Simplify the statement: use fewer nested common table expressions, subqueries or repeated expressions.")
 
 
-def discover(found: Catalogue, statement: str) -> Discovery:
+class _Remote:
+    """The worker's discovery connection as the catalogue sees it: it only creates tables on it."""
+
+    def __init__(self, worker: sql_worker.Worker) -> None:
+        self._worker = worker
+
+    def execute(self, sql: str) -> None:
+        self._worker.call("ddl", sql=sql)
+
+
+def discover(found: Catalogue, statement: str, worker: sql_worker.Worker) -> Discovery:
     """Compile ``statement`` against the catalogue's empty tables and learn what it reads; run nothing.
 
+    The worker process compiles, so a statement that compiles for long or for gigabytes ends with the worker.
     Each table SQLite cannot find is resolved in the catalogue and the statement compiled again, so the call
     builds only the relations the statement names.
     """
-    if len(statement.encode("utf-8", "surrogatepass")) > _STATEMENT_BYTES:
-        raise _refuse("QUERY_VALUE_INVALID", "sql", f"one statement of at most {_STATEMENT_BYTES} bytes",
+    if len(statement.encode("utf-8", "surrogatepass")) > sql_policy.STATEMENT_BYTES:
+        raise _refuse("QUERY_VALUE_INVALID", "sql", f"one statement of at most {sql_policy.STATEMENT_BYTES} bytes",
                       "Shorten the statement.")
-    with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
-        sql_copy.strict_names(conn)
-        defaults = tuple((category, conn.getlimit(category)) for category, _ in _DISCOVERY_LIMITS)
-        while True:
-            reads, denied, selects = [], [], []
-            sql_copy.apply_limits(conn, _DISCOVERY_LIMITS)
-            conn.set_authorizer(sql_copy.authorizer(found.tables, denied, selects, reads))
-            try:
-                cursor = conn.execute("EXPLAIN " + statement)
-                program, width, failure = cursor.fetchall(), len(cursor.description), None
-            except MemoryError as error:
-                raise _program_too_large() from error
-            except (sqlite3.Error, sqlite3.Warning) as error:
-                failure = error
-            finally:
-                conn.set_authorizer(None)
-            if failure is None:
-                break
-            if denied:
-                raise sql_copy.unsupported(denied[0]) from failure
-            # The catalogue's own CREATE TABLE statements are no caller's text, so the statement bounds lift.
-            sql_copy.apply_limits(conn, defaults)
-            message = str(failure)
-            if message.startswith(_NO_SUCH_FUNCTION):
-                raise sql_copy.unsupported("function " + message[len(_NO_SUCH_FUNCTION):]) from failure
-            unresolved = message.removeprefix(sql_copy.NO_SUCH_TABLE_PREFIX)
-            if not found.add(conn, unresolved if unresolved != message else None):
-                raise _invalid(failure, found) from failure
-        if not selects:
-            raise sql_copy.unsupported("a statement other than SELECT")
-        # EXPLAIN compiles a statement into an eight-column program. Text that continues EXPLAIN itself
-        # (``QUERY PLAN SELECT ...``) yields the plan's four columns instead and is no statement of its own.
-        if width != _PROGRAM_COLUMNS:
-            raise sql_copy.unsupported("EXPLAIN")
-        column_names = {table: tuple(column.name for column in found.columns(table)) for table in found.tables}
-        reads.extend(_program_reads(conn, program, column_names))
-        shape = _shape(conn, statement, found)
+    remote = _Remote(worker)
+    while True:
+        reply = worker.call("compile", statement=statement,
+                            tables={table: [column.name for column in found.columns(table)] for table in found.tables})
+        if reply.get("memory"):
+            raise _program_too_large()
+        message = reply.get("failure")
+        if message is None:
+            break
+        if reply["denied"]:
+            raise sql_copy.unsupported(reply["denied"][0])
+        if message.startswith(_NO_SUCH_FUNCTION):
+            raise sql_copy.unsupported("function " + message[len(_NO_SUCH_FUNCTION):])
+        unresolved = message.removeprefix(sql_policy.NO_SUCH_TABLE_PREFIX)
+        if not found.add(remote, unresolved if unresolved != message else None):
+            raise _invalid(sqlite3.OperationalError(message), found)
+    if not reply["selects"]:
+        raise sql_copy.unsupported("a statement other than SELECT")
+    # EXPLAIN compiles a statement into an eight-column program. Text that continues EXPLAIN itself
+    # (``QUERY PLAN SELECT ...``) yields the plan's four columns instead and is no statement of its own.
+    if reply["width"] != sql_policy.PROGRAM_COLUMNS:
+        raise sql_copy.unsupported("EXPLAIN")
+    tokens = {f"BLOB_{index}": name for name, index in found.types.items()}
+    shape = None if reply["shape"] is None else [
+        {"name": name, "type": tokens.get(declared, "expression")} for name, declared in reply["shape"]]
     needs: dict[str, Need] = {}
-    for table, column in reads:
+    for table, column in reply["reads"]:
         relation, text = found.tables[table]
         need = needs.setdefault(relation.collection_id, Need(relation))
         names, read = (need.text_names, need.text_columns) if text else (need.names, need.columns)
@@ -488,37 +478,6 @@ def discover(found: Catalogue, statement: str) -> Discovery:
         if column and any(own.name == column for own in found.columns(table)):
             read.add(column)
     return Discovery(needs, shape)
-
-
-def _program_reads(conn, program, columns):
-    """The reads the compiled program makes: every table a cursor opens and every column it takes from one.
-
-    The authorizer misses some, such as the shared columns of a NATURAL JOIN, so the program is read as well.
-    """
-    roots = dict(conn.execute("SELECT rootpage, name FROM sqlite_schema WHERE type='table'").fetchall())
-    opened: dict[int, set[str]] = {}
-    for _address, opcode, first, second, third, *_ in program:
-        if opcode == "OpenRead" and third == 0 and second in roots and roots[second] in columns:
-            opened.setdefault(first, set()).add(roots[second])
-    for tables in opened.values():
-        for table in tables:
-            yield table, ""
-    for _address, opcode, first, second, *_ in program:
-        if opcode == "Column" and first in opened:
-            for table in opened[first]:
-                if 0 <= second < len(columns[table]):
-                    yield table, columns[table][second]
-
-
-def _shape(conn, statement: str, found: Catalogue) -> list[dict] | None:
-    """The statement's result columns with their declared types; a computed column's type is ``expression``."""
-    tokens = {f"BLOB_{index}": name for name, index in found.types.items()}
-    try:
-        conn.execute(f'CREATE TEMP VIEW "__shape" AS {statement}')
-        described = conn.execute('PRAGMA temp.table_info("__shape")').fetchall()
-    except (sqlite3.Error, sqlite3.Warning):
-        return None
-    return [{"name": row[1], "type": tokens.get(row[2], "expression")} for row in described]
 
 
 def _invalid(error: Exception, found: Catalogue) -> Refusal:
@@ -563,12 +522,13 @@ def run(writer, raw, *, production: bool) -> dict:
     try:
         with ExitStack() as outer:
             outer.callback(cache.discard)
+            worker = outer.enter_context(sql_worker.Worker(limits, deadline))
             with store_connection.session_at_pin(writer.handle, writer.root, limits=limits, deadline=deadline) as session:
                 session.link_text = link_text
                 names = Catalogue(session, proof, root=writer.root, production=production)
                 if request.describe is not None:
                     return describe(session, names, request.describe, deadline)
-                found = discover(names, request.statement)
+                found = discover(names, request.statement, worker)
                 head = {"mode": request.mode, "execution_profile": limits.profile, "bounds": limits.bounds()}
                 if request.mode == "compose":
                     return {**head, "columns": "unknown" if found.shape is None else found.shape,
@@ -577,7 +537,7 @@ def run(writer, raw, *, production: bool) -> dict:
                 if request.mode in ("preview", "dry_run"):
                     return {**head, **_charge(session, found, cache), "sources": _sources(found),
                             **({"admitted": True} if request.mode == "dry_run" else {})}
-                sandbox = outer.enter_context(sql_copy.Sandbox(limits, deadline))
+                sandbox = outer.enter_context(sql_copy.Sandbox(limits, deadline, worker.directory))
                 copied = {cid: sql_copy.copy(session, sandbox, need, root=writer.root, cache=cache)
                           for cid, need in found.needs.items()}
             # The store snapshot and its reader slot are released here: the statement runs on the copies alone.
@@ -586,7 +546,7 @@ def run(writer, raw, *, production: bool) -> dict:
             # The rows get what the head, the sources and the largest note on links shown as text leave of the
             # cap, so a page cut short says has_more instead of passing the cap once those parts join it.
             beside = wire_bytes({**head, "sources": sources}) + (LINKS_WITHOUT_PAGE_MAX_BYTES if link_text.held else 0)
-            reply = {**head, **_statement(sandbox, names, found, request, beside=beside), "sources": sources}
+            reply = {**head, **_statement(worker, sandbox, names, found, request, limits, beside=beside), "sources": sources}
         shown_links = link_text.shown_in(reply.get("rows", ()))
         reply = {**reply, **({"links_without_page": links_without_page(shown_links)} if shown_links else {})}
         result_size = wire_bytes(reply)
@@ -595,6 +555,9 @@ def run(writer, raw, *, production: bool) -> dict:
             raise sql_copy.refusal_at_sql("QUERY_RESULT_TOO_LARGE", "the reply exceeds the result size cap",
                                           "Select fewer or shorter columns, or add LIMIT.")
         return reply
+    except sql_worker.WorkerLimit as limit:
+        raise sql_copy.cost_limit("the statement ran past the profile's wall-clock, CPU or memory bound",
+                                  profile=limits.profile) from limit
     except QueryError as error:
         fixed = _with_fix(error, phase=phase, profile=limits.profile,
                           every_column=found is not None and found.every_column)
@@ -648,78 +611,24 @@ def _charge(session, found: Discovery, cache) -> dict:
     return {"visit_charge": visits, "cpu_ms": "unknown", **({"reference_visits": "unknown"} if references else {})}
 
 
-def _statement(sandbox, names: Catalogue, found: Discovery, request, *, beside: int) -> dict:
-    """Run the statement, or its plan, on the sandbox's copies; the rows fit the cap less ``beside`` bytes."""
-    conn = sandbox.connection
-    conn.setlimit(sqlite3.SQLITE_LIMIT_VDBE_OP, sql_copy.STATEMENT_OPS)  # the other limits apply at the seal
-    try:
-        compiled = conn.execute("EXPLAIN " + request.statement)
-    except MemoryError as error:
-        raise _program_too_large() from error
-    except sqlite3.Error:
-        # The statement names a relation that it never reads, such as one in an unused common table expression.
-        # Its table stays empty, so none of its columns can read a value.
-        for name in names.tables:
-            if name not in sandbox.tables:
-                sandbox.create(name, tuple(column.name for column in names.columns(name)))
-        try:
-            compiled = conn.execute("EXPLAIN " + request.statement)
-        except sqlite3.Error as error:
-            # It compiled on the catalogue, so it reads a column that neither the authorizer nor the program scan
-            # traced, and the copy left out; refused rather than read as NULL.
-            raise sql_copy.refusal_at_sql(
-                "QUERY_UNSUPPORTED", f"the statement reads a column in a way the SQL mode cannot trace ({error})",
-                "Name each column you read directly, in the select list, WHERE or an ON clause.") from error
-    with closing(compiled):
-        # A row marker exists only because SQLite needs one column. It supplies no field value.
-        if sandbox.unread and any(read in sandbox.unread for read in
-                                  _program_reads(conn, compiled.fetchall(), sandbox.tables)):
-            raise sql_copy.refusal_at_sql("QUERY_UNSUPPORTED", "the statement reads a column the SQL mode did not copy",
-                                          "Name each column you read directly, in the select list, WHERE or an ON clause.")
-    sandbox.seal(names.tables)
-    try:
-        if request.mode == "explain":
-            plan = conn.execute("EXPLAIN QUERY PLAN " + request.statement).fetchall()
-            return {"plan": [{"id": row[0], "parent": row[1], "detail": row[3]} for row in plan]}
-        cursor = conn.execute(request.statement)
-        labels = [column[0] for column in cursor.description or ()]
-        shape = found.shape if found.shape is not None and len(found.shape) == len(labels) else None
-        columns = [{"name": label, "type": shape[index]["type"] if shape else "expression"}
-                   for index, label in enumerate(labels)]
-        rows, has_more = [], False
-        used = wire_bytes({"columns": columns, "rows": [], "returned": 0, "has_more": False}) + _RESULT_RESERVE + beside
-        for row in cursor:
-            if len(rows) == ROW_CAP:
-                has_more = True
-                break
-            values = [_cell(value) for value in row]
-            size = wire_bytes(values) + 2
-            sandbox.check_deadline()
-            if used + size > MAX_RESULT_BYTES:
-                if not rows:
-                    raise sql_copy.refusal_at_sql("QUERY_RESULT_TOO_LARGE", "one row exceeds the result size cap",
-                                                  "Select fewer columns, or shorten long text with substr().")
-                has_more = True
-                break
-            rows.append(values)
-            used += size
-        cursor.close()
-    except MemoryError as error:
-        raise _program_too_large() from error
-    except sqlite3.Error as error:
-        raise sandbox.refusal(error) from error
-    return {"columns": columns, "rows": rows, "returned": len(rows), "has_more": has_more}
-
-
-def _cell(value):
-    """A result value as the reply carries it; a value JSON cannot carry exactly is refused with its fix."""
-    if type(value) is bytes:
-        raise sql_copy.refusal_at_sql("QUERY_UNSUPPORTED", "a result value is a BLOB, which the reply cannot carry",
-                                      "Wrap the column in hex(), or CAST it to TEXT.")
-    if type(value) is float and not math.isfinite(value):
-        raise sql_copy.refusal_at_sql("QUERY_UNSUPPORTED", "a result value is infinite or not a number",
-                                      "CAST it to TEXT, or bound the arithmetic that overflows.")
-    return value
+def _statement(worker: sql_worker.Worker, sandbox, names: Catalogue, found: Discovery, request, limits, *,
+               beside: int) -> dict:
+    """Run the statement, or its plan, on the sandbox's copies in the worker; the rows fit the cap less ``beside``."""
+    job = {
+        "path": str(sandbox.hand_over()), "statement": request.statement, "mode": request.mode,
+        "tables": {name: list(columns) for name, columns in sandbox.tables.items()},
+        # Every relation of the catalogue, for one that the statement names but never reads.
+        "catalogue": {name: [column.name for column in names.columns(name)] for name in names.tables},
+        "names": list(names.tables), "unread": sorted(sandbox.unread), "shape": found.shape, "beside": beside,
+        "row_cap": ROW_CAP, "reserve": _RESULT_RESERVE, "result_bytes": MAX_RESULT_BYTES,
+        "temp_bytes": limits.max_temp_bytes,
+    }
+    reply = worker.call("execute", job=job)
+    if "refusal" in reply:
+        if reply["refusal"]["kind"] == "program":
+            raise _program_too_large()
+        raise sql_worker.refusal_of(reply["refusal"], limits.profile)
+    return reply["result"] if "result" in reply else {"plan": reply["plan"]}
 
 
 def _sources(found: Discovery, copied: dict | None = None) -> list[dict]:
@@ -871,7 +780,7 @@ def _rows(session, relation: Relation):
 @functools.cache
 def features() -> tuple[str, ...]:
     """The SQL features the running SQLite provides, by the version or function that brings each."""
-    present = {name for names in sql_copy.available_functions().values() for name in names}
+    present = {name for names in sql_policy.available_functions().values() for name in names}
     found = ["window functions", "recursive common table expressions", "json_each and json_tree"]
     if sqlite3.sqlite_version_info >= (3, 39, 0):  # SQLite 3.39 adds RIGHT and FULL OUTER JOIN
         found.append("RIGHT and FULL OUTER JOIN")
@@ -891,7 +800,7 @@ def sql_contract() -> dict:
             "record_memory", {"action": "query", "query": {"version": 1, "describe": {}}}),
         "dialect": {"name": "sqlite", "version": sqlite3.sqlite_version},
         "features": list(features()),
-        "function_groups": sql_copy.available_functions(),
+        "function_groups": sql_policy.available_functions(),
         "modes": {"compose": "the relations and columns the statement reads; copies and runs nothing",
                   "explain": "SQLite's query plan over the copies", "preview": "the row visits the copy would charge",
                   "dry_run": "preview, after admission", "execute": "the default; the result rows"},

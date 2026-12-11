@@ -1,0 +1,465 @@
+"""The process that compiles and runs a caller's SQL statement, and the parent's handle on it.
+
+SQLite offers no bound on three costs of a statement: the compile of nested common table expressions, one
+function call over a long value, and a sort's spill between two progress checks. A process does: the parent
+waits for the worker under a wall-clock deadline and kills it past that, and the worker runs with its own
+temporary directory and, where the platform has them, address-space and file-size limits.
+
+The worker imports no store code, so it starts in a fraction of a second. It speaks JSON lines on its standard
+streams, one reply per request, and never pickle: the parent must trust nothing that the worker sends.
+The parent keeps every decision. It resolves relations, builds the copies and turns a worker's refusal into
+the call's refusal; the worker only compiles and runs.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import queue
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Mapping
+from contextlib import closing
+from pathlib import Path
+
+from . import sql_policy as policy
+from .wire import wire_bytes
+
+#: What the worker's address space may hold, beyond which allocation fails and the statement is refused.
+ADDRESS_SPACE_BYTES = 1024 * policy.MIB
+#: How long the parent waits past the call's own wall deadline for the worker's refusal before it kills the worker.
+KILL_GRACE_SECONDS = 0.25
+_POLL_SECONDS = 0.05
+#: VM instructions between deadline checks inside one statement: about a millisecond of SQLite work.
+PROGRESS_PERIOD = 200_000
+
+
+class WorkerLimit(Exception):
+    """The worker passed a bound that the parent enforces, or ended without a reply."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Worker:
+    """One call's worker process, started on first use.
+
+    The parent resolves relations and builds the copies, and the worker compiles and runs: ``call`` sends one
+    request and waits for the reply under the call's wall deadline, then kills the worker if it has not answered.
+    """
+
+    def __init__(self, limits, deadline) -> None:
+        self._limits = limits
+        self._deadline = deadline
+        self._directory: tempfile.TemporaryDirectory | None = None
+        self._process: subprocess.Popen | None = None
+        self._replies: queue.Queue = queue.Queue()
+        self._reader: threading.Thread | None = None
+        self.limited: frozenset[str] = frozenset()
+
+    def __enter__(self) -> Worker:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    @property
+    def directory(self) -> Path:
+        """The call's private directory: the worker's temporary files go in its ``spill`` folder."""
+        self._start()
+        return Path(self._directory.name)
+
+    def _start(self) -> None:
+        if self._process is not None:
+            return
+        self._directory = tempfile.TemporaryDirectory(prefix="evermatter-sql-")
+        spill = Path(self._directory.name) / "spill"
+        spill.mkdir()
+        # The worker gets no environment of the service: it holds no credential and reads no setting.
+        env = {name: os.environ[name] for name in ("SYSTEMROOT", "LD_LIBRARY_PATH") if name in os.environ}
+        env.update(PYTHONPATH=str(Path(__file__).resolve().parents[2]), TMPDIR=str(spill), SQLITE_TMPDIR=str(spill),
+                   TMP=str(spill), TEMP=str(spill))
+        isolation = ({"start_new_session": True} if os.name == "posix"
+                     else {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)})
+        self._process = subprocess.Popen(
+            [sys.executable, "-P", "-s", "-m", __spec__.name], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=env, cwd=self._directory.name, text=True, encoding="utf-8",
+            bufsize=1, **isolation)
+        self._reader = threading.Thread(target=self._read, args=(self._process.stdout,), daemon=True,
+                                        name="sql-worker-reader")
+        self._reader.start()
+        from ..collection_store import connection as store_connection
+
+        reply = self.call("start", address_space=ADDRESS_SPACE_BYTES, file_bytes=self._limits.max_temp_bytes,
+                          pragmas=list(store_connection.QUERY_MEMORY_PRAGMAS))
+        if reply.get("started") is not True:
+            raise WorkerLimit("died")
+        #: The resource limits the operating system accepted for the worker; a platform without them has the wall-clock kill alone.
+        self.limited: frozenset[str] = frozenset(reply["limited"])
+
+    def _read(self, stream) -> None:
+        try:
+            for line in stream:
+                self._replies.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._replies.put(None)
+
+    def call(self, method: str, **arguments) -> dict:
+        """One request and its reply; the worker is killed and ``WorkerLimit`` raised when it passes the deadline."""
+        if self._process is None:
+            self._start()
+        process = self._process
+        # Charge the worker's CPU to the call's budget as its replies arrive, so one budget bounds the whole call.
+        arguments.update(cpu_ms=max(0.0, self._deadline.cpu_ms - self._deadline.elapsed_ms()),
+                         wall_ms=max(0.0, (self._deadline.wall_until() - time.monotonic()) * 1000))
+        try:
+            process.stdin.write(json.dumps({"method": method, "arguments": arguments}) + "\n")
+            process.stdin.flush()
+        except (OSError, ValueError) as error:
+            self.kill()
+            raise WorkerLimit("died") from error
+        until = self._deadline.wall_until() + KILL_GRACE_SECONDS
+        while True:
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                self.kill()
+                raise WorkerLimit("wall")
+            try:
+                line = self._replies.get(timeout=min(remaining, _POLL_SECONDS))
+            except queue.Empty:
+                continue
+            if line is None:
+                self.kill()
+                raise WorkerLimit("died")
+            reply = json.loads(line)
+            self._deadline.charge_cpu(reply.get("cpu_ms", 0.0))
+            if "crash" in reply:
+                raise RuntimeError(f"the SQL worker failed: {reply['crash']}")
+            return reply
+
+    def kill(self) -> None:
+        """End the worker and everything it started."""
+        _terminate(self._process)
+
+    def close(self) -> None:
+        process, self._process = self._process, None
+        if process is not None:
+            _terminate(process)
+            process.wait()
+            for stream in (process.stdin, process.stdout):
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
+            if self._reader is not None:
+                self._reader.join(timeout=1)
+        if self._directory is not None:
+            try:
+                self._directory.cleanup()
+            except OSError:
+                shutil.rmtree(self._directory.name, ignore_errors=True)
+            self._directory = None
+
+
+def _terminate(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+    except OSError:
+        process.kill()
+
+
+def refusal_of(payload: Mapping, profile: str):
+    """The refusal that a worker's reply names, built by the parent from the reply's data."""
+    from . import sql_copy
+
+    kind = payload["kind"]
+    if kind == "unsupported":
+        return sql_copy.unsupported(payload["what"])
+    if kind == "cost":
+        return sql_copy.cost_limit(payload["why"], profile=profile)
+    return sql_copy.refusal_at_sql(payload["code"], payload["expected"], payload["repair"])
+
+
+# --- The worker process ------------------------------------------------------------------------------------------
+
+
+class _Clock:
+    """What the call has left, as of one request: CPU of this process and wall-clock time."""
+
+    def __init__(self, cpu_ms: float, wall_ms: float) -> None:
+        self._cpu, self._wall = time.process_time(), time.monotonic()
+        self.cpu_ms, self.wall_ms = cpu_ms, wall_ms
+
+    def used_ms(self) -> float:
+        return (time.process_time() - self._cpu) * 1000
+
+    def expired(self) -> bool:
+        return self.used_ms() >= self.cpu_ms or (time.monotonic() - self._wall) * 1000 >= self.wall_ms
+
+
+def _limit_resources(address_space: int, file_bytes: int) -> list[str]:
+    """Limit this process where the platform allows it; the names of the limits that took hold."""
+    try:
+        import resource
+    except ImportError:  # no POSIX resource limits: the parent's wall-clock kill is the bound
+        return []
+    applied = []
+    for name, value in (("address_space", address_space), ("file_size", file_bytes)):
+        limit = getattr(resource, "RLIMIT_AS" if name == "address_space" else "RLIMIT_FSIZE", None)
+        if limit is None:
+            continue
+        try:
+            resource.setrlimit(limit, (value, value))
+        except (ValueError, OSError):
+            continue
+        applied.append(name)
+    # A write past the file-size limit then fails with an error that SQLite reports, not a signal that ends the worker.
+    if hasattr(signal, "SIGXFSZ"):
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    return applied
+
+
+def _cost(why: str) -> dict:
+    return {"kind": "cost", "why": why}
+
+
+def _invalid(code: str, expected: str, repair: str) -> dict:
+    return {"kind": "sql", "code": code, "expected": expected, "repair": repair}
+
+
+class _Refused(Exception):
+    def __init__(self, payload: dict) -> None:
+        super().__init__(payload["kind"])
+        self.payload = payload
+
+
+class _Worker:
+    """The worker's side: a discovery connection, then the sandbox file the parent hands over."""
+
+    def __init__(self) -> None:
+        self.discovery: sqlite3.Connection | None = None
+        self.defaults: tuple = ()
+        self.pragmas: list[str] = []
+
+    def start(self, *, address_space, file_bytes, pragmas, **_clock) -> dict:
+        limited = _limit_resources(address_space, file_bytes)
+        self.pragmas = pragmas
+        conn = self.discovery = sqlite3.connect(":memory:", isolation_level=None)
+        policy.strict_names(conn)
+        self.defaults = tuple((category, conn.getlimit(category)) for category, _ in policy.DISCOVERY_LIMITS)
+        return {"started": True, "limited": limited}
+
+    def ddl(self, *, sql: str, **_clock) -> dict:
+        """One CREATE TABLE of the catalogue, which is no caller's text, so the statement bounds lift."""
+        policy.apply_limits(self.discovery, self.defaults)
+        self.discovery.execute(sql)
+        return {}
+
+    def compile(self, *, statement: str, tables: dict, **_clock) -> dict:
+        """Compile ``statement`` against the empty tables: what it reads, or why it did not compile."""
+        conn = self.discovery
+        policy.apply_limits(conn, policy.DISCOVERY_LIMITS)
+        reads, denied, selects = [], [], []
+        conn.set_authorizer(policy.authorizer(frozenset(tables), denied, selects, reads))
+        try:
+            cursor = conn.execute("EXPLAIN " + statement)
+            program, width = cursor.fetchall(), len(cursor.description)
+        except MemoryError:
+            return {"memory": True}
+        except (sqlite3.Error, sqlite3.Warning) as error:
+            return {"failure": str(error), "denied": denied[:1]}
+        finally:
+            conn.set_authorizer(None)
+        reply = {"selects": bool(selects), "width": width, "denied": denied[:1]}
+        if not selects or width != policy.PROGRAM_COLUMNS:
+            return reply
+        reads.extend(policy.program_reads(conn, program, tables))
+        reply["reads"] = reads
+        reply["shape"] = _shape(conn, statement)
+        return reply
+
+    def execute(self, *, job: dict, cpu_ms: float, wall_ms: float, **_clock) -> dict:
+        clock = _Clock(cpu_ms, wall_ms)
+        try:
+            return self._execute(job, clock)
+        except _Refused as refused:
+            return {"refusal": refused.payload}
+        except MemoryError:
+            return {"refusal": {"kind": "program"}}
+
+    def _execute(self, job: dict, clock: _Clock) -> dict:
+        conn = sqlite3.connect(job["path"], isolation_level=None)
+        try:
+            policy.strict_names(conn)
+            for pragma in self.pragmas:
+                conn.execute(pragma)
+            # Nothing here outlives the call, so the statement needs no journal or sync.
+            conn.execute("PRAGMA journal_mode=OFF")
+            conn.execute("PRAGMA synchronous=OFF")
+            page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+            conn.execute(f"PRAGMA max_page_count={max(16, job['temp_bytes'] // page_size)}")
+            conn.set_progress_handler(lambda: int(clock.expired()), PROGRESS_PERIOD)
+            return _Run(conn, job, clock).answer()
+        finally:
+            conn.close()
+
+
+def _result_value(value):
+    """A result value as the reply carries it; a value JSON cannot carry exactly is refused with its fix."""
+    if type(value) is bytes:
+        raise _Refused(_invalid("QUERY_UNSUPPORTED", "a result value is a BLOB, which the reply cannot carry",
+                                "Wrap the column in hex(), or CAST it to TEXT."))
+    if type(value) is float and not math.isfinite(value):
+        raise _Refused(_invalid("QUERY_UNSUPPORTED", "a result value is infinite or not a number",
+                                "CAST it to TEXT, or bound the arithmetic that overflows."))
+    return value
+
+
+def _shape(conn, statement: str):
+    """The statement's result columns with their declared types, or None when SQLite cannot name them."""
+    try:
+        conn.execute(f'CREATE TEMP VIEW "__shape" AS {statement}')
+        described = conn.execute('PRAGMA temp.table_info("__shape")').fetchall()
+    except (sqlite3.Error, sqlite3.Warning):
+        return None
+    return [[row[1], row[2]] for row in described]
+
+
+class _Run:
+    """One statement on the sealed sandbox: the checks before it, the statement and its rows."""
+
+    def __init__(self, conn, job: dict, clock: _Clock) -> None:
+        self.conn, self.job, self.clock = conn, job, clock
+        self.denied: list[str] = []
+        self.tables: dict[str, list[str]] = job["tables"]
+        self.unread = {tuple(pair) for pair in job["unread"]}
+
+    def answer(self) -> dict:
+        conn, statement = self.conn, self.job["statement"]
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VDBE_OP, policy.STATEMENT_OPS)  # the other limits apply at the seal
+        try:
+            compiled = conn.execute("EXPLAIN " + statement)
+        except MemoryError:
+            raise
+        except sqlite3.Error:
+            # The statement names a relation that it never reads, such as one in an unused common table expression.
+            # Its table stays empty, so none of its columns can read a value.
+            for name, columns in self.job["catalogue"].items():
+                if name not in self.tables:
+                    conn.execute(f"CREATE TABLE {policy.quote(name)}({', '.join(map(policy.quote, columns))})")
+                    self.tables[name] = columns
+            try:
+                compiled = conn.execute("EXPLAIN " + statement)
+            except MemoryError:
+                raise
+            except sqlite3.Error as error:
+                # It compiled on the catalogue, so it reads a column that neither the authorizer nor the program scan
+                # traced, and the copy left out; refused rather than read as NULL.
+                raise _Refused(_invalid(
+                    "QUERY_UNSUPPORTED", f"the statement reads a column in a way the SQL mode cannot trace ({error})",
+                    "Name each column you read directly, in the select list, WHERE or an ON clause.")) from error
+        with closing(compiled):
+            # A row marker exists only because SQLite needs one column. It supplies no field value.
+            if self.unread and any(read in self.unread for read in
+                                   policy.program_reads(conn, compiled.fetchall(), self.tables)):
+                raise _Refused(_invalid("QUERY_UNSUPPORTED", "the statement reads a column the SQL mode did not copy",
+                                        "Name each column you read directly, in the select list, WHERE or an ON clause."))
+        conn.execute("PRAGMA query_only=ON")
+        policy.apply_limits(conn, policy.SANDBOX_LIMITS)
+        conn.set_authorizer(policy.authorizer(frozenset(self.job["names"]), self.denied, unread=self.unread))
+        try:
+            if self.job["mode"] == "explain":
+                plan = conn.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
+                return {"plan": [{"id": row[0], "parent": row[1], "detail": row[3]} for row in plan]}
+            return {"result": self._rows(statement)}
+        except MemoryError:
+            raise
+        except sqlite3.Error as error:
+            raise _Refused(self._refusal(error)) from error
+
+    def _rows(self, statement: str) -> dict:
+        job = self.job
+        cursor = self.conn.execute(statement)
+        labels = [column[0] for column in cursor.description or ()]
+        shape = job["shape"] if job["shape"] is not None and len(job["shape"]) == len(labels) else None
+        columns = [{"name": label, "type": shape[index]["type"] if shape else "expression"}
+                   for index, label in enumerate(labels)]
+        rows, has_more = [], False
+        used = wire_bytes({"columns": columns, "rows": [], "returned": 0, "has_more": False}) + job["reserve"] \
+            + job["beside"]
+        for row in cursor:
+            if len(rows) == job["row_cap"]:
+                has_more = True
+                break
+            values = [_result_value(value) for value in row]
+            size = wire_bytes(values) + 2
+            if self.clock.expired():
+                raise _Refused(_cost("running the statement or encoding its result passed the profile's time limit"))
+            if used + size > job["result_bytes"]:
+                if not rows:
+                    raise _Refused(_invalid("QUERY_RESULT_TOO_LARGE", "one row exceeds the result size cap",
+                                            "Select fewer columns, or shorten long text with substr()."))
+                has_more = True
+                break
+            rows.append(values)
+            used += size
+        cursor.close()
+        return {"columns": columns, "rows": rows, "returned": len(rows), "has_more": has_more}
+
+    def _refusal(self, error: sqlite3.Error) -> dict:
+        """The refusal of a statement that failed in the sandbox."""
+        code = getattr(error, "sqlite_errorcode", 0) & 255
+        if self.denied:
+            return {"kind": "unsupported", "what": self.denied[0]}
+        if code == sqlite3.SQLITE_INTERRUPT or self.clock.expired():
+            return _cost("the statement ran past the profile's CPU deadline")
+        # A write past the file-size limit, on a sort's spill, arrives as an I/O error.
+        if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_TOOBIG, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_IOERR):
+            return _cost("the statement passed the sandbox's byte cap")
+        # SQLite reports an over-long pattern as a statement error; the prefix check names the cap to change.
+        if str(error).startswith("LIKE or GLOB pattern too complex"):
+            return _invalid("QUERY_SQL_INVALID", str(error),
+                            f"Use a LIKE or GLOB pattern of at most {policy.LIKE_PATTERN_BYTES} bytes.")
+        # The statement compiled against the catalogue and failed on the caller's own admitted values.
+        return _invalid("QUERY_SQL_INVALID", str(error), "Revise the statement; SQLite stopped it on a value it holds.")
+
+
+def serve(requests, replies) -> None:
+    """Answer requests until the parent closes the stream."""
+    worker = _Worker()
+    for line in requests:
+        request = json.loads(line)
+        clock = _Clock(0, 0)
+        try:
+            reply = getattr(worker, request["method"])(**request["arguments"])
+        except Exception as error:  # noqa: BLE001 - the parent reports a worker that fails, with this text
+            reply = {"crash": f"{type(error).__name__}: {error}"}
+        reply["cpu_ms"] = clock.used_ms()
+        replies.write(json.dumps(reply) + "\n")
+        replies.flush()
+
+
+def main() -> None:
+    # Standard output carries the replies alone; anything else that prints goes to the standard error.
+    replies = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    sys.stdout = sys.stderr
+    serve(sys.stdin, replies)
+
+
+if __name__ == "__main__":
+    main()

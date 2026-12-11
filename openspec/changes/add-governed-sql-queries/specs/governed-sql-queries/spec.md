@@ -163,12 +163,12 @@ The call, its copy included, SHALL be checked against the profile's CPU deadline
 
 ### Requirement: A hard time bound gates the default
 
-The progress handler cannot stop a statement's compile, one function call over a long value, or a sort's spill, and the call runs on the store's thread. The SQL mode SHALL stay off by default in every edition until a wall-clock kill, in a child process with its own temporary directory, covers discovery's compile, the statement and its spill.
+The progress handler cannot stop a statement's compile, one function call over a long value, or a sort's spill. The system SHALL compile and run each caller's statement in a child process with its own temporary directory and a wall-clock kill at the profile's backstop plus a short kill grace. The child SHALL have file-size and address-space limits where the platform enforces them. The mode SHALL NOT default to on on a platform where it cannot enforce them.
 
 #### Scenario: A statement that only a function call or a spill can slow
 
 - **WHEN** a statement spends its time in one function call over a long value, in a sort's spill, or in compiling nested common table expressions
-- **THEN** the call returns `QUERY_COST_LIMIT` within the profile's wall-clock backstop, and the vault's other store reads and writes run while it waits
+- **THEN** the call returns `QUERY_COST_LIMIT` within the backstop plus the kill grace and no child process outlives the call
 
 ### Requirement: Cached copies never outlive their basis
 
@@ -237,7 +237,7 @@ Paged `describe` SHALL build only listed relations within the read cap. It SHALL
 
 ### Requirement: The SQL mode can be turned off
 
-The setting `collections.sql_queries` SHALL turn the SQL mode off. With the setting off, a request with `sql` or `describe` SHALL return `QUERY_UNAVAILABLE`, naming the setting and how to turn it on. The setting SHALL default to off until the real-model agent check passes and a hard time bound exists (requirement "A hard time bound gates the default").
+The setting `collections.sql_queries` SHALL turn the SQL mode off. With the setting off, a request with `sql` or `describe` SHALL return `QUERY_UNAVAILABLE`, naming the setting and how to turn it on. The setting SHALL default to off until the real-model agent check passes and a hard time bound is released and verified on the installed release (requirement "A hard time bound gates the default").
 
 #### Scenario: Turned off
 

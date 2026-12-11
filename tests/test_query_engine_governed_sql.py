@@ -11,6 +11,9 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
+import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -41,15 +44,21 @@ from test_governance_egress import _external, write_rule, write_scope
 from evermatter import commands
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection as store_connection
 from evermatter.collection_store import field_admission, ownership, tokens, typed_storage
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.collection_store.preview import preview_store
-from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.query_engine import governed_sql, runtime, sql_copy
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    normalize_audience,
+    owner_principal,
+    request_scope,
+)
+from evermatter.query_engine import governed_sql, runtime, sql_copy, sql_policy, sql_worker
 from evermatter.writer_lease import LeaseCoordinatorClient, invoke_command
 
 # The SQL mode refuses on a Python that cannot turn off SQLite's double-quoted strings, so nothing here can run.
-pytestmark = pytest.mark.skipif(not sql_copy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
+pytestmark = pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
 OWNER = owner_principal(surface="mcp")
 DIARY_ROWS = {K1: {"title": "day one", "site": "North-Field", "hours": 3, "leave": True},
               K2: {"title": "day two", "site": "East-Gate", "hours": 6, "leave": False},
@@ -223,7 +232,7 @@ def test_a_misspelled_double_quoted_column_is_refused_not_read_as_text(world):
 
 
 def test_a_python_that_cannot_turn_off_double_quoted_strings_refuses_sql(world, monkeypatch):
-    monkeypatch.setattr(sql_copy, "STRICT_NAMES", False)
+    monkeypatch.setattr(sql_policy, "STRICT_NAMES", False)
     error = refused(world, "SELECT count(*) FROM Diary")
     assert error["code"] == "QUERY_UNAVAILABLE" and "Python 3.12" in json.dumps(error), error
 
@@ -528,6 +537,85 @@ def test_a_short_statement_that_compiles_to_a_huge_program_is_refused_as_a_cost_
         assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql") and "Simplify" in error["repair"], error
 
 
+def _doubling_levels(depth: int, base: str) -> str:
+    """Each level reads the one below twice. A hint keeps every read inline, so the parse tree doubles per level."""
+    levels = [f"c0 AS NOT MATERIALIZED ({base})"] + [
+        f"c{n} AS NOT MATERIALIZED (SELECT (SELECT a FROM c{n - 1}) a UNION ALL SELECT (SELECT a FROM c{n - 1}))"
+        for n in range(1, depth)]
+    return f"WITH {', '.join(levels)} SELECT * FROM c{depth - 1}"
+
+
+@pytest.fixture
+def workers(monkeypatch):
+    """Every worker process that a call starts, to show that none outlives its call."""
+    started = []
+    opened = sql_worker.subprocess.Popen
+
+    def record(*args, **kwargs):
+        process = opened(*args, **kwargs)
+        process.given_env = kwargs["env"]
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(sql_worker.subprocess, "Popen", record)
+    return started
+
+
+#: The backstop, the worker's kill grace and two seconds for starting and removing the process on a loaded machine.
+_KILLED_BY = runtime.WALL_BACKSTOP_MS / 1000 + sql_worker.KILL_GRACE_SECONDS + 2.0
+
+
+@pytest.fixture
+def short_budget(monkeypatch):
+    """The suite widens the profiles' deadlines; these cases need the shipped wall-clock backstop."""
+    for profile in ("interactive", "analytics"):
+        monkeypatch.setitem(runtime.PROFILES[profile], "timeout_ms", 500)
+
+
+# Over a table, SQLite's own cap on references to one table ends the doubling at once and says so; only a base
+# that names no table reaches the compile that nothing else bounds.
+@pytest.mark.parametrize(("base", "code"), [("SELECT 1 AS a", "QUERY_COST_LIMIT"),
+                                            ("SELECT hours AS a FROM Diary", "QUERY_SQL_INVALID")],
+                         ids=["table-free", "over-a-table"])
+def test_a_statement_whose_compile_grows_without_bound_is_refused_within_the_wall_clock_backstop(
+        world, workers, short_budget, base, code):
+    # The text is short and the program limit never applies: SQLite copies the parse tree per reference first.
+    statement = _doubling_levels(40, base)
+    assert len(statement) < 4000
+    for mode in ("compose", "execute"):
+        started = time.monotonic()
+        error = refused(world, statement, mode=mode)
+        assert (error["code"], error["at"]) == (code, "sql"), error
+        assert time.monotonic() - started < _KILLED_BY
+    assert workers and all(process.poll() is not None for process in workers)
+
+
+def test_one_function_call_over_a_long_value_is_refused_within_the_wall_clock_backstop(world, workers, short_budget):
+    # One instr call is one virtual-machine step, so no progress check can stop it; the process is killed.
+    statement = "SELECT instr(printf('%.900000c', 'a'), printf('%.450000c', 'a') || 'b')"
+    started = time.monotonic()
+    error = refused(world, statement)
+    assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql"), error
+    assert time.monotonic() - started < _KILLED_BY
+    assert workers and all(process.poll() is not None for process in workers)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the file-size limit is enforced and tested on Linux")
+def test_a_sort_that_spills_past_the_temp_store_cap_is_refused(world, monkeypatch, workers, short_budget):
+    monkeypatch.setitem(runtime.PROFILES["analytics"], "max_temp_bytes", 1024 * 1024)
+    error = refused(world, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 80000) "
+                           "SELECT x, printf('%.600c', 'y') FROM n ORDER BY 2 DESC, 1", execution_profile="analytics")
+    assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql"), error
+    assert workers and all(process.poll() is not None for process in workers)
+
+
+def test_the_worker_holds_no_environment_of_the_service(world, monkeypatch, workers):
+    monkeypatch.setenv("EXOMEM_TEST_SECRET", "must-not-reach-the-worker")
+    reply = sql(world, "SELECT 1 AS one")
+    assert reply["rows"] == [[1]]
+    assert workers and all("EXOMEM_TEST_SECRET" not in process.given_env for process in workers)
+
+
 def test_a_cost_refusal_under_analytics_names_a_narrower_statement_instead(world, monkeypatch):
     # The deadline is shortened only to keep the test fast; the fix text depends on the profile, not its bound.
     monkeypatch.setitem(runtime.PROFILES["analytics"], "timeout_ms", 200)
@@ -553,11 +641,43 @@ def test_a_page_cut_by_the_byte_cap_leaves_room_for_its_sources(world):
     assert runtime.wire_bytes(reply) <= runtime.MAX_RESULT_BYTES
 
 
+class _InThisProcess:
+    """The worker's requests answered by the worker's own code in this process, so a test can change that code."""
+
+    def __init__(self, limits, deadline) -> None:
+        self._directory = tempfile.TemporaryDirectory(prefix="evermatter-sql-test-")
+        self._worker = sql_worker._Worker()
+        self._worker.start(address_space=0, file_bytes=0, cpu_ms=1e6, wall_ms=1e6,
+                           pragmas=list(store_connection.QUERY_MEMORY_PRAGMAS))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._directory.cleanup()
+
+    @property
+    def directory(self) -> Path:
+        return Path(self._directory.name)
+
+    def call(self, method: str, **arguments) -> dict:
+        arguments.update(cpu_ms=1e6, wall_ms=1e6)
+        reply = getattr(self._worker, method)(**json.loads(json.dumps(arguments)))
+        return json.loads(json.dumps(reply))
+
+
+def in_this_process(monkeypatch) -> None:
+    monkeypatch.setattr(sql_worker, "_limit_resources", lambda *_args: [])
+    monkeypatch.setattr(sql_worker, "Worker", _InThisProcess)
+
+
 def test_a_column_only_a_join_reads_is_copied_and_one_no_tracer_sees_is_refused(world, monkeypatch):
     statement = "SELECT a.title FROM Diary AS a JOIN Diary AS b USING (item_key) ORDER BY a.title"
     assert sql(world, statement)["rows"] == [["day one"], ["day three"], ["day two"]]
     # The authorizer reports no read of a USING column; with the program scan off too, no tracer sees it.
-    monkeypatch.setattr(governed_sql, "_program_reads", lambda *_args: iter(()))
+    # The scan runs in the worker process, so the worker's own code runs in this process for the case.
+    in_this_process(monkeypatch)
+    monkeypatch.setattr(sql_policy, "program_reads", lambda *_args: iter(()))
     error = refused(world, statement)
     assert (error["code"], error["at"]) == ("QUERY_UNSUPPORTED", "sql") and "item_key" in error["message"]
 
@@ -1074,3 +1194,111 @@ def test_disabled_sql_refuses_when_the_coordinator_is_unavailable(service, tmp_p
             invoke_command(command, service.root, action="query", query={"version": 1, "describe": {}})
     assert refusal.value.code == "QUERY_UNAVAILABLE"
     assert '{"collections": {"sql_queries": true}}' in refusal.value.as_public_dict()["repair"]
+
+
+def test_withheld_key_has_no_sql_column_or_text_relation(world, monkeypatch):
+    guest = _external()
+    plan_for = field_admission.resolve
+
+    def field_plan(operation, stored, *args, **kwargs):
+        plan = plan_for(operation, stored, *args, **kwargs)
+        if operation.who.audience_id == guest.audience_id and stored.collection_id == DIARY:
+            return replace(plan, item_key_withheld=True)
+        return plan
+
+    # This fixture supplies the same field plan as a legacy ordered key whose natural key is withheld.
+    monkeypatch.setattr(field_admission, "resolve", field_plan)
+    assert [K1] in sql(world, "SELECT item_key FROM Diary")["rows"]
+    visible = sql(world, "SELECT title FROM Diary ORDER BY title", guest)
+    assert ["day one"] in visible["rows"]
+    assert refused(world, "SELECT item_key FROM Diary", guest)["expected"] == "no such column: item_key"
+    assert refused(world, 'SELECT * FROM "Diary:text"', guest)["code"] == "QUERY_SQL_INVALID"
+
+
+def test_another_collection_with_the_same_columns_and_row_key_contributes_no_rows(store):
+    fields = {"id": "{type: string, required: true}"}
+    for cid, title, value in ((CID, "Primary", "first"), (SITES, "Other", "second")):
+        store.create_collection(f"Knowledge Base/Records/{title}/_collection.md",
+                                manifest(fields=fields, summary=False, cid=cid, title=title),
+                                why="create", scaffold=False)
+        store.append_record(cid, item={"id": value}, item_key=W1, why="record")
+    assert sql(store, "SELECT id FROM Other")["rows"] == [["second"]]
+    assert sql(store, 'SELECT id FROM "Primary"')["rows"] == [["first"]]
+
+
+def test_permission_revocation_prevents_reuse_of_an_existing_target_copy(world):
+    guest = _external()
+    statement = "SELECT d.title, s.name FROM Diary AS d JOIN Sites AS s ON s.item_key = d.site__ref"
+    assert sql(world, statement, guest)["rows"] == [["day one", "North field"]]
+    repeated = sql(world, statement, guest)
+    assert next(source["cached"] for source in repeated["sources"] if source["ref"] == f"ref:{SITES}")
+    write_scope(world.root, paths="Records/Sites/**")
+    write_rule(world.root, ceiling=0)
+    refusal = refused(world, statement, guest)
+    assert refusal["code"] == "QUERY_SQL_INVALID"
+    assert "Sites" not in refusal["allowed"]
+
+
+def test_a_hidden_integer_cannot_overflow_the_callers_sum(store):
+    fields = {"id": "{type: string, required: true}", "amount": "{type: integer}"}
+    store.create_collection(
+        "Knowledge Base/Records/Totals/_collection.md",
+        manifest(fields=fields, summary=False, cid=CID, title="Totals"),
+        why="invented fixture", scaffold=False,
+    )
+    amount = 2 ** 62
+    guest = _external()
+    statement = "SELECT sum(amount) FROM Totals"
+    store.append_record(CID, item={"id": "visible", "amount": amount}, item_key=W1, why="record")
+    assert sql(store, statement, guest)["rows"] == [[amount]]
+
+    # Each term is exact on its own. Their sum exceeds SQLite's signed integer range.
+    store.append_record(CID, item={"id": "hidden", "amount": amount}, item_key=K1, why="record")
+    assert refused(store, statement)["expected"] == "integer overflow"
+    write_scope(store.root, paths=f"Records/Totals/Items/{K1}.md")
+    write_rule(store.root, ceiling=0)
+    assert sql(store, statement, guest)["rows"] == [[amount]]
+
+
+def test_a_withheld_edge_cannot_extend_recursive_reachability(store):
+    fields = {"origin": "{type: string, required: true}", "destination": "{type: string, required: true}"}
+    store.create_collection(
+        "Knowledge Base/Records/Edges/_collection.md",
+        manifest(fields=fields, summary=False, cid=CID, title="Edges", natural_key="origin"),
+        why="invented fixture", scaffold=False,
+    )
+    store.append_record(CID, item={"origin": "root", "destination": "branch"}, item_key=W1, why="record")
+    store.append_record(CID, item={"origin": "relay", "destination": "terminal"}, item_key=K1, why="record")
+    statement = (
+        "WITH RECURSIVE reach(node) AS (SELECT 'root' UNION "
+        "SELECT e.destination FROM Edges AS e JOIN reach AS r ON e.origin = r.node) "
+        "SELECT node FROM reach ORDER BY node"
+    )
+    guest = _external()
+    absent = sql(store, statement, guest)["rows"]
+    absent_plan = sql(store, statement, guest, mode="explain")["plan"]
+    assert absent == [["branch"], ["root"]]
+
+    store.append_record(CID, item={"origin": "branch", "destination": "relay"}, item_key=K2, why="record")
+    assert sql(store, statement)["rows"] == [["branch"], ["relay"], ["root"], ["terminal"]]
+    write_scope(store.root, paths=f"Records/Edges/Items/{K2}.md")
+    write_rule(store.root, ceiling=0)
+    assert sql(store, statement, guest)["rows"] == absent
+    assert sql(store, statement, guest, mode="explain")["plan"] == absent_plan
+
+
+def test_two_uniform_recipients_each_warm_their_own_copy(world):
+    first, second = (
+        RequestPrincipal(audience_id=normalize_audience(subject=subject, issuer="https://example.invalid"),
+                         surface="mcp")
+        for subject in ("first-reader", "second-reader")
+    )
+    statement = "SELECT title FROM Diary ORDER BY title"
+    first_cold = sql(world, statement, first)
+    assert first_cold["sources"][0]["cached"] is False
+    assert sql(world, statement, first)["sources"][0]["cached"] is True
+
+    second_cold = sql(world, statement, second)
+    assert second_cold["sources"][0]["cached"] is False
+    assert second_cold["rows"] == first_cold["rows"] == [["day one"], ["day three"], ["day two"]]
+    assert sql(world, statement, second)["sources"][0]["cached"] is True
