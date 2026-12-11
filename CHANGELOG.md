@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.236.0](https://github.com/substrate-systems/evermatter/compare/v0.235.1...v0.236.0) (2026-12-11)
+
+
+### Features
+
+* **store:** export the collection member from a live-store snapshot ([#4011](https://github.com/substrate-systems/evermatter/issues/4011)) ([f297996](https://github.com/substrate-systems/evermatter/commit/f297996c878294c7b7bb73bdef82248756ca3d9d))
+
+
+### Bug Fixes
+
+* **links:** read People/Name and people/Name as paths, not titles ([#4010](https://github.com/substrate-systems/evermatter/issues/4010)) ([3c55d87](https://github.com/substrate-systems/evermatter/commit/3c55d8749c5c345ab1508b76a407ed0cbe5c6207))
+* **profiles:** name the project behind served goals and keep them when selection cannot run ([#4015](https://github.com/substrate-systems/evermatter/issues/4015)) ([d6bda2f](https://github.com/substrate-systems/evermatter/commit/d6bda2fe97d0fd2d14a9ccf795e1ad63e809669c))
+* **store:** keep a store vault serving while a collection create waits, and never lose its first row ([#4017](https://github.com/substrate-systems/evermatter/issues/4017)) ([2927547](https://github.com/substrate-systems/evermatter/commit/292754778d157ee53271ac7d37df44fd3342c116))
+
 ## [0.235.1](https://github.com/substrate-systems/evermatter/compare/v0.235.0...v0.235.1) (2026-12-11)
 
 
