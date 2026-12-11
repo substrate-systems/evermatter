@@ -859,3 +859,15 @@ def test_a_restricted_audience_cannot_download_what_a_pack_operation_keeps_under
     for path in kept:
         assert not egress.release_allows_download(vault, path, principal=external, snapshot=(vault / path).read_bytes())
         assert egress.release_allows_download(vault, path, principal=owner, snapshot=(vault / path).read_bytes())
+
+
+def test_a_part_marked_sensitive_is_listed_so_the_owner_accepts_that_the_zip_keeps_the_mark(vault):
+    identify_owner(vault)
+    page = vault / SKILL_PAGE
+    write_skill(vault, "note-keeper", "Use when a note is kept.", "Keep it short.")
+    page.write_text(page.read_text().replace("description:", "sensitivity: [health]\ndescription:", 1))
+
+    first = export(vault, collections=[], pack_id="note-pack")
+
+    sensitive = [item for item in first["listed"] if item["kind"] == "sensitivity"]
+    assert first["status"] == "needs_acceptance" and sensitive and sensitive[0]["found"] == "health"

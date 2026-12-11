@@ -270,7 +270,7 @@ It then checks every text it would write:
 | A prose wiki link to a page outside the selection | Refused: it leaves the pack. |
 | A vault-only vocabulary key that a selected part uses and the selection lacks | Refused, for the same reason. |
 | The owner page's title or an alias, in prose or a YAML string value | Refused. |
-| A vault path or a drive-absolute path, anywhere | Refused. |
+| A path that starts with the managed root's name, this vault's host root or a drive letter, anywhere | Refused. A folder path in a vault with no managed prefix is not found; `not_covered` says so. |
 | A URL in prose or a YAML string value | Listed. |
 | A literal value in a saved-view filter | Listed. |
 | A title or alias of a page whose entity type carries `self_identity`, in prose or a YAML string value | Listed. |

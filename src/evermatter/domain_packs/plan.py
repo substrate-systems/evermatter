@@ -652,7 +652,7 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
     elif plan.needs:
         outcome += f" It needs {len(plan.needs)} resolution(s) before it can be confirmed: " + "; ".join(item["fix"] for item in plan.needs[:3])
     else:
-        outcome += (f" Show the full skill text and additions. Wait for the owner's approval of this plan, "
+        outcome += (f" Show the full skill and collection text and the additions. Wait for the owner's approval of this plan, "
                     f"then call {call} with plan_id {plan.plan_id}.")
     return {
         "outcome": outcome,
@@ -661,6 +661,8 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
         "parts": [item.as_dict() for item in plan.parts],
         "skills": [{"part": part.id, "name": skill_name(part), "text": part.text} for part in pack.parts
                    if part.kind == KIND_SKILL],
+        # The plan_id binds each collection manifest, so the approver reads the text that install will create.
+        "collections": [{"part": item.id, "text": pack.part(item.id).text} for item in creates if item.kind == KIND_COLLECTION],
         "vocabulary": [{"part": item.id, "registry": item.target,
                         "entries": {key: pack.part(item.id).entries[key] for key in item.detail["adds"]}}
                        for item in plan.parts if item.kind == KIND_VOCABULARY and item.detail.get("adds")

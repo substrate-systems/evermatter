@@ -369,7 +369,7 @@ class _Run:
 
 def _unexpected(part_id: str, why: str) -> PackError:
     return PackError("PACK_RESUME_UNEXPECTED_TARGET", f"install stopped at {part_id!r}: {why}.",
-                     f"Move or rename what is at the target of {part_id!r}, or map the part onto it with pack.preview, then run pack.install again.",
+                     f"Move or rename what is at the target of {part_id!r}, then run pack.install again with the same source and plan_id.",
                      part=part_id)
 
 

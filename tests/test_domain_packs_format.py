@@ -312,3 +312,20 @@ def test_a_folder_with_a_symbolic_link_is_refused(tmp_path):
         pack_format.read_folder(copy)
 
     assert error.value.code == "PACK_SOURCE_INVALID" and "symbolic link" in error.value.reason
+
+
+# --- hostile text ------------------------------------------------------------------------------------------------------
+
+
+def test_an_anchor_and_alias_in_a_part_file_is_refused_before_anything_expands_it():
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", "lifecycle: &x active\nalso: *x")
+
+    error = refused(files)
+
+    assert error.code == "PACK_PART_INVALID" and "anchor or alias" in error.reason and error.details["part"] == "books"
+
+
+def test_an_anchor_in_pack_yaml_is_refused():
+    error = refused(edited(files_of(), "pack.yaml", "title: Reading list", "title: &t Reading list\nsubtitle: *t"))
+
+    assert error.code == "PACK_MANIFEST_INVALID" and "anchor or alias" in error.reason

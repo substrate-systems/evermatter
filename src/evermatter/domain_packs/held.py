@@ -263,6 +263,9 @@ def _how_to_resolve(part_record: record_mod.PartRecord, held: Mapping[str, Any])
     """The exact calls that resolve a held part, with only the resolutions that apply to it."""
     first = (f'Call pack.preview with the pack source and the resolution {{"{part_record.id}": {{"take_pack": true}}}}, then pack.install with its '
              "plan_id; with a source of a higher version, call pack.upgrade instead. ")
+    if held.get("reason") == switch.BLOCKING and not held.get("differences"):
+        # The mapped collection is gone: none of the three resolutions can release the hold, so name what can.
+        return ("Restore the collection that this part was mapped onto, then call pack.enable; or leave the pack switched off.")
     if held.get("reason") == switch.BLOCKING:
         blocking = ", ".join(held.get("blocking", [])) or "the differences"
         return (f'{first}Use "take_pack" to add the pack\'s optional fields to your collection, "keep_mine" to keep it as it is, '

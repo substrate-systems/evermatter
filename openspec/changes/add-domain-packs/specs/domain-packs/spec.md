@@ -486,6 +486,14 @@ Disable and enable SHALL record a pending switch before changing skill statuses,
 - **WHEN** the current path cannot be verified
 - **THEN** the switch stays pending and says how to resume
 
+### Requirement: Export says which vault paths it finds
+
+A folder path inside a vault with no managed prefix SHALL NOT be found by export. The result's `not_covered` SHALL say so, and the export SHALL still list a part's own sensitivity mark.
+
+#### Scenario: A vault without a managed prefix
+- **WHEN** a selected skill's body names a folder of the vault and the vault has no managed prefix
+- **THEN** export does not refuse the path and the result's `not_covered` names the gap
+
 ### Requirement: Disable does not depend on the kept source
 
 Disable SHALL NOT depend on the kept source, so a missing or unverifiable kept source never leaves a skill on. When a created skill keeps a status that the owner set by hand, the result SHALL say that the skill stays on.
@@ -504,7 +512,7 @@ Disable SHALL NOT depend on the kept source, so a missing or unverifiable kept s
 
 ### Requirement: Export refuses what cannot travel or names the owner
 
-Export SHALL write nothing when it finds a reference or `capture.method` naming a part outside the selection, a prose wiki link to a page outside the selection, a vault-only vocabulary key that a selected part uses and the selection lacks, the owner page's title or an alias in prose or a YAML string value, or a vault path or a drive-absolute path. Each refusal SHALL name the part, the field or line, and the fix.
+Export SHALL write nothing when it finds a reference or `capture.method` naming a part outside the selection, a prose wiki link to a page outside the selection, a vault-only vocabulary key that a selected part uses and the selection lacks, the owner page's title or an alias in prose or a YAML string value, or a path that starts with the managed root's name, this vault's own host root or a drive letter. Each refusal SHALL name the part, the field or line, and the fix.
 
 #### Scenario: The owner's name in a manifest body is refused
 - **WHEN** a selected manifest's body names the owner page's title

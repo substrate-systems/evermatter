@@ -454,3 +454,15 @@ def test_a_substituted_base_cannot_claim_a_field_the_user_added(vault, tmp_path)
     }, "claims-field")
     claimed = pack_plan.preview(vault, claims_field, surface="local")
     assert [part["action"] for part in claimed["parts"] if part["part"] == "keeper"] == ["hold"]
+
+
+def test_a_hand_set_status_of_a_class_that_is_off_is_reported_as_off_not_on(vault, tmp_path):
+    install(vault, tmp_path)
+    page = vault / SKILL_PAGE
+    page.write_text(page.read_text().replace("status: active", "status: draft", 1))
+
+    off = pack_disable.disable(vault, "note-pack")
+    on = pack_disable.enable(vault, "note-pack")
+
+    assert "stays on" not in off["outcome"]
+    assert status_of(vault) == "draft" and "a skill stays off" in on["outcome"]

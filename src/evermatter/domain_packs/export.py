@@ -408,6 +408,7 @@ def _checks(root: Path, parts: list[_Part], manifest: Mapping[str, Any]) -> list
             texts += export_checks.frontmatter_texts(part.id, part.entries)
             continue
         texts += export_checks.frontmatter_texts(part.id, part.front)
+        found += export_checks.sensitivity_marks(part.id, part.front)
         texts.append(Text(part.id, "body", part.body))
         if part.kind == pack_format.KIND_COLLECTION:
             found += export_checks.view_literals(part.id, part.front)

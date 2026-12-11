@@ -265,9 +265,22 @@ def check_part_limit(count: int) -> None:
         raise PackError("PACK_TOO_LARGE", f"the pack has {count} parts; the limit is {MAX_PARTS}.", "Split the pack.", key="parts")
 
 
+def _refuse_aliases(text: str, *, code: str, where: str, fix: str, **detail: Any) -> None:
+    """Refuse a YAML anchor or alias in pack text: nested aliases expand without bound when a later step writes the value out."""
+    try:
+        refused = any(isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None
+                      for event in yaml.parse(text, Loader=yaml.SafeLoader))
+    except yaml.YAMLError:
+        return  # The loader that follows names the syntax error.
+    if refused:
+        raise PackError(code, f"{where} uses a YAML anchor or alias, which a pack does not allow.", fix, **detail)
+
+
 def _load_yaml(data: bytes) -> dict[str, Any]:
     try:
-        loaded = vault.yaml_safe_load(data.decode("utf-8"))
+        text = data.decode("utf-8")
+        _refuse_aliases(text, code="PACK_MANIFEST_INVALID", where=PACK_FILE, fix=f"Write each value out in {PACK_FILE} instead of reusing it.")
+        loaded = vault.yaml_safe_load(text)
     except (UnicodeDecodeError, yaml.YAMLError) as error:
         raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} is not valid YAML text.", f"Fix the YAML in {PACK_FILE}.") from error
     if not isinstance(loaded, dict):
@@ -401,6 +414,7 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
                         "Fix the YAML block between the --- fences.", part=header.id) from error
     if block is None:
         raise PackError("PACK_PART_INVALID", f"{header.file} has no frontmatter block.", "Start the file with a --- fenced YAML block.", part=header.id)
+    _refuse_aliases(block, code="PACK_PART_INVALID", where=header.file, fix="Write each value out in the frontmatter instead of reusing it.", part=header.id)
     system = sorted(key for key in frontmatter if key in SYSTEM_KEYS)
     if system:
         raise PackError("PACK_PART_INVALID", f"{header.file} carries the system key {system[0]!r}, which the target vault assigns.",

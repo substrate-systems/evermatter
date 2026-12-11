@@ -83,6 +83,10 @@ def proposal(
     wanted = {item.field: declared[item.field] for item in found
               if item.kind == MISSING and declared[item.field].get("required") is not True}
     accepted: dict[str, Any] = {}
+    # Each validate revalidates every row, so the whole optional set goes first and fields go one by one only after a refusal.
+    whole = _with_fields(current_text, wanted) if len(wanted) > 1 else None
+    if whole is not None and _validates(root, collection_id, whole):
+        return dict(wanted), whole
     for name, spec in wanted.items():
         try_text = _with_fields(current_text, {**accepted, name: spec})
         if try_text is not None and _validates(root, collection_id, try_text):

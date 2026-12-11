@@ -76,13 +76,18 @@ def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_m
 
 def _result(title: str, action: str, changed: bool, summary: dict[str, Any]) -> dict[str, Any]:
     written, held, kept = summary["written"], summary["held"], summary["left_alone"]
-    if action == DISABLE and any(item.get("cause") == "set_by_hand" and item.get("status") != switch.off_status() for item in kept):
+    on_by_hand = any(item.get("cause") == "set_by_hand" and not item.get("off") for item in kept)
+    off_by_hand = any(item.get("cause") == "set_by_hand" and item.get("off") for item in kept)
+    if action == DISABLE and on_by_hand:
         outcome = (f"{title} is marked disabled, but a skill stays on because its status was set by hand. "
                    "Every collection, row, view and vocabulary entry stays and reads as before; pack.enable clears the mark.")
     elif action == DISABLE:
         outcome = (f"Switched off {title}. "
                    "Every collection, row, view and vocabulary entry stays and reads as before; pack.enable switches it back on."
                    if changed or written else f"{title} is already switched off; nothing changed.")
+    elif action == ENABLE and off_by_hand and not held:
+        outcome = (f"{title} is enabled, but a skill stays off because its status was set by hand. "
+                   "Change that status yourself to switch it on.")
     elif held:
         outcome = (f"{title} is enabled, but its skills stay off: {', '.join(held)} differs from the collection it was mapped onto. "
                    "Review the held part to switch them on.")

@@ -41,7 +41,9 @@ NOT_COVERED = (
     "other people's names shared by several pages or excluded from the name index are not matched",
     "a personal detail that matches no page of this vault is not found",
     "YAML keys are not read, and a host path is found only when it is this vault's own root or starts with a drive letter",
+    "a folder path inside the vault is found only when it starts with the managed root's name, so a vault without one has none found",
     "a collection part is checked for the relations its link fields use, and for no other vocabulary key",
+    "a rule that withholds a part from an audience is not read; only the part's own sensitivity mark is listed",
     "a collection identity is found only in references.collection, and a page link only in a body",
 )
 
@@ -266,6 +268,20 @@ def owner_unchecked(names: NameCheck) -> Finding | None:
 
 
 # --- literals a saved view filters on -------------------------------------------------------------------------------------
+
+
+# The page field that marks a page as sensitive; the schema fixes this key, and its classes are the vault's own vocabulary.
+SENSITIVITY_FIELD = "sensitivity"
+
+
+def sensitivity_marks(part: str, front: Mapping[str, Any]) -> list[Finding]:
+    """A listed finding for a part whose frontmatter marks it sensitive: the zip keeps that mark, and the owner decides."""
+    marked = front.get(SENSITIVITY_FIELD)
+    if not marked:
+        return []
+    shown = ", ".join(str(item) for item in marked) if isinstance(marked, (list, tuple)) else str(marked)
+    return [Finding(LISTED, "sensitivity", part, SENSITIVITY_FIELD, shown,
+                    "Accept it when the pack may carry this part and its sensitivity mark, or leave the part out.")]
 
 
 def view_literals(part: str, front: Mapping[str, Any]) -> list[Finding]:

@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .. import lifecycle_statuses, memory_refs, record_memory, vault, vault_skills
+from .. import lifecycle_statuses, memory_refs, record_memory, skill_block, vault, vault_skills
 from ..cli_ops import OpError
 from ..set_frontmatter_field import SetFrontmatterError, set_frontmatter_field
 from ..structured_collections import CollectionError
@@ -113,7 +113,9 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
             part_record.switch_before_hash = None
             written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
         else:
-            left_alone.append({"part": part_record.id, "path": part_record.target, "status": current,
+            # Whether the hand-set status leaves the skill off is the lifecycle class's answer, never a comparison of status keys.
+            _skill, off = skill_block.identify(root, path, vault.parse_frontmatter(text, strict=False)[0])
+            left_alone.append({"part": part_record.id, "path": part_record.target, "status": current, "off": off,
                                "note": "the status was set by hand, so no pack operation changed it", "cause": "set_by_hand"})
     return {"on": on, "held": held, "written": written, "left_alone": left_alone}
 
