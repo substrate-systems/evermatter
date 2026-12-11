@@ -1498,9 +1498,10 @@ class _Worker:
                            EVERMATTER_EMBED_BACKEND="onnx", EVERMATTER_DISABLE_RANKING="1",
                            EVERMATTER_DISABLE_CLIP="1", EVERMATTER_DISABLE_MEDIA_EXTRACTION="1")
         # The worker's own setting is cleared under every name it reads: the allowlist can pass any spelling.
-        environment.pop("EVERMATTER_DISABLE_EMBEDDINGS", None)
-        environment.pop("EXOMEM_DISABLE_EMBEDDINGS", None)
-        environment.pop("KB_MCP_DISABLE_EMBEDDINGS", None)
+        from evermatter.env_compat import names_for
+
+        for name in names_for("EVERMATTER_DISABLE_EMBEDDINGS"):
+            environment.pop(name, None)
         if calibration == "sql":
             startup["calibration"] = calibration
             environment["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"

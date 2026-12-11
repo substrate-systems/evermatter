@@ -137,7 +137,7 @@ of tenants grows.
 6. Deploy the platform chart and the compatible cellctl and gateway images by the normal release path.
 7. Run the command from step 4 again and compare it with the before snapshot.
 8. Check that only cells outside `cellIds` have a new start time, and that each listed cell kept its start time.
-9. Pick one newly covered cell. Read its `cell` StatefulSet and check that `EVERMATTER_CLOUD_ARTIFACT_BROKER_URL` is the broker endpoint.
+9. Pick one newly covered cell. Read its `cell` StatefulSet and check that `EVERMATTER_CLOUD_ARTIFACT_BROKER_URL` is the broker endpoint. A cell on an image older than 0.206.0 carries it as `EXOMEM_CLOUD_ARTIFACT_BROKER_URL`.
 10. Read that cell's `runtime-ingress` NetworkPolicy and check that its one egress rule reaches the broker pod on TCP 8767.
 11. Operator step: attach a synthetic file in a real client to a tenant on a newly covered cell.
 12. Ask the client to preserve the file, then read it back and compare its size and SHA-256 with the original.
