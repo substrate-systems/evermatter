@@ -21,7 +21,7 @@ import test_vault_store_default_migration as default_migration_tests
 from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
 from evermatter import (
-    client_config, doctor, init, knowledge_packs, layout, prominence, setup_wizard, workflow_contracts,
+    client_config, init, knowledge_packs, layout, prominence, setup_wizard, workflow_contracts,
     writer_lease,
 )
 from evermatter.__main__ import main
@@ -229,8 +229,10 @@ def test_setup_preserves_a_pack_choice_saved_after_it_shows_the_defaults(
 
 
 def test_an_unchanged_setup_rerun_records_no_pack_write(vault_root, tmp_path, monkeypatch):
-    # Setup's doctor step reads this host's recall canary; the pack outcome must not depend on it.
-    monkeypatch.setattr(doctor, "_check_recall_canary", lambda **_: doctor.DoctorCheck("recall.canary", "pass", "stub"))
+    # Setup's doctor step reads this host's live services; the pack outcome must not depend on them.
+    monkeypatch.setattr(
+        setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
+    )
     init.init_vault(vault_root)
     knowledge_packs.write_selected_packs(vault_root, ["technical"], source="owner")
     default_migration.migrate_new_vault(vault_root, why="setup fixture")
@@ -251,8 +253,10 @@ def test_an_unchanged_setup_rerun_records_no_pack_write(vault_root, tmp_path, mo
 def test_setup_keeps_a_committed_pack_choice_when_publication_is_held_at_handback(
     vault_root, tmp_path, monkeypatch,
 ):
-    # Setup's doctor step reads this host's recall canary; the pack outcome must not depend on it.
-    monkeypatch.setattr(doctor, "_check_recall_canary", lambda **_: doctor.DoctorCheck("recall.canary", "pass", "stub"))
+    # Setup's doctor step reads this host's live services; the pack outcome must not depend on them.
+    monkeypatch.setattr(
+        setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
+    )
     init.init_vault(vault_root)
     default_migration.migrate_new_vault(vault_root, why="setup fixture")
     close = writer_lease.LeaseManager.close
