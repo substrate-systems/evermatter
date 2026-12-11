@@ -21,7 +21,8 @@ import test_vault_store_default_migration as default_migration_tests
 from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
 from evermatter import (
-    client_config, init, knowledge_packs, layout, prominence, setup_wizard, workflow_contracts, writer_lease,
+    client_config, doctor, init, knowledge_packs, layout, prominence, setup_wizard, workflow_contracts,
+    writer_lease,
 )
 from evermatter.__main__ import main
 from evermatter.cli_ops import OpError
@@ -221,11 +222,15 @@ def test_setup_preserves_a_pack_choice_saved_after_it_shows_the_defaults(
     )
 
     assert code == 1
-    assert "Could not save the selected packs" in output and "Rerun setup" in output
+    # A migrated vault offers its saved choice, so Enter keeps it and only rechecks; a fresh one saves.
+    refusal = "changed while setup ran" if opening_state == "migrated" else "Could not save the selected packs"
+    assert refusal in output and "Rerun setup" in output
     assert path.read_bytes() == newer
 
 
-def test_an_unchanged_setup_rerun_records_no_pack_write(vault_root, tmp_path):
+def test_an_unchanged_setup_rerun_records_no_pack_write(vault_root, tmp_path, monkeypatch):
+    # Setup's doctor step reads this host's recall canary; the pack outcome must not depend on it.
+    monkeypatch.setattr(doctor, "_check_recall_canary", lambda **_: doctor.DoctorCheck("recall.canary", "pass", "stub"))
     init.init_vault(vault_root)
     knowledge_packs.write_selected_packs(vault_root, ["technical"], source="owner")
     default_migration.migrate_new_vault(vault_root, why="setup fixture")
@@ -236,8 +241,8 @@ def test_an_unchanged_setup_rerun_records_no_pack_write(vault_root, tmp_path):
     code, output = _setup(vault_root, tmp_path / "home", Recorder(), learning_instruction=False,
                           skip_claude_register=True)
 
-    # The exit code also carries setup's later doctor step, which reads this host's services.
-    assert "[skipped: saved choices already current] technical" in output, (code, output)
+    assert code == 0, output
+    assert "[skipped: saved choices already current] technical" in output
     assert (vault_root / PACK_MANIFEST).read_bytes() == before
     with read.snapshot(vault_root) as view:
         assert view.binary(PACK_MANIFEST) == recorded
@@ -246,6 +251,8 @@ def test_an_unchanged_setup_rerun_records_no_pack_write(vault_root, tmp_path):
 def test_setup_keeps_a_committed_pack_choice_when_publication_is_held_at_handback(
     vault_root, tmp_path, monkeypatch,
 ):
+    # Setup's doctor step reads this host's recall canary; the pack outcome must not depend on it.
+    monkeypatch.setattr(doctor, "_check_recall_canary", lambda **_: doctor.DoctorCheck("recall.canary", "pass", "stub"))
     init.init_vault(vault_root)
     default_migration.migrate_new_vault(vault_root, why="setup fixture")
     close = writer_lease.LeaseManager.close
@@ -268,6 +275,7 @@ def test_setup_keeps_a_committed_pack_choice_when_publication_is_held_at_handbac
     assert json.loads(saved)["selected_pack_ids"] == ["technical"]
     with read.snapshot(vault_root) as view:
         assert view.binary(PACK_MANIFEST).sha256 == hashlib.sha256(saved).hexdigest()
+    assert code == 0, output
 
 
 def test_personalize_cli_reports_the_committed_store_policy_when_handback_is_lost(
