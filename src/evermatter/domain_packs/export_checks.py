@@ -30,6 +30,7 @@ from .. import (
     working_set_index,
     working_set_runtime,
 )
+from . import yaml_text
 
 REFUSED, LISTED = "refused", "listed"
 
@@ -40,7 +41,7 @@ NOT_COVERED = (
     "other people's names in code, HTML or headings are not checked",
     "other people's names shared by several pages or excluded from the name index are not matched",
     "a personal detail that matches no page of this vault is not found",
-    "YAML keys are not read, and a host path is found only when it is this vault's own root or starts with a drive letter",
+    "a host path is found only when it is this vault's own root or starts with a drive letter",
     "a folder path inside the vault is found only when it starts with the managed root's name, so a vault without one has none found",
     "a collection part is checked for the relations its link fields use, and for no other vocabulary key",
     "a rule that withholds a part from an audience is not read; only the part's own sensitivity mark is listed",
@@ -118,7 +119,7 @@ def name_check(root: Path, texts: list[Text]) -> NameCheck:
     page = owner.pages[0]
     try:
         raw, _ = vault.read_guarded_bytes(root, root / page.path)
-        front = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)[0]
+        front = yaml_text.frontmatter(raw.decode("utf-8"), strict=True)[0]
         if not any(front.get(field) is True for field in page_fields.identity_fields(root)):
             return NameCheck(owner_identity.UNKNOWN, None, empty, index, complete)
     except (OSError, UnicodeError, vault.PathGuardError, vault.FrontmatterError, vault.VaultPathError):
@@ -173,7 +174,10 @@ def _strings(part: str, node: object, where: str) -> Iterator[Text]:
         yield Text(part, where, node)
     elif isinstance(node, Mapping):
         for key, child in node.items():
-            yield from _strings(part, child, f"{where}.{key}" if where else str(key))
+            here = f"{where}.{key}" if where else str(key)
+            # A field, view or vocabulary key is where a personal name most often sits in a manifest, so keys are read too.
+            yield Text(part, here, str(key))
+            yield from _strings(part, child, here)
     elif isinstance(node, (list, tuple)):
         for index, child in enumerate(node):
             yield from _strings(part, child, f"{where}[{index}]")
@@ -196,7 +200,10 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
         for match in links.match(text.value) or ():
             add(Finding(LISTED, "url", text.part, _place(text, match.index), match.url,
                         "Accept it when the pack may carry this address, or remove it."))
-        for mention in _spaced(text.value, lambda value: name_mentions.find_mentions(value, names.owner_index, ())):
+        owner_found = _spaced(text.value, lambda value: name_mentions.find_mentions(value, names.owner_index, ()))
+        known = {mention.start for mention in owner_found}
+        owner_found += [mention for mention in _run_together(text.value, names.owner_index) if mention.start not in known]
+        for mention in owner_found:
             add(Finding(REFUSED, "owner_name", text.part, _place(text, mention.start), mention.written,
                         "Replace the owner's name with a neutral example, or remove it.", of=Path(mention.path).stem))
         for mention in _spaced(text.value, lambda value: _mentions(value, names.index)):
@@ -207,20 +214,54 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
     return list(found.values())
 
 
-# A folder path, an id slug, a possessive and a line break each write a name's words with these in place of spaces, and the name
-# matcher reads words that spaces separate and never spans a line. Each is replaced by one space, so every offset of the spaced
-# text is an offset of the original.
-_WORD_JOINERS = str.maketrans("/\\_-'\u2019\n\r", "        ")
+def _as_words(value: str) -> str:
+    """``value`` with every character that is not a letter, a digit or whitespace read as a space, and every whitespace as a space.
+
+    One character stays one character, so an offset in the result is an offset in ``value``. A name that a path, a slug, a dotted
+    file name, a possessive, an address or a line break joins is then read as the words that it is; the name matcher splits on
+    whitespace only and never spans a line, so a list of joiners could never be complete.
+    """
+    return "".join(character if character.isalnum() else " " for character in value)
 
 
 def _spaced(value: str, find: Callable[[str], list[name_mentions.Mention]]) -> list[name_mentions.Mention]:
-    """The mentions in ``value`` and in ``value`` with its path and slug joiners read as spaces, each reported as written."""
+    """The mentions in ``value`` and in ``value`` read as words, each reported as written."""
     found = {mention.start: mention for mention in find(value)}
-    spaced = value.translate(_WORD_JOINERS)
+    spaced = _as_words(value)
     if spaced != value:
         for mention in find(spaced):
             found.setdefault(mention.start, replace(mention, written=value[mention.start:mention.end]))
     return sorted(found.values(), key=lambda mention: mention.start)
+
+
+def _run_together(value: str, index: name_mentions.NameIndex | None) -> list[name_mentions.Mention]:
+    """The mentions of a name of two words or more that nothing separates, such as ``AliceSmith`` or ``alice+smith``.
+
+    Both sides keep only their letters and digits, case-folded; a hit maps back to its span in ``value``. A one-word name is
+    left to the word matcher, because a short word hides inside longer ones.
+    """
+    if index is None or not index.owners:
+        return []
+    letters: list[str] = []
+    places: list[int] = []
+    for at, character in enumerate(value):
+        if character.isalnum():
+            folded = character.casefold()
+            letters.append(folded)
+            places.extend([at] * len(folded))
+    squashed = "".join(letters)
+    found: list[name_mentions.Mention] = []
+    for key, paths in index.owners.items():
+        words = key.split()
+        target = "".join(words).casefold()
+        if len(words) < 2 or len(paths) != 1:
+            continue
+        at = squashed.find(target)
+        while at >= 0:
+            start, end = places[at], places[at + len(target) - 1] + 1
+            found.append(name_mentions.Mention(paths[0], start, end, value[start:end], len(words), key))
+            at = squashed.find(target, at + len(target))
+    return found
 
 
 def _place(text: Text, offset: int) -> str:

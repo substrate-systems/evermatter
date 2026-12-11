@@ -305,13 +305,14 @@ Every result leads with a short outcome that an agent can repeat to the user. Co
 
 ### D14. Invariants that the review rounds fixed
 
-Four rounds of independent review each found a gap of one kind: a path where text reached a vault, an archive or a screen that its reader had not been shown or checked. The design now states each as an invariant that one place enforces, so a new path cannot skip it.
+Review rounds each found a gap of one kind: text reached a vault, an archive or a screen that its reader had not been shown or checked, because a second copy of a reader or writer did not mirror the real one. Each invariant below is enforced by the one reader or writer that all paths share, never by a second copy beside it.
 
-- **The approver reads what a call writes.** Preview carries the full text of every skill, vocabulary entry and collection manifest that install or upgrade writes (create, apply and resolve items). `plan_id` binds that text, so the owner confirms the content that lands.
-- **Pack text holds no YAML anchor or alias.** `yaml_text` refuses them in `pack.yaml` and in every part file before any expansion, and writes none: export and symbol rewriting dump through one writer that repeats a shared value in full. A pack that the exporter writes therefore installs.
-- **System keys come from the page format.** A part carries none of `SYSTEM_KEYS`, which includes the identity keys and the page lineage keys that a governed move writes, so export strips them and an upgrade compares a moved page by its own text.
+- **The approver reads what a call writes, and the run writes only that.** Preview carries the full text of every skill, vocabulary entry and collection manifest that install or upgrade writes (create, apply and resolve items), and `plan_id` binds it. The upgrade run writes a part only when the confirmed plan marks it apply; a part that decides apply later is held for a new preview. A skill edit that the page writer refuses holds the part and never strands the upgrade.
+- **No value is shared inside pack or vault YAML.** Every page and part that the package reads goes through `yaml_text.load` or `yaml_text.frontmatter`, which refuse a list or mapping reached twice in the loaded value. The check reads the value, so it holds for any loader and any spelling of an alias. The package writes through one dumper that repeats a shared value in full, after the read has refused any.
+- **System keys.** A part carries none of `SYSTEM_KEYS`: the identity keys and the page lineage keys come from their own modules, and the audit and timestamp keys are named once in `format`. Export strips them and an upgrade compares a moved page by its own text.
 - **A status's effect comes from its class.** Disable and enable report a skill as on or off from the lifecycle class (`skill_block.identify`), never from a status key, and disable reads no kept source.
-- **A check says what it covers.** Each export check that has a gap lists the gap in `not_covered`; the path check finds paths that start with the managed root's name, the vault's host root or a drive letter, and says so.
+- **A check says what it covers.** The owner-name check reads every character that is not a letter or a digit as a space, and reads a name of two words or more that nothing separates. Each other gap, such as a name inside an image or a path outside the managed root, is listed in `not_covered`.
+- **A title is a name.** The pack title is one short line, because outcome sentences that an agent repeats to the owner open with it.
 
 ## Failure modes
 

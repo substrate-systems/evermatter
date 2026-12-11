@@ -873,8 +873,11 @@ def test_a_part_marked_sensitive_is_listed_so_the_owner_accepts_that_the_zip_kee
     assert first["status"] == "needs_acceptance" and sensitive and sensitive[0]["found"] == "health"
 
 
-@pytest.mark.parametrize("body", ["Use Ada Lovelace's list.", "Use Ada Lovelace’s list.", "Ask Ada\nLovelace first."])
-def test_the_owner_name_as_a_possessive_or_across_a_line_break_refuses_the_export(vault, body):
+@pytest.mark.parametrize("body", [
+    "Use Ada Lovelace's list.", "Use Ada Lovelace’s list.", "Ask Ada\nLovelace first.", "See ada.lovelace.md.",
+    "Open AdaLovelace now.", "Mail ada+lovelace@example.test.", "Ask Ada\u200bLovelace first.",
+])
+def test_the_owner_name_joined_by_any_character_or_by_none_refuses_the_export(vault, body):
     identify_owner(vault)
     write_skill(vault, "note-keeper", "Use when a note is kept.", body)
 

@@ -178,7 +178,7 @@ def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]
                 ) from error
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"The manifest for collection {position} could not be read for export.",
                             "Use the exact vault path of a readable manifest within the pack's file limit.") from error
-        front, body, _block = vault.parse_frontmatter(text, strict=False)
+        front, body, _block = yaml_text.frontmatter(text, strict=False)
         found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, dict(front), body, manifest.path, manifest.collection_id, schema=manifest.schema))
     return found
 
@@ -199,7 +199,7 @@ def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
         except UnicodeDecodeError as error:
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Skill selection {position} needs UTF-8 text.",
                             "Save the selected skill as UTF-8, then export again.") from error
-        front, body, _block = vault.parse_frontmatter(text, strict=False)
+        front, body, _block = yaml_text.frontmatter(text, strict=False)
         identity = next((memory_refs.normalize_id(front[key]) for key in memory_refs.IDENTITY_KEYS if key in front), None)
         ref_identity = memory_refs.parse_memory_ref(vault.split_wikilink_target(reference)[0])
         if ref_identity is not None and ref_identity != identity:

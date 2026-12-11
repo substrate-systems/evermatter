@@ -1,4 +1,8 @@
-"""YAML text of a pack: refuse the aliases a reader would expand, and write none."""
+"""YAML text of a pack: read it through the loader the vault uses, refuse a value that is shared, and write none.
+
+A YAML anchor and alias make one container appear in many places. A reader that walks or writes the loaded value then expands it
+without bound, so the check reads the loaded value, not the text: it holds for any loader and any spelling of the alias.
+"""
 
 from __future__ import annotations
 
@@ -7,18 +11,36 @@ from typing import Any
 
 import yaml
 
+from .. import vault
 from .errors import PackError
 
 
-def refuse_aliases(text: str, *, code: str, where: str, fix: str, **detail: Any) -> None:
-    """Refuse a YAML anchor or alias in pack text: nested aliases expand without bound when a later step writes the value out."""
-    try:
-        refused = any(isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None
-                      for event in yaml.parse(text, Loader=yaml.SafeLoader))
-    except yaml.YAMLError:
-        return  # The loader that follows names the syntax error.
-    if refused:
-        raise PackError(code, f"{where} uses a YAML anchor or alias, which a pack does not allow.", fix, **detail)
+def require_tree(value: object, *, where: str, code: str = "PACK_PART_INVALID", **detail: Any) -> None:
+    """Refuse a loaded value in which one list or mapping is reached twice; that is how an alias shows after loading."""
+    seen: set[int] = set()
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (dict, list)):
+            if id(node) in seen:
+                raise PackError(code, f"{where} uses a YAML anchor or alias, which a pack does not allow.",
+                                f"Write each value out in {where} instead of reusing it.", **detail)
+            seen.add(id(node))
+            stack.extend(node.values() if isinstance(node, dict) else node)
+
+
+def load(text: str, *, where: str, code: str, **detail: Any) -> Any:
+    """``vault.yaml_safe_load`` with the shared-value check; a syntax error is the caller's to name."""
+    loaded = vault.yaml_safe_load(text)
+    require_tree(loaded, where=where, code=code, **detail)
+    return loaded
+
+
+def frontmatter(text: str, *, strict: bool = False, where: str = "a page", **detail: Any) -> tuple[dict[str, Any], str, str | None]:
+    """``vault.parse_frontmatter`` with the shared-value check, for every page and part that this package reads."""
+    front, body, block = vault.parse_frontmatter(text, strict=strict)
+    require_tree(front, where=where, **detail)
+    return front, body, block
 
 
 class _PlainDumper(yaml.SafeDumper):

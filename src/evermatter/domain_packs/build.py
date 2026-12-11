@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import automatic_collection, find, kbdir, memory_refs, record_memory, vault
-from . import canonical, symbols
+from . import canonical, symbols, yaml_text
 from . import record as record_mod
 from .format import (
     KIND_COLLECTION,
@@ -188,7 +188,7 @@ def declared_status(part: Part) -> str | None:
 
 
 def page_parts(text: str) -> tuple[dict[str, Any], str]:
-    front, body, _block = vault.parse_frontmatter(text, strict=True)
+    front, body, _block = yaml_text.frontmatter(text, strict=True)
     return dict(front), body
 
 

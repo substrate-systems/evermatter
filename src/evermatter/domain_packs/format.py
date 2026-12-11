@@ -35,6 +35,7 @@ from .errors import PackError
 
 FORMAT_VERSION = 1
 PACK_FILE = "pack.yaml"
+MAX_TITLE = 80
 README = "README.md"
 
 MAX_PARTS = 64
@@ -244,6 +245,10 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     version = _text(root, "version", trim=False)
     check_identity(pack_id, version)
     title, description = _text(root, "title"), _text(root, "description")
+    # The title opens outcome sentences that an agent repeats to the owner, so it is one short line of the pack's name.
+    if len(title) > MAX_TITLE or "\n" in title or "\r" in title:
+        raise PackError("PACK_MANIFEST_INVALID", f"the title in {PACK_FILE} must be one line of at most {MAX_TITLE} characters.",
+                        "Shorten the title to the pack's name; put the rest in description.", key="title")
     raw_parts = root["parts"]
     if not isinstance(raw_parts, list) or not raw_parts:
         raise PackError("PACK_MANIFEST_INVALID", "parts must be a non-empty list.", "List each part as a mapping with id, kind and file.", key="parts")
@@ -275,9 +280,7 @@ def check_part_limit(count: int) -> None:
 
 def _load_yaml(data: bytes, *, where: str = PACK_FILE) -> dict[str, Any]:
     try:
-        text = data.decode("utf-8")
-        yaml_text.refuse_aliases(text, code="PACK_MANIFEST_INVALID", where=where, fix=f"Write each value out in {where} instead of reusing it.")
-        loaded = vault.yaml_safe_load(text)
+        loaded = yaml_text.load(data.decode("utf-8"), where=where, code="PACK_MANIFEST_INVALID")
     except (UnicodeDecodeError, yaml.YAMLError) as error:
         raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} is not valid YAML text.", f"Fix the YAML in {PACK_FILE}.") from error
     if not isinstance(loaded, dict):
@@ -405,13 +408,12 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
     if header.kind == KIND_VOCABULARY:
         return Part(header.id, header.kind, header.file, text, registry=header.registry, entries=_vocabulary_entries(header, text))
     try:
-        frontmatter, body, block = vault.parse_frontmatter(text, strict=True)
+        frontmatter, body, block = yaml_text.frontmatter(text, strict=True, where=header.file, part=header.id)
     except vault.FrontmatterError as error:
         raise PackError("PACK_PART_INVALID", f"{header.file} has frontmatter that is not valid: {error.reason}.",
                         "Fix the YAML block between the --- fences.", part=header.id) from error
     if block is None:
         raise PackError("PACK_PART_INVALID", f"{header.file} has no frontmatter block.", "Start the file with a --- fenced YAML block.", part=header.id)
-    yaml_text.refuse_aliases(block, code="PACK_PART_INVALID", where=header.file, fix="Write each value out in the frontmatter instead of reusing it.", part=header.id)
     system = sorted(key for key in frontmatter if key in SYSTEM_KEYS)
     if system:
         raise PackError("PACK_PART_INVALID", f"{header.file} carries the system key {system[0]!r}, which the target vault assigns.",

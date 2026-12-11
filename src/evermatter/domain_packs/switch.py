@@ -15,7 +15,7 @@ from .. import lifecycle_statuses, memory_refs, record_memory, skill_block, vaul
 from ..cli_ops import OpError
 from ..set_frontmatter_field import SetFrontmatterError, set_frontmatter_field
 from ..structured_collections import CollectionError
-from . import canonical, mapped
+from . import canonical, mapped, yaml_text
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_COLLECTION, KIND_SKILL, Pack
@@ -50,7 +50,7 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
                                 "note": "the mapped collection no longer exists", "proposed": {}}
             held.append(part_record.id)
             continue
-        found = mapped.differences(part.frontmatter, vault.parse_frontmatter(text, strict=False)[0])
+        found = mapped.differences(part.frontmatter, yaml_text.frontmatter(text, strict=False)[0])
         blocking = mapped.blocking(found, part_record.accepted_differences)
         if blocking:
             proposed, _revised = mapped.proposal(Path(root), part_record.target, text, part.frontmatter, blocking)
@@ -114,7 +114,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
             written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
         else:
             # Whether the hand-set status leaves the skill off is the lifecycle class's answer, never a comparison of status keys.
-            _skill, off = skill_block.identify(root, path, vault.parse_frontmatter(text, strict=False)[0])
+            _skill, off = skill_block.identify(root, path, yaml_text.frontmatter(text, strict=False)[0])
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": current, "off": off,
                                "note": "the status was set by hand, so no pack operation changed it", "cause": "set_by_hand"})
     return {"on": on, "held": held, "written": written, "left_alone": left_alone}
@@ -158,5 +158,5 @@ def page_status(root: Path, page: str) -> str | None:
 
 
 def _page_status(text: str) -> str | None:
-    status = vault.parse_frontmatter(text, strict=False)[0].get(canonical.STATUS_KEY)
+    status = yaml_text.frontmatter(text, strict=False)[0].get(canonical.STATUS_KEY)
     return status if isinstance(status, str) and status.strip() else None

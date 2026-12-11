@@ -25,7 +25,7 @@ from .. import (
 from ..cli_ops import OpError
 from ..collection_store import admission, reference_declarations
 from ..structured_collections import CollectionError, parse_manifest_bytes
-from . import apply, build, canonical, collisions, mapped, symbols, vocab
+from . import apply, build, canonical, collisions, mapped, symbols, vocab, yaml_text
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part
@@ -320,7 +320,7 @@ def _plan_skill(root: Path, plan: Plan, part: Part, resolution: tuple[str, Any] 
     if resolution is not None and resolution[0] == MAP:
         target = build.managed_page(resolution[1])
         text = page_text(root, target)
-        front = vault.parse_frontmatter(text, strict=False)[0] if text is not None else {}
+        front = yaml_text.frontmatter(text, strict=False)[0] if text is not None else {}
         if text is None or vault_skills.recognise(target, front) is None:
             raise PackError("PACK_MAP_TARGET_INVALID", f"{resolution[1]} is no skill page in the vault, so {part.id!r} cannot map onto it.",
                             "Map onto the path of a SKILL.md page with a name and a description, or skip the part.", part=part.id)
@@ -373,7 +373,7 @@ def _plan_collection(root: Path, plan: Plan, part: Part, resolution: tuple[str, 
 
 
 def _current_front(text: str) -> Mapping[str, Any]:
-    return vault.parse_frontmatter(text, strict=False)[0]
+    return yaml_text.frontmatter(text, strict=False)[0]
 
 
 def _mapped_manifest(inventory: collisions.Inventory, part: Part, reference: str):

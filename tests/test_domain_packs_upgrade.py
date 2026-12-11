@@ -360,3 +360,14 @@ def test_an_install_of_a_higher_version_names_the_upgrade_operation(service, tmp
 
     assert refusal.value.code == "PACK_VERSION_DIFFERS" and "pack.upgrade" in refusal.value.fix
     assert entry_of(service).version == "1.0.0"
+
+
+def test_a_skill_edit_the_page_writer_refuses_holds_the_part_and_the_upgrade_still_finishes(service, tmp_path):  # noqa: F811
+    confirmed_install(service, write_folder(tmp_path, files_of("v1"), "v1"))
+    # `confidence` is a field that a page create refuses when a pack carries it; the upgrade edits an installed skill by its own route.
+    files = edited(files_of("v2"), "skills/reading/SKILL.md", "description: Use when", "confidence: high\ndescription: Use when")
+
+    result = confirmed_upgrade(service, write_folder(tmp_path, files, "v2"))
+
+    assert entry_of(service).state == "installed" and entry_of(service).version == "1.1.0"
+    assert result["held"] == ["reading"] or "confidence" not in front_of(service.root, SKILL_PAGE)

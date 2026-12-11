@@ -494,6 +494,22 @@ A folder path inside a vault with no managed prefix SHALL NOT be found by export
 - **WHEN** a selected skill's body names a folder of the vault and the vault has no managed prefix
 - **THEN** export does not refuse the path and the result's `not_covered` names the gap
 
+### Requirement: Pack and vault text is read once, without shared values
+
+Every pack part and vault page that a pack operation reads SHALL be refused when one YAML list or mapping is reached twice in its loaded value. The pack title SHALL be one line of at most 80 characters.
+
+#### Scenario: An alias that a second parser would not accept
+- **WHEN** a part's frontmatter holds a tab after a key and a chain of YAML aliases
+- **THEN** preview refuses the part with `PACK_PART_INVALID` and writes nothing
+
+### Requirement: An upgrade writes only the parts that its plan marks apply
+
+The upgrade run SHALL write a part only when the confirmed plan marks that part apply. A part that decides apply later, or whose skill edit the page writer refuses, SHALL be held and the upgrade SHALL finish.
+
+#### Scenario: A skill edit the page writer refuses
+- **WHEN** a new version adds a field to an installed skill that the page writer refuses on edit
+- **THEN** the upgrade holds that skill and finishes with the pack installed
+
 ### Requirement: Disable does not depend on the kept source
 
 Disable SHALL NOT depend on the kept source, so a missing or unverifiable kept source never leaves a skill on. When a created skill keeps a status that the owner set by hand, the result SHALL say that the skill stays on.

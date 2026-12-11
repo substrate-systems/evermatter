@@ -381,8 +381,21 @@ class _UpgradeRun(install._Run):
         found = assess(self.root, self.entry, landed, part, bindings, self.kept,
                        collisions.Inventory(self.root), self.plan.part(landed.id).page)
         what, why = found.decision, install.why_of(self.plan, f"upgrade {part.id}")
+        if what == compare.APPLY and self.plan.part(landed.id).action != compare.APPLY:
+            # Only a part that the owner saw as an apply is written. One that decides apply now changed after the preview.
+            landed.held = {"reason": compare.REVISE_REFUSED, "differences": [], "blocking": [], "proposed": {},
+                           "note": "the part changed after the preview, so its new text was not written; preview the upgrade again to review it"}
+            self.did.append({"part": landed.id, "did": f"held: {landed.held['note']}"})
+            return
         if what == compare.APPLY:
-            refused = self._apply(landed, part, bindings, why, found.current)
+            try:
+                refused = self._apply(landed, part, bindings, why, found.current)
+            except PackError as error:
+                # The page writer refuses a skill edit that a create accepts, so a refusal holds the part; it must not strand the upgrade.
+                landed.held = {"reason": compare.REVISE_REFUSED, "differences": [], "blocking": [], "proposed": {},
+                               "note": f"the page writer refused the new text of {part.id}: {error.reason}"}
+                self.did.append({"part": landed.id, "did": f"held: {landed.held['note']}"})
+                return
             if refused is not None:
                 reason = compare.NEEDS_NEW_COLLECTION if refused.needs_new_collection else compare.REVISE_REFUSED
                 landed.held = {"reason": reason, "note": held.refused_note(landed.id, refused), "differences": [], "blocking": [], "proposed": {}}
