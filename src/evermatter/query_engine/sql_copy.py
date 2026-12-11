@@ -70,10 +70,17 @@ _RECURSIVE = getattr(sqlite3, "SQLITE_RECURSIVE", 33)
 _MIB = 1024 * 1024
 #: Bounds on what a statement may build. Discovery and the sandbox apply the same ones, so a statement that
 #: compiles against the catalogue compiles in the sandbox.
+#: Nested common table expressions compile into a program far larger than their text. The length, compound and
+#: depth limits do not see that, and no deadline runs while SQLite compiles. SQLite refuses a program past this
+#: size at prepare time, as an out-of-memory error that Python raises as ``MemoryError``.
+STATEMENT_OPS = 50_000
 STATEMENT_LIMITS = (
     (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 32 * 1024),
     (sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 64),
     (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 200),
+    (sqlite3.SQLITE_LIMIT_VDBE_OP, STATEMENT_OPS),
+    # LIKE and GLOB cost grows with pattern length times value length inside one step that no deadline can interrupt.
+    (sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 500),
 )
 _SANDBOX_LIMITS = (
     *STATEMENT_LIMITS,
@@ -83,6 +90,8 @@ _SANDBOX_LIMITS = (
 )
 #: Rows decided together for link and reference resolution, so one lookup serves many rows.
 _BATCH = 128
+#: Bump when a converter changes what a copy holds: the data's own basis cannot see that, so an old copy would serve.
+COPY_FORMAT = 1
 #: The copy cache's bytes on disk per store (design §7).
 CACHE_BYTES = 256 * _MIB
 _INT64 = (-(2 ** 63), 2 ** 63)
@@ -706,9 +715,10 @@ class CopyCache:
     """Copies of plain whole-field columns under uniform release, one file per caller, collection and column set.
 
     A slot's key binds the caller (principal, authorization and store lineage), the collection, the copy's kind
-    and its columns; the file inside holds the basis it was copied at. A lookup under any other basis deletes
-    the slot at once, so a visible change, a policy change or a new declaration never serves an old copy. The
-    store's directory bounds the files by bytes and evicts the least recently used.
+    and its columns; the file inside holds the basis it was copied at. A lookup under another basis deletes the
+    slot at once, so a visible change or a new declaration never serves an old copy. A policy or principal change
+    alters the key, so that slot is never looked up again and leaves only by eviction. The store's directory
+    bounds the files by bytes and evicts the least recently used.
     """
 
     def __init__(self, store_path: Path) -> None:
@@ -735,7 +745,8 @@ class CopyCache:
         if freshness is None:
             return None
         binding = cursors.binding_digests(session, lookup.plan.binding(fields))
-        basis = cursors._hash([asdict(freshness), lookup.basis.fingerprint, lookup.manifest.manifest_version.hash])
+        basis = cursors._hash([COPY_FORMAT, asdict(freshness), lookup.basis.fingerprint,
+                               lookup.manifest.manifest_version.hash])
         found = []
         for kind, names, table in (("values", need.names, columns), ("text", need.text_names, text_columns)):
             if names:
@@ -749,7 +760,7 @@ class CopyCache:
     def holds(self, slots: list[_Slot]) -> list[dict] | None:
         """Each slot's copy report when every slot holds a copy at its basis, else None.
 
-        A slot found under another basis is deleted at once, so an old copy never outlives its basis.
+        A slot found under another basis is deleted at once, so a looked-up copy never outlives its basis.
         """
         reports = []
         for slot in slots:

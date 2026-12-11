@@ -154,12 +154,21 @@ A join through `<field>__ref` SHALL return the same pairs as the dotted path thr
 
 ### Requirement: Cost is bounded and refusals carry a fix
 
-The call, its copy included, SHALL run within the selected execution profile's CPU deadline, the profile's temp-store cap as the byte cap on the copies, and its row-visit bound. Only the CPU deadline bounds a statement's sort spill. A call that exceeds a bound SHALL return `QUERY_COST_LIMIT` with what to change, and SHALL return no rows, no partial result and no row or step counts. `dry_run` and `preview` SHALL report the visits that the copy would charge and SHALL report CPU time as unknown.
+The call, its copy included, SHALL be checked against the profile's CPU deadline between SQLite steps, every 200,000 of them, and SHALL run within the profile's temp-store cap on the copies and its row-visit bound. A call that passes the deadline, the temp-store cap, the row-visit bound or the compiled-program limit SHALL return `QUERY_COST_LIMIT` with what to change, and no rows, partial result or counts. `dry_run` and `preview` SHALL report the copy's visits and report CPU time as unknown.
 
 #### Scenario: Runaway recursion
 
 - **WHEN** a caller sends a recursive common table expression with no stop condition
 - **THEN** the call returns `QUERY_COST_LIMIT` within the profile's deadline and returns no rows
+
+### Requirement: A hard time bound gates the default
+
+The progress handler cannot stop a statement's compile, one function call over a long value, or a sort's spill, and the call runs on the store's thread. The SQL mode SHALL stay off by default in every edition until a wall-clock kill, in a child process with its own temporary directory, covers discovery's compile, the statement and its spill.
+
+#### Scenario: A statement that only a function call or a spill can slow
+
+- **WHEN** a statement spends its time in one function call over a long value, in a sort's spill, or in compiling nested common table expressions
+- **THEN** the call returns `QUERY_COST_LIMIT` within the profile's wall-clock backstop, and the vault's other store reads and writes run while it waits
 
 ### Requirement: Cached copies never outlive their basis
 
@@ -228,7 +237,7 @@ Paged `describe` SHALL build only listed relations within the read cap. It SHALL
 
 ### Requirement: The SQL mode can be turned off
 
-The setting `collections.sql_queries` SHALL turn the SQL mode off. With the setting off, a request with `sql` or `describe` SHALL return `QUERY_UNAVAILABLE`, naming the setting and how to turn it on. The setting SHALL default to off until the real-model agent check passes.
+The setting `collections.sql_queries` SHALL turn the SQL mode off. With the setting off, a request with `sql` or `describe` SHALL return `QUERY_UNAVAILABLE`, naming the setting and how to turn it on. The setting SHALL default to off until the real-model agent check passes and a hard time bound exists (requirement "A hard time bound gates the default").
 
 #### Scenario: Turned off
 
