@@ -35,7 +35,7 @@ Note identity, references, the import package and machine-local state paths SHAL
 
 ### Requirement: Cloud Names That Stored Objects Fix Keep Their Spelling
 
-New Cloud resources SHALL take the `evermatter` name, except that a new label or annotation key SHALL join `exomem.io/`, a new cell namespace SHALL keep `exo-cell-`, and a new secret or cellctl table SHALL follow the naming of its existing family, so that every selector, admission rule and reader matches one pattern. Existing Cloud names SHALL keep their spelling, except the image provenance assets, the image-family predicate type and the product metrics, which SHALL move readers first. The four hosted scheduler metric names SHALL keep their spelling until a v2 of the hosted-schedules contract.
+New Cloud resources SHALL take the `evermatter` name, except new label and annotation keys (`exomem.io/`), cell namespaces (`exo-cell-`), and secrets and cellctl tables, which SHALL follow their existing family. Existing Cloud names SHALL keep their spelling, except the image provenance assets, the image-family predicate type and the product metrics, which SHALL move readers first. The four hosted scheduler metric names SHALL keep their spelling until a v2 of the hosted-schedules contract.
 
 #### Scenario: Release recovery reads both receipt prefixes
 
