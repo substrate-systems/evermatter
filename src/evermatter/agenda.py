@@ -1,0 +1,489 @@
+"""The `agenda` block of a recall packet: the owner's dated commitments, whatever the turn resolves.
+
+An untopical turn such as "what's on my hands today?" resolves no anchor, so recall served recently active
+work and said nothing of the day. This block reads the dated-row index (`collection_store/date_index.py`)
+with one indexed statement per list and serves what the owner has today, what waits on someone, what is
+overdue, what comes in the next seven days and what ended but is still open.
+
+Each row sits in the first part, in that order, whose rule it meets, so the counts add up. A count is exact; the
+rows are cut to fit (`MAX_ROWS` and a quarter of the packet's `limit_chars`, in serialized JSON characters) from
+the end of that order. The block names what it could not check: a collection still building, busy or unreadable,
+a plan that declares no dates, a status with no readable class, and the zone it read the day in. An unknown is
+never an empty list.
+
+Planning and Records are fixed row profiles, and a status is read by its registry attributes (`class`, `awaits`),
+never by its key. The owner alone receives the block; a connector ceiling or an unreadable boundary says so.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+from collections.abc import Sequence
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import page_ids, time_zone_setting
+from .collection_store import connection, date_index, tokens
+from .query_engine import runtime, typed_rows
+from .query_engine.errors import QueryError
+
+log = logging.getLogger(__name__)
+
+KEY = "agenda"
+#: At most this many rows ride the block; the counts stay exact.
+MAX_ROWS = 12
+#: The block's share of the packet's `limit_chars`: one quarter.
+RESERVE_SHARE = 4
+#: The days after today that `next_days` covers.
+HORIZON_DAYS = 7
+#: The titles `ended_open` lists before it is only a count.
+ENDED_TITLES = 3
+#: The parts in the order a row meets them. These are this block's own fixed output keys, not a vault vocabulary.
+PARTS = ("today", "waiting", "overdue", "next_days")  # nosemgrep: ep-word-set -- the block's own closed part names
+ENDED = "ended_open"
+
+_UNAVAILABLE_CEILING = "The connector's access ceiling withholds the owner's plans and records from this connection."
+_UNAVAILABLE_BOUNDARY = "The access boundary could not be read, so the agenda was not read."
+_UNAVAILABLE_STORE = "The collection store could not be read this time."
+
+
+# --- who may read ---------------------------------------------------------------------------------------------
+
+
+def access(vault_root: Path) -> str | None:
+    """None for a caller that is not the owner (no block), else "" when the owner may read, else the reason it may not."""
+    from .governance import connector_boundary, raw_protection
+    from .governance.egress import effective_principal
+
+    who = effective_principal()
+    if not raw_protection.is_owner(who):
+        return None
+    try:
+        if not connector_boundary.unrestricted(vault_root, who):
+            return _UNAVAILABLE_CEILING
+        if not raw_protection.has_unrestricted_access(vault_root, who, report_unreadable=True):
+            return _UNAVAILABLE_BOUNDARY
+    except Exception:  # noqa: BLE001 - an unreadable boundary is a visible state, never a silent block
+        log.debug("agenda: the access boundary could not be read", exc_info=True)
+        return _UNAVAILABLE_BOUNDARY
+    return ""
+
+
+# --- the day --------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Day:
+    """The owner's local day as the index compares it: date strings for date values, UTC instants for datetimes."""
+
+    today: dt.date
+    zone: dt.tzinfo
+    zone_name: str | None
+    why_utc: str | None
+
+    def params(self) -> dict[str, str]:
+        def instant(offset: int) -> str:
+            local = dt.datetime.combine(self.today + dt.timedelta(days=offset), dt.time(), tzinfo=self.zone)
+            return local.astimezone(dt.UTC).isoformat(timespec="microseconds")
+
+        return {"d0": self.today.isoformat(), "d1": (self.today + dt.timedelta(days=1)).isoformat(),
+                "d8": (self.today + dt.timedelta(days=HORIZON_DAYS + 1)).isoformat(),
+                "t0": instant(0), "t1": instant(1), "t8": instant(HORIZON_DAYS + 1)}
+
+    def label(self) -> str:
+        if self.zone_name:
+            return f"{self.today.isoformat()} in {self.zone_name}"
+        return f"{self.today.isoformat()}, the UTC date: {self.why_utc or 'no time zone is set'}"
+
+    def local(self, value: str | None, kind: str | None) -> str | None:
+        """A stored value as the owner reads it: a date as is, an instant in the owner's zone to the minute."""
+        if value is None or kind != "datetime":
+            return value
+        return dt.datetime.fromisoformat(value).astimezone(self.zone).isoformat(timespec="minutes")
+
+
+def _day(vault_root: Path, now: dt.datetime) -> _Day:
+    from .collection_store import import_time
+
+    found = time_zone_setting.current(vault_root)
+    zone = import_time.zone(found.name) if found.name else None
+    local = now.astimezone(zone or dt.UTC)
+    return _Day(local.date(), zone or dt.UTC, found.name if zone else None, found.why)
+
+
+def _before(column: str, kind: str, bound: str) -> str:
+    return f"(({kind}='date' AND {column}<:d{bound}) OR ({kind}='datetime' AND {column}<:t{bound}))"
+
+
+def _from(column: str, kind: str, bound: str) -> str:
+    return f"(({kind}='date' AND {column}>=:d{bound}) OR ({kind}='datetime' AND {column}>=:t{bound}))"
+
+
+def _between(column: str, kind: str, low: str, high: str) -> str:
+    return f"({_from(column, kind, low)} AND {_before(column, kind, high)})"
+
+
+# The bounds are days: 0 is today, 1 tomorrow, 8 the day after the seventh day ahead.
+_STARTS_BY_TODAY = f"(starts IS NOT NULL AND {_before('starts', 'starts_kind', '1')})"
+_FINISHES_FROM_TODAY = _from("finishes", "finishes_kind", "0")
+_ON_TODAY = (f"(({_STARTS_BY_TODAY} AND {_FINISHES_FROM_TODAY}) OR {_between('due', 'due_kind', '0', '1')})")
+_IN_NEXT_DAYS = (f"({_between('starts', 'starts_kind', '1', '8')} OR {_between('due', 'due_kind', '1', '8')})")
+_OVERDUE = _before("due", "due_kind", "0")
+_ENDED = f"(finishes IS NOT NULL AND {_before('finishes', 'finishes_kind', '0')})"
+
+_COLUMNS = "row_id,collection_id,status,starts,starts_kind,finishes,finishes_kind,due,due_kind"
+_PLAN_PART = (f"CASE WHEN {_ON_TODAY} THEN 1 WHEN status IN (SELECT value FROM json_each(:awaits)) THEN 2 "
+              f"WHEN {_OVERDUE} THEN 3 WHEN {_IN_NEXT_DAYS} THEN 4 WHEN {_ENDED} THEN 5 END")
+_RECORDS_PART = f"CASE WHEN {_ON_TODAY} THEN 1 WHEN {_IN_NEXT_DAYS} THEN 4 END"
+_PART_NAMES = {1: "today", 2: "waiting", 3: "overdue", 4: "next_days", 5: ENDED}
+# A date and a datetime of one day sort together as text; ties fall to the row.
+_ORDER = "COALESCE(starts,due,finishes),row_id"
+
+
+# --- reading --------------------------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Row:
+    part: int
+    collection_id: str
+    row_id: int
+    state: str | None
+    #: (value, kind) of starts, finishes and due, as the index stores them, until the row is served.
+    dates: tuple[tuple[str | None, str | None], ...]
+    title: str = ""
+    starts: str | None = None
+    ends: str | None = None
+    due: str | None = None
+    id: str | None = None
+    label: str | None = None
+
+
+@dataclass(slots=True)
+class Reading:
+    day: _Day
+    counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys((*PARTS, ENDED), 0))
+    rows: list[_Row] = field(default_factory=list)
+    ended: list[str] = field(default_factory=list)
+    closed: int = 0
+    #: How many rows each collection holds in the four row parts, by collection title.
+    per: dict[str, int] = field(default_factory=dict)
+    statuses: list[str] = field(default_factory=list)
+    warming: list[str] = field(default_factory=list)
+    busy: list[str] = field(default_factory=list)
+    unavailable: list[str] = field(default_factory=list)
+    undated: list[str] = field(default_factory=list)
+    #: The plan collections this reading covered, so `limits` never calls them unread.
+    plans: list[str] = field(default_factory=list)
+
+
+def _refusal_bucket(error: QueryError) -> str:
+    return "busy" if error.code in {"QUERY_BUSY", "QUERY_TIMEOUT"} else "unavailable"
+
+
+def read(session, vault_root: Path, day: _Day) -> Reading:
+    """Every list, from one store snapshot. A collection that cannot be read is named, never counted as empty."""
+    from .planning_values import PlanningValues
+
+    reading = Reading(day)
+    with closing(session.connection.execute(
+            "SELECT collection_id,ready,cause FROM item_date_state ORDER BY collection_id")) as cursor:
+        states = cursor.fetchall()
+    plans: dict[str, Any] = {}
+    records: dict[str, Any] = {}
+    for collection_id, ready, _cause in states:
+        try:
+            lookup = session.admit_lookup(collection_id, visit_rows=False)
+        except QueryError as error:
+            if error.code != "COLLECTION_NOT_FOUND":
+                getattr(reading, _refusal_bucket(error)).append(collection_id)
+            continue
+        title = lookup.manifest.title
+        declaration = date_index.effective(lookup.manifest)
+        if declaration is None:
+            continue
+        if not lookup.uniform:
+            reading.unavailable.append(title)
+        elif not ready:
+            reading.warming.append(title)
+        elif date_index.family(lookup.manifest) == date_index.PLANNING:
+            plans[collection_id] = lookup
+            reading.plans.append(title)
+            if declaration.starts is None and declaration.due is None:
+                reading.undated.append(title)
+        else:
+            records[collection_id] = (lookup, declaration)
+    if plans:
+        _read_plans(session, PlanningValues(vault_root), plans, reading)
+    for collection_id, (lookup, declaration) in records.items():
+        _read_records(session, collection_id, lookup, declaration, reading)
+    reading.rows.sort(key=lambda row: (row.part, row.dates[0][0] or row.dates[2][0] or "", row.row_id))
+    live = [row for row in reading.rows if row.part != 5][:MAX_ROWS]
+    reading.rows = live + [row for row in reading.rows if row.part == 5][:ENDED_TITLES]
+    _titles(session, reading)
+    return reading
+
+
+def _bind(day: _Day, **more: Any) -> dict[str, Any]:
+    return {**day.params(), **more}
+
+
+def _read_plans(session, values, plans: dict[str, Any], reading: Reading) -> None:
+    conn = session.connection
+    opened = values.status_values(planning_class="open")
+    names = [lookup.manifest.title for lookup in plans.values()]
+    if not opened:
+        # Without readable status classes nothing can be called open; say so instead of listing none.
+        reading.unavailable.extend(names)
+        return
+    ids = json.dumps(list(plans))
+    shared = _bind(reading.day, ids=ids, opened=json.dumps(list(opened)),
+                   awaits=json.dumps(list(values.status_values(awaits=True))))
+    base = ("FROM item_dates WHERE family='planning' AND collection_id IN (SELECT value FROM json_each(:ids)) "
+            "AND status IN (SELECT value FROM json_each(:opened))")
+    with closing(conn.execute(
+            f"SELECT part,collection_id,COUNT(*) FROM (SELECT {_PLAN_PART} AS part,collection_id {base}) "
+            "WHERE part IS NOT NULL GROUP BY part,collection_id", shared)) as cursor:
+        for part, collection_id, count in cursor.fetchall():
+            reading.counts[_PART_NAMES[part]] += count
+            if part != 5:
+                title = plans[collection_id].manifest.title
+                reading.per[title] = reading.per.get(title, 0) + count
+    with closing(conn.execute(
+            f"SELECT part,{_COLUMNS} FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS} {base}) "
+            f"WHERE part BETWEEN 1 AND 4 ORDER BY part,{_ORDER} LIMIT {MAX_ROWS}", shared)) as cursor:
+        reading.rows += [_row(found) for found in cursor.fetchall()]
+    with closing(conn.execute(
+            f"SELECT part,{_COLUMNS} FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS} {base}) "
+            f"WHERE part=5 ORDER BY {_ORDER} LIMIT {ENDED_TITLES}", shared)) as cursor:
+        reading.rows += [_row(found) for found in cursor.fetchall()]
+    # The status classes the registry could not give: every value it knows is read above or closed.
+    known = json.dumps(list(values.status_values()))
+    with closing(conn.execute(
+            "SELECT COALESCE(status,''),COUNT(*) FROM item_dates WHERE family='planning' AND collection_id IN "
+            "(SELECT value FROM json_each(:ids)) AND (status IS NULL OR status NOT IN "
+            "(SELECT value FROM json_each(:known))) GROUP BY status ORDER BY status LIMIT 8",
+            {"ids": ids, "known": known})) as cursor:
+        reading.statuses += [name or "(none)" for name, _ in cursor.fetchall()]
+
+
+def _read_records(session, collection_id: str, lookup, declaration, reading: Reading) -> None:
+    conn = session.connection
+    closed = json.dumps(list(declaration.closed_states))
+    shared = _bind(reading.day, cid=collection_id, closed=closed)
+    # A row ends, or is due, from today on; the leading index range keeps history out of the read.
+    base = (f"FROM item_dates WHERE family='records' AND collection_id=:cid AND "
+            f"({_from('finishes', 'finishes_kind', '0')} OR {_from('due', 'due_kind', '0')})")
+    shut = "COALESCE(status IN (SELECT value FROM json_each(:closed)),0)"
+    with closing(conn.execute(
+            f"SELECT part,closed,COUNT(*) FROM (SELECT {_RECORDS_PART} AS part,{shut} AS closed {base}) "
+            "WHERE part IS NOT NULL GROUP BY part,closed", shared)) as cursor:
+        for part, shut_row, count in cursor.fetchall():
+            if shut_row:
+                reading.closed += count
+            else:
+                reading.counts[_PART_NAMES[part]] += count
+                title = lookup.manifest.title
+                reading.per[title] = reading.per.get(title, 0) + count
+    with closing(conn.execute(
+            f"SELECT part,{_COLUMNS} FROM (SELECT {_RECORDS_PART} AS part,{shut} AS closed,{_COLUMNS} {base}) "
+            f"WHERE part IS NOT NULL AND NOT closed ORDER BY part,{_ORDER} LIMIT {MAX_ROWS}", shared)) as cursor:
+        reading.rows += [_row(found) for found in cursor.fetchall()]
+
+
+def _row(found: Sequence[Any]) -> _Row:
+    part, row_id, collection_id, status, starts, starts_kind, finishes, finishes_kind, due, due_kind = found
+    return _Row(part, collection_id, row_id, status,
+                ((starts, starts_kind), (finishes, finishes_kind), (due, due_kind)))
+
+
+def _titles(session, reading: Reading) -> None:
+    """Fill each kept row's title and id from its stored row, under the collection's own field plan."""
+    day = reading.day
+    for row in reading.rows:
+        lookup = session.admit_lookup(row.collection_id, visit_rows=False)
+        manifest = lookup.manifest
+        profile = date_index.effective(manifest)
+        stored = session.connection.execute(
+            "SELECT item_key,row_version,payload_hash,natural_key FROM items WHERE row_id=?", (row.row_id,)).fetchone()
+        if stored is None:
+            continue
+        raw_key, version, payload, natural = stored
+        names = [profile.label] if profile.label else list(manifest.schema.natural_key)
+        names = [name for name in names if name in manifest.schema.fields and lookup.plan.admits_path(name)]
+        values = session.lookup_values(row.collection_id, row.row_id, tuple(names)) if names else {}
+        parts = [str(values[name]) for name in names if values.get(name) is not None]
+        row.title = " · ".join(parts) or (natural if profile.label is None and natural else "")
+        key = typed_rows.decode_item_key(lookup.layout, raw_key)
+        row.id = page_ids.part_id(key, tokens.item_version(row.collection_id, raw_key, version, payload))
+        row.label = manifest.title
+        (starts, starts_kind), (finishes, finishes_kind), (due, due_kind) = row.dates
+        row.starts = day.local(starts, starts_kind)
+        row.ends = day.local(finishes, finishes_kind) if finishes != starts else None
+        row.due = day.local(due, due_kind)
+    session.charge_visits(len(reading.rows))
+    # The titles of the ended-but-open rows ride the block as a list; they are not rows of it.
+    reading.ended = [row.title for row in reading.rows if row.part == 5 and row.title]
+    reading.rows = [row for row in reading.rows if row.part != 5]
+
+
+# --- the block ------------------------------------------------------------------------------------------------
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def size(block: dict[str, Any]) -> int:
+    """The characters the block takes in a packet: its key, its body and the comma after it."""
+    return len(f'"{KEY}":,') + len(_compact(block))
+
+
+def counts_line(block: dict[str, Any]) -> str:
+    """One plain sentence of the agenda's counts, for `user_summary` and the hook; the unknowns ride with it."""
+    if not block.get("available", True):
+        return "The agenda could not be read: " + str(block.get("reason") or "it is unavailable")
+    counts = block.get("counts") or {}
+    moving = [f"{counts.get(part, 0)} {label}" for part, label in (
+        ("today", "today"), ("waiting", "waiting on someone"), ("overdue", "overdue"),
+        ("next_days", f"in the next {HORIZON_DAYS} days"), (ENDED, "ended but still open")) if counts.get(part)]
+    line = ("Agenda for " + str(block.get("day")) + ": " + ", ".join(moving) + ".") if moving else (
+        "Agenda for " + str(block.get("day")) + ": nothing is dated for today, nothing is waiting or overdue.")
+    unchecked = block.get("unchecked") or {}
+    if unchecked:
+        line += " Not fully checked: " + "; ".join(
+            f"{found} {name.replace('_', ' ')}" if isinstance(found, int)
+            else f"{name.replace('_', ' ')} {', '.join(found)}" for name, found in unchecked.items()) + "."
+    return line
+
+
+def _row_body(row: _Row) -> dict[str, Any]:
+    body = {"title": row.title, "in": row.label, "state": row.state, "starts": row.starts, "ends": row.ends,
+            "due": row.due, "id": row.id}
+    return {name: value for name, value in body.items() if value is not None and value != ""}
+
+
+def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
+    """The block, cut to ``cap`` serialized characters; None when not even its counts fit."""
+    unchecked = {name: sorted(set(found)) for name, found in (
+        ("warming", reading.warming), ("busy", reading.busy), ("unavailable", reading.unavailable),
+        ("no_dates", reading.undated), ("unchecked_statuses", reading.statuses)) if found}
+    rows = [row for row in reading.rows if row.part != 5]
+    cut: dict[str, Any] = {}
+    shown = {"names": True, "zeros": True, "flag": True, "day": True}
+
+    def cut_rows() -> dict[str, Any]:
+        """Rows the counts hold that the block does not show, and the collections they belong to."""
+        kept: dict[str, int] = {}
+        for row in rows:
+            kept[row.label or ""] = kept.get(row.label or "", 0) + 1
+        left = {title: held - kept.get(title, 0) for title, held in reading.per.items() if held > kept.get(title, 0)}
+        return {"rows": sum(left.values()), "collections": sorted(left)} if left else {}
+
+    def build() -> dict[str, Any]:
+        block: dict[str, Any] = {}
+        if shown["flag"]:
+            block["available"] = True
+        if shown["day"]:
+            block["day"] = reading.day.label()
+        block["counts"] = {part: count for part, count in reading.counts.items() if count or shown["zeros"]}
+        if reading.plans and shown["names"]:
+            # Dropped first when room is short: `limits` then keeps its own sentence about unread plans.
+            block["plans"] = sorted(reading.plans)
+        if reading.closed and shown["day"]:
+            block["closed_left_out"] = reading.closed
+        for part in PARTS:
+            body = [_row_body(row) for row in rows if _PART_NAMES[row.part] == part]
+            if body:
+                block[part] = body
+        if reading.ended and shown["names"]:
+            block[ENDED] = reading.ended[:ENDED_TITLES]
+        if unchecked:
+            block["unchecked"] = ({name: found for name, found in unchecked.items()} if shown["names"]
+                                  else {name: len(found) for name, found in unchecked.items()})
+        cut.clear()
+        cut.update(cut_rows())
+        if cut:
+            block["cut"] = dict(cut)
+        return block
+
+    block = build()
+    while size(block) > cap and rows:
+        rows.pop()
+        block = build()
+    if size(block) > cap:
+        # Counts first: every list of names collapses to its count before anything else goes.
+        shown["names"] = False
+        block = build()
+    if size(block) > cap and "collections" in cut:
+        # A name list that no longer fits becomes its count, after every other list has.
+        block["cut"] = {"rows": cut["rows"], "collections": len(cut["collections"])}
+    # Last resorts at a tiny cap, each dropping a word the reader can do without before any count goes:
+    # the day, the zero counts (an absent part is nothing found), then the available flag (absent is not false).
+    for flag in ("day", "zeros", "flag"):
+        if size(block) <= cap:
+            break
+        shown[flag] = False
+        block = build()
+        if "cut" in block and size(block) > cap:
+            block["cut"] = {"rows": block["cut"]["rows"]}
+    return block if size(block) <= cap else None
+
+
+def unavailable_block(reason: str) -> dict[str, Any]:
+    return {"available": False, "reason": reason}
+
+
+# --- the recall hooks -------------------------------------------------------------------------------------------
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.UTC)
+
+
+def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
+    """The agenda block for the owner, sized to its reserve, or None when the caller gets no block. Never raises.
+
+    It reads the store before the packet body is built, so its characters come out of the body's budget and a
+    full map cannot starve it. The caller attaches the result with `attach` after the body.
+    """
+    try:
+        why_not = access(vault_root)
+        if why_not is None:
+            return None
+        if why_not:
+            return unavailable_block(why_not)
+        root = Path(vault_root)
+        store = connection.store_path(root)
+        if not store.exists():
+            return None
+        cap = max(requested_chars // RESERVE_SHARE, 0)
+        day = _day(root, _now())
+        with runtime.read_session(root, store, limits=runtime.QueryLimits(profile="records")) as session:
+            reading = read(session, root, day)
+        return block_for(reading, cap)
+    except QueryError as error:
+        log.debug("agenda: the store could not be read: %s", error)
+        return unavailable_block(_UNAVAILABLE_STORE)
+    except Exception:  # noqa: BLE001 - an optional block never breaks an activation
+        log.debug("agenda: unavailable for this packet", exc_info=True)
+        return unavailable_block(_UNAVAILABLE_STORE)
+
+
+def reserve(block: dict[str, Any] | None) -> int:
+    """The characters the packet body must leave for ``block``."""
+    return size(block) if block else 0
+
+
+def attach(packet: dict[str, Any], block: dict[str, Any] | None) -> None:
+    """Add the prepared block to a served packet, charged to its budget; a withheld packet carries none."""
+    if not block:
+        return
+    from . import context_views
+
+    packet[KEY] = block
+    context_views.count_attached(packet, size(block))

@@ -93,6 +93,8 @@ TOP_LEVEL_KEEP = frozenset(
         "limits",
         "next_action",
         "positions",
+        # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
+        "agenda",
         "stance",
         "task_context",
         "turn_slice",
@@ -263,6 +265,13 @@ def _collections_listed(packet: Mapping[str, Any]) -> bool:
     return isinstance(names, Mapping) and bool(names.get(_COLLECTION_KIND))
 
 
+def _agenda_plans(packet: Mapping[str, Any]) -> set[str]:
+    """The titles of the plan collections the agenda block read, which `limits` must not call unread."""
+    block = packet.get("agenda")
+    plans = block.get("plans") if isinstance(block, Mapping) else None
+    return {str(name) for name in plans} if isinstance(plans, list) else set()
+
+
 def _limits(packet: Mapping[str, Any]) -> list[str]:
     entries = _missing_entries(packet)
     reasons = {str(e.get("reason") or "") for e in entries}
@@ -319,7 +328,9 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         _served_collections(packet),
     )
     planning_items = [item for item in slice_items if item.get("collection_profile") == "planning"]
-    planning = _collection_names(planning_items, set())
+    # A plan the agenda block read is not "not read": the two statements must not both stand in one reply.
+    read_by_agenda = _agenda_plans(packet)
+    planning = _collection_names([item for item in planning_items if _title(item) not in read_by_agenda], set())
     planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
     planning_sentence = _LIMIT_PLANNING_REACHED.replace("<names>", _join_names(planning)) if planning else ""
     if planning_sentence and planning_tool:
@@ -392,7 +403,15 @@ def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: b
         summary = _SUMMARY_NONE
     if limits:
         summary += " " + _SUMMARY_INCOMPLETE
-    return summary
+    return summary + _agenda_line(packet)
+
+
+def _agenda_line(packet: Mapping[str, Any]) -> str:
+    """The agenda's one line of counts, which the owner's reply carries beside the leads."""
+    from . import agenda
+
+    block = packet.get("agenda")
+    return " " + agenda.counts_line(block) if isinstance(block, Mapping) else ""
 
 
 def _block_unchanged(block: Any) -> bool:

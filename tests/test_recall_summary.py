@@ -587,6 +587,31 @@ def test_the_compact_reply_keeps_the_records_blocks():
     assert compact["records"] == block and compact["subject_records"] == block
 
 
+def test_the_compact_reply_keeps_the_agenda_with_its_unchecked_states():
+    """A dropped agenda, or one stripped of its warming collections, would read as an empty day."""
+    block = {"available": True, "day": "2026-12-11 in Europe/Tallinn", "counts": {"today": 0},
+             "unchecked": {"warming": ["Visits"]}}
+    packet = _packet(agenda=block)
+    recall_summary.attach(packet)
+    compact = recall_summary.project(packet)
+    assert compact["agenda"] == block
+    assert "Agenda for 2026-12-11 in Europe/Tallinn" in compact["user_summary"]
+    assert "warming Visits" in compact["user_summary"]
+
+
+def test_limits_do_not_call_a_plan_unread_when_the_agenda_read_it():
+    """The agenda lists the plan's items while limits say they were not read: the owner is told both."""
+    lead = {"kind": "collection", "collection_profile": "planning", "title": "Campsite bookings", "ref": "c1",
+            "collection_read_tool": "query_plan_items"}
+    unread = {"turn_slice": {"items": [lead]}}
+    recall_summary.attach(unread)
+    assert any("Campsite bookings" in limit for limit in unread["limits"])
+
+    covered = {"turn_slice": {"items": [lead]}, "agenda": {"available": True, "counts": {}, "plans": ["Campsite bookings"]}}
+    recall_summary.attach(covered)
+    assert not any("Planning items were not read" in limit for limit in covered.get("limits", []))
+
+
 def test_expand_round_trips_scalar_and_none_blocks():
     packet = _packet(positions=None, stance="paused")
     recall_summary.attach(packet)

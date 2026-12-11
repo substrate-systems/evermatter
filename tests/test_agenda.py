@@ -1,0 +1,213 @@
+"""The recall agenda block: what the owner has today, waiting, overdue and next, read from the dated-row index."""
+
+import datetime as dt
+
+import pytest
+from test_collection_store_writer import CID
+from test_collection_store_writer import manifest_path as plan_path
+from test_collection_store_writer import manifest_text as plan_text
+
+from evermatter import agenda, page_ids, time_zone_setting
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    library_scope,
+    owner_principal,
+    request_scope,
+)
+from evermatter.init import init_vault
+
+VISITS = "5e7a0000-0000-4000-8000-000000000001"
+VISITS_PATH = "Knowledge Base/Records/Visits/_collection.md"
+NOW = dt.datetime(2026, 12, 11, 10, 0, tzinfo=dt.UTC)
+
+
+def key(number: int) -> str:
+    return f"{number:08d}-0000-4000-8000-000000000000"
+
+
+def dated_plan() -> str:
+    """The writer tests' plan manifest, with its window fields, a deadline field and the dates it declares."""
+    return plan_text("planning").replace(
+        "    area: {type: string}\n",
+        "    area: {type: string}\n    window_start: {type: date}\n    window_end: {type: date}\n"
+        "    deadline: {type: date}\n").replace(
+        "lifecycle: active\nstorage:",
+        "lifecycle: active\ndated: {starts: window_start, ends: window_end, due: deadline}\nstorage:")
+
+
+def visits() -> str:
+    return (f"---\ntype: collection\nexomem_id: {VISITS}\ntitle: Visits\nsemantic_profile: records\n"
+            "collection_version: 1\nschema_version: 1\nlifecycle: active\n"
+            "dated: {starts: begins, state: phase, closed_states: [cancelled]}\n"
+            "view_mode: summary\nstorage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n"
+            "item_schema:\n  natural_key: [title]\n  fields:\n"
+            "    title: {type: string, required: true}\n    begins: {type: datetime}\n"
+            "    phase: {type: string}\n---\n")
+
+
+@pytest.fixture
+def vault(tmp_path, monkeypatch):
+    """A vault whose store holds a plan and a dated Records collection, read as the owner at a fixed instant."""
+    root = tmp_path / "cell"
+    init_vault(root)
+    monkeypatch.setattr(agenda, "_now", lambda: NOW)
+    owner = owner_principal(surface="mcp")
+    with request_scope(owner), connection.open_writer(
+            connection.store_path(root), lease_check=lambda: True) as handle, library_scope():
+        writer = CollectionWriter(root, handle)
+        writer.create_collection(plan_path("planning"), dated_plan(), why="plan", scaffold=False)
+        writer.create_collection(VISITS_PATH, visits(), why="visits", scaffold=False)
+        yield root, writer
+
+
+def plan(writer, number: int, title: str, status="candidate", **dates):
+    return writer.append_record(CID, item={"title": title, "status": status, **dates}, item_key=key(number),
+                                why="plan")
+
+
+def visit(writer, number: int, title: str, begins: str, phase="booked"):
+    return writer.append_record(VISITS, item={"title": title, "begins": begins, "phase": phase},
+                                item_key=key(number), why="book")
+
+
+def titles(block, part):
+    return [row["title"] for row in block.get(part, [])]
+
+
+def test_each_row_lands_in_the_first_part_whose_rule_it_meets(vault):
+    """A row listed twice, or a window that ended counted as overdue, would make the day's counts add up wrong."""
+    root, writer = vault
+    time_zone_setting.set_zone(root, "Europe/Tallinn")
+    plan(writer, 1, "Paint the fence", window_start="2026-12-10", window_end="2026-12-12")
+    plan(writer, 2, "Await the quote", status="waiting", window_start="2026-12-24")
+    plan(writer, 3, "Renew the permit", deadline="2026-12-09")
+    plan(writer, 4, "Order tiles", window_start="2026-12-15")
+    plan(writer, 5, "Survey the roof", window_start="2026-12-01", window_end="2026-12-03")
+    plan(writer, 6, "Mow", status="cancelled", window_start="2026-12-11")
+    plan(writer, 7, "Call the plumber", window_start="2026-12-14")
+    visit(writer, 8, "Dentist", "2026-12-11T21:30:00Z")
+    visit(writer, 9, "Early meeting", "2026-12-11T22:30:00Z")
+    visit(writer, 10, "Cancelled visit", "2026-12-11T08:00:00Z", phase="cancelled")
+    visit(writer, 11, "Past visit", "2026-12-01T08:00:00Z")
+
+    block = agenda.prepare(root, 40000)
+
+    assert block["available"] is True, block
+    assert block["day"] == "2026-12-11 in Europe/Tallinn"
+    assert block["counts"] == {"today": 2, "waiting": 1, "overdue": 1, "next_days": 3, "ended_open": 1}
+    assert titles(block, "today") == ["Paint the fence", "Dentist"]
+    assert titles(block, "waiting") == ["Await the quote"]
+    assert titles(block, "overdue") == ["Renew the permit"]
+    assert sorted(titles(block, "next_days")) == ["Call the plumber", "Early meeting", "Order tiles"]
+    assert block["ended_open"] == ["Survey the roof"]
+    assert block["closed_left_out"] == 1
+
+
+def test_a_date_value_is_compared_with_the_local_date_not_the_utc_one(vault, monkeypatch):
+    """In a zone behind UTC the date 12 December is not today at 22:00 on the 11th, whatever the UTC clock says."""
+    root, writer = vault
+    time_zone_setting.set_zone(root, "America/New_York")
+    plan(writer, 1, "Ship the parcel", window_start="2026-12-12")
+    monkeypatch.setattr(agenda, "_now", lambda: dt.datetime(2026, 12, 12, 3, 0, tzinfo=dt.UTC))  # 22:00, 11 Dec, New York
+
+    block = agenda.prepare(root, 40000)
+
+    assert block["counts"]["today"] == 0 and titles(block, "next_days") == ["Ship the parcel"]
+
+
+def test_a_row_id_is_the_one_the_edit_tools_take(vault):
+    """An id that differs from the one the query tools return would send the owner's next edit to a stale row."""
+    root, writer = vault
+    plan(writer, 1, "Paint the fence", window_start="2026-12-11")
+    _, version = writer.current_guards(CID, key(1))
+    assert agenda.prepare(root, 40000)["today"][0]["id"] == page_ids.part_id(key(1), version)
+
+
+def test_a_collection_still_building_is_named_and_never_read_as_empty(vault):
+    """A collection that is warming reported as having no dates would tell the owner nothing is booked."""
+    root, writer = vault
+    writer.handle.connection.execute("UPDATE item_date_state SET ready=0 WHERE collection_id=?", (VISITS,))
+    writer.handle.connection.commit()
+    block = agenda.prepare(root, 40000)
+    assert block["unchecked"]["warming"] == ["Visits"]
+    assert "Visits" in agenda.counts_line(block)
+
+
+def test_a_status_the_registry_does_not_know_is_in_no_list_and_is_named(vault):
+    """Listing an item whose status class cannot be read could show a finished commitment as open."""
+    root, writer = vault
+    plan(writer, 1, "Paint the fence", window_start="2026-12-11")
+    writer.handle.connection.execute("UPDATE item_dates SET status='parked' WHERE family='planning'")
+    writer.handle.connection.commit()
+    block = agenda.prepare(root, 40000)
+    assert block["counts"]["today"] == 0 and block["unchecked"]["unchecked_statuses"] == ["parked"]
+
+
+def test_a_small_budget_keeps_the_counts_and_says_how_many_rows_were_cut(vault):
+    """An agenda that outgrew its quarter of a tiny reply would crowd out the answer it is meant to prompt."""
+    root, writer = vault
+    for number in range(1, 8):
+        plan(writer, number, f"Errand {number}", window_start=f"2026-12-{12 + number % 4:02d}")
+    full = agenda.prepare(root, 40000)
+    tight = agenda.prepare(root, 1200)
+    assert full["counts"] == tight["counts"] and "cut" not in full
+    assert agenda.size(tight) <= 300
+    assert tight["cut"]["rows"] == full["counts"]["next_days"] - len(tight.get("next_days", []))
+
+
+def test_a_caller_who_is_not_the_owner_gets_no_block(vault):
+    """The agenda holds the owner's whole schedule; a guest's recall must not carry it."""
+    root, _ = vault
+    with request_scope(RequestPrincipal(audience_id="principal:guest", surface="mcp")):
+        assert agenda.prepare(root, 40000) is None
+
+
+def test_the_utc_date_stands_in_when_no_time_zone_is_set_and_the_block_says_so(vault):
+    """Silently reading the day in UTC would move an evening appointment onto the wrong date."""
+    root, _ = vault
+    block = agenda.prepare(root, 40000)
+    assert block["day"].startswith("2026-12-11, the UTC date")
+
+
+def recall(root, **kwargs):
+    from evermatter import commands
+    from evermatter.writer_lease import invoke_command
+
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
+    return invoke_command(command, root, **kwargs)
+
+
+def test_an_untopical_recall_carries_the_agenda_after_positions_and_before_the_map(vault):
+    """The owner's question about the day resolves no anchor, so only a reserved block can answer it."""
+    root, writer = vault
+    plan(writer, 1, "Paint the fence", window_start="2026-12-11")
+    packet = recall(root, turn="What's on my hands today?", max_chars=6000)
+    order = list(packet)
+    assert order.index("positions") < order.index("agenda") < order.index("map")
+    assert packet["agenda"]["today"][0]["title"] == "Paint the fence"
+    assert "Agenda for 2026-12-11" in packet["user_summary"] and "1 today" in packet["user_summary"]
+    assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+
+
+def test_the_smallest_budget_still_carries_the_counts_within_the_agendas_quarter(vault):
+    """At max_chars 500 the agenda has about 125 characters: it keeps its counts rather than crowding out the reply."""
+    root, writer = vault
+    for number in range(1, 6):
+        plan(writer, number, f"Errand {number}", window_start="2026-12-11")
+    packet = recall(root, turn="What's on my hands today?", max_chars=500)
+    assert agenda.size(packet["agenda"]) <= 125
+    assert packet["agenda"]["counts"]["today"] == 5 and packet["agenda"]["cut"]["rows"] == 5
+
+
+def test_an_owner_whose_connector_has_a_ceiling_is_told_the_agenda_is_unavailable(vault, monkeypatch):
+    """A silent absence would read as an empty day; the owner must hear that this connection cannot see the plans."""
+    from evermatter.governance import connector_boundary
+
+    root, writer = vault
+    plan(writer, 1, "Paint the fence", window_start="2026-12-11")
+    monkeypatch.setattr(connector_boundary, "unrestricted", lambda *_: False)
+    packet = recall(root, turn="What's on my hands today?", max_chars=6000)
+    assert packet["agenda"]["available"] is False and "ceiling" in packet["agenda"]["reason"]
+    assert "today" not in packet["agenda"] and "Paint the fence" not in str(packet)

@@ -7814,8 +7814,18 @@ def op_activate_context(
                         # and a full map cannot starve it. Each reserve sizes itself from the room the
                         # reserves before it leave.
                         later_turns = read_next_action.later_turns_reserve(continuity, requested_chars)
+                        # The owner's dated agenda is read before the body, so its room is held back and a full
+                        # map cannot starve it. A caller who is not the owner gets no block and holds back nothing.
+                        from . import agenda as agenda_module
+
+                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            "activation.agenda"
+                        ):
+                            agenda_block = agenda_module.prepare(vault_root, requested_chars)
+                        agenda_reserve = agenda_module.reserve(agenda_block)
                         capture_policy = capture_carrier_module.current(
-                            continuity, room=requested_chars - read_next_action.MAX_CHARS - later_turns
+                            continuity,
+                            room=requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve,
                         )
                         # A ledger the turn touches holds back its own room the same way, so the packet's other
                         # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
@@ -7826,7 +7836,8 @@ def op_activate_context(
                             "activation.subject_records_reserve"
                         ):
                             ledger_reserve = subject_records.reserve(
-                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS - later_turns
+                                vault_root, turn,
+                                requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
                                 - (capture_policy.reserve if capture_policy else 0),
                             )
                         packet = _op_activate_context_body(
@@ -7846,7 +7857,7 @@ def op_activate_context(
                             trigger=trigger,
                             intent_resolution=intent_resolution,
                             reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
-                            + later_turns,
+                            + later_turns + agenda_reserve,
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
                         # Spend the reserved move before optional carriers share the public ceiling.
@@ -7854,6 +7865,9 @@ def op_activate_context(
                             packet["budget"]["limit_chars"] = requested_chars
                         read_next_action.attach(packet, trigger=trigger, turn=turn)
                         read_next_action.attach_later_turns(packet, continuity)
+                        # Reserved above, so it fits; a withheld packet carries none of the owner's schedule.
+                        if _abstention_reason(packet) != activation_result_module.WITHHELD:
+                            agenda_module.attach(packet, agenda_block)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
