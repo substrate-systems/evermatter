@@ -288,6 +288,12 @@ def test_an_upload_call_refuses_a_competing_file_input(upload_env, source_schema
             _save_evidence(upload_env, upload={"path": "/data/x.bin"}, files=[{"file_id": "held"}])
 
 
+def test_an_upload_call_refuses_a_capture_reservation(upload_env, source_schema):  # noqa: F811
+    """Defect: a reserved capture's reservation, a model object, rode into the ticket that the store writes as JSON."""
+    with pytest.raises(ValueError, match="INVALID_UPLOAD.*`capture_reservation`"):
+        _save_source(upload_env, source_schema, upload={"path": "/data/x.bin"}, capture_reservation=object())
+
+
 def test_a_refused_save_leaves_no_ticket(upload_env, source_schema):  # noqa: F811
     from evermatter import private_state
 
@@ -423,6 +429,15 @@ def test_an_upload_call_keeps_no_ticket_in_the_idempotency_store(upload_env, sou
             haystack = cell if isinstance(cell, str) else bytes(cell or b"").decode("utf-8", "ignore")
             for ticket in tickets:
                 assert ticket.removeprefix(upload_handoff.TOKEN_PREFIX) not in haystack, row
+
+
+def test_a_long_outcome_sentence_is_cut_to_the_header_budget_and_keeps_its_verdict():
+    """Defect: a sentence past a proxy's header budget dropped the outcome header, so a saved send read "not known"."""
+    response = server_transfer._upload_response({"outcome": "Saved " + "\u00e9" * 600 + "."}, status=201)
+
+    header = dict(response.raw_headers)[upload_handoff.OUTCOME_HEADER.lower().encode()]
+    assert len(header) <= 1024
+    assert header.decode("utf-8").startswith("Saved \u00e9\u00e9")
 
 
 def test_every_outcome_sentence_is_one_quote_free_line():

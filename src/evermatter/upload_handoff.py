@@ -814,7 +814,7 @@ def _personal_line(endpoint: str, path: str, credential: str) -> str:
     Piping the fetch into a shell would run an empty script after a failed fetch and half a script after
     a cut one. The pinned digest keeps a page or a sender this server did not render from running with the
     ticket. `! printf` prints the failure and its status read, then fails the line without calling `exit`, so it cannot
-    close an agent's persistent shell.
+    close an agent's persistent shell. The subshell keeps `x`, `s`, `h` and `m` out of that shell, as the Cloud line does.
     """
     base = endpoint.removesuffix("/upload")
     digest = hashlib.sha256(render_sender(base).encode("utf-8")).hexdigest()
@@ -822,12 +822,12 @@ def _personal_line(endpoint: str, path: str, credential: str) -> str:
     # tools print "<digest>  -"), 0 with no digest is a sandbox with no hash tool, 127 is a shell with no curl,
     # 6, 7, 28, 35 and 56 (a proxy that refuses the tunnel) got no answer from the server, and anything else is
     # a refusal (22 under -f) or a page that is not this sender.
-    return (f"x=0;s=$(curl -fsm60 {shlex.quote(base + SENDER_PATH)} 2>/dev/null)||x=$?;"
+    return (f"(x=0;s=$(curl -fsm60 {shlex.quote(base + SENDER_PATH)} 2>/dev/null)||x=$?;"
             f"h=$(printf %s \"$s\"|(sha256sum||shasum -a 256)2>/dev/null)||h=;case $x/$h in "
             f"0/{digest}*)T={_sh(credential)} sh -c \"$s\" s {_shell_path(path)};;"
             f"*)case $x/$h in 0/)m={_sh(_SENT_NO_DIGEST)};;127/*)m={_sh(_SENT_NO_CURL)};;"
             f"[67]/*|28/*|35/*|56/*)m={_sh(_SENT_NETWORK)};;*)m={_sh(_LINE_REFUSED)};esac;"
-            f"! printf '%s\\n' \"$m\" {_sh(_READ_STATUS)};esac")
+            f"! printf '%s\\n' \"$m\" {_sh(_READ_STATUS)};esac)")
 
 
 def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:

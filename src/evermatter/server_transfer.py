@@ -1338,14 +1338,23 @@ def _project_saved_receipt(vault_root: Path, who: principal_module.RequestPrinci
     return saved
 
 
+#: The most bytes of the outcome sentence the personal sender reads from its header: within a proxy's header budget.
+_OUTCOME_HEADER_BYTES = 1024
+_CUT_MARK = "\u2026".encode()
+
+
 def _upload_response(body: dict, *, status: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
     """Frame the personal sender's sentence at the same boundary that serialises the receipt."""
     response = JSONResponse(body, status_code=status, headers=headers)
     outcome = body.get("outcome")
     if isinstance(outcome, str):
         plain = "".join(character for character in outcome if character.isprintable()).encode("utf-8")
-        # A long title cannot overflow a proxy's header budget. The sender checks status if the header is absent.
-        if 0 < len(plain) <= 1024:
+        # A long title cannot overflow a proxy's header budget. Dropping the header would make a saved send read
+        # "not known", so the sentence is cut at a character boundary and keeps its verdict, which leads it.
+        if len(plain) > _OUTCOME_HEADER_BYTES:
+            cut = plain[: _OUTCOME_HEADER_BYTES - len(_CUT_MARK)].decode("utf-8", "ignore")
+            plain = cut.encode("utf-8") + _CUT_MARK
+        if plain:
             response.raw_headers.append((upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain))
     return response
 

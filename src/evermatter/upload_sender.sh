@@ -4,7 +4,8 @@
 # GET /upload/sessions/sender and runs it as: T=<ticket> sh -c "$s" s <file>
 # The server fills each placeholder below from its own constants when it serves the file, so every
 # cap and sentence lives once, in Python. Every exit prints one plain sentence first; mechanics
-# follow on `diagnostics:` lines. The ticket stays in the environment and in mode-600 header files.
+# follow on `diagnostics:` lines. The ticket stays in the environment and in mode-600 header files, and so
+# do the length and digest that reopen its session: no other user reads them in a process list.
 f=$1
 B=@@BASE@@
 ONE=@@ONE_REQUEST_BYTES@@
@@ -162,8 +163,8 @@ if [ -n "$resume" ]; then
   [ "$current" = "$h" ] || changed
 else
   h=$current
-  c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w '%{http_code}' -X POST -H @"$D/a" -H "Tus-Resumable: $TUS" \
-    -H "Upload-Length: $s" -H "Upload-Metadata: sha256 $(printf %s "$h" | base64 | tr -d '[:space:]')" \
+  printf 'Upload-Length: %s\nUpload-Metadata: sha256 %s\n' "$s" "$(printf %s "$h" | base64 | tr -d '[:space:]')" >"$D/n"
+  c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w '%{http_code}' -X POST -H @"$D/a" -H @"$D/n" -H "Tus-Resumable: $TUS" \
     "$B/upload/sessions")
   x=$?
   [ "$x" = 0 ] || { say "$SENT_OPEN"; say "$REOPEN"; clean_upload; exit 1; }
