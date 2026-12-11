@@ -9,8 +9,9 @@ adds workspace membership and publication of a destination-owned copy.
 
 ## Goals / Non-Goals
 
-One account can discover and use its authorised workspaces through one
-connection. Each workspace sets its own collaboration rules. The same
+One account can discover and use its authorised workspaces. A trusted
+embedded product reaches them through one connection; a direct client uses
+one connection for each workspace. Each workspace sets its own collaboration rules. The same
 request contract applies to embedded products and direct clients.
 
 The initial delivery proves the contract with separate managed vaults.
@@ -158,11 +159,11 @@ names the existing mechanism it reuses or the reason a new one is needed.
 **A workspace is one tenant, one cell and one vault.** The first delivery
 adds no workspace layer inside a tenant. Matters, walls, shared material and
 private memory are configuration inside the tenant's vault. One cell still
-serves exactly one vault. Only a workspace that the control plane
-provisioned as an enterprise workspace can hold a second member. Every
-other workspace refuses a membership revision that names a second member,
-because its existing objects carry no private owner and a new member would
-read them all. A separately authorised migration can prepare an existing
+serves exactly one vault. A cell holds a second member only when version 2 is switched on and the
+vault's compiled policy is default-closed, which enterprise provisioning
+sets. Otherwise the cell refuses a membership revision that names a second
+member: an unswitched cell treats every request as the owner, and an open
+policy shows a new member every object that carries no private owner. A separately authorised migration can prepare an existing
 vault for members.
 
 **A direct connector stays in one workspace and one matter.** A remote MCP
@@ -197,6 +198,12 @@ requests that carry only the cell bearer, for every proof purpose, because
 each of these would otherwise act as the workspace owner. An unswitched
 cell keeps version 1 unchanged and refuses version 2.
 
+**System requests carry no member.** Three proof purposes carry no actor:
+membership revision delivery, the import-recipient lookup and the release
+import. The protocol fixes this closed set. Each purpose authorises only its
+one operation and never maps to the owner's audience, so a switched cell
+still receives its first revision and its imports.
+
 **Each member is its own audience.** The cell maps each signed actor to an
 audience of its own. Every identity key, memo and cache that depends on the
 caller includes the actor, so two members with equal permissions never share
@@ -209,8 +216,11 @@ and carry the member as their private owner. Shared material is an explicit
 scope. An object in it has no private owner and stays shared when its
 author leaves. The private owner is set at capture and changes only
 through an administrator's governed reassignment. A derived unit, relation
-or row carries the private owners of all its origins and is admitted only
-when every origin is admitted. The attribute covers every canonical object
+or row records each origin with that origin's private owner. A reader sees
+it when at least one of its origins is admitted to that reader, and every
+figure on it, such as support or a count, comes from admitted origins only.
+One member's private copy of a shared fact therefore changes nothing that
+another member sees. The attribute covers every canonical object
 kind that the store admits: pages, collection rows, media and sources. The
 store indexes it, so admission costs one key match for each object, not one
 scope check for each member. Write-path collision checks run within the
@@ -226,9 +236,11 @@ residual scope, so the empty-policy fast path never applies to it.
 **The cell owns walls.** The gateway binds only the workspace and the
 context. A member selects a matter in the cell, which returns a binding for
 the actor, the client, the `context_id` and the workspace. Two members or
-two products with equal context IDs therefore never share a binding. Each
-actor holds a bounded number of bindings, and a binding expires with its
-grant or context. A context that holds one walled matter denies every other
+two products with equal context IDs therefore never share a binding. A binding lasts until its grant ends, and the cell never moves a context to
+another walled matter. Each actor holds a bounded number of live bindings.
+At the bound the cell refuses a new context and never evicts a live one. A
+trusted product can close a context, and the cell then refuses that context
+ID for the rest of the grant. A context that holds one walled matter denies every other
 walled matter, also when the member can use each one separately.
 
 **One request input carries the workspace authority.** The cell computes,
@@ -262,11 +274,13 @@ context. Two members who send the same command through one client get two
 writes.
 
 **Strict workspaces need the canonical store.** A file-mode vault reports
-strict routes as unavailable. Keyword ranking sums document frequencies and
-lengths from totals kept for each partition: the shared totals plus the
-member's own private totals. The totals are keyed by content and kept
-current on write, so hidden pages cannot change the order of visible
-results and a query does not recompute them. A route that cannot compute an
+strict routes as unavailable. Keyword ranking for a restricted reader uses the admitted-corpus
+statistics that the keyword store already keys by the admitted page set and
+builds incrementally. Hidden pages, other members' private pages, walled
+matters and denied scopes therefore cannot change the order of visible
+results. Each member has its own admitted set, so the scale fixture
+measures that build; totals kept per partition are an optimisation to add
+only if that measurement misses the gate. A route that cannot compute an
 admitted result reports unavailable. The tool surface contract data
 declares which tools support strict workspaces.
 
@@ -276,9 +290,12 @@ the destination workspace, scope, audience, purpose and content
 fingerprint, and bridges never serve it. The seal refuses bytes in which the
 existing reference parsers find a wikilink, a memory reference or source
 frontmatter, because the destination must not resolve source identity. The
-account service creates a random transfer ID. The source cell encrypts the
-sealed payload to the recipient key that the destination cell registered
-for its serving Pod, which the control plane supplies with the transfer.
+account service creates a random transfer ID. The destination cell creates one
+age recipient key for each transfer, keeps it on its data volume as the
+existing import path does, and signs the public key with its Pod
+registration key. The control plane supplies the signed key with the
+transfer, and the source cell checks the signature before it encrypts. A
+Pod restart therefore cannot lose a sealed release.
 The control plane already routes every request and stays in the trust base;
 the ciphertext keeps the lesson out of its logs and storage. The destination
 decrypts through a live import route and evaluates the import under its

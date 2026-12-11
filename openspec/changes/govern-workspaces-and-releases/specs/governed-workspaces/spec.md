@@ -13,7 +13,8 @@ or refuse the cross-boundary switch.
 
 - **WHEN** an agent that read private material enters a different tenant
 - **THEN** the new context cannot read or reuse prior messages, outputs, or skills
-- **AND** the same connection can select the new workspace from a clean authorised context
+- **AND** a trusted embedded product's connection can select the new workspace from a clean authorised context
+- **AND** a direct client reaches the new workspace through that workspace's own connector
 
 #### Scenario: A member can separately access both matters
 
@@ -174,6 +175,7 @@ outcomes SHALL be excluded from strict-workspace routes.
 
 - **WHEN** two workspaces differ only in content that a member cannot access
 - **THEN** that member's keyword results arrive in the same order in both workspaces
+- **AND** this holds when the inaccessible content is another member's private memory, a walled matter or a denied scope
 
 ### Requirement: Incomplete workspace results identify missing coverage
 
