@@ -300,6 +300,17 @@ _STRUCTURED_WORK_CAPTURE = (
     "else with new_collection per proactive_capture; prose stays in Notes."
 )
 
+#: Where a dated or awaited commitment goes, per-turn only like the cue above. An MCP-only client never loads
+#: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
+#: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
+#: matches.
+_DATED_CAPTURE = (
+    "A commitment with a day, period or deadline, and anything awaited from someone else, goes where the "
+    "agenda reads it: a booked event to a dated Records collection when one fits, else a plan item with "
+    "window_start and window_end or due; an awaited item to a plan item in waiting. When the person reports "
+    "one done, dropped or moved, update its item."
+)
+
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
 #: trigger: waiting for the agent to notice a selection lost files the user went on to use. The
 #: activation block carries it with the baseline doctrine; the rest stays in bootstrap.
@@ -884,7 +895,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_DATED_CAPTURE}",
     }
 
 

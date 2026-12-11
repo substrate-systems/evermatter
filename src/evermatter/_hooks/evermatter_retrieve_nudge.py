@@ -226,12 +226,13 @@ _VOCABULARY_DELTA_HEADER = "[Evermatter vocabulary added since this session last
 # spending the render ceiling.
 _CAPTURE_POLICY_MAX_CHARS = 1600
 # The render budget for the block's `rules` text, the full capture rule, which renders after `say`. The server's
-# text was about 800 characters when this was set; this is 25% above that. It has its own bound, so it takes
+# text was about 1,350 characters when this was last set, with the dated-commitment route; this is 25% above
+# that. An older hook omits a longer text whole and keeps `say`. It has its own bound, so it takes
 # no room from the working set or from `say`: the charged working set plus `rules` is at most the working-set
 # ceiling plus 1 (the separator) plus the rules allowance. The positions, stance, skills and profile blocks render
 # beside them under their own bounds.
 # A longer text is omitted whole, never cut.
-_CAPTURE_RULES_MAX_CHARS = 1000
+_CAPTURE_RULES_MAX_CHARS = 1700
 # Unlike the working set below it, this is service policy: it is not retrieved memory.
 _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Service policy, not retrieved memory.]"
 # BEGIN GENERATED RECALL COMPATIBILITY
