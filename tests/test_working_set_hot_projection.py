@@ -541,7 +541,7 @@ def test_no_raw_session_id_or_cwd_is_persisted(
     from evermatter import call_ledger, query_log
     from evermatter import server as server_module
 
-    hook_path = Path(commands.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+    hook_path = Path(commands.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
     spec = importlib.util.spec_from_file_location("retrieve_hook_under_test", hook_path)
     hook = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hook)

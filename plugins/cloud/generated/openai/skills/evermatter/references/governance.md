@@ -91,7 +91,7 @@ A session operation is `session.<action>`, and the closed set of actions is `ope
 Present the bearer only through the protected carrier for the active surface:
 
 - MCP: the consumed `authorization_session_credential` tool placeholder;
-- REST or Hosted: the `X-Exomem-Authorization-Session` header, separate from the service `Authorization`;
+- REST or Hosted: the `X-Evermatter-Authorization-Session` header, separate from the service `Authorization`;
 - CLI: `--authorization-session-fd`, pointing to an already-open protected descriptor.
 
 Body, query, literal command-line and environment alternatives are not valid carriers. A transport session id, a

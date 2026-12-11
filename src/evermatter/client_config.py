@@ -33,6 +33,12 @@ LEGACY_SERVER_NAME = "exomem"
 # Every server key a reader accepts: a client stores the key it was given, so an old
 # install keeps `exomem` while a new one holds `evermatter`. Writers emit SERVER_NAME only.
 SERVER_NAMES = (SERVER_NAME, LEGACY_SERVER_NAME)
+#: Every marketplace name a plugin install id (`plugin@marketplace`) may carry: Claude Code
+#: registers a marketplace under the name it had when the user added it, so an existing
+#: install keeps `exomem` while a new one holds `evermatter`. `exomem` stays accepted
+#: because existing registrations keep their name; writers use the name the marketplace
+#: file declares.
+MARKETPLACE_NAMES = (SERVER_NAME, LEGACY_SERVER_NAME)
 #: The tool-name prefix that each server key gives. A client builds a user-scope server's tools as
 #: `mcp__<server>__<tool>`, and a plugin's as `mcp__plugin_<plugin>_<server>__<tool>`; users' rules
 #: and hooks match those names. The plugin and its server shared the key `exomem` and now share
@@ -275,6 +281,19 @@ def claude_settings_files(*, claude_home: Path, project_dir: Path) -> tuple[Path
     )
 
 
+def ours_plugin_id(plugin_id: object, names: tuple[str, ...] = SERVER_NAMES) -> bool:
+    """Whether a plugin install id is ours: ``plugin@marketplace``, or a bare plugin name.
+
+    The plugin part must be in ``names`` and the marketplace part, when the id carries
+    one, in MARKETPLACE_NAMES — a same-named plugin under another marketplace is not our
+    install.
+    """
+    name, separator, marketplace = str(plugin_id).partition("@")
+    if name.casefold() not in {candidate.casefold() for candidate in names}:
+        return False
+    return not separator or marketplace.casefold() in MARKETPLACE_NAMES
+
+
 def legacy_plugin_enabled(*, claude_home: Path, project_dir: Path) -> bool:
     """Whether a settings file enables an `exomem` plugin, the one serving `mcp__plugin_exomem_*`.
 
@@ -288,7 +307,7 @@ def legacy_plugin_enabled(*, claude_home: Path, project_dir: Path) -> bool:
         except (OSError, UnicodeError, ValueError, AttributeError):
             continue
         if isinstance(enabled, dict) and any(
-            value is True and str(plugin_id).partition("@")[0] == LEGACY_SERVER_NAME
+            value is True and ours_plugin_id(plugin_id, (LEGACY_SERVER_NAME,))
             for plugin_id, value in enabled.items()
         ):
             return True

@@ -4,7 +4,7 @@
 local file, and no tool argument may name a local path. It sends the bytes to
 the local listener's `/upload` with `hold=1` instead, and gets back a file
 handle of the same four-field shape a chat client's attachment has. Its
-`download_url` is an opaque `exomem-held:<secret>` reference, which
+`download_url` is an opaque `evermatter-held:<secret>` reference, which
 `preserve_artifacts` or `capture_source` redeems without a network request.
 
 A hold is private machine-local state, never vault content. It is bound to the
@@ -51,7 +51,10 @@ from . import media_capacity, private_state
 from .governance import principal
 
 #: The `download_url` scheme of a held handle. Never fetched.
-HELD_SCHEME = "exomem-held:"
+HELD_SCHEME = "evermatter-held:"
+#: Handles are one-hour state, so a hold made before the rename may still be redeemed under the old
+#: scheme. The server emits only `HELD_SCHEME`.
+PREVIOUS_HELD_SCHEME = "exomem-held:"
 #: How long a hold waits for its command.
 HOLD_TTL_SECONDS = 3600
 #: The lane of an archive that `imports.file` unpacks into a stage; no bearer-token route offers it.
@@ -99,7 +102,13 @@ class Redeemed:
 
 
 def is_held_reference(value: object) -> bool:
-    return isinstance(value, str) and value.startswith(HELD_SCHEME)
+    return isinstance(value, str) and value.startswith((HELD_SCHEME, PREVIOUS_HELD_SCHEME))
+
+
+def _reference_secret(reference: str) -> str:
+    """The secret after the scheme; the caller has already checked `is_held_reference`."""
+    scheme = HELD_SCHEME if reference.startswith(HELD_SCHEME) else PREVIOUS_HELD_SCHEME
+    return reference[len(scheme):]
 
 
 def principal_binding(who: principal.RequestPrincipal) -> str | None:
@@ -570,7 +579,7 @@ def existing(vault_root: Path, secret: str) -> dict | None:
 
 def is_cancellable_reference(value: object) -> bool:
     """Whether a value has the held-upload handle form; it proves no ownership."""
-    return is_held_reference(value) and _SECRET.fullmatch(value[len(HELD_SCHEME):]) is not None
+    return is_held_reference(value) and _SECRET.fullmatch(_reference_secret(value)) is not None
 
 
 def cancel(vault_root: Path, reference: str) -> int:
@@ -584,7 +593,7 @@ def cancel(vault_root: Path, reference: str) -> int:
     bindings = _bindings()
     if not bindings or not is_cancellable_reference(reference):
         raise _unavailable()
-    key = _key(reference[len(HELD_SCHEME):])
+    key = _key(_reference_secret(reference))
     try:
         # A lock-free read: `_cancel` proves ownership again under the claim boundary.
         _owned(_store(vault_root), key, bindings)
@@ -639,7 +648,7 @@ def _cancel(vault_root: Path, reference: str) -> int:
     bindings = _bindings()
     if not bindings or not is_cancellable_reference(reference):
         raise _unavailable()
-    key = _key(reference[len(HELD_SCHEME):])
+    key = _key(_reference_secret(reference))
     try:
         store = _store(vault_root)
         with FileLock(store / ".lock", timeout=0):
@@ -672,7 +681,7 @@ def redeem(
     `admit` sees the held size before the claim, so a caller's byte budget can
     refuse a hold without spending it.
     """
-    secret = reference[len(HELD_SCHEME) :] if is_held_reference(reference) else ""
+    secret = _reference_secret(reference) if is_held_reference(reference) else ""
     bindings = _bindings()
     if not bindings or _SECRET.fullmatch(secret) is None or lane is None:
         raise _unavailable()

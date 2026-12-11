@@ -79,14 +79,14 @@ first-class, in this priority order:
 
 ## Benchmark-driven journeys (v1 scope candidates)
 
-- `exomem review` TUI: queue list → item workspace → triage — the epistemic
+- `evermatter review` TUI: queue list → item workspace → triage — the epistemic
   inbox as the home screen.
 - Evolution inspector: pick a topic → supersession chain with diffs of the
   conclusion line.
 - Retrieval status panel: hooks installed?, last activation, injection
   ladder state.
 - One-command benchmark journeys (from Track D) as demo/verification flows:
-  `exomem <tui> --journey correction-propagation` replaying J2 against a
+  `evermatter <tui> --journey correction-propagation` replaying J2 against a
   demo vault — the TUI doubles as the inspection surface for benchmark runs.
 - Pack selection remains optional/composable: a picker that reads and writes
   `_Packs/selected-packs.json` via the existing command, never a setup gate.

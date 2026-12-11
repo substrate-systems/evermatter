@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter._hooks import exomem_retrieve_nudge as retrieve_hook
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 
 HOOKS = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_hooks"
 SESSION = "session-next-turn"
@@ -81,11 +81,11 @@ def _stop(tmp_path: Path, env: dict[str, str], *args: str, reply: str = "Pushed.
         "transcript_path": str(transcript),
         "last_assistant_message": reply,
     }
-    return _run("exomem_capture_nudge.py", event, env, *args)
+    return _run("evermatter_capture_nudge.py", event, env, *args)
 
 
 def _prompt(env: dict[str, str], prompt: str, *args: str, session: str = SESSION) -> str:
-    out = _run("exomem_retrieve_nudge.py", {"session_id": session, "prompt": prompt}, env, *args)
+    out = _run("evermatter_retrieve_nudge.py", {"session_id": session, "prompt": prompt}, env, *args)
     return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
 
 
@@ -95,7 +95,7 @@ def _pending(tmp_path: Path) -> list[Path]:
 
 
 def _log(tmp_path: Path) -> str:
-    log = tmp_path / "state" / "exomem-capture-nudge.log"
+    log = tmp_path / "state" / "evermatter-capture-nudge.log"
     return log.read_text("utf-8") if log.exists() else ""
 
 
@@ -197,7 +197,7 @@ def test_the_native_activation_path_delivers_the_deferred_reminder(tmp_path):
     event = {"hook_event_name": "UserPromptSubmit", "session_id": SESSION, "prompt": PROMPT}
 
     out = _run(
-        "exomem_retrieve_nudge.py",
+        "evermatter_retrieve_nudge.py",
         event,
         env,
         "--activation-mode",
@@ -278,7 +278,7 @@ def test_codex_defers_and_delivers_under_its_own_home(tmp_path):
     # No transcript: Codex hands the final text over directly, and `maximal` gates on its length.
     stop = {"session_id": SESSION, "last_assistant_message": "Done. " + "x" * 200}
 
-    assert _run("exomem_capture_nudge.py", stop, env, "--client", "codex") == ""
+    assert _run("evermatter_capture_nudge.py", stop, env, "--client", "codex") == ""
     assert list((codex_home / ".cache" / "exomem-nudge").glob("pending_*"))
 
     assert MARKER in _prompt(env, "yes", "--client", "codex")
