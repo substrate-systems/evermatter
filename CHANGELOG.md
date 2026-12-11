@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.235.1](https://github.com/substrate-systems/evermatter/compare/v0.235.0...v0.235.1) (2026-12-11)
+
+
+### What's new
+
+- **The installer says Evermatter**
+
+  The install and upgrade scripts now call the product Evermatter and start it with the evermatter command\, and your background service shows the Evermatter name\.
+
+- **Upgrades survive a busy machine**
+
+  A service upgrade no longer fails when your computer is busy while it checks the new release\, and if the check does run out of time the message now says that it timed out\.
+
+
+### Bug Fixes
+
+* **upgrade:** give the replacement probes room on a busy machine and report a timeout as one ([#4008](https://github.com/substrate-systems/evermatter/issues/4008)) ([a45e9fa](https://github.com/substrate-systems/evermatter/commit/a45e9fa5d58d92205661381275f79ee89a19a35a))
+
+
 ## [0.235.0](https://github.com/substrate-systems/evermatter/compare/v0.234.2...v0.235.0) (2026-12-11)
 
 
