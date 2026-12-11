@@ -516,6 +516,18 @@ def test_runaway_recursion_and_a_cartesian_join_stop_at_the_cost_bound(world):
         assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql") and "analytics" in error["repair"]
 
 
+def test_a_short_statement_that_compiles_to_a_huge_program_is_refused_as_a_cost_limit(world):
+    # Each level reads the one below twice, so the compiled program doubles per level while the text stays short.
+    levels = ["c0 AS NOT MATERIALIZED (SELECT hours AS a FROM Diary)"] + [
+        f"c{n} AS NOT MATERIALIZED (SELECT (SELECT a FROM c{n - 1}) a UNION ALL SELECT (SELECT a FROM c{n - 1}))"
+        for n in range(1, 16)]
+    statement = f"WITH {', '.join(levels)} SELECT * FROM c15"
+    assert len(statement) < 2000
+    for mode in ("compose", "execute"):
+        error = refused(world, statement, mode=mode)
+        assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql") and "Simplify" in error["repair"], error
+
+
 def test_a_cost_refusal_under_analytics_names_a_narrower_statement_instead(world, monkeypatch):
     # The deadline is shortened only to keep the test fast; the fix text depends on the profile, not its bound.
     monkeypatch.setitem(runtime.PROFILES["analytics"], "timeout_ms", 200)
