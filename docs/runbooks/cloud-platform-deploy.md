@@ -25,6 +25,13 @@ The inputs of the operator tools take the `EVERMATTER_` prefix, and a tool still
 `EVERMATTER_CLOUD_DEPLOY_ALERT_URL` and `EVERMATTER_SECRET_TMPFS_DIR`. When both names are set to
 different values, the tool stops and names both variables without their values. Unset one of them.
 
+A shell from before the rename exports only the `EXOMEM_` names, and the runbook commands stop on an
+empty `EVERMATTER_` name. In that shell, fill each unset `EVERMATTER_` name from its earlier name once:
+
+```bash
+for name in PLATFORM_VALUES UPGRADE_DIR KEY_RETENTION_VALUES REPOSITORY CELLCTL_DSN SUBSTRATE_URL DEPLOY_TOKEN CLOUD_DEPLOY_ALERT_URL SECRET_TMPFS_DIR; do new="EVERMATTER_$name"; old="EXOMEM_$name"; export "$new=${!new:-${!old:-}}"; done
+```
+
 ## Preconditions
 
 Production mutation always uses a saved plan; a second plan is never computed
@@ -398,7 +405,7 @@ time. To check the four images by hand, when the targets are unknown:
 1. Run the query that lists every image that can start a cell, with its release from the image history.
 
    ```bash
-   psql "$EVERMATTER_CELLCTL_DSN" --command "WITH images AS (SELECT 'fleet cell_image' AS source, value #>> '{}' AS image FROM exomem_cloud_settings WHERE key = 'cell_image' UNION SELECT 'last_good_image', last_good_image FROM exomem_cloud_rollout WHERE id = 1 UNION SELECT 'desired_image', desired_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' UNION SELECT 'observed_image', observed_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted') SELECT images.source, images.image, history.release_tag FROM images LEFT JOIN exomem_cloud_image_history history ON regexp_replace(history.image, '^.*@', '') = regexp_replace(images.image, '^.*@', '') ORDER BY 1, 2"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "WITH images AS (SELECT 'fleet cell_image' AS source, value #>> '{}' AS image FROM exomem_cloud_settings WHERE key = 'cell_image' UNION SELECT 'last_good_image', last_good_image FROM exomem_cloud_rollout WHERE id = 1 UNION SELECT 'desired_image', desired_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' UNION SELECT 'observed_image', observed_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted') SELECT images.source, images.image, history.release_tag FROM images LEFT JOIN exomem_cloud_image_history history ON regexp_replace(history.image, '^.*@', '') = regexp_replace(images.image, '^.*@', '') ORDER BY 1, 2"
    ```
 
 2. List the images that the record keeps.
@@ -436,7 +443,7 @@ The output also names one image that the raise removes.
 4. If no earlier output names one, list the image history and pick an image whose release is below the floor and that `kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'` no longer lists.
 
    ```bash
-   psql "$EVERMATTER_CELLCTL_DSN" --command "SELECT image, release_tag FROM exomem_cloud_image_history WHERE release_tag IS NOT NULL ORDER BY release_tag"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT image, release_tag FROM exomem_cloud_image_history WHERE release_tag IS NOT NULL ORDER BY release_tag"
    ```
 
 Expected result: the run probes admission with a removed image, then prints
@@ -573,7 +580,7 @@ than the bucket's real rules. It refuses a source that it cannot prove, and writ
 3. Run the render. It prints one line for each source that it refuses, with a reason token and no bucket, key or account.
 
    ```bash
-   uv run --frozen python infra/scripts/render_key_retention_sources.py --durability "$EVERMATTER_UPGRADE_DIR/durability.json" --cell-data "$EVERMATTER_UPGRADE_DIR/cell-data.json" --control-durability "$EVERMATTER_UPGRADE_DIR/control-durability.json" --output "$EVERMATTER_UPGRADE_DIR/key-retention-sources.json"
+   uv run --frozen python infra/scripts/render_key_retention_sources.py --durability "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/durability.json" --cell-data "${EVERMATTER_UPGRADE_DIR}/cell-data.json" --control-durability "${EVERMATTER_UPGRADE_DIR}/control-durability.json" --output "${EVERMATTER_UPGRADE_DIR}/key-retention-sources.json"
    ```
 
    Expect `wrote 3 key retention sources`. Each token says what to fix:
@@ -587,8 +594,8 @@ than the bucket's real rules. It refuses a source that it cannot prove, and writ
 4. Delete the three Terraform output files. Set the path of the render in `EVERMATTER_KEY_RETENTION_VALUES`.
 
    ```bash
-   rm "$EVERMATTER_UPGRADE_DIR/durability.json" "$EVERMATTER_UPGRADE_DIR/cell-data.json" "$EVERMATTER_UPGRADE_DIR/control-durability.json"
-   export EVERMATTER_KEY_RETENTION_VALUES="$EVERMATTER_UPGRADE_DIR/key-retention-sources.json"
+   rm "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/durability.json" "${EVERMATTER_UPGRADE_DIR}/cell-data.json" "${EVERMATTER_UPGRADE_DIR}/control-durability.json"
+   export EVERMATTER_KEY_RETENTION_VALUES="${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/key-retention-sources.json"
    ```
 
 Pass the render after the private values file, so it replaces the empty list. Helm merges later files over earlier ones.
@@ -680,7 +687,7 @@ Do "If the upgrade fails" only after a failure.
 1. Run this read-only query as the cellctl database role.
 
    ```bash
-   psql "$EVERMATTER_CELLCTL_DSN" --command "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'exomem_cloud_cells' ORDER BY column_name"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'exomem_cloud_cells' ORDER BY column_name"
    ```
 
    Expect every name in `CELL_COLUMNS` in `infra/cellctl/src/cellctl/db.py`. The information schema lists only the columns
@@ -688,7 +695,7 @@ Do "If the upgrade fails" only after a failure.
 2. Save a temporary copy of the backup key columns of each cell that is not deleted.
 
    ```bash
-   psql "$EVERMATTER_CELLCTL_DSN" --csv --command "SELECT cell_id, backup_key_wrapped, backup_key_version, cell_root_key_wrapped, cell_root_key_version FROM exomem_cloud_cells WHERE desired_state <> 'deleted' ORDER BY cell_id" > "$EVERMATTER_UPGRADE_DIR/cell-keys-before.csv"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --csv --command "SELECT cell_id, backup_key_wrapped, backup_key_version, cell_root_key_wrapped, cell_root_key_version FROM exomem_cloud_cells WHERE desired_state <> 'deleted' ORDER BY cell_id" > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/cell-keys-before.csv"
    ```
 
    Expect one row for each cell that is not deleted, with `cell_root_key_wrapped` empty on every row.
@@ -725,7 +732,7 @@ The upgrade can fail at its apply or at its wait. Either way, the new cellctl ca
 3. Count the converted cells.
 
    ```bash
-   psql "$EVERMATTER_CELLCTL_DSN" --command "SELECT count(*) FROM exomem_cloud_cells WHERE cell_root_key_wrapped IS NOT NULL"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT count(*) FROM exomem_cloud_cells WHERE cell_root_key_wrapped IS NOT NULL"
    ```
 
 4. If the count is 0, roll back to the revision that you noted in step 3 of "Before the upgrade".
@@ -739,7 +746,7 @@ The upgrade can fail at its apply or at its wait. Either way, the new cellctl ca
 6. If the count is 0, delete the temporary copy. Nothing converted, so the copy has no use.
 
    ```bash
-   rm "$EVERMATTER_UPGRADE_DIR/cell-keys-before.csv"
+   rm "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/cell-keys-before.csv"
    ```
 
 7. After the rollback, list the cellctl Deployment.
@@ -799,20 +806,20 @@ if [ -n "${EVERMATTER_KEY_RETENTION_VALUES:-}" ]; then retention=(--values "$EVE
 
    ```bash
    helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks \
-     --values "$EVERMATTER_PLATFORM_VALUES" "${retention[@]}" > "$EVERMATTER_UPGRADE_DIR/new.yaml"
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/new.yaml"
    ```
 
    Expect no error. A schema error names the key to change.
 3. Save the manifest of the live release.
 
    ```bash
-   helm get manifest exomem-platform --namespace exomem-platform > "$EVERMATTER_UPGRADE_DIR/live.yaml"
+   helm get manifest exomem-platform --namespace exomem-platform > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/live.yaml"
    ```
 
 4. Compare the two manifests. Name each added, removed or changed object, and each workload whose pod template changes.
 
    ```bash
-   diff -u "$EVERMATTER_UPGRADE_DIR/live.yaml" "$EVERMATTER_UPGRADE_DIR/new.yaml"
+   diff -u "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/live.yaml" "${EVERMATTER_UPGRADE_DIR}/new.yaml"
    ```
 
    Expect only changes that the release should make. `helm template` cannot read the cluster, so its render can add
@@ -821,7 +828,7 @@ if [ -n "${EVERMATTER_KEY_RETENTION_VALUES:-}" ]; then retention=(--values "$EVE
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EVERMATTER_PLATFORM_VALUES" "${retention[@]}" --dry-run=server > "$EVERMATTER_UPGRADE_DIR/dry-run.yaml"
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" --dry-run=server > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/dry-run.yaml"
    ```
 
    Expect no error. A `lookup` check or an ownership conflict names the object.
@@ -835,14 +842,14 @@ and the dry run ends without an error.
 
    ```bash
    helm template exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EVERMATTER_PLATFORM_VALUES" "${retention[@]}" --show-only templates/namespaces.yaml | kubectl apply -f -
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" --show-only templates/namespaces.yaml | kubectl apply -f -
    ```
 
 2. With legacy image admission and no backup key conversion, upgrade the release and expect Helm to complete.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EVERMATTER_PLATFORM_VALUES" "${retention[@]}" \
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" \
      --atomic --wait --timeout 10m
    ```
 
@@ -850,7 +857,7 @@ and the dry run ends without an error.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EVERMATTER_PLATFORM_VALUES" "${retention[@]}" \
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" \
      --wait --timeout 10m
    ```
 
@@ -1013,7 +1020,7 @@ Do these steps once, after Substrate has shipped the image history and you have 
 5. Set Substrate's public origin. Load it into `EVERMATTER_SUBSTRATE_URL` first, as an `https://` URL:
 
    ```bash
-   gh variable set EXOMEM_SUBSTRATE_URL --env cloud-deploy --body "$EVERMATTER_SUBSTRATE_URL" -R substrate-systems/evermatter
+   gh variable set EXOMEM_SUBSTRATE_URL --env cloud-deploy --body "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" -R substrate-systems/evermatter
    ```
 
 6. Optional: set the poll interval and timeout in seconds. The defaults are 30 and 3600.
@@ -1040,7 +1047,7 @@ Load `EXOMEM_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for thes
 1. Read the rollout view:
 
    ```bash
-   curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq .view
+   curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release/rollout" | jq .view
    ```
 
 2. Find the held cell and its error in cellctl's log:
@@ -1052,13 +1059,13 @@ Load `EXOMEM_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for thes
 3. Fix the cause. For a broken release, fix forward: set the fixed release's image and tag with the admin token.
 
    ```bash
-   jq -n --arg image "$FIXED_IMAGE" --arg release "$FIXED_TAG" '{cellImage: $image, release: $release}' | curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data @- "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
+   jq -n --arg image "$FIXED_IMAGE" --arg release "$FIXED_TAG" '{cellImage: $image, release: $release}' | curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data @- "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release" | jq .success
    ```
 
 4. Clear the pause:
 
    ```bash
-   curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
+   curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release" | jq .success
    ```
 
 Expected result: step 4 prints `true`, step 1 then shows `"paused": false`, and `cloud-rollout-paused` resolves on
@@ -1080,14 +1087,14 @@ Do one of these:
   2. Set the cell's own image. The token goes in through a header file that the shell builds from the variable, so it never appears in curl's argument list:
 
      ```bash
-     jq -n --arg cell "$CELL_ID" --arg image "$FIXED_IMAGE" '{cellId: $cell, cellDesiredImage: $image}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
+     jq -n --arg cell "$CELL_ID" --arg image "$FIXED_IMAGE" '{cellId: $cell, cellDesiredImage: $image}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release" | jq .success
      ```
 
   3. Clear the pause (step 4 of "Read and clear a paused rollout"). Wait until the cell is Ready on the fixed release.
   4. Clear the cell's own image. A `null` value returns the cell to the fleet's `cell_image`:
 
      ```bash
-     jq -n --arg cell "$CELL_ID" '{cellId: $cell, cellDesiredImage: null}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
+     jq -n --arg cell "$CELL_ID" '{cellId: $cell, cellDesiredImage: null}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release" | jq .success
      ```
 
   Expected result: steps 2 and 4 each print `true`.
@@ -1147,13 +1154,13 @@ Load `EXOMEM_ADMIN_TOKEN`, `EVERMATTER_SUBSTRATE_URL` and `EVERMATTER_CELLCTL_DS
 1. Read the fleet's image from the rollout view:
 
    ```bash
-   FLEET_IMAGE=$(curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq -r .view.cell_image)
+   FLEET_IMAGE=$(curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release/rollout" | jq -r .view.cell_image)
    ```
 
 2. List each running or read-only cell whose own image is another:
 
    ```bash
-   psql "$EVERMATTER_CELLCTL_DSN" --command "SELECT cell_id, desired_image FROM exomem_cloud_cells WHERE desired_state IN ('running','read_only') AND desired_image IS NOT NULL AND desired_image <> '$FLEET_IMAGE' ORDER BY cell_id"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, desired_image FROM exomem_cloud_cells WHERE desired_state IN ('running','read_only') AND desired_image IS NOT NULL AND desired_image <> '$FLEET_IMAGE' ORDER BY cell_id"
    ```
 
 3. For each cell, set `CELL_ID` and clear its own image with step 4 of "End a forward-only hold". A cell whose own image stays set keeps the alert active.
@@ -1191,7 +1198,7 @@ These are the causes:
 1. Set `CELL_ID`, then read the row:
 
    ```bash
-   psql "$EVERMATTER_CELLCTL_DSN" --command "SELECT cell_id, observed_state, last_error_code, volume_id, generation, observed_generation FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, observed_state, last_error_code, volume_id, generation, observed_generation FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'"
    ```
 
    Expect `last_error_code` to read `IDENTITY_CONFLICT`.
@@ -1232,7 +1239,7 @@ A cell with local storage backs up each hour. Another cell backs up once a day, 
 3. Put the copy time in this query. Run it until each `last_backup_at` is after the rollout end.
 
    ```bash
-   psql "$EVERMATTER_CELLCTL_DSN" --command "SELECT cell_id, last_backup_at FROM exomem_cloud_cells WHERE cell_root_key_wrapped IS NOT NULL AND created_at < '<copy time>+00' AND desired_state IN ('running','read_only') ORDER BY cell_id"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, last_backup_at FROM exomem_cloud_cells WHERE cell_root_key_wrapped IS NOT NULL AND created_at < '<copy time>+00' AND desired_state IN ('running','read_only') ORDER BY cell_id"
    ```
 
    The query leaves out a cell created after the copy, because the copy does not hold it.
@@ -1255,7 +1262,7 @@ A cell with local storage backs up each hour. Another cell backs up once a day, 
 11. When each listed cell has a backup after the rollout end, delete the temporary copy of the key columns.
 
     ```bash
-    rm "$EVERMATTER_UPGRADE_DIR/cell-keys-before.csv"
+    rm "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/cell-keys-before.csv"
     ```
 
 Expected result: `cell-keys-before.csv` is gone, and each listed cell has a backup that is newer than the rollout end.

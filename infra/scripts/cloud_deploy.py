@@ -408,7 +408,6 @@ def registry_image(tag: str) -> str | None:
     under the newest repository that holds it; a release cut before the move is in the old one. A 404 means
     not published (None). Any other failed lookup is a failing stop that names the tag and the error class."""
 
-    sys.path.insert(0, str(Path(__file__).parent))
     # Imported here so that loading this module needs no `packaging`, which the workflow installs in its own step.
     from release_recovery import image_digest
 

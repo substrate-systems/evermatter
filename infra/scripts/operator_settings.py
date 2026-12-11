@@ -1,11 +1,12 @@
 """How the operator tools read an input that has an `EVERMATTER_` name and an older `EXOMEM_` name.
 
-The rule lives here once (rename-agent-surfaces-to-evermatter, design D3). The tool reads
-`EVERMATTER_X`, else `EXOMEM_X`. When both are set to different values, it refuses and names both
-variables without their values. Every input of these tools picks a target or carries a credential
-(the platform values, the database, the Substrate to call, the tmpfs for decrypted secrets), so a
-silent winner could act on the wrong one. The refusal costs the operator one stopped run, fixed by
-unsetting one variable.
+The rule lives here once, as part of the settings-prefix move in design D3 of
+rename-agent-surfaces-to-evermatter. The tool reads `EVERMATTER_X`, else `EXOMEM_X`. When both are
+set to different values, it refuses and names both variables without their values. D3 refuses a
+conflict in a placement or credential setting. Every input of these tools is one of those: the
+platform values, the database, the Substrate to call, the token, the tmpfs for decrypted secrets.
+A silent winner could act on the wrong one. The refusal costs the operator one stopped run, fixed
+by unsetting one variable.
 
 The tools run without the evermatter package, so this module imports nothing from it.
 """

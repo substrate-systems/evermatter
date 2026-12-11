@@ -11,7 +11,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(cd -- "${script_dir}/../.." && pwd -P)"
 sops_bin="${SOPS_BIN:-sops}"
 ansible_playbook_bin="${ANSIBLE_PLAYBOOK_BIN:-ansible-playbook}"
-# EVERMATTER_SECRET_TMPFS_DIR is the name; EXOMEM_SECRET_TMPFS_DIR is the earlier one, read when the new one is unset.
+# Same rule as operator_settings.py, which shell cannot import; the EXOMEM_ name goes when task 5.1 of rename-agent-surfaces-to-evermatter removes the old names.
 if [[ -n "${EVERMATTER_SECRET_TMPFS_DIR:-}" && -n "${EXOMEM_SECRET_TMPFS_DIR:-}" && "${EVERMATTER_SECRET_TMPFS_DIR}" != "${EXOMEM_SECRET_TMPFS_DIR}" ]]; then
   echo "EVERMATTER_SECRET_TMPFS_DIR and EXOMEM_SECRET_TMPFS_DIR are both set to different values: unset one of them" >&2
   exit 2

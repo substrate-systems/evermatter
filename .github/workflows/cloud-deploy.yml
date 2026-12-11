@@ -19,7 +19,7 @@ name: cloud-deploy
 #   ends CELL_IMAGE_CURRENT.
 # - The `cloud-deploy` environment holds the EXOMEM_DEPLOY_TOKEN secret and the alert
 #   capability. The job passes them to the script as EVERMATTER_DEPLOY_TOKEN and
-#   EVERMATTER_CLOUD_DEPLOY_ALERT_URL; renaming a repository secret is an operator action. The
+#   EVERMATTER_CLOUD_DEPLOY_ALERT_URL; renaming an environment secret or variable is an operator action. The
 #   environment admits only main (docs/runbooks/cloud-platform-deploy.md).
 #   Without the token, the run does nothing and succeeds.
 # - It holds no cluster credential and calls Substrate over HTTPS only. The log
