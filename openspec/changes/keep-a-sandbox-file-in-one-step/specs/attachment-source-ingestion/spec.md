@@ -180,12 +180,13 @@ A refused arrival save's reply SHALL say that the file is held, and name the red
 
 ### Requirement: A save-bound reply's status is readable
 
-The reply to an `upload` call SHALL carry a `status` name that cannot redeem the ticket. `uploads.status` SHALL report its state with the vocabulary a page ticket's read uses, on a personal server and on a Cloud cell. A different session SHALL get the same answer as for an unknown name.
+The reply to an `upload` call SHALL carry a `status` name that cannot redeem the ticket. `uploads.status` SHALL report its state with the vocabulary a page ticket's read uses, on a personal server and on a Cloud cell, and SHALL lead with an `outcome` sentence that the agent can repeat. A different session SHALL get the same answer as for an unknown name.
 
 #### Scenario: The send's outcome is readable after a break
 
 - **WHEN** a save-bound ticket is sent and its reply is lost
 - **THEN** `uploads.status` reports the save's outcome, or `unknown` when it cannot be proven
+- **AND** its `outcome` sentence says "Kept as <title>.", "Not kept:" with the reason, or "Not known yet:" with what to do
 
 #### Scenario: Another session learns nothing
 
@@ -194,7 +195,7 @@ The reply to an `upload` call SHALL carry a `status` name that cannot redeem the
 
 ### Requirement: The status settles a withheld arrival save without writing
 
-Once an arrival save has ended without a readable outcome, `uploads.status` SHALL read the save's stored result by its key and write nothing. A committed result, or one that found the file already saved, SHALL read `saved` with its receipt. A save proven not committed SHALL read `held` with the redeem call while the hold lives. Every other case SHALL read `unknown`, never `failed`. The status record SHALL not outlive the key.
+Once an arrival save has ended without a readable outcome, `uploads.status` SHALL read the save's stored result by its key and write nothing. A committed result, or one that found the file already saved, SHALL read `saved` with its receipt. A save proven not committed SHALL read `held` with the redeem call while the hold lives. Every other case SHALL read `unknown`, never `failed`; one that cannot change SHALL name a new save of the same file. The status record SHALL not outlive the key.
 
 #### Scenario: The receipt arrives after a withheld reply
 
@@ -205,6 +206,12 @@ Once an arrival save has ended without a readable outcome, `uploads.status` SHAL
 
 - **WHEN** the arrival save's outcome was uncertain and nothing committed
 - **THEN** `uploads.status` reads `held` with the `save_source` redeem call, never `failed`
+
+#### Scenario: An unknown that cannot change
+
+- **WHEN** the arrival save has ended, its replay cannot tell whether it committed, and nothing holds the file
+- **THEN** `uploads.status` reads `unknown` and names a new save of the same file, never a later read
+- **AND** that save answers "Already saved as <title>" when this upload kept the file
 
 ### Requirement: A held file's status follows its redeem
 

@@ -39,28 +39,34 @@ A send with no `Content-Length` on a ticket that declares no size SHALL be admit
 
 ### Requirement: Evermatter serves the sender the line runs
 
-A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `Cache-Control: no-store`, filled with its caps and sentences from its own constants. The served line SHALL carry the SHA-256 of that exact sender and run the fetched file only when its digest matches. Otherwise it SHALL send nothing and print a plain sentence that tells the sandbox's failure from Evermatter's refusal.
+A personal server SHALL serve the sender at `GET /upload/sessions/sender` with `Cache-Control: no-store`, filled with its caps and sentences from its own constants. The served line SHALL carry the SHA-256 of that exact sender and run the fetched file only when its digest matches. Otherwise it SHALL send nothing, print "Not kept this time:" with a reason that tells the sandbox's failure from Evermatter's refusal, and give curl's exit code in diagnostics.
 
 #### Scenario: The sandbox cannot reach Evermatter
 
 - **WHEN** the served line's fetch fails on the network, with curl exit 6, 7, 28, 35 or 56
-- **THEN** it prints "This sandbox could not reach Evermatter.", gives the status read, and exits non-zero
+- **THEN** it prints "Not kept this time: this sandbox could not reach Evermatter.", gives the status read, and exits non-zero
 
 #### Scenario: The sandbox has no curl
 
 - **WHEN** the shell that runs the served line finds no curl
-- **THEN** it prints "This sandbox has no curl.", gives the status read, and exits non-zero
+- **THEN** it prints "Not kept this time: this sandbox has no curl.", gives the status read, and exits non-zero
 
 #### Scenario: Evermatter refuses, or something else answers
 
-- **WHEN** the fetch is refused, or answers with a page whose SHA-256 is not the digest the line pins, even one that starts with the sender's marker
-- **THEN** the line runs nothing and prints "Evermatter refused this send."
+- **WHEN** the fetch is refused with curl exit 22, or answers with a page whose SHA-256 is not the digest the line pins, even one that starts with the sender's marker
+- **THEN** the line runs nothing and prints "Not kept this time: Evermatter refused this send."
 - **AND** it gives the status read so an earlier attempt's save can be recovered
+
+#### Scenario: The sandbox's request fails another way
+
+- **WHEN** the fetch fails with a curl exit the line does not name, such as 60 behind a proxy that inspects TLS
+- **THEN** the line runs nothing and prints "Not kept this time: this sandbox could not complete its request to Evermatter."
+- **AND** its diagnostics give curl's exit code and the status read
 
 #### Scenario: The sandbox has no hash tool
 
 - **WHEN** the shell that runs the served line has neither `sha256sum` nor `shasum`
-- **THEN** it runs nothing and prints "Not sent: this sandbox has no sha256sum or shasum."
+- **THEN** it runs nothing and prints "Not kept this time: this sandbox has no sha256sum or shasum."
 - **AND** it gives the status read
 
 #### Scenario: The sender is well formed
@@ -135,7 +141,7 @@ A parts send SHALL put the file's digest in `Upload-Metadata`; only a parts send
 #### Scenario: No digest tool
 
 - **WHEN** the sender must send parts and cannot hash the file
-- **THEN** it prints "Not sent: this sandbox has no sha256sum or shasum." and exits non-zero without sending the file
+- **THEN** it prints "Not kept this time: this sandbox has no sha256sum or shasum." and exits non-zero without sending the file
 
 ### Requirement: One run of an upload at a time
 
@@ -216,12 +222,12 @@ The sender SHALL run silent, with no progress meter and no raw HTTP. The send's 
 
 ### Requirement: The sender's own exits print a plain sentence
 
-Each exit the sender or the Cloud line takes without a server reply SHALL print one plain sentence first: an unreachable server, a missing file, a failed part, and a timeout or dropped connection after bytes moved. The after-bytes sentence SHALL be "Whether it was saved is not known yet." Raw curl or HTTP text SHALL sit only in a marked diagnostics part, with the `status` read for an after-bytes exit.
+Each exit the sender or the Cloud line takes without a server reply SHALL print one plain sentence first: an unreachable server, a missing file, a failed part, and a timeout or dropped connection after bytes moved. An exit before any byte is sent SHALL lead with "Not kept this time:". The after-bytes sentence SHALL be "Whether it was saved is not known yet." Raw curl or HTTP text SHALL sit only in a marked diagnostics part, with the `status` read for an after-bytes exit.
 
 #### Scenario: The local file is unavailable
 
 - **WHEN** the served line runs and cannot read the file, including on a repeat
-- **THEN** it says that it could not read the file and that this attempt sent nothing
+- **THEN** it prints "Not kept this time: the file could not be read."
 - **AND** its diagnostics point to status for any earlier attempt
 
 #### Scenario: The connection drops after bytes moved
