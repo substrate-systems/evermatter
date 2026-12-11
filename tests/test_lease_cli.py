@@ -47,7 +47,8 @@ _STATE: dict = {}
 
 @pytest.fixture(autouse=True)
 def _lease_env(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://lease.example")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:8766")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path))
@@ -146,7 +147,8 @@ def test_lease_status_unauthorized_coordinator_reports_clean_error(
 def test_lease_disabled_when_no_coordinator_url_configured(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
+    for name in ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY"):
+        monkeypatch.delenv(name, raising=False)
     code = main(["lease", "status"])
     assert code == 1
     assert "not configured" in capsys.readouterr().err

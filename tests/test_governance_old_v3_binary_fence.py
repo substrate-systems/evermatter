@@ -90,6 +90,7 @@ def _configure_schema_fence(
     monkeypatch: pytest.MonkeyPatch,
     coordinator_url: str,
 ) -> None:
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", coordinator_url)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "old-binary-probe")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "old-binary-probe")

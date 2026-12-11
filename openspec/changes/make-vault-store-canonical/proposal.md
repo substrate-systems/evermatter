@@ -35,6 +35,9 @@ The spike also built the alternative: one SQLite store, canonical for page bytes
 
 - `epistemic-graph`: graph rows live in the canonical store in store mode and follow each page's derivation intent.
 - `live-index-freshness`: in store mode, lexical rows follow each page's derivation intent, and graph audit derives from stored bytes.
+- `writer-lease-fencing`: takes the requirements that a single-host coordinator relies on, including the single-host topology and the store refusals, from `multi-host-writer-lease`.
+- `multi-host-writer-lease`: removed (owner, 2026-11-27: one machine per vault); a configuration for several machines refuses at start.
+- `hosted-mutation-safety`: the writer lease selects one writable process on the owning machine, not one replica among several machines.
 
 ## Impact
 

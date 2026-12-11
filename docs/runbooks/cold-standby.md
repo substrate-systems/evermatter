@@ -2,18 +2,19 @@
 
 # Manual cold standby (Windows)
 
-Manual cold standby is the middle option between accepting one-host downtime and
-operating automatic writer-lease HA. The desktop is normally the active host.
+Manual cold standby is the option for a second machine when one-host downtime is
+too long. Evermatter no longer coordinates writers across machines, so exactly
+one host serves the vault at a time. The desktop is normally the active host.
 The laptop is a recoverable, manually activated copy. This profile preserves one
 stable MCP URL and one connector definition, but it deliberately does **not**
 provide automatic failover or distributed consensus.
 
 Use this runbook only after installing the opt-in cold-standby tooling. A normal
 Evermatter install or upgrade does not change service start mode, Cloudflare routing,
-OAuth, Syncthing, or any existing HA deployment.
+OAuth, or Syncthing.
 
-For a neutral comparison with single-host and automatic writer-lease HA, see
-[deployment options](../deployment.md#deploying-on-a-second-machine-multi-host).
+For a comparison with a single host, see
+[deployment options](../deployment.md#deploying-on-a-second-machine).
 
 ## What is active
 
@@ -258,9 +259,10 @@ single-active-service invariant and recover manually from the exact journal stat
 
 ## Staged personal cutover from automatic HA
 
-This is a deployment migration, not an in-place toggle. The repository's existing
-automatic writer-lease HA implementation remains supported; do not remove it from
-the product while adopting this profile for one personal deployment.
+This is a deployment migration, not an in-place toggle. Current releases refuse
+to start a service whose environment configures automatic writer-lease HA, with
+`WRITER_LEASE_MULTI_HOST_UNSUPPORTED`, so run these steps on the last release that
+supports HA, then upgrade. A rollback to HA also needs that release.
 
 1. Ship and test the tooling first. It is default-off: do not change service
    startup, public routing, OAuth, or HA environment yet.

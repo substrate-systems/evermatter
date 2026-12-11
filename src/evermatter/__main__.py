@@ -2072,12 +2072,6 @@ def _doctor_main(argv: list[str]) -> int:
         "Default is fully offline.",
     )
     parser.add_argument(
-        "--replica-url",
-        action="append",
-        default=None,
-        help="with --profile ha --probe: replica origin to inspect; repeat once per replica",
-    )
-    parser.add_argument(
         "--canary-observes-another-service",
         action="store_true",
         help="this run checks a service other than the default one; the host's recall canary "
@@ -2095,7 +2089,6 @@ def _doctor_main(argv: list[str]) -> int:
         vault=args.vault,
         profile=args.profile,
         probe=args.probe,
-        replica_urls=args.replica_url,
         canary_observes_another_service=args.canary_observes_another_service,
     )
     if args.json:

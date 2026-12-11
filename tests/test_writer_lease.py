@@ -854,10 +854,12 @@ def _row(manager: LeaseManager, public_key: str) -> tuple[str, str, bytes | None
 
 def test_config_is_default_off_and_requires_identities() -> None:
     assert LeaseConfig.from_env({}).enabled is False
-    assert LeaseConfig.from_env({}).topology == "multi-host"
     assert LeaseConfig.from_env({}).schema_version == 4
     with pytest.raises(ValueError, match="WRITER_LEASE_CONFIG"):
-        LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_URL": "https://lease.example"})
+        LeaseConfig.from_env({
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
+        })
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8766", "https://127.2.3.4/", "http://[::1]:8766"])
@@ -868,7 +870,7 @@ def test_single_host_coordination_accepts_literal_loopback_origins(url: str) -> 
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
     })
-    assert config.enabled and config.topology == "single-host"
+    assert config.enabled and config.url == url.rstrip("/")
 
 
 @pytest.mark.parametrize("url", [
@@ -892,10 +894,31 @@ def test_unknown_writer_topology_refuses_even_without_a_coordinator() -> None:
         LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TOPOLOGY": "unrecognized"})
 
 
-def test_constructed_single_host_configuration_cannot_bypass_loopback_validation() -> None:
-    with pytest.raises(ValueError, match="literal loopback"):
-        LeaseConfig(topology="single-host", url="https://lease.example",
-                    vault_id="main", replica_id="local")
+@pytest.mark.parametrize("settings", [
+    # Port 9 is closed, so a build that wrongly starts reaches no real coordinator.
+    {"EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:9"},
+    {"EVERMATTER_WRITER_LEASE_TOPOLOGY": "multi-host", "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:9"},
+    {"EVERMATTER_WRITER_LEASE_TOPOLOGY": "multi-host"},
+], ids=["topology-unset", "multi-host", "multi-host-without-coordinator"])
+def test_a_service_configured_for_several_machines_refuses_to_start(
+    settings: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second machine holding the same vault would fork it, so the service never starts as single-host."""
+    for name in ("EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_WRITER_LEASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {
+        **settings, "EVERMATTER_WRITER_LEASE_VAULT_ID": "main", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "second",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease"),
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError) as refused:
+        writer_lease_module.start_server_lifecycle()
+
+    message = str(refused.value)
+    assert message.startswith("WRITER_LEASE_MULTI_HOST_UNSUPPORTED: ")
+    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in message
+    assert "connector" in message
 
 
 @pytest.mark.parametrize("same_origin", [False, True])
@@ -1034,8 +1057,7 @@ def test_single_host_status_read_reconnects_once_when_the_coordinator_dropped_th
     assert len(connections) == 2
 
 
-@pytest.mark.parametrize("topology", ["single-host", "multi-host"])
-def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(topology):
+def test_passive_coordinator_read_stops_while_the_response_is_still_arriving():
     """A responding socket can keep a regular body read alive after the busy-check decision deadline."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1069,7 +1091,7 @@ def test_passive_coordinator_read_stops_while_the_response_is_still_arriving(top
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, ThreadPoolExecutor(max_workers=2) as pool:
         serve = pool.submit(server.serve_forever, poll_interval=0.05)
         client = writer_lease_module.LeaseCoordinatorClient(LeaseConfig(
-            url=f"http://127.0.0.1:{server.server_port}", vault_id="main", replica_id="local", topology=topology))
+            url=f"http://127.0.0.1:{server.server_port}", vault_id="main", replica_id="local"))
 
         def lookup():
             check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0.25), bound_store_reads=True)
@@ -1107,7 +1129,7 @@ def test_a_single_host_client_loads_no_certificate_store_per_lease_renewal(tmp_p
     monkeypatch.setattr(ssl.SSLContext, "__new__", counted)
     try:
         client = writer_lease_module.LeaseCoordinatorClient(LeaseConfig(
-            url=coordinator.url, vault_id="main", replica_id="local", token="writer-token", topology="single-host"))
+            url=coordinator.url, vault_id="main", replica_id="local", token="writer-token"))
         record = client.acquire()
         for _ in range(4):
             record = client.renew(record.fencing_token)
@@ -1267,7 +1289,8 @@ def test_default_manager_hardens_legacy_configured_state_database(
 def test_config_loads_without_exposing_token_in_status(tmp_path: Path) -> None:
     config = LeaseConfig.from_env(
         {
-            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example/",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766/",
             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
             "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
             "EVERMATTER_WRITER_LEASE_TOKEN": "secret",
@@ -1799,7 +1822,8 @@ def test_configured_schema_fence_operator_requires_a_distinct_protected_token() 
     from evermatter.writer_lease import configured_schema_fence_operator_client
 
     base = {
-        "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": "offline-coordinator",
         "EVERMATTER_WRITER_LEASE_TOKEN": "ordinary-secret",
@@ -2478,6 +2502,7 @@ def test_invoke_routes_writes_through_reusable_mutation_guard(
 
 
 def _unreachable_coordinator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
@@ -5055,18 +5080,6 @@ def _idle_manager(
     )
 
 
-def test_idle_release_config_defaults_to_60_seconds() -> None:
-    assert LeaseConfig().idle_release_seconds == 60.0
-    config = LeaseConfig.from_env(
-        {
-            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
-            "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
-            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
-        }
-    )
-    assert config.idle_release_seconds == 60.0
-
-
 def test_single_host_keeps_an_idle_lease_unless_an_idle_period_is_set() -> None:
     single_host = {
         "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
@@ -5083,7 +5096,8 @@ def test_single_host_keeps_an_idle_lease_unless_an_idle_period_is_set() -> None:
 def test_idle_release_config_zero_disables_and_is_valid() -> None:
     config = LeaseConfig.from_env(
         {
-            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
             "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
             "EVERMATTER_WRITER_LEASE_IDLE_SECONDS": "0",
@@ -5096,7 +5110,8 @@ def test_idle_release_config_rejects_a_value_between_zero_and_ttl() -> None:
     with pytest.raises(ValueError, match="EVERMATTER_WRITER_LEASE_IDLE_SECONDS"):
         LeaseConfig.from_env(
             {
-                "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+                "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+                "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
                 "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
                 "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
                 "EVERMATTER_WRITER_LEASE_TTL": "30",
@@ -5108,7 +5123,8 @@ def test_idle_release_config_rejects_a_value_between_zero_and_ttl() -> None:
 def test_idle_release_config_accepts_a_value_at_or_above_ttl() -> None:
     config = LeaseConfig.from_env(
         {
-            "EVERMATTER_WRITER_LEASE_URL": "https://lease.example",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
             "EVERMATTER_WRITER_LEASE_REPLICA_ID": "desktop",
             "EVERMATTER_WRITER_LEASE_TTL": "30",
@@ -5451,14 +5467,6 @@ def test_owner_lock_registration_failure_falls_back_to_ownerless_grace(
             idempotency_principal_scope="principal:alice",
         )
     assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
-
-def test_idle_release_default_tracks_a_raised_ttl() -> None:
-    """Raising EVERMATTER_WRITER_LEASE_TTL alone must never brick startup on the
-    idle>=ttl validation: the unset-idle default tracks the TTL."""
-    config = LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TTL": "90"})
-    assert config.idle_release_seconds == 90.0
-    assert LeaseConfig.from_env({}).idle_release_seconds == 60.0
-
 
 def test_probe_acquire_does_not_refresh_idle_activity(tmp_path: Path) -> None:
     """An availability probe (media worker polls every 5s) must not count as

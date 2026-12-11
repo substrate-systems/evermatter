@@ -73,7 +73,7 @@ None. The store is a storage change inside existing capabilities.
 - `governance-kernel`: governance granularity follows the row, not the file; Planning mutation still requires the complete authorized state; a type's `owner` default audience is a subject-level default-deny.
 - `machine-local-state-placement`: a new `external-canonical` placement class for the live store.
 - `hosted-vault-portability`: export carries the collection store snapshot as canonical data.
-- `multi-host-writer-lease`: an explicit single-host topology reuses the loopback coordinator while preserving local authentication storage.
+- The explicit single-host topology, which reuses the loopback coordinator while preserving local authentication storage, is specified in `writer-lease-fencing` by `make-vault-store-canonical`, which removes `multi-host-writer-lease`.
 - `managed-service-upgrades`: the supervisor gives the coordinator's operator credential, read from a protected operator file, only to the migrator child of a handoff that migrates collections.
 
 ## Impact

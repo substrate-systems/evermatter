@@ -59,15 +59,12 @@ def test_remote_ha_mode_requires_shared_session_url_and_namespace_offline(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_remote_env(monkeypatch)
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://coordinator.example.com")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:8766")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "secret")
     monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_TOKEN", "secret")
-    monkeypatch.setenv(
-        "EVERMATTER_HA_REPLICA_URLS",
-        "https://desktop.example.com,https://laptop.example.com",
-    )
     monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
     monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_NAMESPACE", raising=False)
     monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_TOKEN", "secret")
@@ -85,13 +82,9 @@ def test_remote_ha_probe_runs_even_when_shared_storage_url_is_missing(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_remote_env(monkeypatch)
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://coordinator.example.com")
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "secret")
-    monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_TOKEN", "secret")
+    for key in ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_OAUTH_STORAGE_URL"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_TOKEN", "secret")
-    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
     monkeypatch.setattr(
         doctor_module,
         "_probe_get",

@@ -543,23 +543,15 @@ def test_ha_setup_conflicting_credentials_fail_before_any_write(tmp_path: Path) 
     assert env_path.read_text() == original
 
 
-@pytest.mark.parametrize(
-    "existing",
-    [
-        "EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_WRITER_LEASE_VAULT_ID=main\n",
-        "EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_URL=https://c\n",
-    ],
-)
-def test_ha_setup_requires_shared_session_url_and_namespace_before_write(
-    tmp_path: Path, existing: str
-) -> None:
+def test_ha_setup_requires_shared_session_namespace_before_write(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
+    existing = "EVERMATTER_WRITER_LEASE_URL=https://c\nEVERMATTER_OAUTH_STORAGE_URL=https://c\n"
     env_path.write_text(existing, encoding="utf-8")
 
     code, output, doctor_calls = _run(env_path)
 
     assert code == 2
-    assert "HA" in output
+    assert "shared session storage" in output
     assert doctor_calls == []
     assert env_path.read_text() == existing
 
@@ -589,7 +581,7 @@ def test_ha_setup_requires_complete_writer_topology_before_write(
     code, output, doctor_calls = _run(env_path)
 
     assert code == 2
-    assert "HA" in output
+    assert "shared session storage" in output
     assert doctor_calls == []
     assert env_path.read_bytes() == original
 
@@ -597,12 +589,8 @@ def test_ha_setup_requires_complete_writer_topology_before_write(
 @pytest.mark.parametrize(
     "existing",
     [
-        "EVERMATTER_WRITER_LEASE_TOKEN=token-only\n",
-        "EVERMATTER_LEASE_COORDINATOR_TOKEN=token-only\n",
         "EVERMATTER_OAUTH_STORAGE_TOKEN=token-only\n",
         "EVERMATTER_OAUTH_STORAGE_NAMESPACE=namespace-only\n",
-        "EVERMATTER_WRITER_LEASE_VAULT_ID=vault-only\n",
-        "EVERMATTER_HA_REPLICA_URLS=https://replica.example\n",
     ],
 )
 def test_partial_ha_signal_fails_before_writing_env(
@@ -615,7 +603,7 @@ def test_partial_ha_signal_fails_before_writing_env(
     code, output, doctor_calls = _run(env_path)
 
     assert code == 2
-    assert "HA" in output
+    assert "shared session storage" in output
     assert doctor_calls == []
     assert env_path.read_bytes() == original
 

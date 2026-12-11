@@ -634,15 +634,14 @@ disables the snapshotter thread) so counts survive a restart. Key metrics:
 - `evermatter_lease_ops_total{op,outcome}`, `evermatter_coordinator_errors_total{code}` —
   writer-lease coordination. An `acquire` with outcome `reused` is a collection-store
   write nested in an operation that kept the operation's grant instead of
-  asking the coordinator again. A non-preferred replica also voluntarily releases
-  an idle lease after `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` (default tracks the
-  TTL: `max(60, TTL)`; `0` disables; preferred replicas never idle-release). Under
-  the single-host topology the default is `0`, because no other replica can take
-  the lease; an explicit value still applies.
+  asking the coordinator again. A non-preferred holder releases an idle lease
+  after `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` (default `0`, off: the single-host
+  coordinator has no other replica to hand it to; preferred holders never
+  idle-release).
 - `evermatter_idempotency_replays_total` — identical retries served from the
   receipt store instead of re-executing.
-- `evermatter_http_requests_total{status}`, `evermatter_edge_ingress_total{outcome}`,
-  `evermatter_stale_session_serves_total` — HTTP/edge traffic.
+- `evermatter_http_requests_total{status}`, `evermatter_stale_session_serves_total` —
+  HTTP traffic.
 - `evermatter_log_write_errors_total{where}` — a logging/journal write that failed
   (itself never fatal).
 - `evermatter_kept_write_misses_total{cause}`, `evermatter_kept_write_last_miss_unixtime` —

@@ -1256,7 +1256,8 @@ def _served_incident_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state_migration.require_vault_state_ready(root)
     for name, value in {
         "EVERMATTER_VAULT_PATH": str(root),
-        "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate",
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease",

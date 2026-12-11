@@ -182,16 +182,11 @@ def _required_signing_root() -> str:
 
 def _shared_storage_settings() -> tuple[str, str, str, float] | None:
     try:
-        lease = LeaseConfig.from_env()
+        LeaseConfig.from_env()  # A lease setting the service would refuse stops auth from choosing its storage.
     except ValueError as error:
         raise RuntimeError(str(error)) from None
     storage_url = os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip()
     if not storage_url:
-        if lease.enabled and lease.topology == "multi-host":
-            raise RuntimeError(
-                "EVERMATTER_OAUTH_STORAGE_URL is required when "
-                "EVERMATTER_WRITER_LEASE_URL enables HA coordination"
-            )
         return None
     namespace = (
         os.environ.get("EVERMATTER_OAUTH_STORAGE_NAMESPACE", "").strip()

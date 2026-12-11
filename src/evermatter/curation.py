@@ -5221,9 +5221,8 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
     attempt's no-effect terminal and no commitment is found. A Records or Planning step sealed to
     the store that this thread serves proves that the store holds no transaction for its request
     id. A native preservation step proves that its publication record still holds the exact intent
-    bytes, so the attempt never reached its first install; it never reads its output paths, and a
-    vault whose writer lease is coordinated across hosts gets no such proof. Anything else changes
-    nothing, so the leaf stays uncertain. Episode reconciliation then reads the terminal like any
+    bytes, so the attempt never reached its first install; it never reads its output paths. Anything
+    else changes nothing, so the leaf stays uncertain. Episode reconciliation then reads the terminal like any
     other receipt.
     """
     from . import episode_model, writer_lease
@@ -5268,9 +5267,8 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
         if writer is None:
             return
         reason = RECOVERY_STORE_TRANSACTION_ABSENT
-    elif step["kind"] in PRESERVATION_STEP_KINDS and not writer_lease.active_manager().config.coordinated_across_hosts:
-        # Under writer-lease coordination across hosts, another host can take the lease over before this
-        # host's `started` reaches it.
+    elif step["kind"] in PRESERVATION_STEP_KINDS:
+        # Writer authority never leaves this host, so no other host's publication can precede this `started`.
         writer, reason = None, RECOVERY_PUBLICATION_NOT_STARTED
     else:
         return

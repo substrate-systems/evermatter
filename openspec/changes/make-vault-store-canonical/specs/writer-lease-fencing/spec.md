@@ -1,0 +1,166 @@
+## ADDED Requirements
+
+### Requirement: Single-host writer coordination
+
+Evermatter SHALL coordinate a vault's writers only on the one machine that owns the vault. Other machines reach the vault through that machine's connector. Without writer-lease coordination configured, reads and writes SHALL behave as they did before coordination existed. A coordinated service SHALL use a stable vault identifier and a unique replica identifier when it requests authority to mutate the vault.
+
+#### Scenario: Uncoordinated installation
+
+- **WHEN** no writer-lease coordinator is configured
+- **THEN** reads and writes behave as they did before writer-lease coordination existed
+
+#### Scenario: Coordinated service starts
+
+- **WHEN** the single-host topology, a loopback coordinator URL, a vault identifier and a replica identifier are configured
+- **THEN** the service participates in writer-lease coordination for that vault
+
+### Requirement: Single-host coordinator origin
+
+`EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` SHALL be the one coordinated deployment mode. It SHALL require a configured credential-free literal loopback HTTP coordinator origin. Other URL components, hostname aliases and non-loopback addresses SHALL refuse configuration. Coordinator requests SHALL bypass proxies and SHALL NOT follow a redirect to another origin.
+
+#### Scenario: Single-host cannot silently become remote authority
+
+- **WHEN** single-host configuration supplies a remote or credential-bearing origin, or the coordinator redirects to another origin
+- **THEN** configuration or the coordinator request refuses before contacting that other authority
+
+### Requirement: A configuration for several machines refuses at start
+
+A coordinator URL without the topology, or the topology `multi-host`, SHALL refuse with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED` when the service or a command reads its lease settings, before it requests a lease. The refusal SHALL name `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` on the owning machine and the connector for every other machine. The check SHALL run when the settings are read, never per request.
+
+#### Scenario: A configuration for several machines refuses at start
+
+- **WHEN** a service starts with a coordinator URL and no topology, or with the topology `multi-host`
+- **THEN** it refuses to start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`
+- **AND** the refusal names `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` on the owning machine and the connector for every other machine
+- **AND** it requests no lease and changes no vault byte
+
+### Requirement: Single-host session authority
+
+Single-host coordination SHALL preserve the existing local session authority, FastMCP OAuth storage, signing key and identity when no shared OAuth storage URL is configured. An explicit shared OAuth storage URL SHALL retain its existing selection and validation.
+
+#### Scenario: Existing local sessions survive single-host coordination
+
+- **WHEN** one managed service enables single-host coordination on a literal loopback origin and rebuilds its authentication provider
+- **THEN** its existing durable sessions and OAuth client registrations remain usable in their original storage
+- **AND** existing revocation and identity checks remain in force
+
+### Requirement: Single-host doctor
+
+Doctor SHALL check the lease settings and the local coordinator, and SHALL require shared-auth checks only when shared OAuth storage is configured. Invalid configuration SHALL remain visible as a failure. Doctor SHALL verify coordinator bearer enforcement through authenticated and credential-free native lease status requests.
+
+#### Scenario: Single-host doctor
+
+- **WHEN** doctor probes a valid single-host deployment without shared OAuth storage
+- **THEN** it checks the local coordinator and lease settings without requiring a shared auth service
+- **AND** authenticated lease status succeeds and credential-free lease status returns native HTTP 401
+- **AND** anonymous success, another HTTP status, or unavailable transport fails the diagnostic visibly
+
+### Requirement: Exactly one active writer
+
+The coordinator SHALL grant at most one unexpired writer lease for a vault at a time. Every service process on the owning machine MAY serve reads, but only the process holding the current lease SHALL execute mutations.
+
+#### Scenario: Two processes request authority
+
+- **WHEN** two processes concurrently request the writer lease for the same vault
+- **THEN** at most one receives writer authority and the other remains a readable follower
+
+#### Scenario: Independent vaults
+
+- **WHEN** processes request leases for different vault identifiers
+- **THEN** the leases do not block one another
+
+### Requirement: Lease lifecycle and automatic takeover
+
+The active writer SHALL renew its bounded lease before expiry. Another process on the owning machine, such as a restarted service, SHALL be able to acquire the lease after the previous lease expires or is explicitly released.
+
+#### Scenario: Healthy writer renews
+
+- **WHEN** the active writer renews before the lease deadline
+- **THEN** it remains the writer and the lease deadline advances
+
+#### Scenario: Writer disappears
+
+- **WHEN** the active writer stops renewing and its lease expires
+- **THEN** another process can acquire a new lease and become writer
+
+#### Scenario: Graceful shutdown
+
+- **WHEN** the active writer explicitly releases its lease
+- **THEN** another process can acquire immediately
+
+### Requirement: Stale-writer fencing
+
+Every successful acquisition SHALL return a monotonically increasing fencing token for that vault. A process SHALL validate current lease ownership at the mutation boundary and SHALL refuse a mutation when its token or ownership is stale.
+
+#### Scenario: Former writer returns after takeover
+
+- **WHEN** a former writer attempts a mutation after another process acquired a newer lease
+- **THEN** the former writer is rejected before the mutation leaf executes
+
+### Requirement: Uniform mutation gate
+
+Every command declared as write-capable in the shared command registry SHALL pass through the same lease gate on MCP, REST, and CLI surfaces before its leaf executes. Read-only commands SHALL not require a lease.
+
+#### Scenario: Follower invokes a write through any surface
+
+- **WHEN** a follower invokes a registry command whose write metadata is true through MCP, REST, or CLI
+- **THEN** Evermatter rejects it before calling the command leaf with a stable `WRITER_LEASE_REQUIRED` error
+
+#### Scenario: Follower invokes a read
+
+- **WHEN** a follower invokes a read-only command
+- **THEN** Evermatter executes it without acquiring writer authority
+
+### Requirement: Fail-closed mutations and available reads
+
+When coordination is enabled and the coordinator cannot authoritatively confirm ownership, Evermatter SHALL fail closed for mutations while continuing to serve local reads.
+
+#### Scenario: Coordinator is unreachable
+
+- **WHEN** a mutation is requested while the coordinator is unreachable
+- **THEN** Evermatter rejects it with a stable `WRITER_COORDINATOR_UNAVAILABLE` error and does not execute the leaf
+
+#### Scenario: Read during coordinator outage
+
+- **WHEN** a read-only command is requested while the coordinator is unreachable
+- **THEN** Evermatter serves the read from the local vault
+
+### Requirement: Role and lease health visibility
+
+Evermatter SHALL expose machine-readable coordination status containing whether coordination is enabled, the local role, vault and replica identifiers, current holder, lease expiry, fencing token, and coordinator health without exposing vault content or coordinator credentials.
+
+#### Scenario: Operator checks a follower
+
+- **WHEN** coordination status is requested on a healthy follower
+- **THEN** the response identifies the current writer and reports the local role as `follower`
+
+#### Scenario: Operator checks an uncoordinated instance
+
+- **WHEN** status is requested without coordination configured
+- **THEN** the response reports coordination disabled and the local role as `standalone`
+
+### Requirement: Provider-neutral coordinator contract
+
+The lease client SHALL communicate through a documented HTTP JSON contract that the shipped coordinator or another strongly consistent service on the owning machine can implement. Requests SHALL authenticate when a token is configured, and the contract SHALL exchange coordination metadata only, never vault content.
+
+#### Scenario: Self-hosted coordinator
+
+- **WHEN** an operator supplies a compatible coordinator on the owning machine's loopback origin and its credentials
+- **THEN** Evermatter coordinates writers without depending on a specific cloud provider
+
+### Requirement: Store mode requires a single-host coordinator
+
+A vault in store mode (`make-vault-store-canonical`) keeps its pages in the collection store, whose capability fence, head exchange and takeover live in the coordinator. Evermatter SHALL serve or activate a store-mode vault only under a configured single-host coordinator. The service and the activation command SHALL read this answer from one check.
+
+#### Scenario: Store mode refuses a configuration for several machines
+
+- **GIVEN** a vault is in store mode or is about to enter it
+- **WHEN** the writer-lease settings name a coordinator URL without a topology, or the topology `multi-host`
+- **THEN** the service refuses to start the vault and the activation command refuses, each with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED` naming `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host`
+- **AND** no vault byte changes
+
+#### Scenario: Store mode refuses an install with no coordinator
+
+- **GIVEN** a vault is in store mode or is about to enter it
+- **WHEN** no writer-lease coordinator is configured in the process environment
+- **THEN** the service refuses to start the vault and the activation command refuses, each with `COLLECTION_STORE_COORDINATION_REQUIRED`
