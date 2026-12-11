@@ -1200,7 +1200,8 @@ class Importer:
 
     @staticmethod
     def _clear_held_delete(writer: CollectionWriter, rel: str) -> None:
-        with writer.handle.transaction() as tx:
+        # A hold is the vault store's own row: no collection's release reads it.
+        with writer.handle.transaction(collection_free=True) as tx:
             tx.execute("DELETE FROM store_held WHERE path = ? AND kind = ?", (rel, HELD_DELETE))
 
     def _hold(
@@ -1217,7 +1218,8 @@ class Importer:
         revision = stored.revision if stored is not None else None
         if ownership.relation_source(rel) is not None and facts.manifest is not None:
             revision = facts.manifest.revision
-        with writer.handle.transaction() as tx:
+        # A hold is the vault store's own row: no collection's release reads it.
+        with writer.handle.transaction(collection_free=True) as tx:
             projector.record_held(
                 tx,
                 rel,
@@ -1383,7 +1385,8 @@ class Importer:
         """
 
         def work(writer: CollectionWriter) -> None:
-            with writer.handle.transaction() as tx:
+            # The sweep's record is the vault store's own `store_meta` key: no collection's release reads it.
+            with writer.handle.transaction(collection_free=True) as tx:
                 row = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
                 record = {
                     "revision": None if row is None else row[0],

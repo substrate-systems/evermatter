@@ -1,6 +1,6 @@
 """A cloud cell relays the gateway's service notice in its MCP results.
 
-The gateway forwards the current maintenance or incident notice in `x-exomem-service-notice`
+The gateway forwards the current maintenance, incident or account notice in `x-exomem-service-notice`
 as base64url-encoded UTF-8 JSON. These cases send requests the way the gateway forwards them
 and read what the connected assistant would read back.
 """
@@ -208,6 +208,7 @@ def test_a_personal_service_ignores_the_notice_header(run_cell):
     (encode(MAINTENANCE), True),
     (encode(MAINTENANCE, padded=True), True),
     (encode(INCIDENT), True),
+    (encode({**INCIDENT, "kind": "account"}), True),
     (encode({**MAINTENANCE, "say": "x" * 400}), True),
     (encode({**MAINTENANCE, "say": "x" * 401}), False),
     (encode({**MAINTENANCE, "say": ""}), False),

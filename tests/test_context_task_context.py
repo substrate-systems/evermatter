@@ -1,11 +1,12 @@
 """Task discovery reaches evidence and revisions outside an anchor's neighborhood."""
 
+import copy
 import logging
 import threading
 import time
 from contextlib import contextmanager
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_activate_context_maps import _activate, _without_response_id
@@ -22,8 +23,21 @@ from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
-    call_spans, commands, context_catalogue, find, freshness, lexstore, memory_refs, page_names,
-    context_fit, context_task, request_budget, working_set, working_set_index, working_set_runtime,
+    call_spans,
+    commands,
+    context_catalogue,
+    context_fit,
+    context_task,
+    find,
+    freshness,
+    lexstore,
+    memory_refs,
+    page_names,
+    recall_summary,
+    request_budget,
+    working_set,
+    working_set_index,
+    working_set_runtime,
 )
 from evermatter.governance import principal
 from evermatter.vault import WikilinkResolver
@@ -1500,3 +1514,247 @@ def test_a_manifest_cut_in_method_fit_carriers_keeps_the_skills_and_names_budget
     assert [carrier["path"] for carrier in offered] == [skill_path]
     assert block["missing"] == [{"role": "task_context", "reason": "budget"}]
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def test_a_full_access_projection_versions_the_exact_page_snapshot(vault: Path) -> None:
+    """The cheap recheck compares the same snapshot hash that compile recorded for a full-access source."""
+    import hashlib
+
+    from evermatter import context_task, context_views
+    from evermatter.governance import principal
+
+    rel = _page(vault, "alignment-visit", body="Inspect the optical alignment before the workshop.\n")
+    owner = principal.owner_principal(surface="library")
+    with principal.request_scope(owner):
+        caller = context_views.CallerView.current(vault, principal=owner)
+        source = context_task.project_source(vault, rel, caller)
+
+    digest = hashlib.sha256((vault / rel).read_bytes()).hexdigest()
+    assert source is not None
+    assert source.raw_hash == source.version == digest
+
+
+def test_guard_reserve_counts_full_and_light_rechecks_and_clamps(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Method-backed and restricted sources cost a projection again; candidate-only ones cost the light recheck."""
+    from types import SimpleNamespace
+
+    from evermatter import context_task, request_budget
+    from evermatter.governance import principal
+
+    caller = SimpleNamespace(binding="caller", purpose=None)
+    block = {
+        "candidates": [{"source_ref": "a"}, {"source_ref": "b"}, {"source_ref": "c"}],
+        "methods": {"items": [{"source_ref": "a"}]},
+    }
+    assert context_task.guard_reserve(vault, caller, {"candidates": [], "methods": {"items": []}}) == 0.0
+
+    budget = request_budget.RequestBudget(seconds=10.0)
+    token = request_budget.set_current(budget)
+    try:
+        with principal.invocation_scope():
+            served = principal.invocation_served()
+            assert served is not None
+            served[("task_context_projection_cost", str(vault), caller.binding)] = 0.6
+            monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: True)
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(1.8)
+            monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: False)
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(2.5)
+            served[("task_context_projection_cost", str(vault), caller.binding)] = 10.0
+            assert context_task.guard_reserve(vault, caller, block) == pytest.approx(2.5)
+    finally:
+        request_budget.reset_current(token)
+
+
+def test_projection_stops_when_the_next_lead_plus_the_guard_reserve_no_longer_fits(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The projection loop keeps the leads it already read instead of starting one the guard could not recheck."""
+    from evermatter import context_task
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    pages = {
+        _page(
+            vault,
+            f"alignment-visit-{number}",
+            body="Inspect the optical alignment before the workshop.\n",
+        )
+        for number in range(3)
+    }
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    turn = "Inspect the optical alignment before the workshop"
+    unhurried, _ = _activate_within(vault, 50, turn=turn, max_chars=8000)
+    assert pages <= {item["source_ref"] for item in unhurried["task_context"]["candidates"]}
+
+    clock = _clock_at(monkeypatch)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+    project = context_task.project_source
+
+    def two_second_projection(root, source_ref, caller, **kwargs):
+        source = project(root, source_ref, caller, **kwargs)
+        if kwargs.get("expected_hash") is None:
+            clock[0] += 2.0
+        return source
+
+    monkeypatch.setattr(context_task, "project_source", two_second_projection)
+    packet, budget = _activate_within(vault, 7, turn=turn, max_chars=8000)
+    task = packet["task_context"]
+
+    assert len(task["candidates"]) == 2
+    assert task["state"] == "partial"
+    assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    # The reserve stop is this call's only cut, and it is a time cut, not a size cut: the reply must say time ran
+    # out rather than tell the agent to ask again with a larger max_chars.
+    assert budget.truncated == [context_task.PROJECTION_STAGE] and budget.skipped == []
+    assert recall_summary._LIMIT_OUT_OF_TIME in packet["limits"]
+    assert recall_summary._LIMIT_DID_NOT_FIT not in packet["limits"]
+
+
+@pytest.mark.parametrize("method_backed, expected", [(False, 2), (True, 1)], ids=["light", "method_backed"])
+def test_the_projection_loop_charges_the_measured_cost_of_method_backed_leads(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, method_backed: bool, expected: int
+) -> None:
+    """A method-backed lead is rechecked by the full projection, so its measured cost is part of the reserve."""
+    from types import SimpleNamespace
+
+    from evermatter import context_task, context_views
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    body = (
+        "- [technique] Inspect the optical alignment before the workshop ^alignment\n"
+        if method_backed else "Inspect the optical alignment before the workshop.\n"
+    )
+    pages = [_page(vault, f"alignment-method-{number}", body=body) for number in range(2)]
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    owner = principal.owner_principal(surface="library")
+    with principal.request_scope(owner):
+        caller = context_views.CallerView.current(vault, principal=owner)
+        assert bool(context_task.project_source(vault, pages[0], caller).methods) is method_backed
+
+    leads = [{"ref": path, "source_ref": path, "origins": ["turn"]} for path in pages]
+    clock = _clock_at(monkeypatch)
+
+    def discovered_after_discovery_spent_time(*args, **kwargs):
+        clock[0] += 6.7
+        return copy.deepcopy(leads), [], {}
+
+    monkeypatch.setattr(working_set, "task_candidates", discovered_after_discovery_spent_time)
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+    project = context_task.project_source
+
+    def one_second_projection(root, source_ref, caller, **kwargs):
+        source = project(root, source_ref, caller, **kwargs)
+        if kwargs.get("expected_hash") is None:
+            clock[0] += 1.0
+        return source
+
+    monkeypatch.setattr(context_task, "project_source", one_second_projection)
+    packet, _ = _activate_within(vault, 10, turn="Inspect the optical alignment", max_chars=8000)
+    task = packet["task_context"]
+
+    assert len(task["candidates"]) == expected
+    if method_backed:
+        assert task["state"] == "partial"
+        assert {"role": "task_context", "reason": "budget"} in task["missing"]
+
+
+def _compile_one_cached_lead(monkeypatch: pytest.MonkeyPatch, vault: Path, clock: list[float], declared_method: bool):
+    """Compile one already-projected lead with every later lane stubbed, returning the block and captured details."""
+    from types import SimpleNamespace
+
+    from evermatter import context_fit, context_task
+
+    path = "alignment-visit-0.md"
+    source = context_task.SourceProjection(
+        {"path": path, "frontmatter": {}, "body": "Inspect the optical alignment.\n"},
+        "raw", "version", None, "Alignment", None,
+    )
+
+    def projected_by_revalidate(root, held, caller, sources):
+        clock[0] += 0.4
+        sources[path] = source
+        return False, False
+
+    def one_lead(*args, **kwargs):
+        return [{"ref": path, "source_ref": path, "origins": ["turn"]}], [], {}
+
+    def declare_methods(root, caller, leads, sources, methods_by_source):
+        if declared_method:
+            methods_by_source["declared-method.md"] = [{"source_ref": "declared-method.md", "ref": "method"}]
+        return {}, False, False
+
+    remembered = {}
+    remember = context_task._remember_sources
+
+    def capture_memory(*args, **kwargs):
+        remembered.update(kwargs)
+        return remember(*args, **kwargs)
+
+    monkeypatch.setattr(context_task, "_revalidate", projected_by_revalidate)
+    monkeypatch.setattr(context_task, "full_source_access", lambda *args, **kwargs: True)
+    monkeypatch.setattr(working_set, "task_candidates", one_lead)
+    monkeypatch.setattr(context_task, "_selected_methods", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(context_task, "_declared_methods", declare_methods)
+    monkeypatch.setattr(
+        context_fit, "interpret",
+        lambda root, caller, candidates, turn, conversation, sources: (candidates, {}),
+    )
+    monkeypatch.setattr(context_task, "approvals", lambda *args, **kwargs: ({}, True))
+    monkeypatch.setattr(working_set, "attach_task_links", lambda *args, **kwargs: [])
+    monkeypatch.setattr(context_task, "_remember_sources", capture_memory)
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+
+    caller = SimpleNamespace(binding="caller", purpose=None, restricted=False)
+    conversation = SimpleNamespace(focus="")
+    block = context_task.compile_context(
+        vault, caller=caller, catalogue=None, turn="Inspect the optical alignment", conversation=conversation,
+        snapshot=None, held=[], max_chars=8000,
+    )
+    return block, remembered
+
+
+def test_the_revalidated_projection_cost_is_recorded_when_the_loop_hits_the_cache(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lead already projected while held methods were rechecked still contributes the measured cost."""
+    block, remembered = _compile_one_cached_lead(monkeypatch, vault, _clock_at(monkeypatch), declared_method=False)
+
+    assert [item["source_ref"] for item in block["candidates"]] == ["alignment-visit-0.md"]
+    assert remembered["projection_cost"] == pytest.approx(0.4)
+
+
+def test_a_declared_method_raises_the_completion_reserve_by_its_own_cost(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A method page discovered after the first hold still has its full guard recheck held back."""
+    from contextlib import contextmanager
+
+    from evermatter import context_task
+
+    reserves: list[float] = []
+    leaving = request_budget.leaving
+
+    @contextmanager
+    def capture_leaving(reserve):
+        reserves.append(reserve)
+        with leaving(reserve):
+            yield
+
+    monkeypatch.setattr(context_task.request_budget, "leaving", capture_leaving)
+    clock = _clock_at(monkeypatch)
+    budget = request_budget.RequestBudget(seconds=10, entry=clock[0])
+    token = request_budget.set_current(budget)
+    try:
+        block, _remembered = _compile_one_cached_lead(monkeypatch, vault, clock, declared_method=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert [item["source_ref"] for item in block["candidates"]] == ["alignment-visit-0.md"]
+    assert reserves[:2] == [pytest.approx(1.1), pytest.approx(0.4)]

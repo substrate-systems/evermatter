@@ -828,7 +828,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         await app(scope, receive, capture)
 
     def count_success(name, labels=None, value=1):
-        if name == "exomem_tool_calls_total" and labels == {"tool": "review_memory", "outcome": "success"}:
+        if name == "evermatter_tool_calls_total" and labels == {"tool": "review_memory", "outcome": "success"}:
             counters_after_send.append(bool(sent_bodies))
         inc_counter(name, labels, value)
 
@@ -1401,7 +1401,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
         return record_call(**fields)
 
     def observe_counter(name, labels=None, value=1):
-        if name == "exomem_tool_calls_total" and labels.get("tool") == "review_memory":
+        if name == "evermatter_tool_calls_total" and labels.get("tool") == "review_memory":
             counters.append(labels["outcome"])
         inc_counter(name, labels, value)
 

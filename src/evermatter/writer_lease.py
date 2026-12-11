@@ -52,6 +52,7 @@ from . import (
     mutation_lock,
     request_budget,
     save_answer,
+    sidecar_store,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -2878,6 +2879,8 @@ class LeaseCoordinatorClient:
         self.config = config
         # Each thread keeps its own connection, so no request waits on another thread's.
         self._kept = threading.local()
+        self._opener_lock = threading.Lock()
+        self._single_host_opener: urllib.request.OpenerDirector | None = None
 
     def acquire(self, *, collection_store_capability: str | None = None) -> LeaseRecord:
         body = {
@@ -3166,13 +3169,16 @@ class LeaseCoordinatorClient:
             raise _coordinator_unavailable_error(exc) from None
 
     def _open_request(self, request: urllib.request.Request):
-        open_request = urllib.request.urlopen
-        if self.config.topology == "single-host":
-            # Proxies and cross-origin redirects must not move local authority off-host.
-            open_request = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
-            ).open
-        return open_request(request, timeout=self._request_timeout())
+        if self.config.topology != "single-host":
+            return urllib.request.urlopen(request, timeout=self._request_timeout())
+        with self._opener_lock:
+            if self._single_host_opener is None:
+                # Reuse the TLS context across renewals and keep local authority off proxies and other origins.
+                self._single_host_opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
+                )
+            opener = self._single_host_opener
+        return opener.open(request, timeout=self._request_timeout())
 
     def _request_timeout(self) -> float:
         checkpoint = request_budget.store_read_checkpoint()
@@ -3278,6 +3284,7 @@ class LeaseCoordinatorClient:
             slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_coordinator_slot,
         )
 
+    @call_spans.timed("coordinator.request")
     def _request_json(
         self,
         method: str,
@@ -4120,7 +4127,10 @@ class IdempotencyStore:
         if read_only:
             return sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout,
                                    factory=_ClosingConnection)
-        conn = sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection)
+        # Each request opens and closes these connections, so closing one must not checkpoint the WAL.
+        conn = sidecar_store.skip_checkpoint_on_close(
+            sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection), self.path,
+        )
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             if os.name == "nt":
@@ -5757,7 +5767,7 @@ def _effective_idempotency_key(
             try:
                 from . import metrics
 
-                metrics.inc_counter("exomem_idempotency_replays_total", {})
+                metrics.inc_counter("evermatter_idempotency_replays_total", {})
             except Exception:  # noqa: BLE001 - observability must never break a replay
                 pass
 
@@ -6416,7 +6426,7 @@ class LeaseManager:
         try:
             from . import metrics
 
-            metrics.inc_counter("exomem_coordinator_errors_total", {"code": code})
+            metrics.inc_counter("evermatter_coordinator_errors_total", {"code": code})
         except Exception:  # noqa: BLE001 - observability must never break the caller
             pass
 
@@ -6424,7 +6434,7 @@ class LeaseManager:
         try:
             from . import metrics
 
-            metrics.inc_counter("exomem_lease_ops_total", {"op": op, "outcome": outcome})
+            metrics.inc_counter("evermatter_lease_ops_total", {"op": op, "outcome": outcome})
         except Exception:  # noqa: BLE001 - observability must never break the caller
             pass
 

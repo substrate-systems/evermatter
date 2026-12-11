@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -29,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import request_budget
+from .. import request_budget, stack_sites
 from . import schema
 
 if TYPE_CHECKING:
@@ -45,6 +46,19 @@ UNSUPPORTED_WRITERS = (
     "unsupported: once one finds the other's replica, its collection writes refuse with "
     "COLLECTION_STORE_DIVERGED until the owner runs adopt-local, while reads and knowledge writes continue."
 )
+
+
+# Only shipped caller names belong in the log. This module carries the call rather than opening it.
+_TRANSACTION_PLUMBING = frozenset({__name__})
+
+
+def _transaction_owner() -> str | None:
+    """The package call site that opened the transaction, when it can be inspected."""
+    try:
+        site = stack_sites.caller_site(sys._getframe(), skip_modules=_TRANSACTION_PLUMBING, module_prefix="evermatter.")
+    except Exception:  # noqa: BLE001 - a runtime may refuse frame inspection
+        return None
+    return None if site == "unknown" else site.removeprefix("evermatter.")
 
 
 class _StoreConnection(sqlite3.Connection):
@@ -455,6 +469,7 @@ class WriterConnection:
         from sqlalchemy.exc import DBAPIError
 
         self.require_write_authority(allow_diverged=resolve_divergence)
+        owner = _transaction_owner()
         from .. import write_intake
 
         # The store's commit gate: a queued save's replay records that it reached its commit first.
@@ -465,7 +480,7 @@ class WriterConnection:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin(collection_free=collection_free)
+        cache.begin(collection_free=collection_free, owner=owner)
         self._owns_transaction = True
         try:
             yield self.connection

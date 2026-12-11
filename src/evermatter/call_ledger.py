@@ -509,7 +509,7 @@ def build_row(
         "outcome": outcome,
         "error_code": _clip(error_code) if error_code else None,
         # Two clocks, deliberately. `duration_ms` is the leaf -- the number the
-        # prose trace and `exomem_tool_duration_ms` have always reported.
+        # prose trace and `evermatter_tool_duration_ms` have always reported.
         # `total_ms` is the wall clock the caller actually waited, guard and
         # argument normalization included. When they diverge, the gap *is* the
         # finding: it says the cost was in admission, not in the work.

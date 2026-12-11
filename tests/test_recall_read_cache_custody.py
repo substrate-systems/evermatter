@@ -42,6 +42,7 @@ from evermatter import (
     due_state,
     file_watcher,
     find_corpus,
+    foreground_priority,
     freshness,
     index_sync,
     lexstore,
@@ -577,12 +578,11 @@ def test_the_declined_refs_rebuild_is_single_flighted(
     started = threading.Event()
     release = threading.Event()
 
-    def blocking_rebuild(self) -> dict[str, int]:
+    def blocking_rebuild(self) -> None:
         started.set()
         assert release.wait(timeout=30.0)
-        return {"indexed": 0, "duplicates": 0, "malformed": 0}
 
-    monkeypatch.setattr(memory_refs.ReferenceIndex, "rebuild_all", blocking_rebuild)
+    monkeypatch.setattr(memory_refs.ReferenceIndex, "_rebuild_scheduled", blocking_rebuild)
     try:
         first = memory_refs.request_rebuild(vault)
         assert started.wait(timeout=30.0), "the first rebuild never started"
@@ -598,6 +598,76 @@ def test_the_declined_refs_rebuild_is_single_flighted(
     while memory_refs.rebuild_in_flight(vault) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not memory_refs.rebuild_in_flight(vault)
+
+
+def test_available_reference_sidecar_repairs_a_missing_page_without_crowding_out_the_reader(
+    vault: Path, warm_managed_cell, monkeypatch
+) -> None:
+    _seed(vault, _ALPHA, "Custody alpha", "alpha-seed")
+    warm_managed_cell(vault)
+    index = memory_refs.ReferenceIndex(vault)
+    assert index.available()
+    identity = "3a54c81e-f45d-4c80-a69b-af4dd7c399b2"
+    page = vault / _BETA
+    page.write_text(f"---\nevermatter_id: {identity}\n" + _source("New page", "beta").removeprefix("---\n"))
+
+    offered_turn = threading.Event()
+    yield_to_foreground = foreground_priority.yield_to_foreground
+
+    def observe_yield(*args, **kwargs):
+        if foreground_priority.foreground_elsewhere():
+            offered_turn.set()
+        return yield_to_foreground(*args, **kwargs)
+
+    monkeypatch.setattr(foreground_priority, "yield_to_foreground", observe_yield)
+    with foreground_priority.foreground():
+        assert index.ref_for_path(_BETA, recall_reader=True) is None
+        assert offered_turn.wait(10), "the scan offered no turn to the foreground reader"
+
+    deadline = time.monotonic() + 30.0
+    while memory_refs.rebuild_in_flight(vault) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not memory_refs.rebuild_in_flight(vault)
+    assert index.ref_for_path(_BETA, recall_reader=True) == memory_refs.memory_ref(identity)
+
+
+def test_a_move_during_reference_repair_preserves_the_new_owner(
+    vault: Path, warm_managed_cell, monkeypatch
+) -> None:
+    page = _seed(vault, _ALPHA, "Custody alpha", "alpha-seed")
+    identity = "3a54c81e-f45d-4c80-a69b-af4dd7c399b2"
+    page.write_text(f"---\nevermatter_id: {identity}\n" + page.read_text().removeprefix("---\n"))
+    warm_managed_cell(vault)
+    index = memory_refs.ReferenceIndex(vault)
+    assert index.resolve(identity) == _ALPHA
+
+    scanned = threading.Event()
+    release = threading.Event()
+    scan_rows = memory_refs._scan_rows
+
+    def pause_after_scan(root, *, between=None):
+        rows = scan_rows(root, between=between)
+        scanned.set()
+        assert release.wait(30)
+        return rows
+
+    monkeypatch.setattr(memory_refs, "_scan_rows", pause_after_scan)
+    assert memory_refs.request_rebuild(vault)
+    try:
+        assert scanned.wait(30)
+        page.rename(vault / _MOVED)
+        report = freshness.apply_receipt_paths(vault, changed=[_MOVED], deleted=[_ALPHA])
+        assert not report.mismatches
+        assert index.resolve(identity) == _MOVED
+    finally:
+        release.set()
+
+    deadline = time.monotonic() + 30.0
+    while memory_refs.rebuild_in_flight(vault) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not memory_refs.rebuild_in_flight(vault)
+    assert index.resolve(identity) == _MOVED
+    assert not freshness.audit_custody(vault, [_ALPHA, _MOVED], reason="post_move").mismatches
 
 
 _RECORDS_MANIFEST = """---

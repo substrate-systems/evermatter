@@ -31,21 +31,21 @@ def _reset_registry():
 
 
 def test_inc_counter_accumulates_by_label_set() -> None:
-    metrics.inc_counter("exomem_tool_calls_total", {"tool": "ask_memory", "outcome": "success"})
-    metrics.inc_counter("exomem_tool_calls_total", {"tool": "ask_memory", "outcome": "success"})
-    metrics.inc_counter("exomem_tool_calls_total", {"tool": "ask_memory", "outcome": "failure"})
+    metrics.inc_counter("evermatter_tool_calls_total", {"tool": "ask_memory", "outcome": "success"})
+    metrics.inc_counter("evermatter_tool_calls_total", {"tool": "ask_memory", "outcome": "success"})
+    metrics.inc_counter("evermatter_tool_calls_total", {"tool": "ask_memory", "outcome": "failure"})
 
     snap = metrics.snapshot()
     counters = {
         (c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]
     }
-    assert counters[("exomem_tool_calls_total", (("outcome", "success"), ("tool", "ask_memory")))] == 2
-    assert counters[("exomem_tool_calls_total", (("outcome", "failure"), ("tool", "ask_memory")))] == 1
+    assert counters[("evermatter_tool_calls_total", (("outcome", "success"), ("tool", "ask_memory")))] == 2
+    assert counters[("evermatter_tool_calls_total", (("outcome", "failure"), ("tool", "ask_memory")))] == 1
 
 
 def test_observe_duration_buckets_by_upper_bound() -> None:
-    metrics.observe_duration_ms("exomem_tool_duration_ms", 3, {"tool": "ask_memory"})
-    metrics.observe_duration_ms("exomem_tool_duration_ms", 999999, {"tool": "ask_memory"})
+    metrics.observe_duration_ms("evermatter_tool_duration_ms", 3, {"tool": "ask_memory"})
+    metrics.observe_duration_ms("evermatter_tool_duration_ms", 999999, {"tool": "ask_memory"})
 
     snap = metrics.snapshot()
     hist = next(h for h in snap["histograms"] if h["labels"] == {"tool": "ask_memory"})
@@ -61,7 +61,7 @@ def test_observe_duration_buckets_by_upper_bound() -> None:
 def test_registry_is_thread_safe_under_concurrent_increments() -> None:
     def bump():
         for _ in range(200):
-            metrics.inc_counter("exomem_http_requests_total", {"status": "200"})
+            metrics.inc_counter("evermatter_http_requests_total", {"status": "200"})
 
     threads = [threading.Thread(target=bump) for _ in range(8)]
     for t in threads:
@@ -70,18 +70,18 @@ def test_registry_is_thread_safe_under_concurrent_increments() -> None:
         t.join()
 
     snap = metrics.snapshot()
-    total = sum(c["value"] for c in snap["counters"] if c["name"] == "exomem_http_requests_total")
+    total = sum(c["value"] for c in snap["counters"] if c["name"] == "evermatter_http_requests_total")
     assert total == 1600
 
 
 def test_inc_counter_never_raises_on_bad_labels() -> None:
-    metrics.inc_counter("exomem_tool_calls_total", labels="not-a-mapping")  # type: ignore[arg-type]
-    metrics.observe_duration_ms("exomem_tool_duration_ms", "not-a-number", {"tool": "x"})  # type: ignore[arg-type]
+    metrics.inc_counter("evermatter_tool_calls_total", labels="not-a-mapping")  # type: ignore[arg-type]
+    metrics.observe_duration_ms("evermatter_tool_duration_ms", "not-a-number", {"tool": "x"})  # type: ignore[arg-type]
 
 
 def test_snapshot_and_restore_round_trip(tmp_path: Path) -> None:
-    metrics.inc_counter("exomem_mutation_busy_total", {"code": "MUTATION_BUSY"}, value=3)
-    metrics.observe_duration_ms("exomem_boundary_wait_ms", 42, {"scope": "x"})
+    metrics.inc_counter("evermatter_mutation_busy_total", {"code": "MUTATION_BUSY"}, value=3)
+    metrics.observe_duration_ms("evermatter_boundary_wait_ms", 42, {"scope": "x"})
 
     metrics.save_snapshot(tmp_path)
     snapshot_file = metrics.snapshot_path(tmp_path)
@@ -95,12 +95,52 @@ def test_snapshot_and_restore_round_trip(tmp_path: Path) -> None:
     metrics.load_snapshot(tmp_path)
     snap = metrics.snapshot()
     counters = {(c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]}
-    assert counters[("exomem_mutation_busy_total", (("code", "MUTATION_BUSY"),))] == 3
+    assert counters[("evermatter_mutation_busy_total", (("code", "MUTATION_BUSY"),))] == 3
+
+
+def test_a_snapshot_from_the_release_before_the_rename_keeps_its_counts_under_the_new_names(tmp_path: Path) -> None:
+    """Defect: an upgrade restores `exomem_*` series that nothing increments again, so every count restarts at zero."""
+    path = metrics.snapshot_path(tmp_path)
+    path.write_text(json.dumps({
+        "counters": [{"name": "exomem_tool_calls_total", "labels": {"tool": "find", "outcome": "success"}, "value": 7}],
+        "histograms": [{"name": "exomem_tool_duration_ms", "labels": {"tool": "find"},
+                        "buckets": [1] + [0] * len(metrics.DEFAULT_DURATION_BUCKETS_MS), "sum": 3.0, "count": 1}],
+        "bucket_bounds_ms": list(metrics.DEFAULT_DURATION_BUCKETS_MS),
+    }), encoding="utf-8")
+
+    metrics.load_snapshot(tmp_path)
+    metrics.inc_counter("evermatter_tool_calls_total", {"tool": "find", "outcome": "success"})
+
+    snap = metrics.snapshot()
+    assert [(c["name"], c["value"]) for c in snap["counters"]] == [("evermatter_tool_calls_total", 8)]
+    assert [(h["name"], h["count"]) for h in snap["histograms"]] == [("evermatter_tool_duration_ms", 1)]
+
+
+def test_a_snapshot_written_after_a_rollback_keeps_the_counts_of_both_names(tmp_path: Path) -> None:
+    """Defect: a rolled-back release keeps the frozen `evermatter_*` total and counts anew under `exomem_*`;
+    the next upgrade restored whichever came last, so the other's counts were lost."""
+    labels = {"tool": "find", "outcome": "success"}
+    bucket = [1] + [0] * len(metrics.DEFAULT_DURATION_BUCKETS_MS)
+    metrics.snapshot_path(tmp_path).write_text(json.dumps({
+        "counters": [{"name": "evermatter_tool_calls_total", "labels": labels, "value": 100},
+                     {"name": "exomem_tool_calls_total", "labels": labels, "value": 5}],
+        "histograms": [{"name": "evermatter_tool_duration_ms", "labels": {"tool": "find"},
+                        "buckets": bucket, "sum": 3.0, "count": 1},
+                       {"name": "exomem_tool_duration_ms", "labels": {"tool": "find"},
+                        "buckets": bucket, "sum": 2.0, "count": 1}],
+        "bucket_bounds_ms": list(metrics.DEFAULT_DURATION_BUCKETS_MS),
+    }), encoding="utf-8")
+
+    metrics.load_snapshot(tmp_path)
+
+    snap = metrics.snapshot()
+    assert [(c["name"], c["value"]) for c in snap["counters"]] == [("evermatter_tool_calls_total", 105)]
+    assert [(h["name"], h["count"], h["sum"]) for h in snap["histograms"]] == [("evermatter_tool_duration_ms", 2, 5.0)]
 
 
 def test_restoring_metrics_does_not_report_a_closed_processs_live_sample(tmp_path: Path) -> None:
     before = time.time()
-    metrics.set_gauge("exomem_store_wal_frames_last_copy", 50)
+    metrics.set_gauge("evermatter_store_wal_frames_last_copy", 50)
     [sample] = metrics.snapshot()["gauges"]
     assert sample["value"] == 50 and before <= sample["observed_at"] <= time.time()
     metrics.save_snapshot(tmp_path)
@@ -112,7 +152,7 @@ def test_restoring_metrics_does_not_report_a_closed_processs_live_sample(tmp_pat
 
 
 def test_save_snapshot_is_atomic_no_partial_file_left_behind(tmp_path: Path) -> None:
-    metrics.inc_counter("exomem_http_requests_total", {"status": "200"})
+    metrics.inc_counter("evermatter_http_requests_total", {"status": "200"})
     metrics.save_snapshot(tmp_path)
     leftovers = list(tmp_path.glob("*.tmp"))
     assert leftovers == []
@@ -131,7 +171,7 @@ def test_load_snapshot_corrupt_file_does_not_raise(tmp_path: Path) -> None:
 
 
 def test_snapshotter_thread_persists_on_interval(tmp_path: Path) -> None:
-    metrics.inc_counter("exomem_http_requests_total", {"status": "200"})
+    metrics.inc_counter("evermatter_http_requests_total", {"status": "200"})
     thread = metrics.start_snapshotter(tmp_path, interval_seconds=0.05)
     try:
         deadline = time.monotonic() + 2.0
@@ -175,7 +215,7 @@ def test_load_snapshot_once_consumes_the_restore_for_the_whole_process(
     with older persisted values (and, in a shared test process, re-import
     another test's persisted counts over a per-test reset)."""
     monkeypatch.setattr(metrics, "_SNAPSHOT_LOADED", False)
-    metrics.inc_counter("exomem_tool_calls_total", {"tool": "x", "outcome": "success"})
+    metrics.inc_counter("evermatter_tool_calls_total", {"tool": "x", "outcome": "success"})
     metrics.save_snapshot(tmp_path)
     metrics.reset()
 
@@ -185,7 +225,7 @@ def test_load_snapshot_once_consumes_the_restore_for_the_whole_process(
         for c in metrics.snapshot()["counters"]
     }
     assert first[
-        ("exomem_tool_calls_total", (("outcome", "success"), ("tool", "x")))
+        ("evermatter_tool_calls_total", (("outcome", "success"), ("tool", "x")))
     ] == 1
 
     metrics.reset()

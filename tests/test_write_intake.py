@@ -20,7 +20,7 @@ import threading
 import time
 import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
@@ -806,6 +806,21 @@ def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer
     }
     assert len(_pages_titled(vault, "Queued save 28")) == 1
     assert faulted == [True]
+
+
+def test_excluded_receipt_details_stay_opaque_while_the_governance_store_is_locked(vault):
+    """An access exclusion decides what a receipt may show even while the governance store is busy."""
+    from evermatter import access
+    from evermatter.governance import store
+    from evermatter.governance.principal import effective_principal, library_scope
+
+    access.access_config_path(vault).write_text("excluded: ['Notes/**']\n", encoding="utf-8")
+    with library_scope(), closing(store.open_connection(vault)) as held:
+        held.execute("PRAGMA journal_mode=DELETE").fetchone()
+        held.execute("BEGIN EXCLUSIVE")
+        checkpoint = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=0.25))
+        with request_budget.checking(checkpoint):
+            assert not write_intake.stored_receipt_details_admitted(vault, effective_principal())
 
 
 @pytest.mark.parametrize("terminal", ["private", "legacy", "expired", "blocked-before-dispatch", "unreadable-terminal"])
@@ -5537,7 +5552,9 @@ def test_another_login_sees_only_a_count_of_failed_saves(
     assert first["queued_write"]["ref"] not in str(other_result)
     with restored._condition:
         assert restored._condition.wait_for(lambda: not restored._scope_index_needed, timeout=5)
-    assert len(rebuilt) == 3 and all(worker != save_thread for worker in rebuilt)
+    # The failed build, one batch and the ready mark make three; a save that lands mid-build, or a batch
+    # that outlasts its work deadline, adds a further pass, so the count is a floor.
+    assert len(rebuilt) >= 3 and all(worker != save_thread for worker in rebuilt)
     with write_intake._store(vault, mode="read") as database:
         assert write_intake.write_intake_access.indexed(database)
     for marker in range(968, 971):

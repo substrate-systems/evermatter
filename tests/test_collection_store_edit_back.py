@@ -2509,3 +2509,20 @@ def test_an_owner_restoring_a_held_views_published_bytes_is_found_by_the_sweep(s
     with sqlite3.connect(store.connection.execute("PRAGMA database_list").fetchone()[2]) as reader:
         reader.row_factory = sqlite3.Row
         assert view in edit_back.changed_views(reader, store.root)[0]
+
+
+def test_a_deletion_seen_while_a_census_runs_is_held_by_that_census(store):
+    """Defect: a deletion seen before a census completed lost its settle record, and each recheck missed the census."""
+    _, path = appended(store)
+    store.reconcile_views()
+    runner = edit_back.EditBack()
+    runner.hints(store, (), True)
+    path.unlink()
+    runner.notify(store, {path.relative_to(store.root).as_posix()})
+    # One second per turn makes a census shorter than one full pass, as on a small vault.
+    for turn in range(300):
+        runner.run(store, now=float(turn))
+        if holds(store):
+            break
+    assert [code for _, code, _ in holds(store)] == ["VIEW_DELETED"]
+    assert turn < edit_back.FULL_PASS_SECONDS  # held by the census already running, not a later one

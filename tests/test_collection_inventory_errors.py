@@ -222,24 +222,27 @@ def test_a_reference_that_escapes_the_vault_still_reports_the_vault_boundary(
     assert error.remediation is None
 
 
-def test_a_bare_title_is_not_reported_as_a_path_that_escaped_the_vault(
-    tmp_path: Path,
+@pytest.mark.parametrize("surface", ["records", "planning"])
+def test_a_bare_title_miss_reports_the_connected_catalogue(
+    tmp_path: Path, surface: str,
 ) -> None:
     from evermatter.plan_memory import plan_memory
+    from evermatter.record_memory import record_memory
 
     _seed_records_collection(tmp_path)
     _seed_planning_collection(tmp_path)
 
+    query = record_memory if surface == "records" else plan_memory
     with pytest.raises(OpError) as raised:
-        plan_memory(tmp_path, "query", collection="Unplanned work")
+        query(tmp_path, "query", collection="Unplanned work")
 
     error = raised.value
     assert error.code == "INVALID_COLLECTION_PATH"
-    assert error.message == (
-        "collection reference must be a collection's title or its `_collection.md` manifest path; "
-        "no collection has this title"
+    assert error.message == "This collection title is unavailable in the connected catalogue."
+    assert error.remediation == (
+        "Check the connected vault if you used this collection before. "
+        "Use a collection title, manifest path, or UUID from the current catalogue."
     )
-    assert error.remediation == "pass an existing collection's title, or its manifest path or UUID"
 
 
 def test_a_product_reference_that_selects_no_collection_names_the_accepted_forms(

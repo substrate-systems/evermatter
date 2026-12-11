@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import codecs
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
@@ -61,13 +62,17 @@ SNIFF_BYTES = 8192
 #: The MCP skills extension's limits on one skill: a manifest of at most 512 files, `SKILL.md` included, and 16 MiB in all.
 SERVED_MAX_FILES = 512
 SERVED_MAX_BYTES = 16 * 1024 * 1024
+#: Skills per batch that walks and releases folders: one page of the extension's list, and one budgeted chunk of the
+#: audit, so a cold page and an audit chunk bound the same work.
+SKILLS_PER_PAGE = 50
 
 _NONE = FolderFiles((), 0, True)
 _NO_WALK = Walk((), True, True)
 _CACHE_MAX = 4096
 _LOCK = threading.Lock()
-#: Whether a file is text, by vault and ref, kept with the size and modification time it was decided for.
-_TEXT: dict[tuple[str, str], tuple[int, float, bool]] = {}
+#: Whether a file is text, by vault and ref, kept with the size and modification time it was decided for. The least
+#: recently used answer leaves first: clearing all of it when full made an audit of many skills drop every answer.
+_TEXT: OrderedDict[tuple[str, str], tuple[int, float, bool]] = OrderedDict()
 
 
 def list_files(root: Path, skill_path: str, *, limit: int = BLOCK_FILES) -> FolderFiles:
@@ -173,6 +178,8 @@ def is_text(root: Path, file: FolderFile) -> bool:
     key = (str(root), file.ref)
     with _LOCK:
         known = _TEXT.get(key)
+        if known is not None:
+            _TEXT.move_to_end(key)
     if known is not None and known[:2] == (file.size, file.modified):
         return known[2]
     try:
@@ -188,7 +195,8 @@ def is_text(root: Path, file: FolderFile) -> bool:
     except UnicodeDecodeError:
         text = False
     with _LOCK:
-        if len(_TEXT) >= _CACHE_MAX:
-            _TEXT.clear()
         _TEXT[key] = (file.size, file.modified, text)
+        _TEXT.move_to_end(key)
+        if len(_TEXT) > _CACHE_MAX:
+            _TEXT.popitem(last=False)
     return text

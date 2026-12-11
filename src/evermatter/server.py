@@ -67,6 +67,7 @@ from .server_transfer import (
     register_cloud_download_route,
     register_cloud_import_recipient_route,
     register_cloud_upload_route,
+    register_cloud_upload_session_routes,
     register_transfer_routes,
 )
 from .server_transport import PrimeMcpSSEMiddleware
@@ -727,7 +728,7 @@ class CallTraceMiddleware(Middleware):
 
         # The wall clock the *caller* experiences: everything this middleware
         # does, not just the leaf. `duration_ms` below measures the leaf alone
-        # (it is what the prose trace and `exomem_tool_duration_ms` have always
+        # (it is what the prose trace and `evermatter_tool_duration_ms` have always
         # reported, and changing that would silently redefine a live metric), so
         # a slow guard or a slow `edit_memory` normalization would sit entirely
         # outside it. The ledger carries both, and the gap between them is
@@ -1306,6 +1307,8 @@ def build_server(
         if upload_bridge:
             register_cloud_upload_route(mcp, vault_root=runtime.vault_root)
             register_cloud_download_route(mcp, vault_root=runtime.vault_root)
+            if cloud_origin.upload_sessions_enabled():
+                register_cloud_upload_session_routes(mcp, vault_root=runtime.vault_root)
         if cloud_origin.verification_enabled():
             register_cloud_import_recipient_route(
                 mcp, vault_root=runtime.vault_root,

@@ -1637,6 +1637,83 @@ def test_the_chart_env_gives_every_cell_the_proof_key_and_only_the_listed_cells_
     assert proof_keyed == dict.fromkeys(("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc"), public_key)
 
 
+# --- Resumable upload sessions: the switch, the cap and the two gateway routes ---
+
+SESSION_ARGS = (*UPLOAD_ARGS, "--set-json",
+                f'cloudGateway.uploadSessions={{"cellIds":["{UPLOAD_CELLS[0]}"],"maxGiB":10}}')
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_upload_sessions_render_the_switch_the_cap_and_the_routes() -> None:
+    documents = _helm_template(*SESSION_ARGS)
+    assert _container_env(documents, "exomem-cloud-gateway")["EVERMATTER_CLOUD_UPLOAD_SESSIONS_ENABLED"]["value"] == "true"
+    cellctl_env = _container_env(documents, "cellctl")
+    assert json.loads(cellctl_env["CELLCTL_UPLOAD_SESSION_CELL_IDS"]["value"]) == [UPLOAD_CELLS[0]]
+    assert cellctl_env["CELLCTL_UPLOAD_SESSION_MAX_BYTES"]["value"] == str(10 * 2**30)
+    routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    (sessions,) = [route for route in routes if "/upload/sessions" in route["match"]]
+    assert sessions["match"] == "Host(`mcp.example.test`) && PathPrefix(`/upload/sessions`)"
+    # The trusted-ingress header only, the /upload rule's shape: no body limit or buffering.
+    assert sessions["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}]
+    assert sessions["services"] == [CLOUD_GATEWAY_SERVICE]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_upload_sessions_render_nothing_by_default() -> None:
+    documents = _helm_template(*UPLOAD_ARGS)
+    gateway_env = _container_env(documents, "exomem-cloud-gateway")
+    assert not any(name.endswith("CLOUD_UPLOAD_SESSIONS_ENABLED") for name in gateway_env)
+    cellctl_env = _container_env(documents, "cellctl")
+    assert "CELLCTL_UPLOAD_SESSION_CELL_IDS" not in cellctl_env
+    assert "CELLCTL_UPLOAD_SESSION_MAX_BYTES" not in cellctl_env
+    routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert not any("/upload/sessions" in route["match"] for route in routes)
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_session_env_selects_only_the_listed_cells(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from cellctl.main import build_cluster_config
+    from cellctl.manifests import CellManifestSpec, render_statefulset
+
+    public_key = Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+    env = _cellctl_env(_helm_template(*SESSION_ARGS))
+    monkeypatch.setenv("CELLCTL_B2_BUCKET_NAME", "bucket")
+    monkeypatch.setenv("CELLCTL_B2_ENDPOINT", "https://s3.example")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME", "backup-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_STAGING_BUCKET_NAME", "staging-bucket")
+    monkeypatch.setenv("CELLCTL_CELL_DATA_ENDPOINT", "https://s3.cell-data.example")
+    monkeypatch.setenv("CELLCTL_UPLOAD_CELL_IDS", env["CELLCTL_UPLOAD_CELL_IDS"])
+    # Kubernetes resolves the secretKeyRef; the test stands in for it with a generated key.
+    monkeypatch.setenv("CELLCTL_UPLOAD_PUBLIC_KEY", public_key)
+    monkeypatch.setenv("CELLCTL_UPLOAD_SESSION_CELL_IDS", env["CELLCTL_UPLOAD_SESSION_CELL_IDS"])
+    monkeypatch.setenv("CELLCTL_UPLOAD_SESSION_MAX_BYTES", env["CELLCTL_UPLOAD_SESSION_MAX_BYTES"])
+    config = build_cluster_config()
+
+    rendered = {}
+    for cell_id in (*UPLOAD_CELLS, "cccccccccccccccc"):
+        spec = CellManifestSpec(cell_id=cell_id, image="registry.example/cell@sha256:" + "0" * 64,
+                                replicas=1, read_only=False,
+                                upload_session_max_bytes=config.upload_session_max_bytes_for_cell(cell_id))
+        pod = render_statefulset(spec)["spec"]["template"]["spec"]
+        cell_env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+        rendered[cell_id] = (cell_env.get("EXOMEM_CLOUD_UPLOAD_SESSIONS"),
+                             cell_env.get("EXOMEM_UPLOAD_SESSION_MAX_BYTES"))
+    # The canary alone serves sessions; the other upload cell and a plain cell get neither setting.
+    assert rendered == {
+        "aaaaaaaaaaaaaaaa": ("1", str(10 * 2**30)),
+        "bbbbbbbbbbbbbbbb": (None, None),
+        "cccccccccccccccc": (None, None),
+    }
+    # A session cell outside the upload cells holds no upload key, so it would serve nothing: refused at start.
+    monkeypatch.setenv("CELLCTL_UPLOAD_SESSION_CELL_IDS", '["cccccccccccccccc"]')
+    with pytest.raises(ValueError, match="upload session cells"):
+        build_cluster_config()
+
+
 # --- The gateway's proof key and the control plane's operation-grant key, as cellctl holds them ---
 
 PUBLIC_KEY_SECRET = {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
@@ -1982,7 +2059,8 @@ def test_the_operation_grant_key_list_refuses_what_cellctl_would_not_start_on(ke
 def test_the_upload_route_posts_to_the_gateway_without_buffering_and_traefik_waits_for_the_body() -> None:
     documents = _helm_template(*UPLOAD_ARGS)
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    (upload,) = [route for route in routes if "/upload" in route["match"]]
+    # The session routes also contain "/upload"; the one-shot route is the exact Path.
+    (upload,) = [route for route in routes if "Path(`/upload`)" in route["match"]]
     assert upload["match"] == "Host(`mcp.example.test`) && Path(`/upload`) && Method(`POST`)"
     # The trusted-ingress header only: a buffering middleware would take the whole body
     # onto the edge pod before the gateway checks the handoff.
@@ -2014,7 +2092,7 @@ def test_the_import_recipient_lookup_uses_the_trusted_gateway_without_upload_enr
 # --- Additional hostnames: the gateway serves and accepts a second host while the first keeps working ---
 
 OLD_HOST, NEW_HOST = "mcp.example.test", "mcp.new.example.test"
-# Uploads, the functional health route and the OpenAI domain challenge are optional routes;
+# Uploads, their sessions, the functional health route and the OpenAI domain challenge are optional routes;
 # turn all three on so every route renders.
 EVERY_ROUTE_ARGS = (
     *UPLOAD_ARGS,
@@ -2230,12 +2308,9 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     listed = main.build_cluster_config()
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
-    for name, value in cellctl_env("--set", "cellctl.storeMigrationFleetDefault=true").items():
-        monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match="fleet default"):
-        main.build_cluster_config()
+    # Helm refuses a true fleet default until task 7.5; test_store_migration.py keeps cellctl's own refusal.
     for value, bad in (("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
-                       ("storeMigrationRollbackCellIds", [canary, canary])):
+                       ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")
         assert result.returncode != 0 and value in result.stderr, (value, result.stderr)
 
