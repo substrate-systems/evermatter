@@ -8,7 +8,9 @@ import yaml
 from evermatter import knowledge_packs
 
 
-@pytest.mark.parametrize("body", [b'{"selected_pack_ids": 5}', b"\xff"], ids=["not-a-list", "invalid-utf8"])
+@pytest.mark.parametrize(
+    "body", [b'{"selected_pack_ids": 5}', b"\xff"], ids=["not-a-list", "invalid-utf8"]
+)
 def test_invalid_saved_packs_report_the_read_failure(tmp_path: Path, body: bytes) -> None:
     path = tmp_path / "Knowledge Base/_Packs/selected-packs.json"
     path.parent.mkdir(parents=True)

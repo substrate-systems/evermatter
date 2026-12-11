@@ -31,7 +31,7 @@ from .vault import (
 )
 
 if TYPE_CHECKING:
-    from .collection_store.runtime import CollectionWriter
+    from .collection_store.writer import CollectionWriter
 
 FAMILY = "workflow"
 SCHEMA_VERSION = 1

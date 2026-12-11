@@ -38,6 +38,7 @@ from . import knowledge_packs as knowledge_packs_module
 from . import overview as overview_module
 from . import personalize as personalize_module
 from .cli_ops import OpError
+from .vault import PathGuardError
 from .collection_store.connection import CollectionStoreError
 from .env_compat import (
     canonical_settings,
@@ -754,13 +755,18 @@ def run_setup(
     existing_store = store_mode.store_mode_active(vault_path)
     scan = None
     saved_packs = None
+    pack_guard = None
     available_packs = knowledge_packs_module.list_builtin_packs()
     try:
         target_layout, is_vault = init_module.layout_for(vault_path)
     except LayoutError:
         target_layout = None
     if existing_store:
-        saved_packs = knowledge_packs_module.selected_pack_state(vault_path)
+        try:
+            saved_packs, pack_guard = knowledge_packs_module.selected_pack_state_for_write(vault_path)
+        except (OSError, PathGuardError) as error:
+            report("packs", f"[failed: Could not read the saved pack choices. {error}]")
+            return finish()
         packs = saved_packs["packs"] if not saved_packs["warnings"] else []
         report("scan", "[skipped: existing store]")
     else:
@@ -867,7 +873,7 @@ def run_setup(
             selection = admission.store_mode_route(
                 vault_path, "setup pack selection",
                 lambda _session, _token, writer: knowledge_packs_module.write_selected_packs(
-                    vault_path, selected_ids, source="setup", writer=writer,
+                    vault_path, selected_ids, source="setup", writer=writer, guard=pack_guard,
                 ),
                 operator=False,
             )
@@ -881,6 +887,9 @@ def run_setup(
         report("packs", status)
     except OpError as error:
         report("packs", f"[failed: {error.message} {error.remediation}]")
+        return finish()
+    except PathGuardError as error:
+        report("packs", f"[failed: Could not save the selected packs. {error}. Rerun setup.]")
         return finish()
     except (knowledge_packs_module.PackSelectionError, CollectionStoreError) as e:
         report("packs", f"[failed: {e}]")

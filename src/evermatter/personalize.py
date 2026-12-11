@@ -89,6 +89,7 @@ class PersonalizeReport:
         return not self.needs_write
 
     def as_dict(self) -> dict:
+        handback = {"lease": "expires", "lease_reason": self.lease_reason} if self.lease_reason else {}
         return {
             "vault": self.vault,
             "access_path": self.access_path,
@@ -97,6 +98,7 @@ class PersonalizeReport:
             "add_excluded": list(self.add_excluded),
             "wrote": self.wrote,
             "cap_omitted": self.cap_omitted,
+            **handback,
         }
 
 
@@ -354,19 +356,20 @@ def personalize_main(argv: list[str]) -> int:
     cli_fence.require("personalize", Path(vault).expanduser())
 
     from .cli_ops import OpError
+    from .governance.principal import library_scope
 
     try:
-        if args.json:
-            import json
+        with library_scope():
+            if args.json:
+                import json
 
-            try:
                 report = personalize(vault, apply=not args.dry_run)
-            except PersonalizeError as e:
-                print(f"personalize: {e}", file=sys.stderr)
-                return 1
-            print(json.dumps(report.as_dict(), indent=2))
-            return 0
-        return run_personalize(vault=vault, yes=args.yes, dry_run=args.dry_run)
+                print(json.dumps(report.as_dict(), indent=2))
+                return 0
+            return run_personalize(vault=vault, yes=args.yes, dry_run=args.dry_run)
+    except PersonalizeError as error:
+        print(f"personalize: {error}", file=sys.stderr)
+        return 1
     except OpError as error:
         print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
         return 1

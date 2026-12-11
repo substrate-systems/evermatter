@@ -20,7 +20,7 @@ from . import capabilities, operation_entries, semantic_language_registry
 from .entity_types import ENTITY_TYPE_IDS, load_entity_types
 from .kbdir import managed_join, managed_root_label
 from .text_scripts import comparison_words
-from .vault import PlannedWrite, batch_atomic_write, kb_root
+from .vault import PathGuard, PlannedWrite, batch_atomic_write, kb_root, read_guarded_bytes
 from .vocabulary import registry as vocabulary_registry
 
 if TYPE_CHECKING:
@@ -524,20 +524,17 @@ def _pack_summaries(pack_ids: tuple[str, ...]) -> list[dict]:
     ]
 
 
-def selected_pack_state(root: Path | str) -> dict:
-    """Read selected packs, falling back to the default when no manifest exists."""
-    root_path = Path(root)
-    rel = _selection_rel_path()
-    path = _selection_path(root_path)
+def _selection_state(contents: bytes | None, read_error: OSError | None = None) -> dict:
     warnings: list[str] = []
     source = "default"
     updated: str | None = None
     pack_ids: tuple[str, ...] = (DEFAULT_PACK_ID,)
-    manifest_present = path.is_file()
 
-    if manifest_present:
+    if read_error is not None:
+        warnings.append(f"selected-pack manifest ignored: {read_error}")
+    if contents is not None:
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(contents.decode("utf-8"))
             if not isinstance(raw, dict):
                 raise PackSelectionError("INVALID_PACK_SELECTION", "expected a JSON object")
             stored_ids = raw.get("selected_pack_ids")
@@ -549,7 +546,7 @@ def selected_pack_state(root: Path | str) -> dict:
             updated_raw = raw.get("updated")
             updated = str(updated_raw) if updated_raw else None
             pack_ids = normalize_pack_ids(stored_ids)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, PackSelectionError) as e:
+        except (UnicodeDecodeError, json.JSONDecodeError, PackSelectionError) as e:
             warnings.append(f"selected-pack manifest ignored: {e}")
             pack_ids = (DEFAULT_PACK_ID,)
             source = "default"
@@ -557,8 +554,8 @@ def selected_pack_state(root: Path | str) -> dict:
 
     return {
         "schema_version": PACK_SELECTION_SCHEMA_VERSION,
-        "path": rel,
-        "manifest_present": manifest_present,
+        "path": _selection_rel_path(),
+        "manifest_present": contents is not None or read_error is not None,
         "selected_pack_ids": list(pack_ids),
         "source": source,
         "updated": updated,
@@ -566,6 +563,30 @@ def selected_pack_state(root: Path | str) -> dict:
         "warnings": warnings,
         "workflow_contract": workflow_contract_projection(),
     }
+
+
+def selected_pack_state(root: Path | str) -> dict:
+    """Read selected packs, falling back to the default when no manifest exists."""
+    path = _selection_path(Path(root))
+    if not path.is_file():
+        return _selection_state(None)
+    try:
+        contents = path.read_bytes()
+    except FileNotFoundError:
+        contents = None
+    except OSError as error:
+        return _selection_state(None, error)
+    return _selection_state(contents)
+
+
+def selected_pack_state_for_write(root: Path) -> tuple[dict, PathGuard]:
+    """Read the exact pack choice that a subsequent guarded replacement may update."""
+    try:
+        contents, guard = read_guarded_bytes(root, _selection_path(root))
+    except FileNotFoundError:
+        contents = None
+        guard = PathGuard.capture(root, _selection_rel_path(), leaf_policy="absent")
+    return _selection_state(contents), guard
 
 
 def workflow_contract_projection() -> dict[str, Any]:
@@ -582,6 +603,7 @@ def write_selected_packs(
     source: str = "setup",
     today: dt.date | None = None,
     writer: CollectionWriter | None = None,
+    guard: PathGuard | None = None,
 ) -> dict:
     """Persist selected packs under the managed layer."""
     root_path = Path(root)
@@ -604,6 +626,7 @@ def write_selected_packs(
     write = PlannedWrite(
         path=_selection_path(root_path),
         content=json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+        guard=guard,
     )
     if writer is None:
         batch_atomic_write([write], vault_root=root_path)

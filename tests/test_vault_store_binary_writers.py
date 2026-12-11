@@ -799,6 +799,7 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
                 puts=(
                     write.PagePut(legacy, source.read_bytes()),
                     write.PagePut("Knowledge Base/index.md", b"# My own index\n"),
+                    write.PagePut("Knowledge Base/Entities/People/Example.MD", b"# Example\n"),
                 ),
             ),
         )
@@ -812,6 +813,7 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
 
     scaffold_index = init_module.scaffold_markdown(init_module._SCAFFOLD / "index.md", Layout.NESTED).encode("utf-8")
     assert read.owned_bytes(stored, "Knowledge Base/index.md") == scaffold_index
+    assert b"People (1)" in read.owned_bytes(stored, "Knowledge Base/Entities/index.md")
     assert "Knowledge Base/index.md" in overlay["created"]
     assert relative in preview["removed"]
     assert applied["removed"] == preview["removed"]

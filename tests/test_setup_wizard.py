@@ -19,8 +19,11 @@ import pytest
 import test_vault_store_default_migration as default_migration_tests
 from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
-from evermatter import client_config, init, knowledge_packs, layout, prominence, setup_wizard, workflow_contracts
+from evermatter import (
+    client_config, init, knowledge_packs, layout, prominence, setup_wizard, workflow_contracts, writer_lease,
+)
 from evermatter.__main__ import main
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability
 from evermatter.vault import read_guarded_text
 from evermatter.vault_store import default_migration, mode as store_mode, read
@@ -178,6 +181,58 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
         assert workflow_contracts.migration_required(vault_root) is (opening_state == "legacy")
     if opening_state == "legacy":
         assert read_guarded_text(vault_root, marker)[0] == "schema_version: 1\nreview_required: true\n"
+
+
+def test_setup_preserves_a_pack_choice_saved_after_it_shows_the_defaults(vault_root, tmp_path):
+    init.init_vault(vault_root)
+    knowledge_packs.write_selected_packs(vault_root, ["personal-records"])
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    path = vault_root / "Knowledge Base/_Packs/selected-packs.json"
+    newer = b'{"selected_pack_ids":["technical"],"source":"owner"}\n'
+
+    def choose(prompt):
+        assert prompt == "Packs: "
+        path.write_bytes(newer)
+        return ""
+
+    code, output = _setup(
+        vault_root, tmp_path / "home", Recorder(), yes=False, input_fn=choose,
+        learning_instruction=False, skip_claude_register=True,
+    )
+
+    assert code == 1
+    assert "Could not save the selected packs" in output and "Rerun setup" in output
+    assert path.read_bytes() == newer
+
+
+def test_personalize_cli_reports_the_committed_store_policy_when_handback_is_lost(
+    vault_root, capsys, monkeypatch,
+):
+    init.init_vault(vault_root)
+    sibling = vault_root / "Manuals"
+    sibling.mkdir()
+    (sibling / "Guide.md").write_text("# A guide\n", encoding="utf-8")
+    default_migration.migrate_new_vault(vault_root, why="personalize fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    close = writer_lease.LeaseManager.close
+
+    def lost_handback(manager, **kwargs):
+        close(manager, **kwargs)
+        raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "The hand-back response was lost.",
+                      "Wait for the writer lease to expire.")
+
+    capsys.readouterr()
+
+    arguments = ["personalize", "--vault", str(vault_root), "--yes", "--json"]
+    with monkeypatch.context() as run:
+        run.setattr(writer_lease.LeaseManager, "close", lost_handback)
+        assert Context().run(main, arguments) == 0
+
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["wrote"] and receipt["add_readonly"] == ["Manuals"]
+    assert receipt["lease"] == "expires" and receipt["lease_reason"] == "WRITER_COORDINATOR_UNAVAILABLE"
+    with read.snapshot(vault_root) as view:
+        assert view.binary("Knowledge Base/_access.yaml") is not None
 
 
 def test_fresh_vault_happy_path(tmp_path: Path) -> None:

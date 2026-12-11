@@ -35,7 +35,7 @@ from .vault import (
 )
 
 if TYPE_CHECKING:
-    from .collection_store.runtime import CollectionWriter
+    from .collection_store.writer import CollectionWriter
 
 _SCAFFOLD = Path(__file__).parent / "_scaffold"
 
@@ -519,8 +519,8 @@ def init_vault(
     kb = managed_root(vault_root)
     if not fresh_vault and not force:
         raise FileExistsError(
-            f"{vault_root} already holds a vault. Pass force=True to overlay the scaffold "
-            "(existing files are kept), or choose an empty vault."
+            f"{vault_root} already holds a vault. Use --force to replace its scaffold files, "
+            "or choose an empty vault."
         )
 
     created: list[str] = []
