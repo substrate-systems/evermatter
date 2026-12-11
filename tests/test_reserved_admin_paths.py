@@ -408,6 +408,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "media-jobs-store",
         "media-previews",
         "membership-revision",
+        "matter-bindings",
         "ownership-review",
         "write-intake-store",
         "procedure-approval-key",

@@ -72,6 +72,9 @@ CONNECTOR_BOUNDARY_REQUIREMENT_NAME = ".connector-boundary.json"
 # The applied membership revision of a Cloud workspace; governance/workspace_members.py owns the file.
 MEMBERSHIP_REVISION_DESCRIPTOR_ID = "membership-revision"
 MEMBERSHIP_REVISION_NAME = ".membership-revision"
+# Which walled matter each work context of a Cloud workspace member holds; governance/matter_bindings.py owns the tree.
+MATTER_BINDINGS_DESCRIPTOR_ID = "matter-bindings"
+MATTER_BINDINGS_DIRNAME = ".matter-bindings"
 # Fixed suffix for the owner's portable relationship files.
 RELATIONS_FILE_DESCRIPTOR_ID = "store-relationships"
 RELATIONS_FILE_SUFFIX = ".evermatter-relations.jsonl"
@@ -754,6 +757,13 @@ _REGISTRY = (
         # would serve a shared workspace as its owner until the control plane delivers it again.
         rebuildable=False,
         exact=(MEMBERSHIP_REVISION_NAME,),
+    ),
+    InternalStateDescriptor(
+        MATTER_BINDINGS_DESCRIPTOR_ID, "governance.matter_bindings", StatePlacement.EXTERNAL_STATE,
+        # A binding is the only record of the matter a work context already holds. A restored cell that lost it
+        # would let a context that read one matter select another, across the wall.
+        rebuildable=False,
+        trees=(MATTER_BINDINGS_DIRNAME,),
     ),
     InternalStateDescriptor(
         "face-index", "face_store", StatePlacement.EXTERNAL_STATE,

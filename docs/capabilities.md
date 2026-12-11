@@ -84,7 +84,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | --- | ---: | --- | --- | --- | --- | --- | --- | --- |
 | served_context | 2 | REST, CLI | read | no | - | served_context | served_context_id | Inspect retained composed response metadata with verified owner authority. |
 | configure_memory | 1 | REST, CLI | write | yes | - | configure_memory | action, prominence, expected_revision, context, response_detail | Inspect or change saved Evermatter engagement for this vault. |
-| memory_settings | 1 | MCP | write | no | - | memory_settings | change, reset, context, why, response_detail | See and change how Evermatter works for the person, and what it is doing now. |
+| memory_settings | 1 | MCP | write | no | - | memory_settings | change, reset, context, why, matter, close_context, response_detail | See and change how Evermatter works for the person, and what it is doing now. |
 | inspect_captured_sources | 1 | MCP, REST, CLI | read | no | - | inspect_captured_sources | system*, record_id, cursor, limit | List canonical captured revisions with complete-publication and exact-index observations. |
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |

@@ -485,7 +485,7 @@ def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
     """
     from .. import cloud_origin
     from ..cloud_cell import issuer_family
-    from . import policy, workspace_members
+    from . import matter_bindings, policy, workspace_members
 
     owner = cloud_owner_principal(cell_id, surface=surface)
     if owner.audience_id != OWNER_AUDIENCE:
@@ -519,10 +519,12 @@ def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
             audience_id=normalize_audience(subject=member.actor, issuer=MEMBER_ISSUER),
             surface=surface, issuer_family=issuer_family(cell_id),
         )
-    return replace(
+    resolved = replace(
         cloud_origin.with_origin(who),
         workspace_member=WorkspaceMember(member.actor, member.context_id, member.membership_revision),
     )
+    matter_bindings.require_open(root, resolved)
+    return resolved
 
 
 def resolve_mcp_principal() -> RequestPrincipal:

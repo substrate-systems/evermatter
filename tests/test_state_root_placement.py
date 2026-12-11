@@ -57,6 +57,7 @@ def _constructor_map():
         write_intake,
     )
     from evermatter.governance import (
+        matter_bindings,
         projection_measurement_store,
         projection_store,
         projections,
@@ -106,6 +107,9 @@ def _constructor_map():
         "maintenance-jobs-store": (maintenance_jobs.store_path,),
         "write-intake-store": (write_intake.store_path,),
         "membership-revision": (workspace_members.record_path,),
+        "matter-bindings": (
+            lambda root: matter_bindings.record_path(root, matter_bindings.Holder("a", "b", "c", "d")),
+        ),
         "media-jobs-store": (media_jobs.job_store_path, media_jobs.worker_lock_path),
         "media-previews": (media_previews.store_path,),
         "governance-store": (index_paths.governance_sidecar_path,),
@@ -178,6 +182,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "lexical-staged",
     "lexical-staged-lock",
     "maintenance-jobs-store",
+    "matter-bindings",
     "membership-revision",
     "media-jobs-store",
     "media-previews",
@@ -389,6 +394,7 @@ def test_the_vault_backup_stages_exactly_the_families_declared_not_rebuildable()
         "source-import-intents",
         "write-intake-store",
         "membership-revision",
+        "matter-bindings",
         "face-people",
         "face-deletion",
         "writer-lease-coordinator",

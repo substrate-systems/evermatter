@@ -1378,6 +1378,9 @@ class MemorySettings(Wire):
         default=None,
         description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
     why: str | None = Field(default=None, description="Why the person wants it; kept with a notice change.")
+    # Each refusal names the fix (send it alone, start a new conversation), so the descriptions carry only the what.
+    matter: str | None = Field(default=None, description="Shared workspace: the matter id, from the shown choices, to work in.")
+    close_context: bool | None = Field(default=None, description="A product ending this conversation for good.")
     detail: Detail | None = _DETAIL
 
 
@@ -1389,6 +1392,8 @@ def _memory_settings(wire: dict[str, Any], ctx: Context) -> Translated:
             "reset": wire.get("reset"),
             "context": wire.get("context"),
             "why": wire.get("why"),
+            "matter": wire.get("matter"),
+            "close_context": wire.get("close_context"),
             "response_detail": wire.get("detail"),
         }.items()
         if value is not None

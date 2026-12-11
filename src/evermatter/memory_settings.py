@@ -379,7 +379,18 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence
+    walls = _matter_view()
+    if walls is not None:
+        reply["matter"] = walls
     return reply
+
+
+def _matter_view() -> dict[str, Any] | None:
+    """The walled matter this conversation works in and the ones it can select, for a workspace member only."""
+    from .governance import matter_bindings
+    from .governance.principal import effective_principal
+
+    return matter_bindings.view(effective_principal())
 
 
 def _why_text(why: object) -> str:
@@ -530,17 +541,23 @@ def op_memory_settings(
     reset: list[str] | None = None,
     context: str | None = None,
     why: str | None = None,
+    matter: str | None = None,
+    close_context: bool | None = None,
 ) -> dict:
     """See and change how Evermatter works for the person, and what it is doing now.
 
     No arguments: show the settings and the current state. `change` sets settings
     by name, `reset` returns settings to their defaults; together they are refused.
     `context` reaches the other context's involvement. A change replies with the
-    show reply after the change.
+    show reply after the change. In a shared workspace, `matter` selects the walled
+    matter this conversation works in, and `close_context` lets a product close the
+    conversation; each goes alone.
     """
     from . import prominence_preferences
     from .command_surface import mcp_session_id
 
+    if matter is not None or close_context:
+        return _work_context(change, reset, context, why, matter, close_context)
     context = _context(context)
     if not reset:
         # An empty reset names nothing to reset, so the call is a change or a show.
@@ -609,6 +626,24 @@ def op_memory_settings(
     if replaced:
         reply["replaced"] = replaced
     return reply
+
+
+def _work_context(change, reset, context, why, matter, close_context) -> dict[str, Any]:
+    """Select this conversation's matter, or close the conversation: work-context state, never a saved setting."""
+    from .governance import matter_bindings
+    from .governance.principal import effective_principal
+
+    if change is not None or reset or context is not None or why is not None or (matter is not None and close_context):
+        raise OpError(
+            "INVALID_SETTINGS_ARGUMENTS",
+            "matter and close_context each go alone; send settings changes in a separate call.",
+        )
+    who = effective_principal()
+    if close_context:
+        return matter_bindings.end(who)
+    if not isinstance(matter, str) or not matter.strip():
+        raise OpError("INVALID_SETTINGS_ARGUMENTS", "matter names a matter by its id.")
+    return matter_bindings.choose(who, matter.strip())
 
 
 def _prior_values(vault_root: Path, applied: str) -> dict[str, Any]:

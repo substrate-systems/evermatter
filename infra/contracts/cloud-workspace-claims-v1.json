@@ -28,7 +28,7 @@
         "context_id",
         "membership_revision"
       ],
-      "rules": "actor and context_id are canonical lowercase UUIDs; membership_revision is a JSON integer of 1 or more, never a boolean or a string; a cell that reads member claims refuses version 1 and any proof without them, and a cell that does not refuses version 2"
+      "rules": "actor and context_id are canonical lowercase UUIDs; membership_revision is a JSON integer of 1 or more, never a boolean or a string; a cell that reads member claims refuses version 1 and any proof without them, and a cell that does not refuses version 2. A direct connector's context_id is its grant_id; only a product that the operator marks a trusted context supplier declares a context_id of its own, so the cell treats a context_id other than grant_id as product-declared, and only such a context can close"
     },
     "request_sha256": "lowercase sha256 hex of the exact bytes the gateway forwards to the cell, with no re-serialization; the digest of the empty string for a request without a body",
     "purposes": {

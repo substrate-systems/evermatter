@@ -1010,6 +1010,14 @@
           "type": "string",
           "description": "Why the person wants it; kept with a notice change."
         },
+        "matter": {
+          "type": "string",
+          "description": "Shared workspace: the matter id, from the shown choices, to work in."
+        },
+        "close_context": {
+          "type": "boolean",
+          "description": "A product ending this conversation for good."
+        },
         "detail": {
           "enum": [
             "compact",

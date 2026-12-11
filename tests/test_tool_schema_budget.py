@@ -147,7 +147,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
 # each identity a text names and to create the Entity of the one it is about, 191 B each (teach-linking-on-public-writes);
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
-TOTAL_BUDGET = 37_790
+# `memory_settings.matter` and `memory_settings.close_context`, a workspace member's choice of the walled matter a
+# conversation works in and a product's close of its conversation, added 203 B on 2026-12-11
+# (govern-workspaces-and-releases); the total and the `memory_settings` ceiling round the measured wire up to 10.
+TOTAL_BUDGET = 38_000
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -176,7 +179,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # `maintenance.rewrite_identity` and `maintenance.rollback_identity` joined it
     # (rename-stored-identifiers-to-evermatter): 2,824 B.
     "manage_memory": 2830,
-    "memory_settings": 1030,
+    "memory_settings": 1220,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).

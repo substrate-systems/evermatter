@@ -3189,8 +3189,7 @@ def pending_identity_candidates(
         return candidates
     declared_purpose = _declared_purpose(root, who, purpose)
     try:
-        boundary = connector_boundary.snapshot(root, policy)
-        denied_scopes = boundary.denied_scopes(who) if boundary is not None else frozenset()
+        denied_scopes = connector_boundary.denied_for(connector_boundary.snapshot(root, policy), who)
     except connector_boundary.BoundaryUnavailable:
         denied_scopes = None
     # File release approvals cannot raise the policy ceiling; session grants can.
@@ -10771,7 +10770,7 @@ def preview_may_materialize(vault_root: Path, path: str, who: RequestPrincipal) 
         scopes = membership_module.evaluate_path_only(vault_root, path, policy, resolve_bytes=False).scope_ids
     except membership_module.MembershipUnresolved:
         return False
-    if boundary is not None and boundary.denied_scopes(who).intersection(scopes):
+    if connector_boundary.denied_for(boundary, who).intersection(scopes):
         return False
     decision = decide(
         scopes, audience=who.audience_id, purpose=_declared_purpose(vault_root, who, None), policy=policy,

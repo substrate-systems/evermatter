@@ -65,8 +65,13 @@ class Snapshot:
     writable: tuple[tuple[ClientBinding, frozenset[str]], ...] = ()
 
     def denied_scopes(self, who: RequestPrincipal) -> frozenset[str]:
+        """The scopes `who` may not read: its client entry's, and every walled scope but its work context's matter."""
         if who.administrative_ingress:
             return frozenset()
+        return self.configured_denied(who) | workspace_authority.walled(who)
+
+    def configured_denied(self, who: RequestPrincipal) -> frozenset[str]:
+        """The scopes that `who`'s client entry denies, or the default; the walls of its context are not among them."""
         if who.resolved and who.client_binding is not None and who.origin_session is not None:
             for binding, denied in self.clients:
                 if binding == who.client_binding:
@@ -74,12 +79,19 @@ class Snapshot:
         return self.default_denied_scope_ids
 
     def writable_scopes(self, who: RequestPrincipal) -> frozenset[str]:
-        """The scopes the matched client entry lets `who` write; none without an entry."""
+        """The scopes the matched client entry lets `who` write, less the walls of its work context; none without an entry."""
         if who.resolved and who.client_binding is not None and who.origin_session is not None:
             for binding, writable in self.writable:
                 if binding == who.client_binding:
-                    return writable
+                    return writable - workspace_authority.walled(who)
         return frozenset()
+
+
+def denied_for(current: Snapshot | None, who: RequestPrincipal) -> frozenset[str]:
+    """The scopes `who` may not read, armed or not: without a connector configuration, the walls of its work context."""
+    if current is not None:
+        return current.denied_scopes(who)
+    return frozenset() if who.administrative_ingress else workspace_authority.walled(who)
 
 
 def _object(pairs):
@@ -293,10 +305,10 @@ def _read_snapshot(
         raise BoundaryUnavailable() from error
 
 
-def _principal_identity(who: RequestPrincipal, current: Snapshot | None) -> tuple:
+def _principal_identity(who: RequestPrincipal, current: Snapshot | None, *, binding: bool = True) -> tuple:
     # The workspace authority's parts go before the revision, which callers read as the last element.
-    return (who.client_binding, who.origin_session, who.administrative_ingress, *workspace_authority.identity(who),
-            current.revision if current is not None else None)
+    return (who.client_binding, who.origin_session, who.administrative_ingress,
+            *workspace_authority.identity(who, binding=binding), current.revision if current is not None else None)
 
 
 def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = None) -> tuple:
@@ -306,8 +318,8 @@ def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | 
 def release_view(root: Path, who: RequestPrincipal) -> tuple[tuple, bool]:
     """Read the connector revision and access decision from one host snapshot."""
     current = snapshot(root)
-    unrestricted = not workspace_authority.restricted(who) and (current is None or not current.denied_scopes(who))
-    return _principal_identity(who, current), unrestricted
+    unrestricted = not workspace_authority.restricted(who) and not denied_for(current, who)
+    return _principal_identity(who, current, binding=False), unrestricted
 
 
 def ceiling_identity(root: Path, who: RequestPrincipal) -> tuple[str, ...] | None:
@@ -320,7 +332,7 @@ def ceiling_identity(root: Path, who: RequestPrincipal) -> tuple[str, ...] | Non
         current = snapshot(root)
     except BoundaryUnavailable:
         return None
-    return () if current is None else tuple(sorted(current.denied_scopes(who)))
+    return tuple(sorted(denied_for(current, who)))
 
 
 def admission_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = None) -> tuple:
@@ -336,7 +348,7 @@ def admission_identity(root: Path, who: RequestPrincipal, compiled: policy.Polic
     assignment = json.dumps((requirement or {}).get("vocabulary"), sort_keys=True,
                             separators=(",", ":"), ensure_ascii=False)
     if current is None:
-        return (frozenset(), None, assignment)
+        return (denied_for(None, who), None, assignment)
     return (current.denied_scopes(who), current.revision, assignment)
 
 
@@ -346,8 +358,7 @@ def unrestricted(root: Path, who: RequestPrincipal) -> bool:
     if workspace_authority.restricted(who):
         return False
     try:
-        current = snapshot(root)
-        return current is None or not current.denied_scopes(who)
+        return not denied_for(snapshot(root), who)
     except BoundaryUnavailable:
         return False
 
@@ -376,8 +387,7 @@ def decide_scopes(root: Path, who: RequestPrincipal, scope_ids, *, compiled: pol
     """
     try:
         scope_ids = frozenset(scope_ids)
-        current = snapshot(root, compiled)
-        denied = current.denied_scopes(who) if current is not None else frozenset()
+        denied = denied_for(snapshot(root, compiled), who)
         if mutation and (ceiling_refuses(root, who, scope_ids) or capture_refuses(scope_ids, capture)):
             return Decision(policy.DISCLOSURE_MIN)
         return Decision(policy.DISCLOSURE_MIN if denied.intersection(scope_ids) else policy.DISCLOSURE_MAX)
@@ -422,8 +432,7 @@ def permits(root: Path, path: str, who: RequestPrincipal, *, content: bytes | No
     """Admit a named file through the shared membership kernel before disclosure."""
     try:
         root = Path(root)
-        current = snapshot(root)
-        denied = current.denied_scopes(who) if current is not None else frozenset()
+        denied = denied_for(snapshot(root), who)
         if denied and not resolve_bytes and content is None:
             if root / path == activation_manifest.manifest_path(root):
                 return False
@@ -448,8 +457,7 @@ def permits_filter(root: Path, who: RequestPrincipal) -> Callable[[str], bool]:
     if scope is None:
         return lambda path: permits(root, path, who)
     try:
-        current = snapshot(root)
-        denied: frozenset[str] | None = current.denied_scopes(who) if current is not None else frozenset()
+        denied: frozenset[str] | None = denied_for(snapshot(root), who)
     except _ADMISSION_REFUSALS:
         denied = None
 
@@ -494,8 +502,7 @@ def _scope_sets_filter(root: Path, who: RequestPrincipal) -> Callable[[str, tupl
     """The one rule behind `permits_scope_sets` and `scopes_filter`; it reads the ceiling once."""
     root = Path(root)
     try:
-        current = snapshot(root)
-        denied = current.denied_scopes(who) if current is not None else frozenset()
+        denied = denied_for(snapshot(root), who)
     except _ADMISSION_REFUSALS:
         return lambda _path, _scope_sets: False
 
@@ -607,18 +614,19 @@ def write_ceiling(root: Path, who: RequestPrincipal) -> WriteCeiling | None:
     """The one definition of a restricted writer: `None` when the boundary does not confine `who`.
 
     A restricted writer is a non-owner under a non-empty policy, or any caller,
-    the owner included, whose connector entry denies a scope. Administrative ingress, an
-    unfenced owner client and every caller on a vault with an empty policy and no connector
-    configuration are not. Writable scopes come only from the host configuration.
+    the owner included, whose connector entry or work context's walls deny a scope. Administrative
+    ingress, an unfenced owner client and every caller on a vault with an empty policy and no connector
+    configuration are not. Writable scopes come only from the host configuration, less the walls.
     """
     if who.administrative_ingress:
         return None
     current = snapshot(root)
     non_owner = who.audience_id != OWNER_AUDIENCE
-    if current is None and not non_owner:
+    # A context behind a wall writes as a fenced owner does: the walls alone never leave a writer unconfined.
+    if current is None and not non_owner and not workspace_authority.walled(who):
         return None
     compiled = policy.load(root)
-    fenced = current is not None and bool(current.denied_scopes(who))
+    fenced = bool(denied_for(current, who))
     if not fenced and (compiled.empty or not non_owner):
         return None
     from . import egress

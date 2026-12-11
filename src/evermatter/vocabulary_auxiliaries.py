@@ -421,8 +421,7 @@ def primary_admission(
             raise target_unavailable()
         connector_boundary.require_write(root, primary_path, content=proposed_source.encode("utf-8"))
         compiled = policy.load(root)
-        boundary = connector_boundary.snapshot(root, compiled)
-        denied = boundary.denied_scopes(who) if boundary is not None else frozenset()
+        denied = connector_boundary.denied_for(connector_boundary.snapshot(root, compiled), who)
         if any(denied.intersection(membership.evaluate_metadata(subject, compiled)) for subject in subjects):
             raise target_unavailable()
         current, _ = vault.read_guarded_text(root, root / primary_path)

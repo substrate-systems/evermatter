@@ -143,6 +143,7 @@ _SCOPE_ALLOWED_FIELDS = frozenset(
         "constraint",
         "default_deny",
         "residual",
+        "walled",
         *_SCOPE_SELECTOR_FIELDS,
     }
 )
@@ -274,6 +275,10 @@ class Scope:
     #: other scope selects. A residual scope carries no selector or exclude
     #: fields, and a policy holds at most one (see `Policy.residual_scope_id`).
     residual: bool = False
+    #: When true, the scope is a matter behind a wall: a workspace member's work context reads at most one
+    #: walled scope, the matter it selected, and none before it selects one. A request without a member
+    #: is not subject to it (see `workspace_authority`).
+    walled: bool = False
     paths: tuple[str, ...] = ()
     projects: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
@@ -810,11 +815,11 @@ def canonical_compiled_bytes(policy: Policy) -> bytes:
     value = {
         "schema": "exomem.compiled-policy/v1",
         "fingerprint": policy.fingerprint,
-        # `residual` joins the bytes only when set, so a policy authored before the
-        # field existed keeps the authority bytes its stored digest was taken over.
+        # `residual` and `walled` join the bytes only when set, so a policy authored before
+        # the fields existed keeps the authority bytes its stored digest was taken over.
         "scopes": [
             {key: value for key, value in dataclasses.asdict(scope).items()
-             if key != "residual" or value}
+             if key not in ("residual", "walled") or value}
             for _scope_id, scope in sorted(policy.scopes.items())
         ],
         "rules": [dataclasses.asdict(rule) for rule in policy.rules],
@@ -2207,6 +2212,15 @@ def _parse_scope(data: dict[str, Any], rel: str) -> tuple[Scope | None, list[dic
                 _finding("invalid_field", f"{rel}:residual", "residual must be a boolean")
             )
 
+    # Presence-checked for the reason `default_deny` is: a mistyped wall must refuse the compile,
+    # never leave a matter readable beside another one.
+    walled = False
+    if "walled" in data:
+        if isinstance(data["walled"], bool):
+            walled = data["walled"]
+        else:
+            findings.append(_finding("invalid_field", f"{rel}:walled", "walled must be a boolean"))
+
     if doc_id is None:
         return None, findings
 
@@ -2217,6 +2231,7 @@ def _parse_scope(data: dict[str, Any], rel: str) -> tuple[Scope | None, list[dic
         constraint=constraint,
         default_deny=default_deny,
         residual=residual,
+        walled=walled,
         paths=_as_str_tuple(data.get("paths"), rel, "paths", findings),
         projects=_as_str_tuple(data.get("projects"), rel, "projects", findings),
         tags=_as_str_tuple(data.get("tags"), rel, "tags", findings),
