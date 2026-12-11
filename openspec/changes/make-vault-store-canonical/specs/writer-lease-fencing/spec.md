@@ -62,7 +62,7 @@ Doctor SHALL check the lease settings and the local coordinator, and SHALL requi
 
 ### Requirement: Exactly one active writer
 
-The coordinator SHALL grant at most one unexpired writer lease for a vault at a time. Every service process on the owning machine MAY serve reads, but only the process holding the current lease SHALL execute mutations.
+The coordinator SHALL grant at most one unexpired writer lease for a vault at a time. Every service process on the owning machine MAY serve reads, including a process on another state root that shares the coordinator, but only the process holding the current lease SHALL execute mutations.
 
 #### Scenario: Two processes request authority
 
@@ -76,7 +76,7 @@ The coordinator SHALL grant at most one unexpired writer lease for a vault at a 
 
 ### Requirement: Lease lifecycle and automatic takeover
 
-The active writer SHALL renew its bounded lease before expiry. Another process on the owning machine, such as a restarted service, SHALL be able to acquire the lease after the previous lease expires or is explicitly released.
+The active writer SHALL renew its bounded lease before expiry. Another process on the owning machine, such as a restarted service or a service on another state root that shares the coordinator, SHALL be able to acquire the lease after the previous lease expires or is explicitly released.
 
 #### Scenario: Healthy writer renews
 

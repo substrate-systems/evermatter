@@ -4,7 +4,7 @@
 
 General availability SHALL target one hosting node with one canonical live store and the existing single-writer lease. Consistent backup, explicit restore, local restart, managed upgrade and supported-reader compatibility SHALL remain required. No file-sync product or additional database host SHALL be a prerequisite.
 
-Cross-host takeover, replica transport, fleet custody and divergent-host reconciliation clauses in this change SHALL apply to a future deployment scope. They SHALL require a concrete, exercisable use case before activation or additional implementation. Deferring that scope SHALL NOT waive single-host correctness, backup integrity, publication guarantees or resource and latency acceptance.
+Coordination across machines SHALL NOT be supported: a configuration for several machines refuses at start. Handover between two state roots that share the owning machine's coordinator, adoption of a copied or moved vault, and divergence detection and reconciliation SHALL remain supported. Removing coordination across machines SHALL NOT waive single-host correctness, backup integrity, publication guarantees or resource and latency acceptance.
 
 #### Scenario: Single-host acceptance needs no second hosting node
 - **WHEN** a deployment proves local admission, restart, managed upgrade, consistent backup and writable restore
@@ -462,11 +462,11 @@ Mixed-authority marker installation SHALL be durable and no-clobber when absent.
 - **AND** a flush succeeds only after flushing the actual verified installed file and directory and reaching its requested committed head; matching bytes on a replacement inode do not inherit the original file's durability
 
 #### Scenario: Takeover adopts the newer replica
-- **WHEN** a second host acquires the writer lease, the coordinator holds the previous holder's head, and the vault replica has reached that head
+- **WHEN** a service on a second state root that shares the coordinator acquires the writer lease, the coordinator holds the previous holder's head, and the vault replica has reached that head
 - **THEN** it adopts the replica before accepting collection writes
 
 #### Scenario: Takeover on a lagging replica waits, boundedly
-- **WHEN** the coordinator holds a foreign head that the host's replica has not yet reached
+- **WHEN** the coordinator holds a foreign head that the vault's replica has not yet reached
 - **THEN** collection writes refuse `COLLECTION_STORE_SYNC_PENDING` naming both sequences and the remedy, reads continue, knowledge writes continue in file mode and refuse with the same code in store mode, and writes resume once the replica arrives
 
 #### Scenario: A single-host store never waits
@@ -474,7 +474,7 @@ Mixed-authority marker installation SHALL be durable and no-clobber when absent.
 - **THEN** collection writes proceed without any sync wait
 
 #### Scenario: Adopt-local cannot lose the other side
-- **WHEN** the owner runs adopt-local while a foreign head is pending, and the other host's replica later arrives
+- **WHEN** the owner runs adopt-local while a foreign head is pending, and the other state root later publishes its replica
 - **THEN** the fork point is recorded, writes proceed, and every item the other side changed after the fork point becomes a held correction
 
 #### Scenario: Two services on one vault with different state roots
@@ -575,7 +575,7 @@ Partial export SHALL retain history projection bindings so resume can accept alr
 - **THEN** the preflight reports the vault `blocked` with `COLLECTION_STORE_COORDINATION_REQUIRED`, every other step refuses with that code and names the single-host coordinator setup, and nothing is staged, created or served
 
 #### Scenario: An outdated coordinator blocks migration with a named release
-- **WHEN** a multi-host vault's coordinator does not explicitly advertise `collections-store-v1`
+- **WHEN** a vault's single-host coordinator does not explicitly advertise `collections-store-v1`
 - **THEN** preflight refuses with `COLLECTION_STORE_COORDINATOR_UPGRADE_REQUIRED` naming the exact release to upgrade the coordinator to, and the vault stays in file mode
 
 #### Scenario: An exported vault cannot be re-adopted
@@ -628,9 +628,9 @@ Partial export SHALL retain history projection bindings so resume can accept alr
 - **WHEN** the owner previews an export of a vault with a collection that the store created
 - **THEN** the preview is blocked, names that collection, and the vault, its marker and its fence stay as they were
 
-#### Scenario: Another host refuses a store whose export recorded its intent
-- **WHEN** an export recorded its intent and published the replica, then stopped, and another host with its own state adopts the replica
-- **THEN** that host refuses the store's collections with `COLLECTION_STORE_EXPORT_PENDING`, commits nothing and leaves the coordinator's recorded head as it was
+#### Scenario: Another state root refuses a store whose export recorded its intent
+- **WHEN** an export recorded its intent and published the replica, then stopped, and a service on another state root adopts the replica
+- **THEN** that service refuses the store's collections with `COLLECTION_STORE_EXPORT_PENDING`, commits nothing and leaves the coordinator's recorded head as it was
 
 #### Scenario: An interrupted export resumes from its intent
 - **WHEN** an export stops after its intent, between a collection's files and its checkpoint, after its fence retire or after its marker retire
@@ -677,8 +677,8 @@ A migration whose imported files changed after it published its store SHALL NOT 
 - **WHEN** an export is cut after it retired its fence, and a person edits a view in file mode before the rerun
 - **THEN** the rerun finishes the marker and tombstones without reading the files again, and the edit stays
 
-#### Scenario: An export whose lease lapsed after its intent refuses behind another host's head
-- **WHEN** an export's lease lapses after it recorded its intent, and another host takes the lease and records a newer head
+#### Scenario: An export whose lease lapsed after its intent refuses behind another state root's head
+- **WHEN** an export's lease lapses after it recorded its intent, and a service on another state root takes the lease and records a newer head
 - **THEN** the export refuses with `COLLECTION_STORE_SYNC_PENDING` before it publishes or writes a file
 
 ### Requirement: Collection store latency is measured against its targets

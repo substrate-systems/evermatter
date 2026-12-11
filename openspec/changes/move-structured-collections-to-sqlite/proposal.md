@@ -13,7 +13,7 @@ The owner has decided: **knowledge stays Markdown** (Notes, Entities, Sources, E
 
 ## What Changes
 
-**GA deployment scope.** One hosting node owns the live store. Consistent backups, explicit restore, local restart and managed upgrades remain required. Moving the active database between hosts waits for a concrete, exercisable use case. Cross-host takeover is removed: `make-vault-store-canonical` keeps each vault on one machine, and a configuration for several machines refuses at start. Replica transport and fleet custody acceptance are deferred beyond this GA. No file-sync product is a prerequisite. The existing lease and compatibility boundaries still apply.
+**GA deployment scope.** One hosting node owns the live store. Consistent backups, explicit restore, local restart and managed upgrades remain required. Coordination across machines is removed: `make-vault-store-canonical` keeps each vault on one machine, and a configuration for several machines refuses at start. Two state roots on that machine may share its coordinator and hand the store over through the replica, and a copied or moved vault adopts its replica. No file-sync product is a prerequisite. The existing lease and compatibility boundaries still apply.
 
 The in-vault snapshot supports backup and portability; it is not another query server. Existing snapshot publication costs remain subject to performance acceptance. GA retains explicit per-collection editable Markdown or bounded overview modes. There is no automatic size-based conversion. Selective item publication and a human table editor are deferred.
 
@@ -44,7 +44,7 @@ The in-vault snapshot supports backup and portability; it is not another query s
 - **Safety amendments (critic review, ruled; `design.md` §16):**
   - check-then-swap publishing, so a write never overwrites an unseen edit, plus a watcher-independent reconcile;
   - a stamp in every view and log block, so stale and foreign edits are held, never applied;
-  - a coordinator-recorded store head, with a bounded `COLLECTION_STORE_SYNC_PENDING` on real cross-host handoffs only and an explicit `adopt-local`;
+  - a coordinator-recorded store head, with a bounded `COLLECTION_STORE_SYNC_PENDING` only when another instance recorded the head, such as a service on a second state root, and an explicit `adopt-local`;
   - instance identity and immediate divergence detection;
   - canonical ownership, a compatibility marker, fenced migration, state descriptors and a tombstoned snapshot on export;
   - an uncapped legacy importer;
