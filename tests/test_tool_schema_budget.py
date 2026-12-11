@@ -138,31 +138,26 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (rename-stored-identifiers-to-evermatter); the total rounds the merged wire up to 10.
 # save_episode's `about` names the page-ref shape and the refs it refuses, 26 B on 2026-12-09: agents had passed
 # project anchors and map refs there. The total rounds the merged wire up to 10.
-# `upload` on `save_source` and `save_evidence`, keeping a disk file in one call plus the served send
-# line, added 1,042 B (keep-a-sandbox-file-in-one-step); the merged wire measures 38,171 B and the total rounds
-# it up to 10.
-# The same change's revision made `upload` the file's absolute `path` with an optional `filename` in place of
-# `size_bytes`, so the served line holds the path and the agent fills nothing in: +22 B. The wire measures
-# 38,193 B; the total and the `save_evidence` ceiling round up to 10.
-# Its first real-model probe showed agents hashing one file themselves, so the save descriptions name `upload`
-# and `upload_files` names itself for several files: +33 B. The wire measures 38,226 B.
-# The critic round found agents still hashing the file, so the `upload` field says that Evermatter measures and
-# hashes it: +100 B. With main's one-call fetch sentence beside it, the merged wire measures 38,432 B; the total
-# rounds it up to 10.
+# `upload` on `save_source` and `save_evidence` keeps a disk file in one call, and the save descriptions name it
+# so that agents stop hashing the file themselves (keep-a-sandbox-file-in-one-step); `upload_files` names itself
+# for several files. The total rounds the merged wire up to 10.
 # `decide_review_item` explains that a read-first save needs a new request after the agent reports the target.
 # Its ceiling and the total round the resulting wire size up to 10.
 # With the read-first wording of `decide_review_item` merged beside `upload`, the total rounds the merged wire up to 10.
-TOTAL_BUDGET = 38_610
+# `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
+# each identity a text names and to create the Entity of the one it is about (teach-linking-on-public-writes);
+# the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
+TOTAL_BUDGET = 38_990
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 1940,
+    "add_observation": 1980,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 1580,
     "cancel_uploads": 600,
-    "create_note": 2060,
+    "create_note": 2230,
     "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24

@@ -1445,7 +1445,7 @@ def _compiled_first(vault_root: Path, paths: list[str], *, visible: Callable[[st
         if page is not None and page.frontmatter.get("ingested_into"):
             coverage = source_coverage.evaluate(
                 vault_root, page, lookup=lookup, resolver=lambda: snapshot,
-                status_basis=status_basis, type_basis=type_basis,
+                status_basis=status_basis, type_basis=type_basis, visible=visible,
             )
             ordered.extend(
                 item.path for item in coverage.derivatives

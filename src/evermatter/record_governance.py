@@ -1852,7 +1852,10 @@ class _LinkProjector:
             # see as far as that collection's governed rows release it (design §17).
             # Only a path names a retired item, which sits under its collection's folder; a bare title never
             # does, so it costs no store lookup.
-            return self._remember(f"forward:{relative}", "/" in target and self._retired_target(relative) is not None)
+            return self._remember(
+                f"forward:{relative}",
+                "/" in target and self._retired_target(vault.wikilink_page_key(relative)) is not None,
+            )
         except (memory_refs.ReferenceError, vault.PathGuardError):
             return False
         if relative in self.verdicts:
