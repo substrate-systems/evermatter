@@ -303,6 +303,16 @@ A pack kept in a vault is a zip, which is no `SKILL.md` page and exposes no skil
 
 Every result leads with a short outcome that an agent can repeat to the user. Codes, digests, hashes and per-part detail sit in a marked diagnostics part. Every refusal names exactly what to change. Pack operations require owner authority and whole-vault access under the connector ceiling. The CLI (`evermatter pack <action>`) and REST reach the same leaf. The operation enum grows, so the tool-surface fingerprint and the MCP schema baseline change.
 
+### D14. Invariants that the review rounds fixed
+
+Four rounds of independent review each found a gap of one kind: a path where text reached a vault, an archive or a screen that its reader had not been shown or checked. The design now states each as an invariant that one place enforces, so a new path cannot skip it.
+
+- **The approver reads what a call writes.** Preview carries the full text of every skill, vocabulary entry and collection manifest that install or upgrade writes (create, apply and resolve items). `plan_id` binds that text, so the owner confirms the content that lands.
+- **Pack text holds no YAML anchor or alias.** `yaml_text` refuses them in `pack.yaml` and in every part file before any expansion, and writes none: export and symbol rewriting dump through one writer that repeats a shared value in full. A pack that the exporter writes therefore installs.
+- **System keys come from the page format.** A part carries none of `SYSTEM_KEYS`, which includes the identity keys and the page lineage keys that a governed move writes, so export strips them and an upgrade compares a moved page by its own text.
+- **A status's effect comes from its class.** Disable and enable report a skill as on or off from the lifecycle class (`skill_block.identify`), never from a status key, and disable reads no kept source.
+- **A check says what it covers.** Each export check that has a gap lists the gap in `not_covered`; the path check finds paths that start with the managed root's name, the vault's host root or a drive letter, and says so.
+
 ## Failure modes
 
 - **Partial install or upgrade.** The record binds the source and confirmed plan and names each landed part. A retry uses that plan, adopts a landed part that was not yet recorded, and stops at an unexpected target. The last step records the settled parts before it switches on their skills. Each status commit records its target status and the original skill hash. In file mode, a retry uses the original hash to recognise a record that landed before the skill.
