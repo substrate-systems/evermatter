@@ -475,6 +475,15 @@ def cloud_owner_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
 MEMBER_ISSUER = "evermatter-workspace-member"
 
 
+def member_audience(actor: str, role: str) -> str:
+    """The audience that a workspace member acts as: the owner role is the owner, every other role its own audience."""
+    from . import workspace_members
+
+    if role == workspace_members.OWNER_ROLE:
+        return OWNER_AUDIENCE
+    return normalize_audience(subject=actor, issuer=MEMBER_ISSUER)
+
+
 def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
     """The one mapping from an authenticated Cloud request to its principal.
 
@@ -516,8 +525,7 @@ def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
         who = owner
     else:
         who = RequestPrincipal(
-            audience_id=normalize_audience(subject=member.actor, issuer=MEMBER_ISSUER),
-            surface=surface, issuer_family=issuer_family(cell_id),
+            audience_id=member_audience(member.actor, role), surface=surface, issuer_family=issuer_family(cell_id),
         )
     resolved = replace(
         cloud_origin.with_origin(who),

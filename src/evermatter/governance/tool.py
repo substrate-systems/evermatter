@@ -76,6 +76,7 @@ from .principal import (
     UNNAMED_AUDIENCE_PROBE,
     RequestPrincipal,
     effective_principal,
+    member_audience,
 )
 from .transaction import (
     GovernanceCrash,
@@ -1071,6 +1072,66 @@ def _proposal_analysis(
     )
 
 
+MAX_AFFECTED_MEMBERS = 50
+
+
+def _member_state(
+    scopes: frozenset[str], wall: frozenset[str], audience: str, candidate: policy_module.Policy
+) -> tuple[int, str]:
+    """What an audience gets of one page; a page it cannot see is the same state however it is hidden."""
+    if scopes & wall:
+        return (0, "")
+    state = _decision_direction_state(decisions.decide(scopes, audience=audience, policy=candidate))
+    return state if state[0] > 0 else (0, "")
+
+
+def _affected_members(
+    vault_root: Path,
+    current: policy_module.Policy,
+    prospective: policy_module.Policy,
+    manifest: list[dict[str, str]] | None,
+) -> dict[str, Any] | None:
+    """The members of the applied workspace revision whose visible set the change alters, or None without a revision.
+
+    A member acts as its own audience and meets the walls of both policies, so a page counts when its decision for that
+    audience changes or a wall now hides it. A context's matter binding is not known here, so a wall counts as hiding.
+    """
+    from . import workspace_members
+
+    try:
+        applied = workspace_members.applied(vault_root)
+    except workspace_members.WorkspaceAccessUnavailable:
+        return {"state": "unavailable", "count": None, "members": []}
+    if applied is None:
+        return None
+    if manifest is None:  # a restore's continuity evidence proves unchanged bytes, not who sees what
+        return {"state": "unevaluated", "count": None, "members": []}
+    walls = [frozenset(scope.id for scope in candidate.scopes.values() if scope.walled) for candidate in (current, prospective)]
+    members = {actor: member_audience(actor, role) for actor, role in applied.members.items()}
+    changed: set[str] = set()
+    for row in manifest:
+        path = vault_root / str(row["path"])
+        try:
+            scopes = (_memberships_for_path(vault_root, path, current), _memberships_for_path(vault_root, path, prospective))
+        except GovernanceError:
+            return {"state": "unevaluated", "count": None, "members": []}
+        for actor, audience in members.items():
+            if actor in changed:
+                continue
+            states = [
+                _member_state(member_scopes, wall, audience, candidate)
+                for member_scopes, wall, candidate in zip(scopes, walls, (current, prospective), strict=True)
+            ]
+            if states[0] != states[1]:
+                changed.add(actor)
+    affected = sorted(changed)
+    return {
+        "count": len(affected),
+        "members": [{"actor": actor, "role": applied.members[actor]} for actor in affected[:MAX_AFFECTED_MEMBERS]],
+        "truncated": len(affected) > MAX_AFFECTED_MEMBERS,
+    }
+
+
 def _purpose_direction(
     vault_root: Path, *, audience: str, before_purpose: str | None, after_purpose: str
 ) -> str:
@@ -1201,6 +1262,7 @@ def _proposal(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         # Continuity proves unchanged bytes, not measured disclosure consequences.
         consequences, samples, direction, overlaps, _all_open = {"membership": "unevaluated"}, [], "widening", [], False
         derived_ceiling = unnamed_audience_ceiling = None
+    affected_members = _affected_members(vault_root, current_policy, prospective, None if recovery is not None else manifest)
     hint_diagnostics: list[str] = []
     if recovery is not None:
         hint_diagnostics.append("transition direction is conservative; membership consequences are unevaluated")
@@ -1327,6 +1389,8 @@ def _proposal(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         "reversal": "undo",
         "proposal_id": proposal_id,
         "expires_at": expires_at,
+        # Only a cell that holds a membership revision names members; every other preview keeps its bytes.
+        **({"affected_members": affected_members} if affected_members is not None else {}),
     }
 
 
