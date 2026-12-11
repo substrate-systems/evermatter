@@ -347,6 +347,13 @@ def record_memory(
                     "imports here, with or without a collection: the saved file stays kept, and a row can still be "
                     "added one at a time"
                 )
+            if collection is None and _sql_requested(query):
+                from .query_engine.governed_sql import availability_error
+
+                if (error := availability_error()) is not None:
+                    raise error
+                raise CollectionError("QUERY_UNAVAILABLE", "SQL queries run only on a collection store, and none "
+                                      "serves this vault; read one collection with filters and sort_by instead")
             assert collection is not None
             record_governance.resolve_collection(vault_root, collection)
             if action == "import":
@@ -1161,11 +1168,22 @@ def _require_row_guards(action: object, values: Mapping[str, Any]) -> None:
         _invalid_arguments(f"{action} requires item_id, or item_key with expected_container_hash and expected_item_version")
 
 
+def _sql_requested(query: Any) -> bool:
+    from .query_engine.validation import sql_requested
+
+    return sql_requested(query)
+
+
 def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if not isinstance(action, str) or action not in ACTIONS:
         _invalid_arguments()
     supplied = {name for name, value in values.items() if value is not None}
-    missing = _REQUIRED_FIELDS[action] - supplied
+    required = _REQUIRED_FIELDS[action]
+    statement = action == "query" and _sql_requested(values["query"])
+    if action == "query" and not statement:
+        # Every query but a SQL statement names its collection; the statement names its own relations.
+        required = required | {"collection"}
+    missing = required - supplied
     surplus = supplied - _ACTION_FIELDS[action]
     if missing or surplus:
         parts = []
@@ -1173,10 +1191,20 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
             parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
         if missing:
             parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
-        parts.append(
-            action_argument_contract(action, _ACTION_FIELDS[action], _REQUIRED_FIELDS[action])
-        )
+        parts.append(action_argument_contract(action, _ACTION_FIELDS[action], required))
         _invalid_arguments("; ".join(parts))
+    if statement and supplied - {"query"}:
+        from .query_engine.validation import SQL_CONFLICT_REPAIR, Finding
+
+        conflicting = sorted(supplied - {"query"})
+        repair = SQL_CONFLICT_REPAIR.format(", ".join(conflicting))
+        raise OpError(
+            "QUERY_ARGUMENT_CONFLICT",
+            "a SQL statement names its own relations, so it takes no other argument",
+            repair,
+            details=Finding("QUERY_ARGUMENT_CONFLICT", conflicting[0], "a statement that names its own relations",
+                            tuple(conflicting), repair).as_dict(),
+        )
     if action == "history":
         _require_one_history_selector(values)
     if action == "append" and values["item"] is None and values["held"] is None:

@@ -955,6 +955,16 @@ def test_two_different_values_for_one_input_stop_the_upgrade_before_any_command_
     assert runner.calls == []
 
 
+def test_the_repository_directory_error_names_the_variable_that_holds_the_path(tmp_path: Path, capsys) -> None:
+    """Defect: the error names EVERMATTER_UPGRADE_DIR while the operator set EXOMEM_UPGRADE_DIR, so they look for a variable they never set."""
+    env = {EARLIER_NAMES[name]: value for name, value in env_for(tmp_path).items()}
+    env["EXOMEM_UPGRADE_DIR"] = str(pu.ROOT / "upgrade-inside-the-repository")
+
+    assert pu.platform_upgrade([TAG], env, Recorded(tmp_path)) == 1
+
+    assert "settings: EXOMEM_UPGRADE_DIR must be outside the repository" in capsys.readouterr().err
+
+
 # The bootstrap runs on the host here, and asserts the pod's Linux /tmp path.
 @pytest.mark.skipif(sys.platform != "linux", reason="the pod bootstrap's /tmp path is Linux-specific")
 @pytest.mark.parametrize("schema_exit", [0, 1], ids=["passes", "stops-before-any-change"])

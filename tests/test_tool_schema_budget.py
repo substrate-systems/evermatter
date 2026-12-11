@@ -144,19 +144,22 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # project anchors and map refs there. The total rounds the merged wire up to 10.
 # `decide_review_item` explains that a read-first save needs a new request after the agent reports the target.
 # Its ceiling and the total round the resulting wire size up to 10.
+# `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
+# each identity a text names and to create the Entity of the one it is about, 191 B each (teach-linking-on-public-writes);
+# the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
 # The six domain pack operations add to the existing read and write doors (add-domain-packs).
-# Round the merged 37,489 B of discovery up to 10.
-TOTAL_BUDGET = 37_490
+# Round the merged 37,873 B of discovery up to 10.
+TOTAL_BUDGET = 37_880
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 1940,
+    "add_observation": 1980,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 1580,
     "cancel_uploads": 600,
-    "create_note": 2060,
+    "create_note": 2230,
     "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24

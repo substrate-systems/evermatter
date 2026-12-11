@@ -118,6 +118,7 @@ def cited(
     resolver: Callable[[], vault.WikilinkResolver],
     status_basis: lifecycle_statuses.Basis,
     type_basis: note_types.Basis,
+    visible: Callable[[str], bool] | None = None,
 ) -> tuple[list[ParsedPage], list[str]]:
     """The revisions a live page cites for this caller, and the paths of the pages that cite them.
 
@@ -127,7 +128,8 @@ def cited(
     citing: list[str] = []
     for page in revisions:
         found = source_coverage.evaluate(
-            root, page, lookup=lookup, resolver=resolver, status_basis=status_basis, type_basis=type_basis
+            root, page, lookup=lookup, resolver=resolver, status_basis=status_basis,
+            type_basis=type_basis, visible=visible,
         )
         if found.compiled:
             hits.append(page)
@@ -143,6 +145,7 @@ def evaluate(
     resolver: Callable[[], vault.WikilinkResolver],
     status_basis: lifecycle_statuses.Basis,
     type_basis: note_types.Basis,
+    visible: Callable[[str], bool] | None = None,
 ) -> Coverage | None:
     """The coverage of one episode's revisions (oldest first), or `None` when none is live."""
     live = next(
@@ -159,7 +162,8 @@ def evaluate(
     if live is None:
         return None
     hits, citing = cited(
-        root, revisions, lookup=lookup, resolver=resolver, status_basis=status_basis, type_basis=type_basis
+        root, revisions, lookup=lookup, resolver=resolver, status_basis=status_basis,
+        type_basis=type_basis, visible=visible,
     )
     return Coverage.of(
         str(live.frontmatter["episode"]), live.rel_path, live.frontmatter, decided_lines(live.body), hits, citing
@@ -193,11 +197,14 @@ def survey(
 
             return find.writer_resolver_snapshot(root)
 
+    groups = episodes(pages)
+    visible = vault.writer_link_visibility(root) if groups else None
     found: list[Coverage] = []
-    for revisions in episodes(pages):
+    for revisions in groups:
         request_budget.checkpoint()
         coverage = evaluate(
-            root, revisions, lookup=lookup, resolver=resolver, status_basis=status_basis, type_basis=type_basis
+            root, revisions, lookup=lookup, resolver=resolver, status_basis=status_basis,
+            type_basis=type_basis, visible=visible,
         )
         if coverage is not None:
             found.append(coverage)

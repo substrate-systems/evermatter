@@ -8,11 +8,14 @@ import json
 import sqlite3
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
+from itertools import zip_longest
 from pathlib import Path
+from types import MappingProxyType
 
 from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths, vault
 from .. import structured_collections as collections
@@ -79,11 +82,51 @@ def enrollment(root):
 
 
 @dataclass(frozen=True)
+class TitleIndex:
+    names: tuple[str, ...]
+    matches: Mapping[str, tuple[str, ...]]
+    revisions: tuple[tuple[str, ...], ...]
+    #: Records collections by the vault's title key (NFC and case-folded as a page title is): (id, manifest path, title).
+    #: SQL matches by `casefold` above; a pack's collision check reads this one, which follows how the vault names a page.
+    records: Mapping[str, tuple[tuple[str, str, str], ...]] = MappingProxyType({})
+
+
+# These keys identify the canonical snapshot, including a replica newly adopted at the same head.
+_TITLE_STAMP = (schema.META_STORE_ID, schema.META_INSTANCE_ID, schema.META_STORE_HEAD_HASH)
+_DECLARATION_IDS = "c.collection_id,c.manifest_path,c.source_path,c.layout,m.manifest_hash"
+_DECLARATION_ROWS = ("FROM collections c LEFT JOIN collection_manifests m ON m.collection_id=c.collection_id "
+                     "AND m.manifest_version=c.manifest_version ORDER BY c.collection_id")
+
+
+@dataclass(frozen=True)
 class Proof:
     binding: tuple
     marker: dict | None
     admitted: frozenset[str] = frozenset()
-    _titles: dict | None = None
+    titles: TitleIndex | None = field(default=None, compare=False, repr=False)
+    title_stamp: tuple[str | None, ...] = field(default=(), compare=False, repr=False)
+
+    def titled_records(self, title):
+        """Records collections by exact title from the declarations that this proof already parsed."""
+        return () if self.titles is None else self.titles.records.get(vault.title_key(title), ())
+
+    def titles_at(self, conn, *, check) -> TitleIndex | None:
+        """The title index of this reader's declarations, including after a row-only commit."""
+        if self.titles is None:
+            return None
+        current = dict(conn.execute("SELECT key,value FROM store_meta WHERE key IN (?,?,?)", _TITLE_STAMP))
+        stamp = tuple(current.get(key) for key in _TITLE_STAMP)
+        # Without a transaction head, only the declaration revisions prove reuse.
+        if stamp == self.title_stamp and stamp[-1] is not None:
+            return self.titles
+        if stamp[:2] != self.title_stamp[:2]:
+            return None
+        revisions = conn.execute(f"SELECT {_DECLARATION_IDS} {_DECLARATION_ROWS}")
+        for expected, actual in zip_longest(self.titles.revisions, revisions):
+            check()
+            if expected != actual:
+                return None
+        return self.titles
 
     @property
     def entries(self):
@@ -91,10 +134,6 @@ class Proof:
 
     def selected(self, root, selector):
         return None if self.marker is None else authority.selected_entry(root, self.marker, selector)
-
-    def titled_records(self, title):
-        """Candidates by exact title from the canonical declarations already parsed by this proof."""
-        return () if self._titles is None else self._titles.get(vault.title_key(title), ())
 
     def owner(self, root, path, *, ancestors=False):
         if self.marker is None:
@@ -124,11 +163,11 @@ _PARSED_LOCK = threading.Lock()
 
 def declarations(root, conn, *, generation=1, check=None):
     """Validate the complete immutable declaration namespace, also at verified ingestion boundaries."""
-    marker, declared, _titles = _parsed_declarations(root, conn, generation=generation, check=check)
+    marker, declared, _titles = _indexed_declarations(root, conn, generation=generation, check=check)
     return marker, declared
 
 
-def _parsed_declarations(root, conn, *, generation, check):
+def _indexed_declarations(root, conn, *, generation=1, check=None):
     sid = conn.execute("SELECT value FROM store_meta WHERE key=?", (schema.META_STORE_ID,)).fetchone()[0]
     if check is not None:
         check()
@@ -136,18 +175,15 @@ def _parsed_declarations(root, conn, *, generation, check):
                         (collections._MAX_DISCOVERY_CANDIDATES,)).fetchone() is not None:
             # A retry cannot shrink the catalogue, so this bound has the code discovery's own bound uses.
             raise collections.CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
-    candidates = conn.execute(
-        "SELECT c.collection_id,c.manifest_path,c.source_path,c.layout,m.manifest_text,m.manifest_hash "
-        "FROM collections c LEFT JOIN collection_manifests m ON m.collection_id=c.collection_id "
-        "AND m.manifest_version=c.manifest_version ORDER BY c.collection_id"
-    )
+    candidates = conn.execute(f"SELECT {_DECLARATION_IDS},m.manifest_text {_DECLARATION_ROWS}")
     rows = candidates.fetchall() if check is None else _bounded_rows(candidates, check)
-    if any(text is None or tokens.manifest_hash(text) != digest for _cid, _path, _source, _layout, text, digest in rows):
+    if any(text is None or tokens.manifest_hash(text) != digest for _cid, _path, _source, _layout, digest, text in rows):
         raise unavailable()
     # Every call rereads and rechecks the rows, so a re-proof still sees any change; only the parse of
     # text that matched its hash is reused, across requests. Each caller gets its own marker. A Planning
     # manifest's parse reads the vocabulary overlay, so a hit also needs the overlay it read to be current.
-    key = (str(root), managed_root_rel(), sid, generation, tuple((*row[:4], row[5]) for row in rows))
+    revisions = tuple(row[:-1] for row in rows)  # Keep the identities and hashes, without retaining manifest bodies.
+    key = (str(root), managed_root_rel(), sid, generation, revisions)
     planning_values = PlanningValues(root, server_side=True)
     with _PARSED_LOCK:
         cached = _PARSED.get(key)
@@ -156,7 +192,7 @@ def _parsed_declarations(root, conn, *, generation, check):
     if cached is not None and planning_values.matches(cached[2]):
         marker, declared, _overlay, titles = cached
     else:
-        marker, declared, titles = _declarations(root, sid, rows, generation, planning_values, check=check)
+        marker, declared, titles = _declarations(root, sid, rows, revisions, generation, planning_values, check=check)
         with _PARSED_LOCK:
             _PARSED[key] = (marker, declared, planning_values.dependency, titles)
             _PARSED.move_to_end(key)
@@ -172,7 +208,7 @@ def _bounded_rows(candidates, check):
     rows, size = [], 0
     for row in candidates:
         check()
-        text = row[4]
+        text = row[-1]
         length = len(text.encode()) if text is not None else 0
         size += length
         if length > collections._MAX_MANIFEST_BYTES or size > max_bytes:
@@ -181,11 +217,11 @@ def _bounded_rows(candidates, check):
     return rows
 
 
-def _declarations(root, sid, rows, generation, planning_values, *, check=None):
+def _declarations(root, sid, rows, revisions, generation, planning_values, *, check=None):
     entries, declarations = [], []
-    titles = {}
+    names, matches, records = [], {}, {}
     # Ownership is caller-independent; vocabulary admission can itself require this unfinished proof.
-    for cid, path, source, layout, text, _digest in rows:
+    for cid, path, source, layout, _digest, text in rows:
         if check is not None:
             check()
         manifest = collections.parse_manifest_bytes(root, path, text.encode(), planning_values=planning_values)
@@ -193,16 +229,20 @@ def _declarations(root, sid, rows, generation, planning_values, *, check=None):
                 authority.store_layout(manifest.storage.strategy)) != (cid, source, layout):
             raise unavailable()
         entries.append(authority.marker_entry(cid, path, sid, manifest.semantic_profile, source, layout))
+        names.append(manifest.title)
+        matches.setdefault(manifest.title.casefold(), []).append(cid)
+        if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name:
+            records.setdefault(vault.title_key(manifest.title), []).append((cid, path, manifest.title))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
-        if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name:
-            titles.setdefault(vault.title_key(manifest.title), []).append((cid, path, manifest.title))
     marker = authority.parse_marker(root, json.dumps({
         "version": 2, "mode": "store", "default_authority": "file", "store_id": sid,
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",
         "generation": generation}, "collections": entries,
     }), check=check)
-    return marker, tuple(declarations), {key: tuple(matches) for key, matches in titles.items()}
+    titles = TitleIndex(tuple(names), MappingProxyType({title: tuple(ids) for title, ids in matches.items()}), revisions,
+                        MappingProxyType({key: tuple(found) for key, found in records.items()}))
+    return marker, tuple(declarations), titles
 
 
 _MUTATION_FENCES: ContextVar[dict | None] = ContextVar("collection_ownership_mutation_fences", default=None)
@@ -308,8 +348,8 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
     if not active and not private and intent is None and not recorded and restored is None:
         # An incidental dark preview database cannot enroll a file-only vault.
         return Proof((placement, None), None)
-    marker, declared, titles = _parsed_declarations(root, conn, generation=1 if fence is None else max(1, fence.generation),
-                                                   check=check)
+    marker, declared, titles = _indexed_declarations(
+        root, conn, generation=1 if fence is None else max(1, fence.generation), check=check)
     if marker is None:
         if active or intent is not None:
             raise unavailable()
@@ -357,8 +397,10 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
             intent is not None and intent["kind"] == authority.EXPORT and required is not None):
         # An unadmitted backup cannot grant file authority; relevant readers must retry adoption.
         raise unavailable()
+    # An empty enrolled store records its head only after its first transaction.
+    title_stamp = tuple(meta.get(key) for key in _TITLE_STAMP)
     return Proof((placement, sid, instance, None if fence is None else (fence.enrolled, fence.generation),
-                  declared, transition), marker, frozenset(admitted), titles)
+                  declared, transition), marker, frozenset(admitted), titles, title_stamp)
 
 
 def _read_guard(manager, root, operation):

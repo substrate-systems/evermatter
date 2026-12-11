@@ -2,8 +2,6 @@
 
 # Dedicated K3s agents (servers Terraform does not create)
 
-Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
-
 Add, unlock, repair or remove an Evermatter Cloud K3s agent on a machine Terraform
 does not create: a Hetzner dedicated or auction server, or a server at another
 provider (openspec `move-cloud-cells-to-local-storage` D2 and D8). You install
@@ -305,8 +303,8 @@ terraform -chdir=infra/terraform/foundation output -json > /run/user/$UID/founda
 chmod 0600 /run/user/$UID/foundation.json
 infra/scripts/generate_ansible_inventory.py /run/user/$UID/foundation.json \
   infra/ansible/inventory.yml --user exomem-admin \
-  --admin-addresses "${EXOMEM_ADMIN_ADDRESSES:?private NetBird address map required}" \
-  --dedicated-hosts "${EXOMEM_DEDICATED_HOSTS:?private dedicated host list required}"
+  --admin-addresses "${EVERMATTER_ADMIN_ADDRESSES:?private NetBird address map required}" \
+  --dedicated-hosts "${EVERMATTER_DEDICATED_HOSTS:?private dedicated host list required}"
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"
 mapfile -t fleet_vars <<< "${fleet_vars_text}"
 infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"

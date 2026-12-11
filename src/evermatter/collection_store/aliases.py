@@ -10,6 +10,7 @@ and the links of one query resolve through one ``LinkTargets``, which reads each
 
 from __future__ import annotations
 
+import json
 from contextvars import ContextVar
 
 from .. import collection_profiles
@@ -23,13 +24,14 @@ from .summary import SUMMARY
 #: nesting at one row, even where rows link to each other.
 _CHECKING_LINK = ContextVar("exomem_retired_link_check", default=False)
 #: The row of a summary collection that keeps ``path`` as its retired alias.
-_RETIRED = ("SELECT i.collection_id,i.item_key FROM items i JOIN collections c ON c.collection_id=i.collection_id "
-            "WHERE i.view_path=? AND c.view_mode=?")
+_SUMMARY_ITEMS = "FROM items i JOIN collections c ON c.collection_id=i.collection_id WHERE c.view_mode=?"
 
 
 def retired(conn, path):
     """``(collection_id, item_key)`` of the row whose retired alias is ``path``, or None."""
-    return conn.execute(_RETIRED, (path, SUMMARY)).fetchone()
+    return conn.execute(
+        f"SELECT i.collection_id,i.item_key {_SUMMARY_ITEMS} AND i.view_path=?", (SUMMARY, path),
+    ).fetchone()
 
 
 @canonical_read(projection=True)
@@ -89,12 +91,103 @@ def read_named(vault_root, path):
 
 
 def link_target(vault_root, target):
-    """The retired item path that the wikilink path ``target`` names, or None.
+    """The retired item path that the wikilink page key ``target`` names, or None.
 
     None also when the caller may not read the row, so a withheld row reads as a missing page. A
     caller that resolves many links resolves them through one ``LinkTargets`` instead.
     """
     return LinkTargets(vault_root)(target)
+
+
+def retired_spellings(target):
+    """The Markdown paths of a cleaned wikilink key that a collection could own."""
+    from .. import get_page
+    from . import ownership
+
+    # The link parser removed one Markdown suffix. Restore it even when the name contains a dot.
+    return tuple(path for path in get_page.spellings(target + ".md") if ownership.relevant(path))
+
+
+@canonical_read
+def stored_link_targets(vault_root, targets):
+    """Map each requested name reserved by a readable row to its retired item path."""
+    from . import ownership, runtime
+
+    if _CHECKING_LINK.get():
+        return {}
+    spellings = {target: retired_spellings(target) for target in targets}
+    paths = {path for forms in spellings.values() for path in forms}
+    if not paths:
+        return {}
+    if bound_writer(vault_root) is None:
+        proof = ownership.current(vault_root)
+        paths = {path for path in paths if proof.owner(vault_root, path) is not None}
+        if not paths:
+            return {}
+    # A named, owned path needs a decision even if the serving store has released its idle writer.
+    return runtime.read_served(vault_root, lambda: _stored_link_targets(vault_root, spellings, paths), queue=True)
+
+
+def _stored_link_targets(vault_root, spellings, paths):
+    from .. import request_budget
+    from ..query_engine import reference_resolution, runtime
+    writer = bound_writer(vault_root)
+    if writer is None:
+        raise collections.CollectionError(
+            collections.STORE_UNAVAILABLE, "The collection store could not check the retired link paths.",
+        )
+    checking = _CHECKING_LINK.set(True)
+    try:
+        rows = writer.connection.execute(
+            f"SELECT i.view_path,i.collection_id,i.row_id {_SUMMARY_ITEMS} "
+            "AND i.view_path IN (SELECT value FROM json_each(?)) ORDER BY i.collection_id",
+            (SUMMARY, json.dumps(sorted(paths))),
+        ).fetchall()
+        groups = {}
+        for path, cid, row_id in rows:
+            groups.setdefault(cid, {})[row_id] = path
+        admitted = set()
+        for cid, by_id in groups.items():
+            request_budget.checkpoint()
+            try:
+                with writer.read_collection(cid):
+                    runtime.charge_queued_record_visits(len(by_id))
+                    released = reference_resolution.decide_release(
+                        writer._operation, writer.connection, cid, list(by_id), check=request_budget.checkpoint,
+                    )
+            except collections.CollectionError as error:
+                # Withheld collections reserve no name for this caller. A budget refusal proves nothing.
+                if error.code == "COLLECTION_NOT_FOUND":
+                    continue
+                raise
+            admitted.update(by_id[row_id] for row_id in released)
+        return {
+            target: path
+            for target, forms in spellings.items()
+            if (path := next((form for form in forms if form in admitted), None)) is not None
+        }
+    finally:
+        _CHECKING_LINK.reset(checking)
+
+
+def batch_link_targets(vault_root, raw_targets):
+    """Make one retired-path lookup for the links in a resolution pass, only when needed."""
+    from .. import vault
+
+    proved = None
+
+    def lookup(target):
+        nonlocal proved
+        if not retired_spellings(target):
+            return None
+        if proved is None:
+            proved = stored_link_targets(
+                vault_root,
+                {vault.wikilink_page_key(vault.split_wikilink_target(raw)[0]) for raw in raw_targets()},
+            )
+        return proved.get(target)
+
+    return lookup
 
 
 class LinkTargets:
@@ -131,14 +224,13 @@ class LinkTargets:
 @canonical_read
 def _link_target(vault_root, target, released):
     """``LinkTargets`` under one read snapshot, keeping each collection's released keys in ``released``."""
-    from .. import get_page
-
     writer = bound_writer(vault_root)
     if writer is None:
-        # A process that does not serve the store reads the path through the service that does.
-        row = read_named(vault_root, target)
-        return None if row is None else row["path"]
-    for spelling in get_page.spellings(target):
+        for spelling in retired_spellings(target):
+            if (row := read(vault_root, spelling)) is not None:
+                return row["path"]
+        return None
+    for spelling in retired_spellings(target):
         found = retired(writer.connection, spelling)
         if found is None:
             continue

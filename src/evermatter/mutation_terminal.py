@@ -1656,6 +1656,8 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
     Same posture as `_entity_candidate_projection`: kept at compact detail, and a malformed
     or oversized block is DROPPED rather than allowed to widen the wire contract.
     """
+    from .capture_sweep import referents_guidance
+
     if not isinstance(leaf, Mapping):
         return None
     for container_key in ("creation", "semantic", "source", None):
@@ -1669,7 +1671,8 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
         projected = [_undeclared_referent(item) for item in names]
         if any(item is None for item in projected):
             continue
-        return {"names": projected}
+        guidance = referents_guidance()
+        return None if guidance is None else {"names": projected, "guidance": guidance}
     return None
 
 

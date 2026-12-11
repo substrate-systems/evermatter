@@ -2,8 +2,6 @@
 
 # Cloud media: documents, OCR, speech and on-demand frames
 
-Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
-
 **Status:** the Cloud image ships documents, OCR and speech behind the existing engine switches.
 It also carries the aligned multilingual image query artifact.
 The document and OCR measurements below used a local container with 2 CPUs and 3 GiB.

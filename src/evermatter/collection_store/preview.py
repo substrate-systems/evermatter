@@ -862,6 +862,14 @@ def dispatch(
         writer._require_operation_context()
         return True, {**parse_manifest_contract(store_mode=True), "import": contract(), "query": route.contract()}
 
+    if action == "query" and profile == "records" and "collection" not in args:
+        from ..query_engine import governed_sql, validation
+
+        # Only a SQL statement queries without a collection: it names its own relations (record_memory checks that).
+        if validation.sql_requested(args.get("query")):
+            writer._require_operation_context()
+            return True, governed_sql.run(writer, args["query"], production=binding[2])
+
     proof = prove()
     if proof.marker is not None:
         selector = args.get("collection", args.get("manifest_path"))

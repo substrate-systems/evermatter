@@ -153,11 +153,12 @@ def locate(
     supplied: str,
     *,
     resolver: vault.WikilinkResolver,
+    visible: Callable[[str], bool] | None = None,
 ) -> str | None:
     """The vault-relative Markdown path a reference names, or None when it names none.
 
-    Path resolution only: it reads no page and asks no release filter, so a caller
-    that has already admitted the page pays no read.
+    Apply `visible` while selecting a candidate, so a withheld match cannot add ambiguity.
+    A caller that has already admitted every candidate can omit the filter.
     """
     target = _target(supplied)
     if not target:
@@ -165,31 +166,31 @@ def locate(
     try:
         if memory_refs.has_ref_prefix(target):
             relative = memory_refs.resolve_identifier_read_only(root, target)
+            if visible is not None and not visible(relative):
+                return None
         else:
             if _EXTERNAL_LOCATOR.match(target):
                 return None
+            canonical = ""
             try:
-                canonical, warning = vault.normalize_wikilink(
-                    target,
-                    root,
-                    resolver=resolver,
-                    strict=True,
-                )
+                if "/" in target:
+                    # The exact Source may be newer than the title index. Check that path first.
+                    canonical, _warning = vault.normalize_wikilink(
+                        target, root, strict=True, visible=visible,
+                        targeted_namespace_contains=lambda key: (
+                            (visible is None or visible(key + ".md"))
+                            and vault.names_markdown_file(root, key)
+                        ),
+                    )
             except vault.UnresolvedWikilinkError:
-                if "/" not in target:
-                    raise
-                # A page saved a moment ago may not be in the resolver's derived rows yet. A path
-                # names its file without them, as the link check in `record_governance` reads it.
+                pass
+            if not canonical:
                 canonical, warning = vault.normalize_wikilink(
-                    target,
-                    root,
-                    resolver=resolver,
-                    targeted_namespace_contains=lambda key: vault.names_markdown_file(root, key),
-                    strict=True,
+                    target, root, resolver=resolver, strict=True, visible=visible,
                 )
-            if warning:
-                return None
-            relative = canonical.split("#", 1)[0].removesuffix(".md") + ".md"
+                if warning:
+                    return None
+            relative = canonical.split("#", 1)[0] + ".md"
     except (
         memory_refs.ReferenceError,
         vault.UnresolvedWikilinkError,
@@ -207,12 +208,13 @@ def resolve_reference(
     supplied: str,
     *,
     resolver: vault.WikilinkResolver,
+    visible: Callable[[str], bool] | None = None,
 ) -> str | None:
-    """The path a source claim names, or None when it names no captured location.
+    """The path a visible source claim names, or None when it names no captured location.
 
-    `_resolve_one` adds the admission and the type check to this path rule.
+    `_resolve_one` checks the current correction and the Source type after locating the claim.
     """
-    relative = locate(root, supplied, resolver=resolver)
+    relative = locate(root, supplied, resolver=resolver, visible=visible)
     return relative if relative is not None and _eligible_path(relative) else None
 
 
@@ -224,7 +226,7 @@ def _resolve_one(
     authorize_path: Callable[[str], bool],
     type_basis: note_types.Basis,
 ) -> ResolvedSource | None:
-    relative = resolve_reference(root, supplied, resolver=resolver)
+    relative = resolve_reference(root, supplied, resolver=resolver, visible=authorize_path)
     if relative is None:
         return None
     try:

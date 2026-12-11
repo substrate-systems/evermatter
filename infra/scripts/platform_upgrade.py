@@ -737,7 +737,8 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
         print(f"warning: {KEY_RETENTION_VALUES_ENV} is unset, so a cell deleted before the next upgrade with the "
               "rendered key retention sources gets no key-expiry date", file=sys.stderr)
     if settings.upgrade_dir.resolve().is_relative_to(ROOT):
-        raise Stop("settings", f"{UPGRADE_DIR_ENV} must be outside the repository: "
+        # Name the variable that holds the path, which is the earlier name when the operator still uses it.
+        raise Stop("settings", f"{operator_setting_name(env, UPGRADE_DIR_ENV)} must be outside the repository: "
                                "the renders it holds carry the private values")
     settings.upgrade_dir.mkdir(parents=True, exist_ok=True)
     checkout = settings.upgrade_dir / "checkout"

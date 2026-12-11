@@ -477,17 +477,9 @@ class CollectionWriter:
         A collection of another profile costs nothing here; ``released_identities`` answers for the
         one case where the sweep still needs to know it exists.
         """
-        from . import ownership
-        from .preview import production_bound
-
         with self.read_snapshot():
-            proof = ownership.current(self.root, conn=self.connection, private=not production_bound(self.root))
-            entries = [(entry["collection_id"], entry["manifest_path"]) for entry in proof.entries
-                       if entry["collection_id"] in proof.admitted
-                       # A marker entry without a recorded profile may still be of the asked one.
-                       and (semantic_profile is None or entry.get("semantic_profile") in (None, semantic_profile))]
             manifests = []
-            for cid, path in sorted(entries, key=lambda entry: entry[1]):
+            for cid, path in self._admitted_entries(semantic_profile):
                 with call_spans.span("records.inventory_store_visibility"):
                     shown = self._shown(cid, path, authorize_path)
                 if not shown:
@@ -503,6 +495,26 @@ class CollectionWriter:
                 with call_spans.span("records.inventory_store_fields"):
                     manifests.append(self._operation.field_plan(manifest).manifest)
             return tuple(manifests), ()
+
+    def collection_proof(self):
+        """The store's ownership proof and title index, before it decides what one caller may read."""
+        with self.read_snapshot():
+            return self._ownership_proof()
+
+    def _admitted_entries(self, semantic_profile) -> list[tuple[str, str]]:
+        """The admitted collections of the store's ownership proof, by manifest path, of one profile when named."""
+        proof = self._ownership_proof()
+        return sorted(((entry["collection_id"], entry["manifest_path"]) for entry in proof.entries
+                       if entry["collection_id"] in proof.admitted
+                       # A marker entry without a recorded profile may still be of the asked one.
+                       and (semantic_profile is None or entry.get("semantic_profile") in (None, semantic_profile))),
+                      key=lambda entry: entry[1])
+
+    def _ownership_proof(self):
+        from . import ownership
+        from .preview import production_bound
+
+        return ownership.current(self.root, conn=self.connection, private=not production_bound(self.root))
 
     def released_identities(self, identities, *, authorize_path=None):
         """Which of these collection identities name an admitted collection whose manifest is releasable.
