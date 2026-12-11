@@ -114,7 +114,7 @@ def test_the_reply_tells_the_person_which_fields_the_write_added(file_vault):
     reply = call(file_vault, "plan_memory", action="add", collection=PLAN, why=WHY,
                  item={**ITEM, "window_start": "2026-12-14"})
 
-    assert "Added window_start and window_end to this plan" in reply["user_summary"]
+    assert "This plan now has start and end date fields" in reply["user_summary"]
 
 
 def test_a_curation_step_with_window_dates_on_a_plan_without_them_names_the_remedy(file_vault):

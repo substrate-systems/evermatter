@@ -281,7 +281,13 @@ def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
     plans = block.get("plans")
     if isinstance(plans, list):
         return {str(name) for name in plans}
-    return None if isinstance(plans, int) and not isinstance(plans, bool) and plans > 0 else set()
+    if not isinstance(plans, int) or isinstance(plans, bool) or plans <= 0:
+        return set()
+    # A count with names cut cannot say which plan a warming, busy or unavailable entry is, so no plan counts as
+    # read: calling a skipped plan read would hide its unread items.
+    unchecked = block.get("unchecked")
+    skipped = isinstance(unchecked, Mapping) and any(unchecked.get(name) for name in ("warming", "busy", "unavailable"))
+    return set() if skipped else None
 
 
 def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]:
@@ -407,12 +413,8 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
 def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: bool) -> str:
     abstention = packet.get("abstention")
     if packet.get("abstained") or isinstance(abstention, Mapping):
-        if _LIMIT_OUT_OF_TIME in limits:
-            return _ABSTAINED["out_of_time"]
-        reason = str((abstention or {}).get("reason") or "")
-        if reason == "unresolved" and empty_turn:
-            return _ABSTAINED["empty_turn"]
-        return _ABSTAINED.get(reason, _ABSTAINED["other"])
+        # The agenda does not depend on the search, so a recall that abstained still says what the day holds.
+        return _abstained_summary(abstention, limits, empty_turn=empty_turn) + _agenda_line(packet)
 
     leads = _leads(packet)
     if leads:
@@ -433,6 +435,15 @@ def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: b
     if limits:
         summary += " " + _SUMMARY_INCOMPLETE
     return summary + _agenda_line(packet)
+
+
+def _abstained_summary(abstention: Any, limits: list[str], *, empty_turn: bool) -> str:
+    if _LIMIT_OUT_OF_TIME in limits:
+        return _ABSTAINED["out_of_time"]
+    reason = str((abstention or {}).get("reason") or "")
+    if reason == "unresolved" and empty_turn:
+        return _ABSTAINED["empty_turn"]
+    return _ABSTAINED.get(reason, _ABSTAINED["other"])
 
 
 def _agenda_line(packet: Mapping[str, Any]) -> str:

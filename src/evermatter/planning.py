@@ -134,26 +134,51 @@ def require_valid_item(
     """
     if body is not None:
         _validate_public_text(body, "body")
-    supplied, _ = coerce_supplied(manifest, supplied)
     if action == "add":
-        values = normalize_item(supplied, vault_root=vault_root, validate_motivation=motivation_is_governed(manifest))
-        _validate_declared_text(manifest, values)
+        values, _ = _checked_new_item(vault_root, manifest, supplied)
         records.validate_new_row(manifest, values, body=body)
         return
-    changed, deleted = _normalize_changes(manifest, supplied)
-    refusal = None
     if stored is None:
+        supplied, _ = coerce_supplied(manifest, supplied)
+        _normalize_changes(manifest, supplied)
         refusal = supplied_value_refusal(vault_root, manifest, supplied)
     else:
-        final = {name: value for name, value in stored.items() if name not in deleted}
-        final.update(changed)
-        _require_same_area_side(stored, final)
-        normalize_item(final, vault_root=vault_root, stored=stored, apply_defaults=False,
-                       validate_motivation=motivation_is_governed(manifest))
-        _validate_declared_text(manifest, final)
+        final, changed, _, _ = _merged_item(manifest, stored, supplied)
+        _check_final_item(vault_root, manifest, stored, final)
         refusal = records.supplied_value_refusal(manifest, changed)
     if refusal is not None:
         raise refusal
+
+
+def _checked_new_item(
+    vault_root: Path, manifest: collections.CollectionManifest, item: Mapping[str, Any]
+) -> tuple[dict[str, Any], Any]:
+    """An add's item as stored, after the checks that `add` and `require_valid_item` share."""
+    item, coerced = coerce_supplied(manifest, item)
+    values = normalize_item(item, vault_root=vault_root, validate_motivation=motivation_is_governed(manifest))
+    _validate_declared_text(manifest, values)
+    return values, coerced
+
+
+def _merged_item(
+    manifest: collections.CollectionManifest, stored: Mapping[str, Any], changes: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any], tuple[str, ...], Any]:
+    """An update's final item, its normalized changes, its deleted fields and what was coerced."""
+    changes, coerced = coerce_supplied(manifest, changes)
+    changed, deleted = _normalize_changes(manifest, changes)
+    final = {name: value for name, value in stored.items() if name not in deleted}
+    final.update(changed)
+    return final, changed, deleted, coerced
+
+
+def _check_final_item(
+    vault_root: Path, manifest: collections.CollectionManifest, stored: Mapping[str, Any], final: dict[str, Any]
+) -> None:
+    """The checks that every write and `require_valid_item` run on an item's final values, in their order."""
+    _require_same_area_side(stored, final)
+    normalize_item(final, vault_root=vault_root, stored=stored, apply_defaults=False,
+                   validate_motivation=motivation_is_governed(manifest))
+    _validate_declared_text(manifest, final)
 
 
 @dataclass(frozen=True, slots=True)
@@ -682,11 +707,7 @@ def add(
     record_governance.require_mutation_visibility(vault_root, manifest)
     _validate_public_text(why, "why")
     _validate_public_text(body, "body")
-    item, coerced = coerce_supplied(manifest, item)
-    values = normalize_item(
-        item, vault_root=vault_root, validate_motivation=motivation_is_governed(manifest)
-    )
-    _validate_declared_text(manifest, values)
+    values, coerced = _checked_new_item(vault_root, manifest, item)
     snapshot = record_formats.load_adapter(
         vault_root,
         manifest,
@@ -1832,25 +1853,12 @@ def update(
         if matches:
             raise CollectionError("AMBIGUOUS_RECORD", "plan identity is ambiguous")
         raise CollectionError("PLAN_NOT_FOUND", "plan was not found")
-    changes, coerced = coerce_supplied(manifest, changes)
-    changed, deleted = _normalize_changes(manifest, changes)
-    final = dict(matches[0].values)
-    for name in deleted:
-        final.pop(name, None)
-    final.update(changed)
+    final, changed, deleted, coerced = _merged_item(manifest, matches[0].values, changes)
     # A ref that an earlier release stored in the other scheme is no change either.
     unchanged = context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values))
     if unchanged and (body is None or body == matches[0].body):
         raise CollectionError("INVALID_PLAN", "Planning update does not change authored state")
-    _require_same_area_side(matches[0].values, final)
-    normalize_item(
-        final,
-        vault_root=vault_root,
-        stored=matches[0].values,
-        apply_defaults=False,
-        validate_motivation=motivation_is_governed(manifest),
-    )
-    _validate_declared_text(manifest, final)
+    _check_final_item(vault_root, manifest, matches[0].values, final)
     _validate_relationships(vault_root, manifest, snapshot.records, plan_id, final)
     result = records.update_record(
         vault_root,
@@ -1915,15 +1923,7 @@ def triage(
             final[name] = value
     if context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values)):
         raise CollectionError("INVALID_PLAN", "Planning triage does not change authored state")
-    _require_same_area_side(matches[0].values, final)
-    normalize_item(
-        final,
-        vault_root=vault_root,
-        stored=matches[0].values,
-        apply_defaults=False,
-        validate_motivation=motivation_is_governed(manifest),
-    )
-    _validate_declared_text(manifest, final)
+    _check_final_item(vault_root, manifest, matches[0].values, final)
     _validate_relationships(vault_root, manifest, snapshot.records, plan_id, final)
     result = records.update_record(
         vault_root,

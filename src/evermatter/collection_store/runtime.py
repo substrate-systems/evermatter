@@ -4341,7 +4341,7 @@ class StoreServer:
                 if dates_due:
                     self._dates_seeded = handle
             except Exception:  # noqa: BLE001 - a store that cannot seed now is retried next tick
-                logger.warning("reference index seeding could not run; retrying later", exc_info=True)
+                logger.warning("reference or date index seeding could not run; retrying later", exc_info=True)
                 return IMPORT_RETRY_SECONDS
         if summary and timeline_index.requested(self.runtime.path):
             # A timeline query asked for a field's index; its state row makes the field due below.

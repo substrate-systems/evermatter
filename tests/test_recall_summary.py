@@ -619,6 +619,13 @@ def test_limits_do_not_call_a_plan_unread_when_the_agenda_read_it():
     recall_summary.attach(floor)
     assert any("only the dated and waiting items" in limit for limit in floor["limits"])
 
+    # Beside a plan still indexing its dates, the count cannot say which plan was read, so none counts as read.
+    second = {**lead, "title": "Garden jobs", "ref": "c2"}
+    partly = {"turn_slice": {"items": [lead, second]},
+              "agenda": {"counts": {"today": 1}, "plans": 1, "unchecked": {"warming": 1}}}
+    recall_summary.attach(partly)
+    assert any("Planning items were not read for Campsite bookings and Garden jobs" in limit for limit in partly["limits"])
+
 
 def test_limits_call_a_plan_unread_when_the_agenda_read_no_plan():
     """An agenda whose only plan is still indexing its dates read no plan, so limits must not say it showed that plan."""
@@ -630,6 +637,15 @@ def test_limits_call_a_plan_unread_when_the_agenda_read_no_plan():
     recall_summary.attach(warming)
     assert any("Planning items were not read for Campsite bookings" in limit for limit in warming["limits"])
     assert not any("only the dated and waiting items" in limit for limit in warming["limits"])
+
+
+def test_a_recall_that_abstained_still_says_what_the_day_holds():
+    """An agent repeating only "memory did not search" would tell the person nothing about a day the agenda read."""
+    packet = _packet(abstained=True, abstention={"reason": "unresolved"},
+                     agenda={"available": True, "counts": {"today": 2, "overdue": 1}})
+    recall_summary.attach(packet)
+    assert packet["user_summary"].startswith("Memory did not search")
+    assert "2 today" in packet["user_summary"] and "1 overdue" in packet["user_summary"]
 
 
 def test_expand_round_trips_scalar_and_none_blocks():

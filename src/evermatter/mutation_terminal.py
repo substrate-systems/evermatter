@@ -2826,7 +2826,9 @@ def project_terminal(
             compact["user_summary"] += f". {leaf['outcome']}"
         if added := _plan_fields_added(leaf):
             # The person hears of the schema change that the write made to their plan, not only the agent.
-            compact["user_summary"] += f". Added {' and '.join(added)} to this plan"
+            # Plain words, since the agent repeats this to the person; Planning fixes the two window fields.
+            words = {("window_start",): "a start date field", ("window_end",): "an end date field"}
+            compact["user_summary"] += f". This plan now has {words.get(tuple(added), 'start and end date fields')}"
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"
