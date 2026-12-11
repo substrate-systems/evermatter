@@ -83,7 +83,8 @@ async def test_review_context_shows_the_diffs_of_a_held_part(make_app, fake_back
         await _settle(app, pilot)
         detail = _text(app, "#review-detail-body")
         assert "Keep the local note." in detail and "Record the short note." in detail
-        assert "2 more lines omitted." in detail and "Preview the pack" in detail
+        # The held part's call recipe is for the agent; the screen shows the diffs and their counts only.
+        assert "2 more lines omitted." in detail and "Preview the pack" not in detail
 
 
 async def test_studio_is_a_pointer_not_an_affordance(make_app):

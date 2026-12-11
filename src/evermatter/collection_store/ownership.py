@@ -88,7 +88,7 @@ class TitleIndex:
     revisions: tuple[tuple[str, ...], ...]
     #: Records collections by the vault's title key (NFC and case-folded as a page title is): (id, manifest path, title).
     #: SQL matches by `casefold` above; a pack's collision check reads this one, which follows how the vault names a page.
-    records: Mapping[str, tuple[tuple[str, str, str], ...]] = MappingProxyType({})
+    records: Mapping[str, tuple[tuple[str, str, str], ...]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 # These keys identify the canonical snapshot, including a replica newly adopted at the same head.
