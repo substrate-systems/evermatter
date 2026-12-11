@@ -251,6 +251,7 @@ def test_the_executor_alerts_render_only_where_the_prometheus_rule_api_exists() 
     expressions = {entry["alert"]: entry["expr"] for group in rule["spec"]["groups"] for entry in group["rules"]}
     # A bare `or` union of empty-label vectors keeps only the first present arm. Each arm must therefore
     # become a boolean before the union, so a healthy restore arm cannot hide a breaching export or import arm.
+    # Three routes; each selector matches the current and the previous-release metric name.
     errors = expressions["ExomemExecutorRouteErrors"]
     assert errors.count("> 0.05") == 3 and ") > 0.05" not in errors.splitlines()[-1]
     latency = expressions["ExomemExecutorRouteLatency"]

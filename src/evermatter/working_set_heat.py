@@ -1040,7 +1040,7 @@ SCHEMA_VERSION = 1
 #: five seconds, which a read must never pay for a hint.
 BUSY_TIMEOUT_MS = 50
 #: The counter a dropped event increments. Dropping fails nothing.
-DROPPED_METRIC = "exomem_heat_events_dropped_total"
+DROPPED_METRIC = "evermatter_heat_events_dropped_total"
 #: What derived keys are cut to.
 KEY_HEX = 24
 #: The longest caller-supplied key value accepted; longer is ignored, never refused.

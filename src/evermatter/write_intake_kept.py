@@ -186,8 +186,8 @@ class Keeping:
 
 
 #: Each input not kept, by its `NotKept` cause, and the time of the last one (`/metrics.json`).
-MISSES_METRIC = "exomem_kept_write_misses_total"
-LAST_MISS_METRIC = "exomem_kept_write_last_miss_unixtime"
+MISSES_METRIC = "evermatter_kept_write_misses_total"
+LAST_MISS_METRIC = "evermatter_kept_write_last_miss_unixtime"
 
 
 def _count_miss(cause: str) -> None:

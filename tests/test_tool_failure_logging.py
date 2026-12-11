@@ -72,8 +72,8 @@ def test_successful_call_bumps_success_counter_exactly_once(monkeypatch: pytest.
 
     assert result == {"ok": True}
     counters = _counters(metrics.snapshot())
-    assert counters[("exomem_tool_calls_total", (("outcome", "success"), ("tool", "mutate")))] == 1
-    assert ("exomem_tool_calls_total", (("outcome", "failure"), ("tool", "mutate"))) not in counters
+    assert counters[("evermatter_tool_calls_total", (("outcome", "success"), ("tool", "mutate")))] == 1
+    assert ("evermatter_tool_calls_total", (("outcome", "failure"), ("tool", "mutate"))) not in counters
 
 
 def test_op_error_logs_tool_failure_and_bumps_metrics(
@@ -103,8 +103,8 @@ def test_op_error_logs_tool_failure_and_bumps_metrics(
 
     snap = metrics.snapshot()
     counters = {(c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]}
-    assert counters[("exomem_tool_calls_total", (("outcome", "failure"), ("tool", "mutate")))] == 1
-    assert counters[("exomem_tool_failures_total", (("code", "MUTATION_BUSY"), ("tool", "mutate")))] == 1
+    assert counters[("evermatter_tool_calls_total", (("outcome", "failure"), ("tool", "mutate")))] == 1
+    assert counters[("evermatter_tool_failures_total", (("code", "MUTATION_BUSY"), ("tool", "mutate")))] == 1
 
 
 def test_op_error_message_truncated_to_300_chars(
@@ -378,7 +378,7 @@ def test_rest_op_error_logs_rest_failure_and_bumps_metrics(
     snap = metrics.snapshot()
     counters = {(c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]}
     assert counters[
-        ("exomem_tool_failures_total", (("code", payload["error"]["code"]), ("tool", "remember")))
+        ("evermatter_tool_failures_total", (("code", payload["error"]["code"]), ("tool", "remember")))
     ] == 1
 
 
@@ -396,10 +396,10 @@ def test_rest_success_bumps_success_counter_exactly_once(
     assert response.status_code == 200, response.text
     counters = _counters(metrics.snapshot())
     assert counters[
-        ("exomem_tool_calls_total", (("outcome", "success"), ("tool", "ask_memory")))
+        ("evermatter_tool_calls_total", (("outcome", "success"), ("tool", "ask_memory")))
     ] == 1
     assert (
-        "exomem_tool_calls_total",
+        "evermatter_tool_calls_total",
         (("outcome", "failure"), ("tool", "ask_memory")),
     ) not in counters
 

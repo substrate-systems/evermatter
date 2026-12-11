@@ -166,8 +166,8 @@ def test_bumps_http_requests_total_by_status() -> None:
 
     snap = metrics.snapshot()
     counters = {(c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]}
-    assert counters[("exomem_http_requests_total", (("status", "200"),))] == 2
-    assert counters[("exomem_http_requests_total", (("status", "500"),))] == 1
+    assert counters[("evermatter_http_requests_total", (("status", "200"),))] == 2
+    assert counters[("evermatter_http_requests_total", (("status", "500"),))] == 1
 
 
 def test_request_host_lands_in_content_normalised(caplog: pytest.LogCaptureFixture) -> None:

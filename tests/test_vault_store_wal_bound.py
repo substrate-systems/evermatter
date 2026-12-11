@@ -57,7 +57,7 @@ def _wal_record(root):
 
 def _last_checkpoint_frames():
     return next((entry["value"] for entry in metrics.snapshot()["gauges"]
-                 if entry["name"] == "exomem_store_wal_frames_last_copy"), None)
+                 if entry["name"] == "evermatter_store_wal_frames_last_copy"), None)
 
 
 def _save_pages(root, count):

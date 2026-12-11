@@ -225,7 +225,7 @@ it with `evermatter logs verify`.
 `protocol_version` and `client_extensions`.
 
 - **Latency, on every call — read, write, success, refusal.** `duration_ms` is
-  the tool leaf, the number the prose trace and `exomem_tool_duration_ms` have
+  the tool leaf, the number the prose trace and `evermatter_tool_duration_ms` have
   always reported. `total_ms` is server-wrapper wall time, including the content
   guard and argument normalization, which run *before* the leaf clock starts.
   It excludes connector transit and model planning; those require a client
@@ -610,28 +610,28 @@ unauthenticated, `Cache-Control: no-store`). It persists to the writer-lease
 state directory every `EVERMATTER_METRICS_SNAPSHOT_SECONDS` (default 60; `0`
 disables the snapshotter thread) so counts survive a restart. Key metrics:
 
-- `exomem_tool_calls_total{tool,outcome}`, `exomem_tool_failures_total{tool,code}`,
-  `exomem_tool_duration_ms{tool}` — per-tool call outcomes and latency.
-- `exomem_brief_reads_total{outcome}`, `exomem_brief_failures_total{code}`,
-  `exomem_brief_read_duration_ms` — topic-brief reads (`read_page` with
+- `evermatter_tool_calls_total{tool,outcome}`, `evermatter_tool_failures_total{tool,code}`,
+  `evermatter_tool_duration_ms{tool}` — per-tool call outcomes and latency.
+- `evermatter_brief_reads_total{outcome}`, `evermatter_brief_failures_total{code}`,
+  `evermatter_brief_read_duration_ms` — topic-brief reads (`read_page` with
   `part="brief"`, and `exomem://brief/...` refs). Each brief read is also one
-  `read_page` call in the `exomem_tool_*` series, so a sum over `tool` counts it
+  `read_page` call in the `evermatter_tool_*` series, so a sum over `tool` counts it
   once. The brief series hold the brief reads alone, for their own latency
   budget. The duration covers the walk, the compile and the response, not the
   terminal guard that runs after it.
-- `exomem_mutation_busy_total{code}`, `exomem_boundary_wait_ms`,
-  `exomem_boundary_hold_ms`, `exomem_boundary_overdue_total` — mutation
+- `evermatter_mutation_busy_total{code}`, `evermatter_boundary_wait_ms`,
+  `evermatter_boundary_hold_ms`, `evermatter_boundary_overdue_total` — mutation
   contention: busy refusals by code, acquire-wait and hold histograms, and
-  holds that exceeded the long-holder threshold. `exomem_mutation_busy_total`
+  holds that exceeded the long-holder threshold. `evermatter_mutation_busy_total`
   counts a busy refusal once, when it reaches a caller. A background holder
   (a graph or derived drain) that is refused and retries does not count.
-- `exomem_boundary_borrowed_total`, `exomem_boundary_borrowed_hold_ms` — holds
+- `evermatter_boundary_borrowed_total`, `evermatter_boundary_borrowed_hold_ms` — holds
   that ran on a loan: a long mutation, such as an import, lends its boundary
   between two committed units to a waiting derived proof. A lender's
-  `exomem_boundary_hold_ms` includes the time on loan; its
+  `evermatter_boundary_hold_ms` includes the time on loan; its
   `mutation_lock_released` and `mutation_lock_long_hold` events give that part
   as `lent_ms`.
-- `exomem_lease_ops_total{op,outcome}`, `exomem_coordinator_errors_total{code}` —
+- `evermatter_lease_ops_total{op,outcome}`, `evermatter_coordinator_errors_total{code}` —
   writer-lease coordination. An `acquire` with outcome `reused` is a collection-store
   write nested in an operation that kept the operation's grant instead of
   asking the coordinator again. A non-preferred replica also voluntarily releases
@@ -639,13 +639,13 @@ disables the snapshotter thread) so counts survive a restart. Key metrics:
   TTL: `max(60, TTL)`; `0` disables; preferred replicas never idle-release). Under
   the single-host topology the default is `0`, because no other replica can take
   the lease; an explicit value still applies.
-- `exomem_idempotency_replays_total` — identical retries served from the
+- `evermatter_idempotency_replays_total` — identical retries served from the
   receipt store instead of re-executing.
-- `exomem_http_requests_total{status}`, `exomem_edge_ingress_total{outcome}`,
-  `exomem_stale_session_serves_total` — HTTP/edge traffic.
-- `exomem_log_write_errors_total{where}` — a logging/journal write that failed
+- `evermatter_http_requests_total{status}`, `evermatter_edge_ingress_total{outcome}`,
+  `evermatter_stale_session_serves_total` — HTTP/edge traffic.
+- `evermatter_log_write_errors_total{where}` — a logging/journal write that failed
   (itself never fatal).
-- `exomem_kept_write_misses_total{cause}`, `exomem_kept_write_last_miss_unixtime` —
+- `evermatter_kept_write_misses_total{cause}`, `evermatter_kept_write_last_miss_unixtime` —
   refused saves whose input was not kept, by cause (`unavailable`, `too_large` or the
   kept cap that was full), and the time of the last one.
 
@@ -699,7 +699,7 @@ hourly breach interval remain unchanged.
 A store-mode vault's governed writes have their own bar, `governed-write-hold`: the
 99th-percentile hold of the vault mutation boundary is at most 100 ms over a day, with
 at least 100 holds. The mutation lock gives each released `command` hold to a separate
-ring of 2,048 holds, beside the `exomem_boundary_hold_ms` observation and with the same
+ring of 2,048 holds, beside the `evermatter_boundary_hold_ms` observation and with the same
 value, so the lent time of a long mutation counts. Background, graph, derived-worker and
 reserved-state holds, and holds in a file-mode vault, are not in it. `doctor` reports the ring as
 `hold-ring`; a breach names the operations that held longest. `read_instructions` never
