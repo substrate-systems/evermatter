@@ -57,9 +57,9 @@ overdue.
 
 ### Requirement: The agenda states what it could not check
 The agenda SHALL state the time zone it used, or that it used the UTC date. It SHALL name each declaring collection
-that is warming, busy or unavailable, and each Planning collection that declares no dates. A vault whose
-collections are kept in files SHALL get an unavailable agenda that says so, and `user_summary` SHALL NOT repeat
-that setting. It SHALL never present an unknown as an
+that is warming, busy or unavailable, and each Planning collection that declares no dates. A vault that
+keeps its collections in files has no date index and SHALL get no block; a store vault whose store cannot be read
+SHALL get an unavailable one. It SHALL never present an unknown as an
 empty list.
 
 #### Scenario: A day with nothing dated

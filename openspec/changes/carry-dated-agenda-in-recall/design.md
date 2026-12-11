@@ -128,6 +128,12 @@ or moving it. When the agenda shows overdue or ended items, the agent asks once 
 happened. The agenda gives the agent the prompt, and the person
 gives the fact; nothing infers completion from time.
 
+### Vaults that keep collections in files
+A vault that keeps its collections in files has no `item_dates`, permanently. It gets no agenda block, because a
+notice on every recall would spend each reply's room on a setting: at small budgets it pushed map entries and the
+next move out. The planning reference tells the agent to read such plans with `query_plan_items`. A store vault
+whose store file is missing gets an unavailable block, because that is a fault.
+
 ### Limits and hook sessions
 - The `limits` sentence "Planning items were not read for <names>" must agree with the agenda. A plan that the
   agenda read gets "The agenda shows only the dated and waiting items of <names>" instead, followed by the route to

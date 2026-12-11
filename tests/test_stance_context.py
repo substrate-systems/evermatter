@@ -797,12 +797,9 @@ def test_method_reset_stance_and_move_fit_the_minimum_public_cap(stance_vault, m
     assert first["task_context"]["methods"]["reset"] is True
     assert [item["text"] for item in first["stance"]["items"]] == [statement]
     assert first["next_action"]["state"] == "method_reset"
-    from evermatter import agenda
-
-    # The owner's agenda is charged to the same budget; this vault keeps its plans in files, so it says so briefly.
     assert first["budget"]["used_chars"] == context_views.packet_chars(
         first["map"], first.get("turn_slice"), first["task_context"], first["next_action"],
-    ) + agenda.reserve(first.get("agenda")) <= 500
+    ) <= 500
     from evermatter import context_task
 
     reserve = int((500 - read_next_action.MAX_CHARS) * context_views.TURN_SLICE_SHARE)

@@ -49,8 +49,6 @@ ENDED = "ended_open"
 _UNAVAILABLE_CEILING = "The connector's access ceiling withholds the owner's plans and records from this connection."
 _UNAVAILABLE_BOUNDARY = "The access boundary could not be read, so the agenda was not read."
 _UNAVAILABLE_STORE = "The collection store could not be read this time."
-#: A setting of the vault, not a failure: it stays out of `counts_line`, so a reply does not report it every turn.
-_UNAVAILABLE_FILES = "Plans and records kept in files are not on the agenda."
 
 
 # --- who may read ---------------------------------------------------------------------------------------------
@@ -352,8 +350,6 @@ def size(block: dict[str, Any]) -> int:
 def counts_line(block: dict[str, Any]) -> str:
     """One plain sentence of the agenda's counts, for `user_summary` and the hook; the unknowns ride with it."""
     if not block.get("available", True):
-        if block.get("reason") == _UNAVAILABLE_FILES:
-            return ""
         return "The agenda could not be read: " + str(block.get("reason") or "it is unavailable")
     counts = block.get("counts") or {}
     moving = [f"{counts.get(part, 0)} {label}" for part, label in (
@@ -473,9 +469,10 @@ def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
         if not store.exists():
             from .collection_store import ownership
 
-            # Said, not left out: a missing block reads as an empty day. Only a vault that the ownership record
-            # keeps in files is told so; a store vault whose store file is missing could not be read.
-            return unavailable_block(_UNAVAILABLE_FILES if ownership.file_only(root) else _UNAVAILABLE_STORE)
+            # A vault that keeps its collections in files has no date index, permanently: a block on every recall
+            # would spend each reply's room on a setting (the skill's planning reference says so once). A store
+            # vault whose store file is missing could not be read, and says so.
+            return None if ownership.file_only(root) else unavailable_block(_UNAVAILABLE_STORE)
         cap = max(requested_chars // RESERVE_SHARE, 0)
         day = _day(root, _now())
         with runtime.read_session(root, store, limits=runtime.QueryLimits(profile="records")) as session:

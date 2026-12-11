@@ -90,7 +90,8 @@ collection contract before you choose fields. A Records outcome alone never chan
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
 **Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
-someone, what is overdue, and what comes in the next seven days. It reads three kinds of date field:
+someone, what is overdue, and what comes in the next seven days. A vault that keeps its plans and records in files
+has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads three kinds of date field:
 
 - A plan's `window_start` and `window_end` (a single day sets both) and a deadline field that the plan declares as
   `due` in its manifest. A write that sets either window field on a plan without them adds both to the plan and

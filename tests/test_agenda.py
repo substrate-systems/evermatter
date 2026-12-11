@@ -190,15 +190,12 @@ def test_a_caller_who_is_not_the_owner_gets_no_block(vault):
         assert agenda.prepare(root, 40000) is None
 
 
-def test_a_vault_whose_plans_live_in_files_is_told_the_agenda_cannot_read_them(tmp_path):
-    """A new install keeps its plans in files, which have no date index: no block at all would read as an empty day."""
+def test_a_vault_whose_plans_live_in_files_spends_no_room_on_the_agenda(tmp_path):
+    """A notice on every recall of a file vault pushed map entries and the next move out of small replies."""
     root = tmp_path / "files"
     init_vault(root)
     with request_scope(owner_principal(surface="mcp")):
-        block = agenda.prepare(root, 40000)
-    assert block["available"] is False and "files" in block["reason"]
-    # A setting, not a failure: the reply's one-line summary does not report it on every turn.
-    assert agenda.counts_line(block) == "" and agenda.size(block) <= 125
+        assert agenda.prepare(root, 40000) is None
 
 
 def test_the_utc_date_stands_in_when_no_time_zone_is_set_and_the_block_says_so(vault):
