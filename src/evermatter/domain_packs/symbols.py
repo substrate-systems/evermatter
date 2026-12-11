@@ -12,9 +12,8 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-import yaml
-
 from .. import kbdir, vault
+from . import yaml_text
 
 PREFIX = "@"
 #: A part id and a pack id: lowercase words joined by single hyphens. A format check, not a vocabulary.
@@ -178,5 +177,5 @@ def render_document(frontmatter: Mapping[str, Any], body: str, links: Mapping[st
     The frontmatter is serialised again rather than edited as text: it is YAML, so no pattern can tell a symbol
     from prose that quotes one.
     """
-    block = yaml.safe_dump(dict(frontmatter), sort_keys=False, allow_unicode=True, default_flow_style=False).rstrip("\n")
+    block = yaml_text.dump(frontmatter).rstrip("\n")
     return resolve_prose(vault.render_frontmatter_document(block, body, blank_line=True), links)

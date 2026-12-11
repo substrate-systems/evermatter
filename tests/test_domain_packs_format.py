@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from evermatter.domain_packs import format as pack_format
+from evermatter.domain_packs import yaml_text
 from evermatter.domain_packs.errors import PackError
 
 FIXTURES = Path(__file__).parent / "fixtures/packs/reading-list"
@@ -329,3 +330,11 @@ def test_an_anchor_in_pack_yaml_is_refused():
     error = refused(edited(files_of(), "pack.yaml", "title: Reading list", "title: &t Reading list\nsubtitle: *t"))
 
     assert error.code == "PACK_MANIFEST_INVALID" and "anchor or alias" in error.reason
+
+
+def test_a_value_written_twice_into_pack_text_comes_back_without_an_alias():
+    shared = {"type": "string"}
+
+    written = yaml_text.dump({"a": shared, "b": shared})
+
+    assert "&" not in written and "*" not in written

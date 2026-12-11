@@ -13,8 +13,6 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from .. import (
     memory_refs,
     page_names,
@@ -30,7 +28,7 @@ from ..cli_ops import OpError
 from ..governance import egress
 from ..vault_store import read
 from ..vocabulary import registry
-from . import build, collisions, export_checks, source, symbols
+from . import build, collisions, export_checks, source, symbols, yaml_text
 from . import format as pack_format
 from . import record as record_mod
 from .errors import PackError
@@ -378,7 +376,7 @@ def _manifest(pack_id: str, version: str, title: str, description: str, parts: l
 
 
 def _dump(document: Mapping[str, Any]) -> str:
-    return yaml.safe_dump(dict(document), sort_keys=False, allow_unicode=True, default_flow_style=False)
+    return yaml_text.dump(document)
 
 
 # --- findings --------------------------------------------------------------------------------------------------------

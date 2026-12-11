@@ -193,7 +193,7 @@ def test_a_stop_after_a_part_landed_leads_with_its_cause_not_an_unknown_commit(s
     stopped = leaf(call(service, action="install", source=source, plan_id=plan_id))
 
     assert stopped["stopped"] is True
-    assert "opinions" in stopped["outcome"] and "pack.preview" in stopped["outcome"]
+    assert "opinions" in stopped["outcome"] and "Move or rename" in stopped["outcome"]
     assert stopped["diagnostics"]["code"] == "PACK_RESUME_UNEXPECTED_TARGET"
     assert "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN" not in str(stopped)
 
