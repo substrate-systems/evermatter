@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sqlite3
 import sys
 import tempfile
@@ -616,6 +617,28 @@ def test_a_sort_that_spills_past_the_temp_store_cap_is_refused(world, monkeypatc
                                   '{"outcome": "done", "cpu_ms": NaN}', '{"outcome": "done", "cpu_ms": -1}'])
 def test_a_reply_that_is_no_reply_of_the_protocol_ends_the_worker_instead_of_being_trusted(line):
     assert sql_worker._decode(line) is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="stopping a process group is a POSIX signal")
+def test_closing_a_worker_that_does_not_leave_does_not_hold_the_caller(monkeypatch):
+    stopped = []
+
+    def stop_instead_of_kill(process):
+        stopped.append(process)
+        os.killpg(process.pid, signal.SIGSTOP)
+
+    limits = runtime.QueryLimits(profile="interactive")
+    worker = sql_worker.Worker(limits, runtime.Deadline(limits.timeout_ms))
+    worker.directory  # starts the process
+    monkeypatch.setattr(sql_worker, "_terminate", stop_instead_of_kill)
+    started = time.monotonic()
+    try:
+        worker.close()
+        assert time.monotonic() - started < sql_worker.TEARDOWN_SECONDS + 2.0
+    finally:
+        for process in stopped:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
 
 
 def test_the_worker_holds_no_environment_of_the_service(world, monkeypatch, workers):

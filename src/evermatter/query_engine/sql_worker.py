@@ -108,10 +108,12 @@ class Worker:
         self._reader.start()
         from ..collection_store import connection as store_connection
 
-        reply = self.call("start", address_space=ADDRESS_SPACE_BYTES, file_bytes=self._limits.max_temp_bytes,
-                          pragmas=list(store_connection.QUERY_MEMORY_PRAGMAS))
-        if reply["outcome"] != "done":  # nosemgrep: ep-lexical-intent -- a tag of this module's own worker protocol
-            raise WorkerUnavailable("the worker did not start")
+        try:
+            self.call("start", address_space=ADDRESS_SPACE_BYTES, file_bytes=self._limits.max_temp_bytes,
+                      pragmas=list(store_connection.QUERY_MEMORY_PRAGMAS))
+        except (WorkerLimit, RuntimeError) as error:
+            # A worker that cannot start, or cannot import its module, is a service fault, not a cost of the statement.
+            raise WorkerUnavailable(str(error)) from error
 
     def _read(self, stream) -> None:
         try:
@@ -121,6 +123,12 @@ class Worker:
             pass
         finally:
             self._replies.put(None)
+            # This thread owns the stream: closing it from another thread waits for the buffer lock that this
+            # loop holds until the worker leaves, which a stuck worker never does.
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
 
     def call(self, method: str, **arguments) -> dict:
         """One request and its reply; the worker is killed and ``WorkerLimit`` raised when it passes the deadline."""
@@ -175,11 +183,10 @@ class Worker:
                 process.wait(timeout=TEARDOWN_SECONDS)
             except subprocess.TimeoutExpired:
                 pass
-            for stream in (process.stdin, process.stdout):
-                try:
-                    stream.close()
-                except (OSError, ValueError):
-                    pass
+            try:
+                process.stdin.close()
+            except (OSError, ValueError):
+                pass
             if self._reader is not None:
                 self._reader.join(timeout=0.2)
         if self._directory is not None:
@@ -196,7 +203,7 @@ def _decode(line: str) -> dict | None:
         reply = json.loads(line)
     except ValueError:
         return None
-    if not isinstance(reply, dict) or reply.get("outcome") not in _OUTCOMES:
+    if not isinstance(reply, dict) or not isinstance(reply.get("outcome"), str) or reply["outcome"] not in _OUTCOMES:
         return None
     cpu = reply.get("cpu_ms")
     if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) or not math.isfinite(cpu) or cpu < 0:
