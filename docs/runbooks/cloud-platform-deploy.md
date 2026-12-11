@@ -28,14 +28,17 @@ the earlier `EXOMEM_` name when the new one is unset. The shell variables are
 `EVERMATTER_FLEET_INVENTORY`. The `cloud-deploy` job sets `EVERMATTER_DEPLOY_TOKEN` and
 `EVERMATTER_CLOUD_DEPLOY_ALERT_URL` for its script. When a tool finds both names of one input set
 to different values, it stops and names both variables without their values. Unset one of them.
+Each runbook section that needs `EVERMATTER_ADMIN_TOKEN` loads it for its steps only and ends with
+`unset EVERMATTER_ADMIN_TOKEN`.
 
 A shell from before the rename exports only the `EXOMEM_` names, and the runbook commands stop on an
 empty `EVERMATTER_` name. In that shell, copy each earlier name to its new name once. The loop
 unsets the earlier name when both then hold the same value, so a later export of one name cannot
-conflict:
+conflict. The loop leaves out `EVERMATTER_ADMIN_TOKEN`, which stays in the shell for one section only. The
+loop and the earlier names above go when task 5.1 of `rename-agent-surfaces-to-evermatter` removes the old names.
 
 ```bash
-for name in PLATFORM_VALUES UPGRADE_DIR KEY_RETENTION_VALUES REPOSITORY CELLCTL_DSN SUBSTRATE_URL ADMIN_TOKEN SECRET_TMPFS_DIR DEDICATED_HOSTS ADMIN_ADDRESSES ACTIVE_SECRET_REGISTRY ACTIVE_SECRET_REGISTRY_PUBLIC_KEY REPLACEMENT_PLAN FLEET_INVENTORY; do new="EVERMATTER_$name"; old="EXOMEM_$name"; [ -n "${!old:-}" ] || continue; export "$new=${!new:-${!old}}"; if [ "${!new}" = "${!old}" ]; then unset "$old"; fi; done
+for name in PLATFORM_VALUES UPGRADE_DIR KEY_RETENTION_VALUES REPOSITORY CELLCTL_DSN SUBSTRATE_URL SECRET_TMPFS_DIR DEDICATED_HOSTS ADMIN_ADDRESSES ACTIVE_SECRET_REGISTRY ACTIVE_SECRET_REGISTRY_PUBLIC_KEY REPLACEMENT_PLAN FLEET_INVENTORY; do new="EVERMATTER_$name"; old="EXOMEM_$name"; [ -n "${!old:-}" ] || continue; export "$new=${!new:-${!old}}"; if [ "${!new}" = "${!old}" ]; then unset "$old"; fi; done
 ```
 
 ## Preconditions
@@ -1053,7 +1056,7 @@ Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for 
 1. Read the rollout view:
 
    ```bash
-   curl --fail-with-body -sS -H "Authorization: Bearer ${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release/rollout" | jq .view
+   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && curl --fail-with-body -sS -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq .view
    ```
 
 2. Find the held cell and its error in cellctl's log:
@@ -1065,14 +1068,16 @@ Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for 
 3. Fix the cause. For a broken release, fix forward: set the fixed release's image and tag with the admin token.
 
    ```bash
-   jq -n --arg image "$FIXED_IMAGE" --arg release "$FIXED_TAG" '{cellImage: $image, release: $release}' | curl --fail-with-body -sS -X PUT -H "Authorization: Bearer ${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" -H 'Content-Type: application/json' --data @- "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release" | jq .success
+   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && jq -n --arg image "$FIXED_IMAGE" --arg release "$FIXED_TAG" '{cellImage: $image, release: $release}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
    ```
 
 4. Clear the pause:
 
    ```bash
-   curl --fail-with-body -sS -X PUT -H "Authorization: Bearer ${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}/api/evermatter/admin/cloud-release" | jq .success
+   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
    ```
+
+5. Remove the admin token from the shell with `unset EVERMATTER_ADMIN_TOKEN`.
 
 Expected result: step 4 prints `true`, step 1 then shows `"paused": false`, and `cloud-rollout-paused` resolves on
 cellctl's next pass.
@@ -1107,6 +1112,8 @@ Do one of these:
 - Restore by hand with [cloud-operator-restore.md](cloud-operator-restore.md), from the attempt's own backup
   (`exomem.io/pre-upgrade-snapshot` on the cell's StatefulSet). Then set the cell's own image with the admin token,
   and do step 4.
+
+After either option, remove the admin token from the shell with `unset EVERMATTER_ADMIN_TOKEN`.
 
 ### Never withdraw across a one-way barrier
 
@@ -1160,16 +1167,18 @@ Load `EVERMATTER_ADMIN_TOKEN`, `EVERMATTER_SUBSTRATE_URL` and `EVERMATTER_CELLCT
 1. Read the fleet's image from the rollout view:
 
    ```bash
-   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && FLEET_IMAGE=$(curl --fail-with-body -sS -H "Authorization: Bearer $EVERMATTER_ADMIN_TOKEN" "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq -r .view.cell_image)
+   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && FLEET_IMAGE=$(curl --fail-with-body -sS -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq -er '.view.cell_image // empty') && : "${FLEET_IMAGE:?the rollout view returned no fleet image}"
    ```
 
 2. List each running or read-only cell whose own image is another:
 
    ```bash
-   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, desired_image FROM exomem_cloud_cells WHERE desired_state IN ('running','read_only') AND desired_image IS NOT NULL AND desired_image <> '$FLEET_IMAGE' ORDER BY cell_id"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, desired_image FROM exomem_cloud_cells WHERE desired_state IN ('running','read_only') AND desired_image IS NOT NULL AND desired_image <> '${FLEET_IMAGE:?set FLEET_IMAGE with step 1}' ORDER BY cell_id"
    ```
 
-3. For each cell, set `CELL_ID` and clear its own image with step 4 of "End a forward-only hold". A cell whose own image stays set keeps the alert active.
+3. If `FLEET_IMAGE` is empty, stop and repeat step 1: step 2 then lists the wrong cells. For each cell, set `CELL_ID` and clear its own image with step 4 of "End a forward-only hold". A cell whose own image stays set keeps the alert active.
+
+4. Remove the admin token from the shell with `unset EVERMATTER_ADMIN_TOKEN`.
 
 Expected result: step 2 lists no rows, and `cloud-cell-pinned` resolves on the next `cloud-deploy` run.
 

@@ -16,10 +16,10 @@ if [[ -n "${EVERMATTER_SECRET_TMPFS_DIR:-}" && -n "${EXOMEM_SECRET_TMPFS_DIR:-}"
   echo "EVERMATTER_SECRET_TMPFS_DIR and EXOMEM_SECRET_TMPFS_DIR are both set to different values: unset one of them" >&2
   exit 2
 fi
-tmpfs_root="${EVERMATTER_SECRET_TMPFS_DIR:-${EXOMEM_SECRET_TMPFS_DIR:-${XDG_RUNTIME_DIR:-}}}"
-# The error names the variable that holds the directory.
+# Choose the variable once: the path and the error both come from it.
 tmpfs_variable=EVERMATTER_SECRET_TMPFS_DIR
 if [[ -z "${EVERMATTER_SECRET_TMPFS_DIR:-}" && -n "${EXOMEM_SECRET_TMPFS_DIR:-}" ]]; then tmpfs_variable=EXOMEM_SECRET_TMPFS_DIR; fi
+tmpfs_root="${!tmpfs_variable:-${XDG_RUNTIME_DIR:-}}"
 inventory=""
 playbook="${repo_root}/infra/ansible/site.yml"
 ansible_config="${repo_root}/infra/ansible/ansible.cfg"

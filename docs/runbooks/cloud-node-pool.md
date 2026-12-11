@@ -2,8 +2,6 @@
 
 # K3s agent node pool
 
-Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
-
 Add or remove an Evermatter Cloud K3s agent node (openspec
 `add-cloud-node-provisioning`). One `k3s_agent_nodes` entry is one agent
 server. cellctl needs no change: it counts a node once the node's CSINode

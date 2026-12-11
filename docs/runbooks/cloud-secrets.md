@@ -2,7 +2,7 @@
 
 # Secret handoff and rotation
 
-Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+Names that start with `EXOMEM_` in this runbook are secret names, control-plane settings that read only that name, or an earlier shell variable that a step clears on purpose. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
 
 This runbook is the supported path from a bound BWS entry, Terraform, an operator
 prompt, or a pipe into Vercel and the static K3s Secret set. The command validates the

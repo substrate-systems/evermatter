@@ -1115,8 +1115,8 @@ class Rollout:
         runner = RunbookRunner(blocks, kubeconfig, ctx.stack.workdir / "runbook-home", os.environ["PATH"],
                                (secrets.admin_token, secrets.deploy_token))
         runner.configure_curl(ctx.resolver, tls.SUBSTRATE_HOST)
-        # The runbook's blocks read the operator's variables. The admin token keeps the control plane's own
-        # EXOMEM_ name, because the runbook has the operator load it under the name of the control plane setting.
+        # The runbook's blocks read the EVERMATTER_ names. Only the control-plane process (substrate.py) keeps
+        # EXOMEM_ADMIN_TOKEN.
         loaded = {"EVERMATTER_ADMIN_TOKEN": secrets.admin_token, "EVERMATTER_SUBSTRATE_URL": PUBLIC_BASE_URL}
         fix_forward = {**loaded, "FIXED_IMAGE": canary_image, "FIXED_TAG": RELEASE_RESUMED}
         held_cell = {**loaded, "CELL_ID": b, "FIXED_IMAGE": canary_image}
