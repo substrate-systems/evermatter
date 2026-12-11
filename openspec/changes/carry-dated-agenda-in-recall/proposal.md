@@ -26,7 +26,8 @@ The person must get their agenda from Evermatter alone. Host memory may add to i
   - A vault that already defines a shipped key keeps working. An entry with the shipped class and parents takes
     the shipped entry, `awaits` included; one that differs keeps its own meaning. A warning reports each
     duplicate, and no warning makes the overlay unavailable.
-- **Agenda block.** Every recall that is not withheld carries an `agenda` block with five parts:
+- **Agenda block.** Every recall that is not withheld carries an `agenda` block with five parts, unless the vault
+  keeps its collections in files:
   - today;
   - waiting, whatever the date;
   - overdue;
@@ -76,3 +77,8 @@ descriptions.
 
 Older releases refuse the migrated store. Rolling back therefore needs a store restore, so installs take a
 verified store backup first.
+
+The agenda reads the collection store only. A vault that keeps its collections in files, as a new local install
+does, gets no agenda until its collections move to the store: a fresh client on such a vault still answers a
+question about the day from what the turn reaches. A later change may tell those agents once, where it costs no
+room per recall.

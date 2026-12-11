@@ -98,10 +98,11 @@ lists, and the block counts them.
   - When room is short, every list of names collapses to a count.
 - The block follows `positions` and precedes every other block. Placed mid-packet, `positions` was passed over;
   placed first, it was read. `user_summary` gains one line of counts.
-- The owner always receives the block. When the owner's connector has a ceiling, or the boundary read fails, the
+- The owner always receives the block, unless the vault keeps its collections in files (see "Vaults that keep
+  collections in files"). When the owner's connector has a ceiling, or the boundary read fails, the
   block says `available: false` with the reason. Callers who are not the owner receive no block, and the final
   egress filter applies.
-- The block rides every recall that is not withheld. It is state, not a notice: a once-per-session delivery
+- On a store vault, the block rides every recall that is not withheld. It is state, not a notice: a once-per-session delivery
   would lose it when a client compacts its context.
 
 ### Missing window fields

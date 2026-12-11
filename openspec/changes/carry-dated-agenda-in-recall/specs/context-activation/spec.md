@@ -1,7 +1,8 @@
 ## ADDED Requirements
 
 ### Requirement: Recall carries the owner's dated agenda
-Every recall that is not withheld SHALL carry an `agenda` block for the owner, whatever the turn resolves. Its
+Every recall that is not withheld SHALL carry an `agenda` block for the owner, whatever the turn resolves, except
+as "The agenda states what it could not check" says for a vault that keeps its collections in files. Its
 parts SHALL be `today`, `waiting` (open items whose status declares `awaits`, any date), `overdue` (open items
 past `due`), `next_days` (the next seven days) and `ended_open`. A row SHALL appear in the first part, in that
 order, whose rule it meets.
