@@ -192,20 +192,23 @@ unavailable with equivalent results for different hidden contents.
 
 ### Requirement: A permitted release publishes only the approved lesson
 
-A transfer SHALL require source policy to permit export, a scoped approval
-for the exact representation and destination audience, and destination
-policy to permit import. The approval SHALL bind source versions,
-destination, audience, purpose, and content fingerprint. The receiving
-policy SHALL govern the published item within the approved audience and
-purpose. The release SHALL give no access
-to the source or its metadata. Policy MAY disable transfers in either
-direction.
+A transfer SHALL require source policy to permit export, a one-transfer
+approval of the exact representation for a destination and purpose, and a
+destination import permission. The approval SHALL bind source versions and
+the content fingerprint. The item SHALL land where the permission names.
+The release SHALL give no access to the source or its metadata. Policy MAY
+disable transfers in either direction.
 
 #### Scenario: A reviewer clears a general lesson for another workspace
 
 - **WHEN** an authorised reviewer approves a derived lesson for a named destination and its import rules admit it
-- **THEN** one destination item is published with the approved representation and audience
+- **THEN** one destination item is published with the approved representation, in the scope and audience that the destination's import permission names
 - **AND** the recipients cannot resolve protected source identifiers or discover hidden source metadata
+
+#### Scenario: An approval releases once
+
+- **WHEN** a second transfer, or a transfer to another destination, uses an approval
+- **THEN** the source refuses to seal it
 
 #### Scenario: Policy forbids all export through the boundary
 
@@ -240,4 +243,4 @@ destination item and use current authority to report its outcome.
 
 - **WHEN** the authorised request retries the exact release after a lost receipt
 - **THEN** Evermatter reports the original outcome without publishing a second copy
-- **AND** any later distribution is limited by the approval and current policy
+- **AND** later distribution follows the destination's current policy

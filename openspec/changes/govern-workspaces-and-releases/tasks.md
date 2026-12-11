@@ -21,10 +21,10 @@
 
 ## 3. Directed release
 
-- [ ] 3.1 Use existing exact approval and receipts for a directed release. Prove export and import denial, draft review, version binding, and absence of protected source metadata.
-- [ ] 3.2 Prove interrupted publication and retry. Revoke source authority before sealing and destination authority before import. Lose the publication receipt and verify one outcome under current authority.
+- [ ] 3.1 Use existing exact approval and receipts for a directed release. Prove export and import denial, draft review, version binding, and absence of protected source metadata. Prove bridges never serve an export approval, the approval binds source versions, and one approval seals one transfer to its named destination only.
+- [ ] 3.2 Prove interrupted publication and retry. Revoke source authority before sealing and destination authority before import. Lose the publication receipt and verify one outcome under current authority. Restart the source after the seal and the destination between steps. An export with no outcome stays sealed-awaiting-receipt, and its approval never re-arms.
 - [ ] 3.3 Demonstrate the complete workflow through a direct connector and a trusted embedded client with two tenants. Include a denied request, a sealed export awaiting receipt, and a release that the destination serves only to the approved audience.
-- [ ] 3.4 Encrypt a sealed release to a per-transfer recipient key that the destination keeps on its data volume and signs with its Pod registration key, and import it through a live route under the destination's policy. Prove that the reference parsers' findings (a wikilink, memory reference or source frontmatter) are refused at seal, that the imported item lands in the approved shared scope with no private owner; and that a destination Pod restart between seal and import keeps the release importable. Carry every step through the control plane's transfer requests; prove a forged ticket or recipient signature is refused, and a release request before its ticket reports pending.
+- [ ] 3.4 Encrypt a sealed release and its manifest to a per-transfer recipient key that the destination keeps on its data volume. Import it through a live route as the release-import principal under the destination's import permission, with every step carried by the control plane's transfer requests. Prove that the seal refuses every target the source vault's reference resolvers find, source frontmatter and any download or media grant. Prove that the item lands in the permitted scope with no private owner, and that a manifest that does not match the transfer, the source workspace or the permission is refused. Prove that a destination Pod restart between seal and import keeps the release importable, and that a release request before its ticket reports pending.
 
 ## Companion control plane
 
@@ -32,6 +32,7 @@ These behaviours belong to the control plane's own specification change, which p
 - Return the same error for a workspace outside the member's authority as for one that does not exist.
 - Sign only a membership revision that the cell confirmed, and deliver the current revision again to a restored cell.
 - Bind a product credential and a member token issued to that same product, and refuse a product credential without a member token.
+- Keep durable transfer state and retry each transfer step until an outcome. List the destinations a source workspace may release to, and refuse to start a transfer to any other.
 
 ## Workflow follow-up
 

@@ -125,10 +125,12 @@ example is draft material that a reviewer can check. The kernel checks the
 approval and the exact representation. It cannot decide that a
 paraphrase is safe.
 
-The source party approves exact bytes for a named destination workspace,
-scope, audience, and purpose. The source vault seals an export only if the
+The source party approves exact bytes for a named destination workspace
+and purpose. The source vault seals an export only if the
 versions, approval, and export authority still hold in its transaction.
-Revocation and sealing use the same authority revision fence. This commit
+Revocation and sealing serialise under the writer lease: the seal compares
+the compiled policy fingerprint and the applied membership revision, and a
+revocation commits a new fingerprint under the same lease. This commit
 authorises handover and is the source's release point. A source
 revocation after that point stops new exports under the grant.
 
@@ -141,8 +143,9 @@ If destination admission fails, report failure and keep its item absent.
 
 Use one transfer ID and durable receipts for both commits. Retrying
 completed commits returns the outcome through the caller's current
-authority. The receiving item carries a ceiling no wider than the
-approved audience and purpose. Keep source linkage in the source audit
+authority. The receiving item lands only in the scope and audience that
+the destination's import permission names; after handover the
+destination's policy governs it. Keep source linkage in the source audit
 view. After handover, withdrawal of the receiving item is a destination
 operation. Revocation cannot recall copies already read or exported.
 
@@ -294,49 +297,75 @@ admitted result reports unavailable. The tool surface contract data
 declares which tools support strict workspaces.
 
 **A release uses an export approval.** An export approval is a new policy
-kind, distinct from the in-vault release grant that bridges serve. It names
-the destination workspace, scope, audience, purpose and content
-fingerprint, and bridges never serve it. The seal refuses bytes in which the
-existing reference parsers find a wikilink, a memory reference or source
-frontmatter, because the destination must not resolve source identity. The
-account service creates a random transfer ID. The destination cell creates one
-age recipient key for each transfer, keeps it on its data volume as the
-existing import path does, and signs the public key with its Pod
-registration key. The signature binds the transfer ID and stays valid
-until the transfer expires.
+kind, kept in its own policy tuple, so bridges never serve it. It names the
+destination workspace, the purpose, the draft's content fingerprint and a
+version snapshot of each source the draft used, as `ReleaseGrant.bridge_of`
+does. Policy can switch exports off, which refuses every seal whatever the
+approvals say. An approval seals one transfer: the seal consumes it against
+the transfer ID in the same transaction, as the governance store's
+consume-once rows do, and a consumed approval never re-arms, after expiry or
+failure included. A new release needs a new approval.
 
-**The control plane carries every transfer step.** Cells never call out,
-and the agent never holds destination identifiers: it names only the
-transfer ID and the approval. The control plane makes these requests:
+**An import permission admits a release.** An import permission is a new
+destination policy kind. It names the source workspace, the purpose, and
+the scope and audience where the item lands. Policy can switch imports off.
+Without a permission for that source and purpose, the destination refuses
+the import. The import runs as a release-import principal whose only
+writable scope is the permission's scope, never as the source actor or the
+owner. The imported item has no private owner.
 
-1. It asks the destination for the transfer's signed recipient (release
-   import purpose).
-2. It delivers a transfer ticket to the source (release transfer purpose).
-   The account service signs the ticket with a transfer key of its own. The
-   ticket holds the transfer ID, the destination workspace, the signed
-   recipient, the destination's registered Pod public key and the expiry.
-   The source checks the ticket, then the recipient's signature against that
-   Pod key, and keeps the ticket in machine-local state that no tenant
-   request reads.
-3. After a member's release request seals the export, it collects the
-   ciphertext from the source (release transfer purpose).
-4. It delivers the ciphertext to the destination (release import purpose).
-   The destination imports it in its own transaction, idempotently by
-   transfer ID, and answers imported or failed.
-5. It reports that outcome to the source (release transfer purpose), which
-   moves the export from sealed-awaiting-receipt to imported or failed.
+**The seal refuses source identity.** The seal refuses bytes in which any of
+the source vault's reference resolvers finds a target: a wikilink, a
+Markdown link or embed to a vault path, a memory reference or a collection
+row reference. It also refuses source frontmatter and any download or media
+grant.
 
-A member's release request that arrives before the ticket reports that the
-transfer is still being prepared and names the retry. The
-source keeps the destination's cell and Pod identifiers out of everything
-its tenant can read. A
-Pod restart therefore cannot lose a sealed release.
-The control plane already routes every request and stays in the trust base;
-the ciphertext keeps the lesson out of its logs and storage. The destination
-decrypts through a live import route and evaluates the import under its
-own import policy, never as the source actor. The imported item lands in
-the shared scope that the approval names, for its approved audience, with
-no private owner.
+**The control plane carries every transfer step.** Cells never call out.
+The agent names only the transfer ID; the source finds the approval from
+it. The control plane is in the trust base: it routes every request and
+supplies every proof. Encryption keeps the lesson out of the transfer store
+and the relay's logs; it does not defend against a hostile control plane.
+The steps:
+
+0. A destination administrator creates the import permission. A source
+   approver creates the export approval for that destination and purpose.
+   A member asks the control plane to start the release. The account
+   service mints a random transfer ID, and refuses a destination that the
+   source workspace may not release to.
+1. The control plane asks the destination for a per-transfer age recipient
+   (release-import purpose). The destination creates the key, keeps it on
+   its data volume and answers the public recipient.
+2. The control plane delivers the ticket to the source (release-transfer
+   purpose): the transfer ID, the destination workspace, the recipient and
+   the expiry. The proof binds the body, so the ticket needs no signature of
+   its own.
+3. The member's release request seals. The seal refuses unless the ticket's
+   destination equals the approval's. Inside the ciphertext it puts a
+   manifest: the transfer ID, both workspaces, the content SHA-256 and the
+   purpose. A request before the ticket reports that the transfer is still
+   being prepared and names the retry.
+4. The control plane collects the ciphertext from the source
+   (release-transfer purpose) and delivers it to the destination
+   (release-import purpose). That proof binds the transfer ID and the source
+   workspace. The destination decrypts it and checks the manifest against
+   them and against its import permission. It then imports in its own
+   transaction, idempotently by transfer ID, and answers imported or failed.
+5. The control plane reports that outcome to the source (release-transfer
+   purpose). The export moves from sealed-awaiting-receipt to imported or
+   failed.
+
+**Transfer state survives restarts.** The source keeps the ticket, the
+ciphertext and the transfer record in a non-rebuildable state family on its
+data volume, outside the vault, so a restart or a restore keeps them. The
+destination keeps the per-transfer key the same way. Its record of each
+transfer ID's outcome outlives both the item and the key, so a retry after
+a lost receipt answers the first outcome. The source discards the ciphertext
+once it holds the outcome. The destination discards the key after the
+import or at expiry, and records an expired transfer as failed. An export
+with no reported outcome stays sealed-awaiting-receipt, an unknown that the
+approver sees, and never becomes failed by itself. The source keeps the
+destination's workspace and cell identifiers out of everything its tenant
+can read, except the approval its approver wrote.
 
 ## Risks / Trade-offs
 
