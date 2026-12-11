@@ -864,6 +864,32 @@ def _proposed_companion(root: Path, artifact: str, proposed: dict) -> companions
                                                artifact_size=size, companion=page)
 
 
+def _require_release_import_write(root: Path, path: str, *, content: bytes | None, who: RequestPrincipal) -> None:
+    """Admit a release import's one page write, only when it lies in the import permission's scope alone.
+
+    This principal has no connector entry, so the ceiling below would refuse it every write; and it is no local
+    administrator, which skips that ceiling. Its own limit is the permission's scope: every prospective scope of the page
+    must be that scope, and a governance path, the activation manifest, a non-page or an unreadable policy is refused.
+    """
+    refused = target_unavailable()
+    compiled = policy.load(root)
+    if (content is None or not who.resolved or compiled.blocked or not path.lower().endswith(".md")
+            or policy.is_governance_path(path) or Path(root) / path == activation_manifest.manifest_path(root)):
+        raise refused
+    try:
+        sets = _membership_sets(Path(root), path, compiled, content=content, who=who)
+    except _ADMISSION_REFUSALS:
+        raise refused from None
+    if not sets or any(scopes != frozenset({who.release_import_scope}) for scopes in sets):
+        raise refused
+    # A capture page keeps the membership of its path for every writer, this one included.
+    current = snapshot(root)
+    folder = _capture_destination(current, path) if current is not None else None
+    if folder is not None and (not path.startswith(f"{folder}/")
+                               or not _keeps_path_membership(root, path, compiled, content=content, who=who)):
+        raise refused
+
+
 def require_write(
     root: Path, path: str, *, content: bytes | None, proposed: dict | None = None,
     granted: bool = False, registry_authoring: bool = False,
@@ -885,6 +911,9 @@ def require_write(
     if not registry_authoring and (registry := instances.cross_registry_storage(Path(root), path)) is not None:
         raise RegistryStorageRefused(registry.name)
     who = effective_principal()
+    if who.release_import_scope is not None:
+        _require_release_import_write(root, path, content=content, who=who)
+        return
     ceiling = write_ceiling(root, who)
     current = ceiling.current if ceiling is not None else snapshot(root)
     folder = _capture_destination(current, path) if current is not None else None

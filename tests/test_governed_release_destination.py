@@ -51,7 +51,7 @@ from test_workspace_members import (  # noqa: F401 - fixtures that these tests b
     unswitched,
 )
 
-from evermatter import cloud_origin, find_corpus, memory_refs, reserved_paths, vault
+from evermatter import cloud_origin, find_corpus, memory_refs, reserved_paths, vault, write_intake
 from evermatter.governance import (
     membership,
     policy,
@@ -60,7 +60,12 @@ from evermatter.governance import (
     workspace_members,
 )
 from evermatter.governance.decisions import decide
-from evermatter.governance.principal import library_scope, owner_principal
+from evermatter.governance.principal import (
+    library_scope,
+    owner_principal,
+    release_import_principal,
+    request_scope,
+)
 
 RECIPIENT_ROUTE = "/release-import/{}/recipient"
 IMPORT_ROUTE = "/release-import/{}/import"
@@ -73,6 +78,7 @@ ITEM = f"Knowledge Base/{LESSONS}/release-{TRANSFER}.md"
 PARTNERS = "partners"
 OUTSIDERS = "outsiders"
 ANOTHER_WORKSPACE = "2b3c4d5e-6f70-4a81-92b3-c4d5e6f7a8b9"
+PRIVATE_SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FD4"
 
 
 # These wrap the imported fixtures under local names, so that ruff does not read each test's parameter as a redefinition.
@@ -597,3 +603,36 @@ def test_an_import_for_a_transfer_that_asked_for_no_recipient_is_refused_and_kee
 
     assert (refused.status_code, refused.json()["code"]) == (409, "RELEASE_NO_RECIPIENT")
     assert _held(receiving) == []
+
+
+def test_the_import_principal_writes_into_its_permission_scope_and_into_no_other(receiving):
+    _write(receiving / GOVERNANCE, "scopes/private.yaml",
+           f'governance_version: 1\nid: {PRIVATE_SCOPE}\npaths: ["Notes/Private/**"]\ndefault_deny: true\n')
+    _reload()
+    page = f"---\n{memory_refs.ID_FIELD}: 00000000-0000-4000-8000-000000000401\n---\nA lesson.\n"
+    permitted = receiving / "Knowledge Base" / LESSONS / "lesson.md"
+    private = receiving / "Knowledge Base/Notes/Private/lesson.md"
+
+    def write(target: Path) -> None:
+        vault.batch_atomic_write([vault.PlannedWrite(path=target, content=page, create_only=True)], vault_root=receiving)
+
+    with request_scope(release_import_principal(transfer_id=TRANSFER, scope_id=SCOPE)):
+        write(permitted)
+        with pytest.raises(ValueError, match="WRITE_REFUSED"):
+            write(private)
+    with request_scope(release_import_principal(transfer_id=TRANSFER, scope_id=PRIVATE_SCOPE)):
+        with pytest.raises(ValueError, match="WRITE_REFUSED"):
+            write(receiving / "Knowledge Base" / LESSONS / "another.md")
+
+    assert permitted.exists()
+    assert not private.exists() and not (receiving / "Knowledge Base" / LESSONS / "another.md").exists()
+
+
+def test_the_import_principal_is_not_local_administration_and_no_queued_save_replays_it(receiving):
+    who = release_import_principal(transfer_id=TRANSFER, scope_id=SCOPE)
+
+    assert not who.administrative_ingress
+    # A queued save stores only an owner's principal for its replay, and only the local owner or the sender reads a receipt.
+    assert write_intake.principal_record(who) is None
+    with pytest.raises(write_intake.OpError, match="unavailable"):
+        write_intake.read(receiving, principal=who)

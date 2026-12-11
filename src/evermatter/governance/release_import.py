@@ -45,7 +45,8 @@ from .transaction import fsync_directory
 AWAITING = "awaiting-import"
 # The body of a recipient request is one small object, `{"purpose": "..."}`.
 MAX_RECIPIENT_BODY_BYTES = 1024
-# A transfer settles in minutes, so a key that sees no ciphertext for a day is discarded and its transfer recorded as failed.
+# A key that sees no ciphertext for this long is discarded and its transfer recorded as failed, so the control plane
+# must deliver a transfer's ciphertext within it. A transfer settles in minutes; a day leaves room for a control-plane retry.
 KEY_LIFETIME_SECONDS = 24 * 3600
 # The ciphertext holds the manifest, a newline and the approved bytes. The manifest names two workspaces and a purpose of
 # at most 256 characters each, which JSON may spell in 12 bytes a character, so 8 KiB covers its widest form. Age adds one
@@ -454,7 +455,8 @@ def _import(root: Path, store: Path, record: dict[str, Any], ciphertext: bytes) 
             "Ask an administrator to give that audience a rule on the scope.")
     page = _land_page(root, current, permission, record["transfer_id"], content)
     _write_record(store, {**record, "landing": page.path})
-    _commit_page(root, page, principal_module.release_import_principal(permission_id=permission.id))
+    _commit_page(root, page, principal_module.release_import_principal(
+        transfer_id=record["transfer_id"], scope_id=permission.scope_id))
     return {"item_path": page.path, "item_ref": page.ref}
 
 

@@ -166,16 +166,19 @@ class RequestPrincipal:
     # Set only for a Cloud request that carries a signed member, the owner's included; None keeps every key
     # that derives from the principal exactly as it was for a request without one.
     workspace_member: WorkspaceMember | None = None
+    # Set only by `release_import_principal`: the one scope the connector boundary lets this principal write.
+    release_import_scope: str | None = None
 
     def as_claim(self) -> dict[str, Any]:
         """The principal as signed tokens and stored records carry it.
 
-        `asdict` would add `workspace_member: None` to every claim, which changes the bytes of tokens and
-        digests for requests without a member; this leaves the key out until a member is present.
+        `asdict` would add `workspace_member: None` and `release_import_scope: None` to every claim, which changes
+        the bytes of tokens and digests for requests without either; this leaves a key out until it is present.
         """
         claim = asdict(self)
-        if self.workspace_member is None:
-            del claim["workspace_member"]
+        for optional in ("workspace_member", "release_import_scope"):
+            if claim[optional] is None:
+                del claim[optional]
         return claim
 
     @property
@@ -256,6 +259,9 @@ def owner_principal(*, surface: str = "cli", purpose: str | None = None) -> Requ
     )
 
 
+#: The issuer of the principal that imports one sealed release; its subject is the transfer id.
+RELEASE_IMPORT_ISSUER = "evermatter-release-import"
+
 #: The issuer family of a local client token, whichever surface it reaches.
 LOCAL_INGRESS_ISSUER_FAMILY = "mcp-local"
 
@@ -281,20 +287,19 @@ def local_owner_principal(*, surface: str) -> RequestPrincipal:
     )
 
 
-def release_import_principal(*, permission_id: str) -> RequestPrincipal:
-    """The principal under which a directed release's import writes its one page: an audience of its own for one permission.
+def release_import_principal(*, transfer_id: str, scope_id: str) -> RequestPrincipal:
+    """The principal under which a directed release's import writes its one page: an audience of its own per transfer.
 
-    It is never the owner and never a workspace member. The write boundary fences only connector clients, whose writable
-    scopes come from the host's configuration, so a restricted import principal could create no page. The import
-    therefore marks itself ingress and enforces the limit itself: it writes only a page that it has checked to lie in
-    the permission's scope alone, and binds this principal for that one write.
+    It is never the owner, never a workspace member and never local administration, so it keeps the connector ceiling
+    and holds no connector entry. The connector boundary admits its write only into `scope_id`, the scope of the
+    import permission, and refuses every other write (`connector_boundary.require_write`).
     """
     return RequestPrincipal(
-        audience_id=normalize_audience(subject=permission_id, issuer="release-import"),
+        audience_id=normalize_audience(subject=transfer_id, issuer=RELEASE_IMPORT_ISSUER),
         surface="release-import",
         resolved=True,
-        issuer_family="release-import",
-        administrative_ingress=True,
+        issuer_family=RELEASE_IMPORT_ISSUER,
+        release_import_scope=scope_id,
     )
 
 
