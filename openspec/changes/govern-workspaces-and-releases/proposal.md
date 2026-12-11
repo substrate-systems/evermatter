@@ -9,8 +9,10 @@ lesson while keeping the source protected.
 
 ## What Changes
 
-- Give one Evermatter connection access to the workspaces that the verified
-  account can use. Resolve and verify the workspace on every request.
+- Give one account access to every workspace that it can use. An embedded
+  product that proves a clean work context reaches them through one
+  connection. A direct connector reaches the workspace that the member chose
+  when connecting. Resolve and verify the workspace on every request.
 - Let personal vault owners keep ordinary recall open within their vault and
   add restrictions where they choose. Let organisations require closed
   defaults and scoped authority within their workspaces.
@@ -33,7 +35,8 @@ lesson while keeping the source protected.
 ### Modified Capabilities
 
 - `hosted-gateway-contract`: Route each request to the one workspace that
-  the verified actor selected within its current authority. Scope
+  the grant names, or that a trusted context supplier selects within the
+  member's memberships. Scope
   idempotency to the member and the work context. Deliver membership
   revisions to the cell through a signed private command.
 
@@ -46,7 +49,8 @@ current settings and storage placement. An operator can test the new
 contract in newly configured workspaces before any data migration.
 
 The companion control plane owns accounts, memberships and the public
-gateway. Its own specification change replaces its one-tenant rules for
-identities, grants and cells. The cell accepts the new claims only when an
+gateway. It needs its own specification change to replace its one-tenant
+rules for identities, grants and cells, and to own the gateway behaviour
+that this change names. The cell accepts the new claims only when an
 operator configures it to, so the gateway can switch each cell after that
 cell runs a compatible release.

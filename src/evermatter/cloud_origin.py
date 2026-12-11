@@ -44,6 +44,9 @@ ROUTE_HEADER = "x-exomem-cloud-upload-route"
 TICKET_HEADER = "x-exomem-cloud-upload-ticket"
 # add-cloud-upload-sessions D4: an upload cell serves sessions only when the switch is on.
 UPLOAD_SESSIONS_ENV = "EVERMATTER_CLOUD_UPLOAD_SESSIONS"
+# govern-workspaces-and-releases: a cell takes version 2 claims only once the operator switches it on,
+# so the gateway can move each cell after that cell runs a release that reads them.
+WORKSPACE_CLAIMS_ENV = "EVERMATTER_CLOUD_WORKSPACE_CLAIMS"
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 TOKEN_PREFIX = "exomem-cloud-upload:v1:"
 # The same capsule envelope for a resumable handoff; the gateway maps it to the cell's resumable ticket.
@@ -117,6 +120,24 @@ _ROUTE_FIELDS = frozenset((*_ORIGIN_FIELDS, *_SIGNED_FIELDS, "upload_url"))
 
 
 @dataclass(frozen=True, slots=True)
+class Member:
+    """Who acts in a workspace, as the gateway signed it for this request (version 2 claims).
+
+    The login above says which client and grant sent the request; the member says which
+    person it acts for, in which work context, at which confirmed membership revision.
+    An MCP proof also binds the digest of the forwarded body, which names the command and
+    its arguments; the cell checks it and keeps nothing of it.
+    """
+
+    actor: str
+    context_id: str
+    membership_revision: int
+
+
+_MEMBER_FIELDS = frozenset(field.name for field in fields(Member))
+
+
+@dataclass(frozen=True, slots=True)
 class Route:
     """The routing capsule an upload handoff carries back to the gateway."""
 
@@ -129,6 +150,7 @@ class Route:
 class RequestOrigin:
     origin: Origin
     route: Route | None
+    member: Member | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +222,11 @@ def upload_sessions_enabled() -> bool:
     return upload_enabled() and cloud_cell.flag_on(os.environ.get(UPLOAD_SESSIONS_ENV, ""))
 
 
+def workspace_claims_enabled() -> bool:
+    """Whether this cell takes only version 2 claims, which name the member each request acts for."""
+    return verification_enabled() and cloud_cell.flag_on(os.environ.get(WORKSPACE_CLAIMS_ENV, ""))
+
+
 def validate_configuration() -> None:
     """Fail startup on a malformed key instead of on the first request."""
     if cloud_cell.cloud_mode_enabled():
@@ -263,14 +290,30 @@ def _serving_cell_id() -> str | None:
         return None
 
 
-def _claims(token: object, *, audience: str, fields: frozenset[str], lifetime: int) -> dict | None:
+def _claims(
+    token: object, *, audience: str, fields: frozenset[str], lifetime: int, member: bool = False,
+) -> dict | None:
+    # A switched cell refuses version 1: a proof without a member would otherwise act as the owner.
+    version = 2 if member else 1
     claims = signed_claims(token, keys=_proof_keys(), cell_id=_serving_cell_id(), audience=audience,
-                           fields=fields, lifetime=lifetime)
-    if (claims is None or claims["v"] != 1 or claims["iss"] != claims["resource"]
+                           fields=fields | _MEMBER_FIELDS if member else fields, lifetime=lifetime)
+    if (claims is None or claims["v"] != version or claims["iss"] != claims["resource"]
             or not all(cloud_cell.canonical_app_id(claims[name]) for name in ("tenant_id", "grant_id", "family_id"))
             or not all(isinstance(claims[name], str) and claims[name] for name in ("client_id", "resource"))):
         return None
+    if member and (
+        not all(cloud_cell.canonical_app_id(claims[name]) for name in ("actor", "context_id"))
+        # bool is an int subclass; a revision is a positive integer only.
+        or type(claims["membership_revision"]) is not int or claims["membership_revision"] < 1
+    ):
+        return None
     return claims
+
+
+def _member(claims: Mapping[str, Any]) -> Member | None:
+    if not _MEMBER_FIELDS <= set(claims):
+        return None
+    return Member(**{name: claims[name] for name in _MEMBER_FIELDS})
 
 
 def _origin(claims: Mapping[str, Any]) -> Origin:
@@ -279,7 +322,7 @@ def _origin(claims: Mapping[str, Any]) -> Origin:
 
 def verify_request(
     headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
-    session_id: str | None = None,
+    session_id: str | None = None, body: bytes | None = None,
 ) -> RequestOrigin | None:
     """Verify the gateway's proof for this request, or None.
 
@@ -290,6 +333,8 @@ def verify_request(
     download needs a proof that names the exact path it requests; there is no
     ticket, so each GET carries its own proof. A session request needs the
     `upload-session` proof for the session in its path, checked before any body read.
+    On a cell switched to member claims, an MCP proof also names the digest of `body`,
+    so a captured proof cannot carry other arguments within its lifetime.
     """
     if session_id is not None:
         extra = {"session_id"}
@@ -299,16 +344,24 @@ def verify_request(
         extra = {"target_sha256"}
     else:
         extra = set()
+    member_claims = workspace_claims_enabled()
+    if member_claims and not extra:
+        extra = {"request_sha256"}
     # Each gateway header is accepted under the `x-evermatter-` spelling too;
     # writers flip in a later release.
     proof = _claims(wire_headers.read(headers.get, ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE,
-                    fields=_PROOF_FIELDS | extra, lifetime=_PROOF_LIFETIME)
+                    fields=_PROOF_FIELDS | extra, lifetime=_PROOF_LIFETIME, member=member_claims)
     if proof is None:
+        return None
+    member = _member(proof)
+    if "request_sha256" in extra and (
+        body is None or proof["request_sha256"] != hashlib.sha256(body).hexdigest()
+    ):
         return None
     if session_id is not None:
         if proof["purpose"] != "upload-session" or proof["session_id"] != session_id:
             return None
-        return RequestOrigin(_origin(proof), None)
+        return RequestOrigin(_origin(proof), None, member)
     if download_path is not None:
         try:
             digest = hashlib.sha256(download_path.encode("utf-8")).hexdigest()
@@ -316,22 +369,22 @@ def verify_request(
             return None
         if proof["purpose"] != "download" or proof["target_sha256"] != digest:
             return None
-        return RequestOrigin(_origin(proof), None)
+        return RequestOrigin(_origin(proof), None, member)
     if ticket is not None:
         digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
         if proof["purpose"] != "upload" or proof["ticket_sha256"] != digest:
             return None
-        return RequestOrigin(_origin(proof), None)
+        return RequestOrigin(_origin(proof), None, member)
     if proof["purpose"] != "mcp":
         return None
     capsule = wire_headers.read(headers.get, ROUTE_HEADER)
     if capsule is None:
         # The gateway signs the proof for every cell and the capsule only for a cell that serves upload handoffs.
-        return RequestOrigin(_origin(proof), None)
+        return RequestOrigin(_origin(proof), None, member)
     route = _claims(capsule, audience=_ROUTE_AUDIENCE, fields=_ROUTE_FIELDS, lifetime=_ROUTE_LIFETIME)
     if route is None or _origin(route) != _origin(proof) or not isinstance(route["upload_url"], str):
         return None
-    return RequestOrigin(_origin(proof), Route(capsule, route["upload_url"], route["exp"]))
+    return RequestOrigin(_origin(proof), Route(capsule, route["upload_url"], route["exp"]), member)
 
 
 def verify_import_recipient(
@@ -456,6 +509,36 @@ def _report_request(
     )
 
 
+async def _buffered(receive):
+    """The request body, and a receive that replays it once to the next app.
+
+    The proof binds the body's digest, so the cell reads the body before the SDK does;
+    the SDK reads the whole JSON-RPC body itself, so this holds nothing it would not.
+    """
+    chunks = []
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            # A disconnect before the body ends leaves nothing to verify; replay it as it came.
+            async def disconnected(message=message):
+                return message
+            return None, disconnected
+        chunks.append(message.get("body", b""))
+        if not message.get("more_body", False):
+            break
+    body = b"".join(chunks)
+    replayed = False
+
+    async def replay():
+        nonlocal replayed
+        if replayed:
+            return await receive()
+        replayed = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return body, replay
+
+
 class CloudOriginMiddleware:
     """Use a signed origin to authenticate one stateless Cloud MCP request."""
 
@@ -482,8 +565,13 @@ class CloudOriginMiddleware:
         from .server_auth import CloudCellAccessToken
 
         headers = Headers(scope=scope)
-        request_origin = verify_request(headers)
-        verdict = _report_request(scope, headers, request_origin, enforce=self.enforce)
+        # A cell that serves members never falls back to the bearer: it would act as the owner.
+        member_claims = workspace_claims_enabled()
+        body = None
+        if member_claims:
+            body, receive = await _buffered(receive)
+        request_origin = verify_request(headers, body=body)
+        verdict = _report_request(scope, headers, request_origin, enforce=self.enforce or member_claims)
         if request_origin is None:
             if verdict is cloud_containment.Verdict.REFUSED:
                 await JSONResponse(

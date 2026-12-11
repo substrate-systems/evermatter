@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Authenticated routing binds one principal to one tenant cell
-The hosted gateway contract SHALL derive the destination tenant cell only from an authenticated control-plane principal, its memberships and the workspace selected for its client and work context. A caller MUST NOT select a tenant outside those memberships by any request field, and the destination cell MUST verify that the trusted routing context matches its configured cell identity before executing any operation.
+The hosted gateway contract SHALL derive the destination tenant cell only from an authenticated control-plane principal, its memberships and the workspace that its grant names. Only a verified trusted context supplier MAY select, for each request, a workspace within the member's memberships. Any other caller MUST NOT select a tenant by any request field, and the destination cell MUST verify that the trusted routing context matches its configured cell identity before executing any operation.
 
 #### Scenario: Authenticated principal has one active cell
 - **WHEN** an authenticated principal with one active membership invokes an Exomem operation
@@ -9,12 +9,12 @@ The hosted gateway contract SHALL derive the destination tenant cell only from a
 - **AND** the cell verifies the trusted cell identity before executing the command
 
 #### Scenario: Public request attempts a tenant override
-- **WHEN** a caller supplies a tenant or cell selector outside the principal's current memberships in a body, path, query parameter, cookie, or untrusted header
+- **WHEN** a caller that is not a verified trusted context supplier, or one that names a tenant outside the member's memberships, supplies a tenant or cell selector in a body, path, query parameter, cookie, or untrusted header
 - **THEN** the selector does not influence routing
 - **AND** the request is rejected before any cell operation executes, with the same error as for a workspace that does not exist
 
 #### Scenario: Principal has several memberships and no selection
-- **WHEN** an authenticated principal with more than one active membership has no selection for its work context
+- **WHEN** a trusted context supplier acts for a member with more than one active membership and has no selection for its work context
 - **THEN** the gateway forwards no content request
 - **AND** it returns a bounded page of authorised workspaces for the principal to select from
 
@@ -50,12 +50,17 @@ The gateway SHALL preserve a caller-supplied idempotency key across forwarding a
 ## ADDED Requirements
 
 ### Requirement: Membership revisions reach the cell as signed documents
-The control plane SHALL deliver each workspace membership revision to its cell through a private authenticated command. The revision SHALL carry the account service's signature, a monotonic revision number and a random revision identifier. The cell SHALL apply a revision through its writer, SHALL refuse a revision that is not newer than its current revision, and SHALL return a receipt. The gateway SHALL sign only a revision that the cell confirmed.
+The control plane SHALL deliver each membership revision to its cell through a private authenticated command, as a signed full member list that names its tenant and cell, a monotonic number and a random identifier. The cell SHALL apply it through its writer, SHALL refuse one with a bad signature, another tenant or cell, or no newer number, and SHALL return a receipt. The gateway SHALL sign only confirmed revisions.
 
 #### Scenario: The receipt for a revision is lost
 - **WHEN** the control plane resends a revision whose receipt it did not receive
 - **THEN** the cell returns the original receipt for that revision identifier
 - **AND** it applies the revision once
+
+#### Scenario: A restored cell holds an older revision
+- **WHEN** a cell becomes ready after a restore with an older revision than the control plane holds
+- **THEN** the cell reports its revision
+- **AND** the control plane delivers the current revision again before it routes requests at that revision
 
 #### Scenario: A request carries a revision the cell has not applied
 - **WHEN** a request's signed revision is newer than the cell's current revision
