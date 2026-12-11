@@ -1,0 +1,301 @@
+"""The dated-row index: each row's start, finish and due value, kept for the recall agenda (schema 24).
+
+``item_dates`` is maintained in the canonical item transaction and built by a backfill, as
+``reference_index`` is. It derives entirely from items, so a replica leaves it empty, and a collection
+with no ``item_date_state`` row, or one with ``ready=0``, reads as warming: the agenda never reports an
+unbuilt index as having no dates.
+
+Every Planning row is indexed, dated or not, because an undated item in a waiting status still belongs
+on the agenda. A Records row is indexed only when its collection declares ``dated``. An entry holds no
+title: the agenda decodes the rows it serves.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from collections.abc import Mapping
+from typing import Any
+
+from .. import structured_collections as collections
+from . import typed_storage
+
+#: The row families the index holds. They name the two native row profiles, a fixed protocol and not vocabulary.
+PLANNING = "planning"
+RECORDS = "records"
+#: Why a collection's index is warming, for the agenda to say so: a store upgraded to this schema, a changed
+#: `dated` declaration, or a rebuild asked for.
+UPGRADE = "upgrade"
+DECLARATION = "declaration"
+REBUILD = "rebuild"
+
+
+def effective(manifest) -> collections.DatedDeclaration | None:
+    """The declaration a collection is indexed by: its own `dated`, else a plan's window default, else None.
+
+    A Planning row's status always rides along, so a plan that declares only `due` still lists its waiting
+    items. Nothing here names a Records field: its declaration does.
+    """
+    if manifest.derived:
+        return None
+    if manifest.semantic_profile != "planning":
+        return manifest.dated
+    from .. import planning
+
+    declared = manifest.dated or planning.default_dated(manifest.schema)
+    if declared is None:
+        # A plan with no window and no declaration still has statuses worth listing.
+        declared = collections.DatedDeclaration()
+    return collections.DatedDeclaration(
+        declared.starts, declared.ends, declared.due, planning.STATUS_FIELD, (), planning.TITLE_FIELD
+    )
+
+
+def family(manifest) -> str:
+    return PLANNING if manifest.semantic_profile == "planning" else RECORDS
+
+
+def _present(conn) -> bool:
+    """Whether the store carries schema 24's tables; an older store skips index maintenance."""
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE name='item_date_state'").fetchone() is not None
+
+
+def _state(conn, collection_id: str):
+    return conn.execute(
+        "SELECT built_through,ready FROM item_date_state WHERE collection_id=?", (collection_id,)
+    ).fetchone()
+
+
+def _instant(value: Any, kind: str) -> str | None:
+    """One stored value as the string the index compares: an ISO date, or a UTC instant of fixed width.
+
+    A datetime with no offset reads as UTC. A value that does not parse stores nothing, so one odd row
+    cannot stop a build.
+    """
+    if type(value) is not str:
+        return None
+    try:
+        if kind == "date":
+            return dt.date.fromisoformat(value).isoformat()
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed.astimezone(dt.UTC).isoformat(timespec="microseconds")
+
+
+def _entry(manifest, declaration, row_id: int, values: Mapping[str, Any]) -> tuple | None:
+    """The row's ``item_dates`` values, or None when the row has no entry."""
+    fields = manifest.schema.fields
+
+    def role(name: str | None) -> tuple[str | None, str | None]:
+        if name is None or name not in fields:
+            return None, None
+        kind = fields[name].type
+        instant = _instant(values.get(name), kind)
+        return (instant, kind) if instant is not None else (None, None)
+
+    starts, starts_kind = role(declaration.starts)
+    ends, ends_kind = role(declaration.ends)
+    due, due_kind = role(declaration.due)
+    # A window with no end finishes where it starts, so one range read finds what covers a day.
+    finishes, finishes_kind = (ends, ends_kind) if ends is not None else (starts, starts_kind)
+    state = values.get(declaration.state) if declaration.state is not None else None
+    state = state if type(state) is str else None
+    kind = family(manifest)
+    if kind == RECORDS and starts is None and finishes is None and due is None:
+        return None
+    return (row_id, manifest.collection_id, kind, state, starts, starts_kind, finishes, finishes_kind, due, due_kind)
+
+
+def _write(conn, entry: tuple) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO item_dates(row_id, collection_id, family, status, starts, starts_kind,"
+        " finishes, finishes_kind, due, due_kind) VALUES(?,?,?,?,?,?,?,?,?,?)", entry)
+
+
+def maintain(conn, manifest, row_id: int, values: Mapping[str, Any]) -> None:
+    """Rewrite one row's entry inside the canonical item transaction."""
+    maintain_many(conn, manifest, ((row_id, values),))
+
+
+def maintain_many(conn, manifest, rows) -> None:
+    """Rewrite the entry of every ``(row_id, values)`` pair.
+
+    Each row's entry is deleted unconditionally, so deletes and value rewrites stay in step. A new entry is
+    written only when the collection's state row is ready or already past the row: an unbackfilled row is
+    the backfill's job, not this one's.
+    """
+    declaration = effective(manifest)
+    if declaration is None or not _present(conn):
+        return
+    rows = [(row_id, values) for row_id, values in rows]
+    state = _state(conn, manifest.collection_id)
+    for row_id, values in rows:
+        conn.execute("DELETE FROM item_dates WHERE row_id=?", (row_id,))
+        if state is None or (not state[1] and state[0] < row_id):
+            continue
+        entry = _entry(manifest, declaration, row_id, values)
+        if entry is not None:
+            _write(conn, entry)
+
+
+def forget(conn, row_id: int) -> None:
+    """Drop a retracted row's entry, so no agenda list finds it."""
+    if _present(conn):
+        conn.execute("DELETE FROM item_dates WHERE row_id=?", (row_id,))
+
+
+def _unchanged(current, old, new) -> bool:
+    """Whether every entry stays as it is under the new declaration.
+
+    The fields an entry holds are the three date roles and the state; `closed_states` and `label` are read
+    when the agenda is served. A role that moves from nothing to a field the old schema lacked changes no
+    entry, since no stored row holds a value for a field its schema did not have: a Planning write that adds
+    the window fields relies on this to stay ready at once.
+    """
+    if old is None or new is None:
+        return False
+    if old.state != new.state:
+        return False
+    for name in ("starts", "ends", "due"):
+        before, after = getattr(old, name), getattr(new, name)
+        if before != after and not (before is None and after not in current.schema.fields):
+            return False
+    return True
+
+
+def revise(conn, current, proposed) -> None:
+    """Keep the collection's state row in step with a manifest change.
+
+    ``current`` is None for a create, whose empty collection is ready at once. A removed declaration drops the
+    rows. A changed one resets the collection to warming, unless the change only names fields that did not
+    exist before.
+    """
+    if not _present(conn):
+        return
+    cid = proposed.collection_id
+    old = None if current is None else effective(current)
+    new = effective(proposed)
+    if new is None:
+        conn.execute("DELETE FROM item_date_state WHERE collection_id=?", (cid,))
+        conn.execute("DELETE FROM item_dates WHERE collection_id=?", (cid,))
+        return
+    if current is None:
+        conn.execute(
+            "INSERT OR REPLACE INTO item_date_state(collection_id, built_through, ready, cause)"
+            " VALUES(?,0,1,?)", (cid, DECLARATION))
+        return
+    if _unchanged(current, old, new):
+        if _state(conn, cid) is None:
+            _warm(conn, cid, DECLARATION)
+        return
+    conn.execute("DELETE FROM item_dates WHERE collection_id=?", (cid,))
+    _warm(conn, cid, DECLARATION)
+
+
+def _warm(conn, collection_id: str, cause: str) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO item_date_state(collection_id, built_through, ready, cause) VALUES(?,0,0,?)",
+        (collection_id, cause))
+
+
+def rebuild(conn, collection_id: str) -> None:
+    """Reset the collection's index to warming so the backfill rebuilds it from items."""
+    if not _present(conn):
+        return
+    conn.execute("DELETE FROM item_dates WHERE collection_id=?", (collection_id,))
+    _warm(conn, collection_id, REBUILD)
+
+
+def backfill(conn, manifest, *, limit: int = 128) -> bool:
+    """Advance one warming collection's index by up to ``limit`` rows past ``built_through``.
+
+    Returns True when the batch ran past the last row and the collection is now ready.
+    """
+    if not _present(conn):
+        return False
+    declaration = effective(manifest)
+    cid = manifest.collection_id
+    if declaration is None:
+        conn.execute("DELETE FROM item_date_state WHERE collection_id=?", (cid,))
+        conn.execute("DELETE FROM item_dates WHERE collection_id=?", (cid,))
+        return False
+    state = _state(conn, cid)
+    if state is None:
+        # A restored replica holds no state rows: an absent row warms and the backfill builds it.
+        _warm(conn, cid, UPGRADE)
+        state = (0, 0)
+    if state[1]:
+        return False
+    rows = typed_storage.hydrate(conn, [
+        {"row_id": row_id, "item_key": key, "values_json": raw, "encoding": encoding, "collection_id": cid}
+        for row_id, key, raw, encoding in conn.execute(
+            "SELECT row_id,item_key,values_json,encoding FROM items WHERE collection_id=? AND row_id>? "
+            "ORDER BY row_id LIMIT ?", (cid, state[0], limit + 1)).fetchall()])
+    batch, more = rows[:limit], len(rows) > limit
+    for row in batch:
+        conn.execute("DELETE FROM item_dates WHERE row_id=?", (row["row_id"],))
+        entry = _entry(manifest, declaration, row["row_id"], json.loads(row["values_json"]))
+        if entry is not None:
+            _write(conn, entry)
+    conn.execute(
+        "UPDATE item_date_state SET built_through=?, ready=? WHERE collection_id=?",
+        (batch[-1]["row_id"] if batch else state[0], 0 if more else 1, cid))
+    return not more
+
+
+def due(conn) -> tuple[str, ...]:
+    """Collections whose date index is warming, for the serving backfill loop."""
+    if not _present(conn):
+        return ()
+    return tuple(cid for (cid,) in conn.execute(
+        "SELECT collection_id FROM item_date_state WHERE ready=0 ORDER BY collection_id").fetchall())
+
+
+def unseeded(conn) -> list[str]:
+    """The collections that need an index and hold no state row; a plain read, so an idle store takes no lease."""
+    if not _present(conn):
+        return []
+    found = []
+    for cid, text in conn.execute(
+            "SELECT m.collection_id, m.manifest_text FROM collection_manifests m "
+            "JOIN collections c ON c.collection_id=m.collection_id "
+            "AND c.manifest_version=m.manifest_version").fetchall():
+        if _needs_index(text) and _state(conn, cid) is None:
+            found.append(cid)
+    return found
+
+
+def _needs_index(manifest_text: str) -> bool:
+    """Whether a stored manifest is Planning, or a store-mode Records collection that declares `dated`.
+
+    This reads the frontmatter alone, so finding the collections to seed parses no schema. A manifest whose
+    declaration is invalid still gets a state row, and the backfill drops it.
+    """
+    from .. import vault
+
+    data, _, _ = vault.parse_frontmatter(manifest_text, strict=True)
+    if data.get("derived") is True:
+        return False
+    return data.get("semantic_profile") == "planning" or collections.DATED_KEY in data
+
+
+def seed_missing(conn) -> None:
+    """Seed a ``ready=0`` state row for every collection that needs an index and has none.
+
+    A store assembled without the canonical create path, such as a restore, an import or an upgrade, gets
+    its state rows here, so its collections always warm and build.
+    """
+    for cid in unseeded(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO item_date_state(collection_id, built_through, ready, cause) VALUES(?,0,0,?)",
+            (cid, UPGRADE))
+
+
+def warming(conn) -> dict[str, str]:
+    """The collections whose index is not ready, each with the cause the agenda names."""
+    if not _present(conn):
+        return {}
+    return dict(conn.execute("SELECT collection_id, cause FROM item_date_state WHERE ready=0").fetchall())

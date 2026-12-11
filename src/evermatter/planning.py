@@ -56,11 +56,19 @@ _AREA_FORBIDDEN = frozenset({"status", "priority", "commitment", "horizon", "are
 #: The fields the narrow `triage` transition may change; plan_memory's triage action fixes them.
 # nosemgrep: ep-word-set -- The plan_memory triage action accepts exactly these fields.
 TRIAGE_FIELDS = frozenset({"kind", "status", "priority", "commitment", "horizon", "area", "parent"})
+#: Planning's own window fields: when an item is meant to happen. The agenda dates a plan by them unless its
+#: manifest declares `dated` (`default_dated`), and a write that sets either adds both (`plan_memory`).
+WINDOW_START = "window_start"
+WINDOW_END = "window_end"
+WINDOW_FIELDS = (WINDOW_START, WINDOW_END)
+#: The fields that every plan item carries and the agenda reads: its status and its title.
+STATUS_FIELD = "status"
+TITLE_FIELD = "title"
 _OPTIONAL = frozenset(
     {
         "health",
-        "window_start",
-        "window_end",
+        WINDOW_START,
+        WINDOW_END,
         "area",
         "parent",
         "progress_evidence",
@@ -74,6 +82,15 @@ _OPTIONAL = frozenset(
 _MAX_RESULTS = 16
 #: The refusal of a value that only vault Planning values this caller cannot read could define.
 _VALUES_UNAVAILABLE = "PLANNING_VALUES_UNAVAILABLE"
+
+
+def default_dated(schema: collections.ItemSchema) -> collections.DatedDeclaration | None:
+    """The dates a plan declares by default: its window start, and its window end when its schema has one."""
+    if WINDOW_START not in schema.fields:
+        return None
+    return collections.DatedDeclaration(
+        starts=WINDOW_START, ends=WINDOW_END if WINDOW_END in schema.fields else None
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2275,8 +2292,8 @@ def relation_refusal_message(error: CollectionError) -> str:
 
 
 def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool = True) -> None:
-    start = _date(values.get("window_start"), "window_start") if "window_start" in values else None
-    end = _date(values.get("window_end"), "window_end") if "window_end" in values else None
+    start = _date(values.get(WINDOW_START), WINDOW_START) if WINDOW_START in values else None
+    end = _date(values.get(WINDOW_END), WINDOW_END) if WINDOW_END in values else None
     if start is not None and end is not None and start > end:
         _invalid("window_start must not be after window_end")
     for name in ("area", "parent"):

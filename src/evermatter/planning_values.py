@@ -3,8 +3,8 @@
 A shipped pack holds the values Planning has always had, under keys of the
 form `<field>.<value>`; a vault adds values in `_Schema/planning-values.yaml`.
 Shipped values are fixed, so capture defaults always resolve. A status carries
-its planning `class` and a kind carries its `parents`; consumers branch on
-those attributes, never on a value.
+its planning `class` and may carry `awaits` (the person waits on someone else); a
+kind carries its `parents`. Consumers branch on those attributes, never on a value.
 
 A Planning item stores the bare value. A stored value stays readable after its
 definition is deprecated or removed; `PlanningValues.find` lets a writer refuse
@@ -103,16 +103,36 @@ class _Adapter:
 
     def parse_document(self, document: Mapping[str, Any]) -> PlanningValueRegistry:
         entries = dict(_pack())
+        findings: list[Mapping[str, Any]] = []
         for raw_key, row in document["entries"].items():
             if not isinstance(raw_key, str) or self.normalize_key(raw_key) != raw_key:
                 raise registry.RegistryError(
                     "INVALID_REGISTRY_KEY: Planning value key is not canonical"
                 )
-            if raw_key in entries:
-                raise registry.RegistryError(
-                    "PACK_ENTRY_FIXED: shipped Planning values cannot be overridden"
+            patched = registry._patch(SPEC, raw_key, row, None)
+            shipped = entries.get(raw_key)
+            if shipped is not None:
+                # A later pack may ship a key that a vault already defined. Neither case locks the vault's
+                # other values out: a warning finding keeps the overlay available (`PlanningValues._overlay`).
+                # An equal entry is redundant. A different one keeps the vault's own meaning for that key,
+                # because the shipped meaning would change the class of items already stored under it.
+                same = (patched.status, patched.replaced_by, patched.parent, dict(patched.attributes)) == (
+                    shipped.status, shipped.replaced_by, shipped.parent, dict(shipped.attributes)
                 )
-            entries[raw_key] = registry._patch(SPEC, raw_key, row, None)
+                findings.append({
+                    "code": "redundant_planning_value" if same else "shadowed_planning_value",
+                    "path": f"entries.{raw_key}",
+                    "severity": "warning",
+                    "detail": (
+                        f"{raw_key} repeats the shipped Planning value; remove the vault entry"
+                        if same else
+                        f"{raw_key} is now a shipped Planning value; this vault keeps its own definition "
+                        "of it, and removing the vault entry adopts the shipped one"
+                    ),
+                })
+                if same:
+                    continue
+            entries[raw_key] = patched
         kinds = {key.partition(".")[2] for key in entries if key.startswith("kind.")}
         for key, entry in entries.items():
             if entry.origin == "pack":
@@ -139,12 +159,17 @@ class _Adapter:
                     "INVALID_PLANNING_PARENTS: a kind takes parents, a list of registered "
                     "kinds; other values take none"
                 )
+            awaits = entry.attributes.get("awaits")
+            if awaits is not None and (name != "status" or type(awaits) is not bool):
+                raise registry.RegistryError(
+                    "INVALID_PLANNING_AWAITS: awaits is true or false and applies to a status only"
+                )
             if entry.replaced_by and entry.replaced_by.partition(".")[0] != name:
                 raise registry.RegistryError(
                     "INVALID_REPLACEMENT: a Planning value is replaced on its own field"
                 )
         registry.validate_replacements(SPEC, entries)
-        return PlanningValueRegistry(entries)
+        return PlanningValueRegistry(entries, tuple(findings))
 
     def entries(self, typed: PlanningValueRegistry) -> Mapping[str, registry.Entry]:
         return typed.entries
@@ -175,8 +200,9 @@ SPEC = registry.RegistrySpec(
     overlay=registry_path,
     adapter=_Adapter(),
     fields=frozenset({"label", "description", "status", "replaced_by", "attributes"}),
-    attributes=frozenset({"class", "parents"}),
-    # A stored item's archive and hierarchy rules must not change under it.
+    attributes=frozenset({"class", "parents", "awaits"}),
+    # A stored item's archive and hierarchy rules must not change under it. `awaits` stays editable:
+    # it only decides which open items the agenda lists as waiting, and no stored rule rests on it.
     immutable=frozenset({"attributes.class", "attributes.parents"}),
     # The bootstrap planning block lists kinds, horizons, priorities and commitments.
     # Statuses and health reach an agent through `new` markers and
@@ -216,7 +242,11 @@ class PlanningValues:
                 spec = instances.select(self.root, SPEC)
                 if self.server_side or admission_refusal(self.root, spec) is None:
                     snapshot = registry.load(spec, self.root)
-                    self._snapshot = None if snapshot.findings else snapshot
+                    # Only an error finding makes the vault's values unavailable; a warning (a vault key
+                    # that the pack now ships) leaves the overlay's other values readable.
+                    self._snapshot = None if any(
+                        finding.get("severity", "error") == "error" for finding in snapshot.findings
+                    ) else snapshot
             except registry.RegistryError:
                 self._snapshot = None
         return self._snapshot
@@ -230,13 +260,17 @@ class PlanningValues:
         if type(value) is not str:
             return None
         key = f"{name}.{value}"
-        entry = _pack().get(key)
-        if entry is not None or self.root is None:
-            return entry
+        shipped = _pack().get(key)
+        if self.root is None:
+            return shipped
         snapshot = self._overlay()
         if snapshot is None:
+            if shipped is not None:
+                return shipped
             raise Unavailable(key)
-        return snapshot.entries.get(key)
+        # The vault's entry wins for a key that a later pack ships with another meaning: stored items keep
+        # the class the vault gave them (`parse_document`). Without the overlay the shipped meaning stands.
+        return snapshot.entries.get(key, shipped)
 
     def fields(self) -> tuple[str, ...]:
         """The Planning fields the registry governs."""
@@ -249,6 +283,25 @@ class PlanningValues:
         except Unavailable:
             return None
         return None if entry is None else str(entry.attributes["class"])
+
+    def status_values(self, *, planning_class: str | None = None, awaits: bool | None = None) -> tuple[str, ...]:
+        """The registered status values, narrowed by their `class` and `awaits` attributes.
+
+        Callers that select rows by state pass these as a list, so no caller names a status. A value the
+        vault's definitions make unavailable is absent, never guessed.
+        """
+        entries: Mapping[str, registry.Entry] = _pack()
+        if self.root is not None:
+            snapshot = self._overlay()
+            if snapshot is not None:
+                entries = snapshot.entries
+        return tuple(
+            key.removeprefix("status.")
+            for key, entry in entries.items()
+            if key.startswith("status.")
+            and (planning_class is None or entry.attributes.get("class") == planning_class)
+            and (awaits is None or bool(entry.attributes.get("awaits", False)) == awaits)
+        )
 
     def values(self, name: str) -> tuple[str, ...]:
         """One field's active values in registry order: shipped first, then the vault's."""

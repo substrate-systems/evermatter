@@ -4418,8 +4418,8 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
     ("named_by", "status", "refused"),
     [
         ("plan_id", "resolved", "INVALID_PLAN"),
-        ("plan_id", "waiting", None),
-        ("another item's plan_id", "waiting", "INVALID_PLAN"),
+        ("plan_id", "on-hold", None),
+        ("another item's plan_id", "on-hold", "INVALID_PLAN"),
         ("stale item_id", "resolved", "STALE_ITEM"),
     ],
     ids=["undefined", "removed-but-stored", "removed-and-stored-by-another-item", "undefined-by-stale-item-id"],
@@ -4439,8 +4439,8 @@ def test_a_planning_status_for_a_store_collection_is_refused_while_the_store_is_
          manifest_text=text, why="plan the releases")
     values = call(root, "schema_memory", subject="planning-values", operation="inspect")
     call(root, "schema_memory", subject="planning-values", operation="save", expected_hash=values["content_hash"],
-         proposal={"upsert": {"status.waiting": {"attributes": {"class": "open"}}}}, why="items that wait")
-    for title, stored in (("Wait on the vendor", "waiting"), ("Ship the release", "active")):
+         proposal={"upsert": {"status.on-hold": {"attributes": {"class": "open"}}}}, why="items that wait")
+    for title, stored in (("Wait on the vendor", "on-hold"), ("Ship the release", "active")):
         call(root, "plan_memory", action="add", collection=RELEASE_PLAN, why="plan it", item={
             "title": title, "kind": "outcome", "status": stored, "commitment": "committed", "horizon": "week"})
     history = call(root, "schema_memory", subject="planning-values", operation="history")

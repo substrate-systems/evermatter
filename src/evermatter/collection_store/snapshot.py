@@ -263,6 +263,8 @@ def _collection_fill(source_path: Path):
             # declarations copy as warming so the restored store's backfill builds them.
             if "item_reference_state" in copied:
                 destination.execute("UPDATE item_reference_state SET built_through=0, ready=0")
+            if "item_date_state" in copied:
+                destination.execute("UPDATE item_date_state SET built_through=0, ready=0")
             # An AUTOINCREMENT counter outlives the rows it numbered (a dropped rollup keeps its id), so a copy that
             # derived it from its rows would reissue an id. The counters of the tables left empty stay out with them.
             destination.execute("DELETE FROM main.sqlite_sequence")

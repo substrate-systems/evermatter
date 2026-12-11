@@ -4223,36 +4223,42 @@ class StoreServer:
         """Advance one building projection or rollup by one batch; returns the seconds until the next tick.
 
         Like imports, it runs only while this release enables records-summary-v1, so slice
-        rollback stops it. A plain read finds the work, so an idle store takes no lease and
+        rollback stops it, except for the date index that the recall agenda reads: that index
+        belongs to no summary slice, so its seeding and batches run whatever the slice. A plain read finds the work, so an idle store takes no lease and
         no checkout. Each tick runs one collection's projection and rollup batch in one
         writer transaction under the mutation boundary, as the in-process owner, taking the
         building collections in turn; a waiting request is taken before the next batch. A
         collection whose batch is refused waits the retry interval; the others keep advancing.
         """
         from ..governance import principal
-        from . import capability, index_migrations, reference_index, timeline_index
+        from . import capability, date_index, index_migrations, reference_index, timeline_index
         from .preview import _mutate, preview_store
         from .typed_storage import TypedStorageError
 
-        if self.runtime is None or self._idle_released() or not capability.records_summary_enabled(self.root):
+        if self.runtime is None or self._idle_released():
             return IMPORT_IDLE_SECONDS
+        summary = capability.records_summary_enabled(self.root)
         if self._references_seeded is not self.runtime._handle:
             # A restored or assembled store may hold declarations with no build state; once per
-            # writer handle, seed them so the reference index warms and builds like any other.
-            # A plain read finds them first, so a store with nothing to seed takes no checkout.
+            # writer handle, seed them so the reference index and the date index warm and build like any
+            # other. A plain read finds them first, so a store with nothing to seed takes no checkout.
             try:
                 handle = self.runtime._handle
                 with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
-                    unseeded = reference_index.unseeded(reader)
-                if unseeded:
+                    unseeded = summary and reference_index.unseeded(reader)
+                    dates_unseeded = date_index.unseeded(reader)
+                if unseeded or dates_unseeded:
                     with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
-                        _mutate(self.root, writer.seed_references, _holder_kind="background")
+                        if unseeded:
+                            _mutate(self.root, writer.seed_references, _holder_kind="background")
+                        if dates_unseeded:
+                            _mutate(self.root, writer.seed_dates, _holder_kind="background")
                         handle = writer.handle
                 self._references_seeded = handle
             except Exception:  # noqa: BLE001 - a store that cannot seed now is retried next tick
                 logger.warning("reference index seeding could not run; retrying later", exc_info=True)
                 return IMPORT_RETRY_SECONDS
-        if timeline_index.requested(self.runtime.path):
+        if summary and timeline_index.requested(self.runtime.path):
             # A timeline query asked for a field's index; its state row makes the field due below.
             try:
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
@@ -4260,7 +4266,8 @@ class StoreServer:
             except Exception:  # noqa: BLE001 - the asking query asks again when it is retried
                 self._retrying("timeline index seeding could not run")
         now = time.monotonic()
-        if self._folds_checked is not self.runtime._handle or any(at <= now for at in self._fold_refused.values()):
+        if summary and (self._folds_checked is not self.runtime._handle
+                        or any(at <= now for at in self._fold_refused.values())):
             # Once per writer handle, like the seeding above, and again when a refused build's delay ends: a
             # collection whose manifest derives a folded key that its ready plan lacks gets a targeted build,
             # which the batches below then advance. A build that ends starts the next one itself, so this one
@@ -4295,6 +4302,9 @@ class StoreServer:
         except Exception:  # noqa: BLE001 - an unreadable store is retried later
             logger.warning("derived backfill could not read its work; retrying later", exc_info=True)
             return IMPORT_RETRY_SECONDS
+        if not summary:
+            # Only the date index runs outside the summary slice; its batch leaves the other builds alone.
+            due = [(cid, False, False, False, False, dates) for cid, *_, dates in due if dates]
         now = time.monotonic()
         self._backfill_refused = {cid: at for cid, at in self._backfill_refused.items()
                                   if at > now and any(cid == row[0] for row in due)}
@@ -4302,7 +4312,7 @@ class StoreServer:
         if not due:
             return min((at - now for at in (*self._backfill_refused.values(), *self._fold_refused.values())),
                        default=IMPORT_IDLE_SECONDS)
-        collection_id, projection, rollup, references, timelines = next(
+        collection_id, projection, rollup, references, timelines, dates = next(
             (row for row in due if row[0] > self._backfill_last), due[0])
         self._backfill_last = collection_id
         try:
@@ -4310,7 +4320,7 @@ class StoreServer:
                 try:
                     _mutate(self.root, writer.backfill_derived, collection_id, limit=BACKFILL_BATCH_ROWS,
                             projection=projection, rollup=rollup, references=references,
-                            timeline=timelines, _holder_kind="background")
+                            timeline=timelines, dates=dates, _holder_kind="background")
                 except Exception:  # noqa: BLE001 - one refused collection leaves the others to advance
                     logger.warning("derived backfill of %s could not advance; retrying later",
                                    collection_id, exc_info=True)

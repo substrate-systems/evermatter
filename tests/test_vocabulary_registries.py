@@ -410,7 +410,7 @@ def test_cached_planning_values_do_not_read_unrelated_notes(store, monkeypatch) 
     overlay = registry_path(store.root)
     overlay.parent.mkdir(parents=True, exist_ok=True)
     overlay.write_text(
-        "schema_version: 1\nentries:\n  status.waiting: {attributes: {class: open}}\n",
+        "schema_version: 1\nentries:\n  status.on-hold: {attributes: {class: open}}\n",
         encoding="utf-8",
     )
     unrelated = store.root / "Knowledge Base/Notes/Unrelated.md"
@@ -427,10 +427,52 @@ def test_cached_planning_values_do_not_read_unrelated_notes(store, monkeypatch) 
 
     with preview_store(store.root, store.handle):
         values = PlanningValues(store.root)
-        assert values.planning_class("waiting") == "open"
+        assert values.planning_class("on-hold") == "open"
         dependency = values.dependency
         monkeypatch.setattr(backend, "read", admit_selected_bytes)
         assert values.matches(dependency)
+
+
+def _planning_overlay(vault: Path, entries: dict) -> None:
+    from evermatter.planning_values import registry_path
+
+    overlay = registry_path(vault)
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text(yaml.safe_dump({"schema_version": 1, "entries": entries}), encoding="utf-8")
+
+
+def test_a_vault_key_the_pack_later_ships_keeps_its_meaning_and_its_other_values(vault: Path) -> None:
+    """A pack that grows must not lock a vault out of the values it saved before the growth."""
+    from evermatter import planning_values
+    from evermatter.vocabulary import registry
+
+    _planning_overlay(vault, {
+        "status.waiting": {"attributes": {"class": "dropped"}},
+        "status.on-hold": {"attributes": {"class": "open", "awaits": True}},
+    })
+
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.planning_class("waiting") == "dropped"  # the vault's own meaning: stored items keep their class
+    assert values.planning_class("on-hold") == "open"
+    assert values.status_values(awaits=True) == ("on-hold",)
+    codes = {item["code"]: item["severity"] for item in registry.load(planning_values.SPEC, vault).findings}
+    assert codes == {"shadowed_planning_value": "warning"}
+
+
+def test_a_vault_key_equal_to_the_shipped_entry_is_redundant_and_the_shipped_one_applies(vault: Path) -> None:
+    from evermatter import planning_values
+    from evermatter.vocabulary import registry
+
+    _planning_overlay(vault, {
+        "status.waiting": {"attributes": {"class": "open", "awaits": True}},
+        "status.on-hold": {"attributes": {"class": "open"}},
+    })
+
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.status_values(awaits=True) == ("waiting",)
+    assert values.planning_class("on-hold") == "open"
+    codes = {item["code"]: item["severity"] for item in registry.load(planning_values.SPEC, vault).findings}
+    assert codes == {"redundant_planning_value": "warning"}
 
 
 @pytest.mark.parametrize("alias", ["hardlink", "parent-symlink"])
