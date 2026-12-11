@@ -1073,6 +1073,9 @@ def test_a_served_create_that_misses_its_publication_deadline_recovers_without_a
     the service stop until an owner resumes the create, which nothing lets the owner do."""
     root = service.root
     monkeypatch.setattr(capability, "RELEASED", ON)
+    # The service backs off between failed resumes; these keep the test's waits short.
+    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(runtime, "CREATE_RETRY_CAP_SECONDS", 0.5)
     late = [True]  # every publication deadline has already passed when it starts, until reset
     monkeypatch.setattr(admission, "time", SimpleNamespace(
         monotonic=lambda: time.monotonic() - (31 if late[0] else 0), time=time.time, sleep=time.sleep))
@@ -1123,6 +1126,124 @@ def test_a_served_create_that_misses_its_publication_deadline_recovers_without_a
     _until(written)
     assert operational(create())["status"] == "committed" and titles(root, DAILY) == ["Daily row"]
     service.stop()  # the handoff publishes; a pending create would refuse it as FLUSH_PENDING
+
+
+def test_a_served_create_whose_copy_misses_its_deadline_backs_off_and_keeps_reads_going(service, monkeypatch):
+    """Defect: a pending create's resume whose replica copy misses its deadline is tried again a second later,
+    so the service holds the vault boundary back to back, and every read and save refuses as busy meanwhile.
+    On a host too loaded to copy the store within the fixed deadline, no resume ever finishes the create."""
+    root = service.root
+    monkeypatch.setattr(capability, "RELEASED", ON)
+    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 2.0)
+    copying = [runtime.CREATE_RETRY_CAP_SECONDS + 1]  # the seconds a copy takes: longer than any deadline, for now
+    monkeypatch.setattr(admission, "time", SimpleNamespace(
+        monotonic=lambda: time.monotonic() - copying[0], time=time.time, sleep=time.sleep))
+    resumes = []  # each resume of the create; each holds the vault boundary
+    resume = admission.resume_local
+    monkeypatch.setattr(admission, "resume_local",
+                        lambda *args, **kwargs: resumes.append(None) or resume(*args, **kwargs))
+
+    created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                   why="summary", idempotency_key="daily-create", response_detail="full")
+
+    assert operational(created)["status"] == "committed"
+    assert created["warnings"][0].startswith("collection_publication_pending")
+    _until(lambda: len(resumes) >= 1, seconds=30)
+    assert titles(root, CID) == ["Canonical"]
+    with pytest.raises((OpError, CollectionStoreError)) as write:
+        call(root, "record_memory", action="append", collection=CID, item={"title": "While it waits"},
+             why="row")
+    assert write.value.code == "COLLECTION_STORE_BUSY" and "retries it in" in str(write.value)
+    with pytest.raises((OpError, CollectionStoreError)) as created_write:
+        call(root, "record_memory", action="append", collection=DAILY, item={"title": "While it waits"},
+             why="summary write")
+    assert created_write.value.code == "COLLECTION_STORE_BUSY" and "retries it in" in str(created_write.value)
+    copying[0] = admission.PUBLICATION_SECONDS + 1  # too long for the request's deadline, not for a later resume's
+
+    def written():
+        try:
+            return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
+                        why="summary write")["outcome"] == "committed"
+        except (OpError, CollectionStoreError) as error:
+            assert error.code == "COLLECTION_STORE_BUSY", error
+            return False
+
+    _until(written, seconds=60)
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert titles(root, DAILY) == ["Daily row"]
+
+
+def test_a_served_create_refuses_before_it_writes_while_kept_entries_hold_publication(service, monkeypatch):
+    """Defect: a create commits its intent although the held publication can never carry it, and that intent
+    then turns every read and save of the vault into a busy refusal until the owner deletes the entries."""
+    root = service.root
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)  # the next write publishes promptly
+    kept = [replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "Before the hold"},
+                why="row")["outcome"] == "committed"
+    _until(lambda: schema.META_REPLICA_PUBLICATION_HELD in store_meta(root))
+    head = store_meta(root)[schema.META_COMMIT_SEQ]
+
+    with pytest.raises((OpError, CollectionStoreError)) as held:
+        call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+             why="summary", idempotency_key="held-create")
+
+    assert held.value.code == replica.HELD_CODE
+    assert all(workspace.name in str(held.value) for workspace in kept)
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert store_meta(root)[schema.META_COMMIT_SEQ] == head
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "After the refusal"},
+                why="row")["outcome"] == "committed"
+    for workspace in kept:
+        shutil.rmtree(workspace)
+
+
+def test_a_hold_that_begins_during_a_served_create_keeps_reads_going_and_names_the_owner_step(service):
+    """Defect: when kept entries hold the publication of a create whose intent already committed, every read
+    and save of the vault refuses as busy, "retry shortly", for as long as the owner leaves the entries."""
+    root = service.root
+    # No publication runs between these folders and the create, so the create's own publication holds first.
+    kept = [replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+
+    created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                   why="summary", idempotency_key="daily-create", response_detail="full")
+
+    assert operational(created)["status"] == "committed"
+    assert created["warnings"][-1].startswith("collection_publication_held")
+    assert "retry" not in created["warnings"][-1]
+    assert authority.PENDING_CREATE in store_meta(root)
+    assert titles(root, CID) == ["Canonical"]
+    with pytest.raises((OpError, CollectionStoreError)) as write:
+        call(root, "record_memory", action="append", collection=CID, item={"title": "During the hold"},
+             why="row")
+    assert write.value.code == replica.HELD_CODE
+    assert "owner deletes" in str(write.value) and "retry" not in str(write.value)
+    with pytest.raises((OpError, CollectionStoreError)) as created_write:
+        call(root, "record_memory", action="append", collection=DAILY, item={"title": "During the hold"},
+             why="summary write")
+    assert created_write.value.code == replica.HELD_CODE
+    assert "delete them" in str(created_write.value) and "retry" not in str(created_write.value).lower()
+    for workspace in kept:
+        shutil.rmtree(workspace)
+
+    def written():
+        try:
+            return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
+                        why="summary write")["outcome"] == "committed"
+        except (OpError, CollectionStoreError) as error:
+            # The create finishes within a tick of the deletion; until then its collection is busy or still held.
+            assert error.code in {"COLLECTION_STORE_BUSY", replica.HELD_CODE}, error
+            return False
+
+    _until(written, seconds=30)
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert titles(root, DAILY) == ["Daily row"]
 
 
 def test_unresolved_ownership_withholds_ambiguous_records_but_keeps_disjoint_notes_usable(service, tmp_path):
@@ -3593,6 +3714,8 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
         if arrival == "interrupted":
             deadline.setattr(admission, "time", SimpleNamespace(
                 monotonic=lambda: time.monotonic() - 31, time=time.time, sleep=time.sleep))
+            # The create's missed copy deadline sets one short back-off; the conflict refusals after it stay brief.
+            deadline.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.1)
         else:
             original = admission._publish_current_epoch
 

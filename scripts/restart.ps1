@@ -41,7 +41,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $resolved = Resolve-EvermatterServiceName -ServiceName $ServiceName
 if (-not $resolved) {
     $lookedFor = if ($ServiceName) { $ServiceName } else { $script:EvermatterServiceNames -join ", " }
-    throw "No exomem service is registered (looked for: $lookedFor). Install one with scripts/install-service.ps1."
+    throw "No Evermatter service is registered (looked for: $lookedFor). Install one with scripts/install-service.ps1."
 }
 if ($ServiceName -and $resolved -ne $ServiceName) {
     Write-Warning "Service '$ServiceName' not found; falling back to '$resolved'."
