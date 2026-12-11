@@ -128,9 +128,10 @@ paraphrase is safe.
 The source party approves exact bytes for a named destination workspace
 and purpose. The source vault seals an export only if the
 versions, approval, and export authority still hold in its transaction.
-Revocation and sealing serialise under the writer lease: the seal compares
-the compiled policy fingerprint and the applied membership revision, and a
-revocation commits a new fingerprint under the same lease. This commit
+Revocation and sealing serialise under the writer lease. The seal re-reads
+the current policy and membership there, and a revocation removes the
+approval under the same lease, so the seal either precedes it or sees it.
+This commit
 authorises handover and is the source's release point. A source
 revocation after that point stops new exports under the grant.
 
@@ -301,10 +302,10 @@ kind, kept in its own policy tuple, so bridges never serve it. It names the
 destination workspace, the purpose, the draft's content fingerprint and a
 version snapshot of each source the draft used, as `ReleaseGrant.bridge_of`
 does. Policy can switch exports off, which refuses every seal whatever the
-approvals say. An approval seals one transfer: the seal consumes it against
-the transfer ID in the same transaction, as the governance store's
-consume-once rows do, and a consumed approval never re-arms, after expiry or
-failure included. A new release needs a new approval.
+approvals say. An approval seals one transfer: the transfer record that the
+seal writes names the approval, the seal refuses an approval that any kept
+record names, and a used approval never re-arms, after expiry or failure
+included. A new release needs a new approval.
 
 **An import permission admits a release.** An import permission is a new
 destination policy kind. It names the source workspace, the purpose, and
@@ -321,28 +322,42 @@ row reference. It also refuses source frontmatter and any download or media
 grant.
 
 **The control plane carries every transfer step.** Cells never call out.
-The agent names only the transfer ID; the source finds the approval from
-it. The control plane is in the trust base: it routes every request and
+The agent never holds the destination's cell or Pod identifiers. The control plane is in the trust base: it routes every request and
 supplies every proof. Encryption keeps the lesson out of the transfer store
 and the relay's logs; it does not defend against a hostile control plane.
 The steps:
 
 0. A destination administrator creates the import permission. A source
    approver creates the export approval for that destination and purpose.
-   A member asks the control plane to start the release. The account
-   service mints a random transfer ID, and refuses a destination that the
-   source workspace may not release to.
-1. The control plane asks the destination for a per-transfer age recipient
-   (release-import purpose). The destination creates the key, keeps it on
-   its data volume and answers the public recipient.
+   A member asks the control plane to start the release, naming the
+   approval and its destination workspace. The account service mints a
+   random transfer ID. It refuses a destination that the source workspace
+   may not release to, and a second transfer for one approval; that refusal
+   still holds after the source restores an older backup.
+1. The control plane asks the destination for a per-transfer age recipient,
+   naming the source workspace and the purpose (release-import purpose).
+   The destination refuses when no import permission admits that source
+   and purpose, so no approval is spent on a release it would refuse.
+   Otherwise it creates the key, keeps it on its data volume and answers
+   the public recipient.
 2. The control plane delivers the ticket to the source (release-transfer
-   purpose): the transfer ID, the destination workspace, the recipient and
-   the expiry. The proof binds the body, so the ticket needs no signature of
+   purpose): the transfer ID, the approval ID, the destination workspace,
+   the recipient and the expiry. The proof binds the body, so the ticket needs no signature of
    its own.
-3. The member's release request seals. The seal refuses unless the ticket's
-   destination equals the approval's. Inside the ciphertext it puts a
-   manifest: the transfer ID, both workspaces, the content SHA-256 and the
-   purpose. A request before the ticket reports that the transfer is still
+3. The member's release request names the transfer ID and seals. Under the
+   writer lease the seal re-reads the current policy and membership. It
+   refuses unless all of these hold:
+   - the ticket has not expired;
+   - the approval it names is present, and no kept transfer record names it;
+   - the approval's destination equals the ticket's;
+   - exports are switched on;
+   - the bound source versions are unchanged;
+   - the requester is a member at the current revision with authority to
+     release.
+
+   In the same transaction it writes the transfer record, which names the
+   approval. Inside the ciphertext it puts a manifest: the transfer ID, both
+   workspaces, the content SHA-256 and the purpose. A request before the ticket reports that the transfer is still
    being prepared and names the retry.
 4. The control plane collects the ciphertext from the source
    (release-transfer purpose) and delivers it to the destination
