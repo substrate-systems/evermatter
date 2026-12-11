@@ -2,7 +2,7 @@
 
 ## 1. Dates as data
 
-- [ ] 1.1 Validate the `dated` manifest declaration and the Planning window default; verify refusal of a non-date field and the default on a plan with windows.
+- [ ] 1.1 Validate the `dated` manifest declaration, including `closed_states` and `awaiting_states`, and the Planning window default; verify refusal of a non-date field, refusal of a value in both state lists, and the default on a plan with windows.
 - [ ] 1.2 Add the `awaits` status attribute and `status.waiting`, and load an overlay that duplicates a shipped key with a finding; verify a vault `awaits` status and a vault that already saved `waiting`.
 - [ ] 1.3 Add Planning's own missing optional fields on a permitted Planning write through the manifest revision helper; verify the added fields, a refused write and an undeclared other field.
 
@@ -20,7 +20,7 @@
 
 ## 4. Capture guidance
 
-- [ ] 4.1 Update the capture and curate skills, `planning-records.md`, the capability envelope text and the `add_plan_item` and `edit_plan_item` descriptions; regenerate the surface contract and generated guidance through their producers.
+- [ ] 4.1 Update the capture and curate skills (booked events to dated Records, actions to Planning, lifecycle updates on the person's report, one question on overdue or ended items), `planning-records.md`, the capability envelope text and the `add_plan_item` and `edit_plan_item` descriptions; regenerate the surface contract and generated guidance through their producers.
 
 ## 5. Delivery acceptance
 

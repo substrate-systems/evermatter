@@ -16,7 +16,7 @@ The person must get their agenda from Evermatter alone. Host memory may add to i
 ## What Changes
 
 - **Date declaration.** A collection manifest may declare which of its fields mark a date that binds the
-  person: `dated: {starts, ends?, due?, state?, closed_states?, label?}`.
+  person: `dated: {starts, ends?, due?, state?, closed_states?, awaiting_states?, label?}`.
   - Planning collections that have `window_start` and `window_end` get that declaration by default.
   - Records collections join only when they declare it.
 - **Date index.** The collection store keeps `item_dates` in each row's write transaction, as it keeps row
@@ -37,8 +37,13 @@ The person must get their agenda from Evermatter alone. Host memory may add to i
 - **Time zone.** `memory_settings` gains `time_zone`, an IANA zone name.
 - **Missing Planning fields.** A Planning write that sets one of Planning's own optional fields, on a plan whose
   schema lacks it, adds the field to that schema under the same write's authority.
-- **Capture guidance.** Guidance and two tool descriptions tell agents to give a commitment its window, to mark
-  awaited items `waiting`, and to add follow-on items.
+- **Capture guidance.** Guidance and two tool descriptions give agents these rules:
+  - A booked event, such as a leave block or an appointment, is a Records row in a dated collection.
+  - An intended action is a plan item with a window or `due`.
+  - Awaited items are marked `waiting`, and a follow-on item is added where a step leaves something open.
+  - The item's lifecycle is completed: when the person reports doing, dropping or moving something, the agent
+    updates its item in the same turn.
+  - When the agenda shows overdue or ended items, the agent asks once whether they happened.
 
 The change adds no tool and no tool input. It adds one store table through a store migration.
 

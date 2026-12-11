@@ -1,14 +1,22 @@
 ## ADDED Requirements
 
 ### Requirement: A collection declares which dates bind the person
-A collection manifest MAY declare `dated` with the roles `starts`, `ends`, `due`, `state`, `closed_states` and
-`label`. `starts` SHALL be present when `dated` is declared. `starts`, `ends` and `due` SHALL each name a field of
-type `date` or `datetime`. A manifest that breaks this SHALL be refused, and nothing SHALL be saved. `state` and
-`label` SHALL each name a field, and `closed_states` SHALL list values of the `state` field.
+A collection manifest MAY declare `dated`. Its `starts` role SHALL be present, and its `starts`, `ends` and `due`
+roles SHALL each name a field of type `date` or `datetime`. A manifest that breaks this SHALL be refused, and
+nothing SHALL be saved.
 
 #### Scenario: A declaration names a text field
 - **WHEN** a manifest declares `dated: {starts: notes}` and `notes` is a string field
 - **THEN** the manifest is refused with a message that names `notes` and the allowed types
+
+### Requirement: A dated declaration names states as data
+A `dated` declaration MAY name a `state` field and a `label` field. Its `closed_states` and `awaiting_states` SHALL
+list values of the `state` field. No value SHALL be in both lists.
+
+#### Scenario: A state value both closes and awaits
+- **WHEN** a manifest lists `pending` in both `closed_states` and `awaiting_states`
+- **THEN** the manifest is refused with a message that names `pending`
+
 
 ### Requirement: Plans have a date default and Records opt in
 A Planning collection whose schema has `window_start` and `window_end`, and whose manifest declares no `dated`,

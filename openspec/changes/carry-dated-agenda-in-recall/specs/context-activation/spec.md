@@ -2,13 +2,17 @@
 
 ### Requirement: Recall carries the owner's dated agenda
 Every recall that is not withheld SHALL carry an `agenda` block for the owner, whatever the turn resolves. Its
-parts SHALL be `today` (dated on the owner's local date), `waiting` (open items whose status declares `awaits`,
-any date), `overdue` (open items past `due`), `next_days` (the next seven days) and `ended_open`.
+parts SHALL be `today` (dated on the owner's local date), `waiting` (open items whose status declares `awaits`
+and rows whose state is in `awaiting_states`, any date), `overdue` (open items past `due`), `next_days` (the next seven days) and `ended_open`.
 
 #### Scenario: An untopical question gets the agenda
 - **WHEN** the owner asks "What's on my hands today?" and recent activity is all engineering work
 - **THEN** the reply carries the agenda with that day's windows, awaited items, overdue items and the next seven
   days, each with its state and id
+
+#### Scenario: A leave request pending approval
+- **WHEN** a declared leave row dated ten days ahead has a state listed in `awaiting_states`
+- **THEN** it appears under `waiting`
 
 #### Scenario: An approval awaited beyond the horizon
 - **WHEN** an open item in an `awaits` status is dated ten days ahead

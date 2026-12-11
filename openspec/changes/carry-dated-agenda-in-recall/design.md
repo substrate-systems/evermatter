@@ -43,8 +43,10 @@ Rejected options:
 ### What decides which dates count
 - A manifest declares `dated`. `starts`, `ends` and `due` must name date or datetime fields, checked like the
   `subject` declaration.
-- `state` names the field whose value a Records row shows. `closed_states` lists the values that close a row.
-  Both are user data.
+- `state` names the field whose value a Records row shows. `closed_states` lists the values that close a row,
+  and `awaiting_states` lists the values that wait on someone else, such as a leave request pending approval.
+  A row in an awaiting state joins the waiting list whatever its date. All three are user data, and no value may
+  sit in both lists.
 - Planning collections whose schema has `window_start` and `window_end` get `{starts: window_start, ends:
   window_end}` unless their manifest declares otherwise. A manifest may add `due`.
 - Every Planning row is indexed, dated or not, so undated awaited items still reach the waiting list.
@@ -65,7 +67,7 @@ fields compare as dates. Datetime fields compare as UTC instants against the loc
 | List | Rows |
 |---|---|
 | Today | open items whose window covers today, open items due today, items and rows starting today |
-| Waiting | open items whose status has `awaits`, whatever their dates |
+| Waiting | open items whose status has `awaits`, and rows whose state is in `awaiting_states`, whatever their dates |
 | Overdue | open items whose `due` date has passed |
 | Next 7 days | items and rows starting or due in the next seven days |
 | Ended but still open | a count with up to three titles: open items whose window has ended; they are not overdue |
@@ -100,6 +102,12 @@ transaction, and the reply says so.
 ### Time zone
 `memory_settings` gains `time_zone`. Valid values are the zone names in the pinned tzdata. The value is stored
 with the owner's preferences, which every owner client shares.
+
+### Lifecycle
+Booked events go to Records and intended actions to Planning, so each has one place. The guidance closes the loop:
+the agent updates an item when the person reports doing, dropping or moving it. When the agenda shows overdue or
+ended items, the agent asks once whether they happened. The agenda gives the agent the prompt, and the person
+gives the fact; nothing infers completion from time.
 
 ## Risks / Trade-offs
 
