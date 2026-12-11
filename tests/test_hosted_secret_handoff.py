@@ -723,8 +723,8 @@ def test_terraform_source_is_exactly_bound_to_contract_output(
 
 
 @pytest.mark.skipif(
-    os.environ.get("EXOMEM_RUN_REAL_SOPS_TESTS") != "1",
-    reason="set EXOMEM_RUN_REAL_SOPS_TESTS=1 with pinned SOPS/age binaries",
+    os.environ.get("EVERMATTER_RUN_REAL_SOPS_TESTS") != "1",
+    reason="set EVERMATTER_RUN_REAL_SOPS_TESTS=1 with pinned SOPS/age binaries",
 )
 def test_pinned_sops_age_round_trip_preserves_json_escaped_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -804,8 +804,8 @@ def test_pinned_sops_age_round_trip_preserves_json_escaped_secret(
 
 
 @pytest.mark.skipif(
-    os.environ.get("EXOMEM_RUN_REAL_SOPS_TESTS") != "1",
-    reason="set EXOMEM_RUN_REAL_SOPS_TESTS=1 with pinned SOPS/age binaries",
+    os.environ.get("EVERMATTER_RUN_REAL_SOPS_TESTS") != "1",
+    reason="set EVERMATTER_RUN_REAL_SOPS_TESTS=1 with pinned SOPS/age binaries",
 )
 def test_pinned_sops_age_round_trip_seals_every_bundle_field(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

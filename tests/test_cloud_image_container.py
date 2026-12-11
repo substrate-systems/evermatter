@@ -394,7 +394,7 @@ def test_cloud_image_end_to_end_under_production_shaped_constraints() -> None:
                     "-t",
                     IMAGE_TAG,
                     "--build-arg",
-                    f"EXOMEM_RELEASE_BUILD_TIME={_now_iso()}",
+                    f"EVERMATTER_RELEASE_BUILD_TIME={_now_iso()}",
                     str(ROOT),
                 ]
             )

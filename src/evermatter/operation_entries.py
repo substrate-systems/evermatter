@@ -119,9 +119,10 @@ class Custody:
     def names_row_by_key_alone(self, arguments: Mapping[str, Any]) -> bool:
         """Whether an edit of a row stated no version of it: a key, with no versioned id and no `as_sent` guard.
 
-        A call like that stated no version, so its redeem can write none: the agent names the row's current id.
+        A call like that stated no version, so its redeem can write none: the agent names the row's current id. Only a
+        collection row has an id to name: an observation's versioned unit id is no row-id slot.
         """
-        if not any(guard.reading == "item_ref" for guard in self.guard):
+        if self.profile is None or not any(guard.reading == "item_ref" for guard in self.guard):
             return False
         for guard in self.guard:
             value = _value_at(arguments, guard.path)
@@ -130,6 +131,18 @@ class Custody:
             if guard.reading == "item_ref" and _states_version(value):
                 return False
         return True
+
+    def states_version(self, arguments: Mapping[str, Any]) -> bool:
+        """Whether an update's call states an exact version of its target: a value at a guard path that is read as
+        sent or as a version, not one read of the target (`checked`). A key alone at an `item_ref` path states none.
+        """
+        for guard in self.guard:
+            value = _value_at(arguments, guard.path)
+            if guard.reading == "checked" or value is None:
+                continue
+            if guard.reading != "item_ref" or _states_version(value):
+                return True
+        return False
 
 
 def _states_version(value: Any) -> bool:
@@ -196,6 +209,8 @@ _MANIFEST_GUARD = (
     _guard("expected_container_hash", "as_sent", required=True),
 )
 _UNIT_GUARD = (
+    # A versioned unit id (`observe_memory.part_id`) states the unit's version; a unit reference states none.
+    _guard("unit", "item_ref"),
     _guard("expected_hash", "content_hash"),
     _guard("expected_fingerprint", "as_sent"),
     _guard("expected_revision", "as_sent"),

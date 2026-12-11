@@ -262,10 +262,10 @@ class _Publisher:
         try:
             head = manager._publish_collection_store(token, deadline=now + 30, stage_new=not wait)
         except connection.CollectionStoreError:
-            metrics.inc_counter("exomem_store_publication_refused_total")
+            metrics.inc_counter("evermatter_store_publication_refused_total")
             raise
         if head is None:
-            metrics.inc_counter("exomem_store_publication_refused_total")
+            metrics.inc_counter("evermatter_store_publication_refused_total")
         with self.condition:
             if head is None:
                 self.retry = time.monotonic() + (min(wait, WATCH_SECONDS) if wait else _BUSY_RETRY_SECONDS)
@@ -1877,8 +1877,8 @@ def _store_thread_occupancy(execution, site, request_id=None):
         elapsed_ms = (time.perf_counter() - started) * 1000
         cpu_ms = (time.thread_time() - cpu_started) * 1000
         labels = {"execution": execution, "site": site}
-        metrics.observe_duration_ms("exomem_store_thread_occupancy_ms", elapsed_ms, labels)
-        metrics.observe_duration_ms("exomem_store_thread_cpu_ms", cpu_ms, labels)
+        metrics.observe_duration_ms("evermatter_store_thread_occupancy_ms", elapsed_ms, labels)
+        metrics.observe_duration_ms("evermatter_store_thread_cpu_ms", cpu_ms, labels)
         log_event(logger, logging.DEBUG, "store_thread_occupancy", fields={
             **labels, "request_id": request_id, "elapsed_ms": elapsed_ms, "cpu_ms": cpu_ms,
         })
@@ -3695,7 +3695,7 @@ class StoreServer:
                             reader_gate.default_lifetime(), refusal=connection.copying_busy)
                           if truncating else nullcontext()):
                         finished, self._wal_pending = writer.handle.checkpoint_frames(passive=not truncating)
-                    metrics.set_gauge("exomem_store_wal_frames_last_copy", self._wal_pending)
+                    metrics.set_gauge("evermatter_store_wal_frames_last_copy", self._wal_pending)
                     if truncating:
                         if finished:
                             self._wal_retry_at = None

@@ -249,7 +249,7 @@ def test_remember_commit_revalidates_when_a_governed_commit_lands_between_prepar
     outcomes = {
         dict(entry["labels"]).get("outcome"): entry["value"]
         for entry in snap["counters"]
-        if entry["name"] == "exomem_prevalidated_commit_total"
+        if entry["name"] == "evermatter_prevalidated_commit_total"
     }
     assert outcomes.get("revalidated") == 1
     assert outcomes.get("reused") is None

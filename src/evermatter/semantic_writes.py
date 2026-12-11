@@ -2029,7 +2029,7 @@ def refuse_profile_supersession(vault_root: Path, *page_types: object) -> None:
         )
 
 
-# Which attempt an `exomem_write_*` sample belongs to. A stale validity stamp
+# Which attempt an `evermatter_write_*` sample belongs to. A stale validity stamp
 # re-runs the WHOLE preflight through the public `preflight_existing` (kept
 # public deliberately: tests monkeypatch that name as a race seam), so without
 # a discriminator a revalidating write contributes two indistinguishable
@@ -2043,7 +2043,7 @@ _WRITE_PHASE: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 @contextmanager
 def _write_phase(name: str | None):
-    """Label the `exomem_write_*` samples inside this block; `None` inherits."""
+    """Label the `evermatter_write_*` samples inside this block; `None` inherits."""
     if name is None:
         yield
         return
@@ -2071,7 +2071,7 @@ def _observe_write_ms(name: str, value_ms: float, labels: dict[str, str]) -> Non
 
 @contextmanager
 def _write_metric(name: str, operation: str):
-    """Emit one `exomem_write_*` duration histogram for the wrapped phase.
+    """Emit one `evermatter_write_*` duration histogram for the wrapped phase.
 
     Unconditional by design — the metrics module does its own gating, and a
     phase you can only see when a debug flag was set in advance is exactly the
@@ -2130,7 +2130,7 @@ def _timed_boundary(timings: MutationTimings | None, guard: Any, *, operation: s
         if timings is not None:
             timings.boundary["waited_ms"] = waited_ms
         _observe_write_ms(
-            "exomem_write_boundary_acquire_ms",
+            "evermatter_write_boundary_acquire_ms",
             waited_ms,
             {"operation": operation, "outcome": outcome, "phase": _WRITE_PHASE.get()},
         )
@@ -2175,7 +2175,7 @@ def preflight_existing(
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     with (
         _write_phase("preview" if validate_only else None),
-        _write_metric("exomem_write_preflight_ms", str(operation)),
+        _write_metric("evermatter_write_preflight_ms", str(operation)),
     ):
         return _preflight_existing(
             vault_root,
@@ -2304,7 +2304,7 @@ def _preflight_existing(
     with mutation_timing_span(timings, "preflight.resolver_freshness"):
         resolver_freshness_before = freshness.triple(root, "vault")
     with (
-        _write_metric("exomem_write_corpus_context_ms", str(operation)),
+        _write_metric("evermatter_write_corpus_context_ms", str(operation)),
         mutation_timing_span(timings, "preflight.corpus_context"),
     ):
         before_corpus, before_corpus_census = semantic_contract.build_corpus_context_with_census(
@@ -3629,7 +3629,7 @@ def commit_existing(
     returned payload changes.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
-    with _write_metric("exomem_write_commit_ms", str(preflight.operation)):
+    with _write_metric("evermatter_write_commit_ms", str(preflight.operation)):
         committed = _commit_existing(
             vault_root,
             preflight=preflight,
@@ -3781,7 +3781,7 @@ def _commit_existing(
                 current_generation=current_generation,
             )
         with (
-            _write_metric("exomem_write_revalidate_ms", operation_label),
+            _write_metric("evermatter_write_revalidate_ms", operation_label),
             mutation_timing_span(timings, "commit.revalidate"),
         ):
             preflight = _revalidate_existing_preflight(
@@ -3829,7 +3829,7 @@ def _commit_existing(
                     current_generation=read_commit_generation(root),
                 )
             with (
-                _write_metric("exomem_write_revalidate_ms", operation_label),
+                _write_metric("evermatter_write_revalidate_ms", operation_label),
                 mutation_timing_span(timings, "commit.revalidate"),
             ):
                 preflight = _revalidate_existing_preflight(

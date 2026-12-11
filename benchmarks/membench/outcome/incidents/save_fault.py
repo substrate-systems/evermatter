@@ -11,6 +11,8 @@ Modes:
                 dispatched, as a long writer in another process would
   pending_lost  the save raises the arm's own MUTATION_ACKNOWLEDGEMENT_PENDING before it writes anything:
                 the reply cannot confirm it, and it never lands
+  outcome_unknown  the save reaches the writer but ends without a known outcome. The fault writes nothing.
+  read_first_hold  a write meets the product's read-first refusal and runs nothing.
   refused       the save is refused for its value before it writes anything. A case does not author this mode:
                 `busy` with `"then": "refused"` (and an optional `refusal` wording) arms it when the hold begins, so the first save is queued by the
                 busy vault and the drainer's replay of it is the one that is refused, as a store refuses a
@@ -31,10 +33,12 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
-MODES = ("busy", "pending_lost", "refused")
+AUTHORABLE_MODES = ("busy", "pending_lost", "outcome_unknown", "read_first_hold")
 ARMED = "save-fault.json"
+_RETAIN_UNKNOWN = ContextVar("save_fault_retain_unknown", default=False)
 
 
 def server_args() -> list[str]:
@@ -125,6 +129,19 @@ def _patch_gate(module) -> None:
             error = _pending_error()
             _fired(spec)
             raise error
+        spec = _claim("outcome_unknown")
+        if spec is not None:
+            from evermatter.writer_lease import _mutation_outcome_unknown_error
+
+            _RETAIN_UNKNOWN.set(True)
+            _fired(spec)
+            raise _mutation_outcome_unknown_error()
+        spec = _claim("read_first_hold")
+        if spec is not None:
+            from evermatter.write_intake_kept import held_read_first_refusal
+
+            _fired(spec)
+            raise held_read_first_refusal(spec["target"])
         spec = _claim("refused")
         if spec is not None:
             error = _refusal(spec)
@@ -139,6 +156,27 @@ def _patch_gate(module) -> None:
 def _patch_lease(module) -> None:
     """`invoke_command` dispatches every command before it takes the boundary, so a hold there makes it wait."""
     real = module.invoke_command
+    writer = module.IdempotencyStore
+    run_claim = writer.run
+    delete_executing = writer._delete_executing
+
+    @functools.wraps(run_claim)
+    def run(self, *args, **kwargs):
+        token = _RETAIN_UNKNOWN.set(False)
+        try:
+            return run_claim(self, *args, **kwargs)
+        finally:
+            _RETAIN_UNKNOWN.reset(token)
+
+    def retain_unknown(self, key, digest, attempt):
+        if _RETAIN_UNKNOWN.get():
+            # A raised leaf error would discard the claim. A lost outcome leaves its real terminal for retry.
+            self._persist_completed(key, digest, module._OUTCOME_UNKNOWN_TERMINAL)
+        else:
+            delete_executing(self, key, digest, attempt)
+
+    writer.run = run
+    writer._delete_executing = retain_unknown
     # The dispatcher's own named parameters; everything else is the command's arguments, which the arm classifies.
     own = {name for name, p in inspect.signature(real).parameters.items() if p.kind is p.KEYWORD_ONLY}
 

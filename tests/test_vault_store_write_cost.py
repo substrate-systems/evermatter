@@ -605,7 +605,7 @@ def _commit_reviewed_draft(root, number, between, *, while_validating=lambda: No
     outcomes = {
         dict(entry["labels"])["outcome"]
         for entry in metrics.snapshot()["counters"]
-        if entry["name"] == "exomem_prevalidated_commit_total"
+        if entry["name"] == "evermatter_prevalidated_commit_total"
     }
     metrics.reset()
     assert len(outcomes) == 1, outcomes

@@ -81,6 +81,9 @@ def _studio_error(message: str, *, status_code: int = 503) -> JSONResponse:
 
 def server_icons() -> list[mcp.types.Icon]:
     """Load the packaged SVG icon as an MCP initialize icon."""
+    # icon.svg and favicon.ico are the Dot E brand kit's favicon files, kept byte for byte; the kit's own
+    # generator owns the art (plugins/cloud/assets/README.md), so change them there and copy them here.
+    # Every tool result carries this icon in its serverInfo stamp, so its size costs every page's room.
     icon_path = Path(__file__).parent / "icon.svg"
     if not icon_path.exists():
         return []

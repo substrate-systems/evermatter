@@ -135,6 +135,16 @@ def test_backup_bytes_over_the_bound_in_one_component_depend_on_the_mix_and_rout
     assert (result["verdict"], result["route"]) == (gates.MIX_DEPENDENT, "backup_churn_fix")
 
 
+@pytest.mark.parametrize("store", [
+    pytest.param([(1, 3_100.0), (10, -1.0), (150, 6_000.0)], id="repository-shrank"),
+    pytest.param([(1, 3_100.0), (10, 3_000.0), (150, 2_500.0)], id="negative-cost-per-write"),
+])
+def test_backup_cost_is_incomplete_when_measured_growth_yields_a_negative_cost(store):
+    file = [(1, 1_200.0), (10, 3_000.0), (150, 31_000.0)]
+
+    assert gates.backup_cost_gate(store, file, store_markdown_share=0.1) == {"verdict": gates.INCOMPLETE}
+
+
 def test_peak_rss_is_judged_against_three_quarters_of_each_limit():
     gib = 1024**3
     result = gates.memory_gate({
@@ -147,6 +157,18 @@ def test_peak_rss_is_judged_against_three_quarters_of_each_limit():
     assert result["runs"]["preparer"]["verdict"] == gates.FAIL
     assert result["runs"]["import_release"]["verdict"] == gates.INCOMPLETE
     assert result["verdict"] == gates.FAIL
+
+
+def test_a_quiescence_wait_names_cpu_for_an_arm_with_empty_queues_and_queues_for_one_with_index_work():
+    # The report's quiescence record names what held a phase; a wrong reason sends the next diagnosis astray.
+    from cloud_rehearsal import store_measure
+
+    store_encoding = {"vault_store": {"mode": "store", "queued_projections": 0, "derived_pending": 0}}
+    file_indexing = {"vault_store": {"mode": "file"}, "deferred": {"lexical": {"count": 3}}}
+
+    assert store_measure.busy_reasons(store_encoding, 900.0) == ["cpu"]
+    assert store_measure.busy_reasons(file_indexing, 10.0) == ["queues"]
+    assert store_measure.busy_reasons(store_encoding, 10.0) == []
 
 
 class FakeClock:

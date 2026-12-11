@@ -34,8 +34,10 @@ SRC = HERE.parent / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-# The eval MUST run with live vectors — undo any inherited test/service disable.
-os.environ.pop("EVERMATTER_DISABLE_EMBEDDINGS", None)
+# The eval MUST run with live vectors — undo any inherited test/service disable. The package is not imported
+# yet, so an earlier spelling would be adopted as EVERMATTER_ on import: clear every spelling first.
+for _prefix in ("EVERMATTER_", "EXOMEM_", "KB_MCP_"):
+    os.environ.pop(_prefix + "DISABLE_EMBEDDINGS", None)
 
 from evermatter import __version__ as EXOMEM_VERSION  # noqa: E402
 from evermatter import eval_metrics as metrics  # noqa: E402

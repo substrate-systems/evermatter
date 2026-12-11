@@ -659,7 +659,8 @@ def _is_vault(path: Path) -> bool:
     from .vault_store import mode, readonly
 
     try:
-        # Through the read-only opener, so a backup Job's read-only clone is a vault, or its store is unknown.
+        # The backup Job calls this inside `readonly.clone_reads`, where both reads take the read-only opener:
+        # its read-only clone is a vault, or its store is unknown. Outside it, the mode read is the live one.
         return mode.store_mode_active(path) and readonly.holds_page(
             path, managed_join(f"_Schema/{_SCHEMA_SENTINEL}", layout=Layout.NESTED))
     except (ValueError, OSError, state_migration.StateMigrationManifestError):
@@ -694,14 +695,20 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     recover.
 
     Applies the union of platform restrictions, never the running host's -- see
-    `_RESERVED_FILENAME_CHARS`. NFC because that is what Obsidian and git expect;
-    HFS+ stores NFD and normalising at the boundary keeps one form on disk.
+    `_RESERVED_FILENAME_CHARS`. NFKC, which is also NFC, because Obsidian and git expect
+    NFC and a path check reads a name as NFKC: a full-width bracket or colon is a different
+    character from the one the check sees, and a full-width colon is a reserved colon to it.
+    HFS+ stores NFD; normalising at the boundary keeps one form on disk. NFKC also folds
+    other compatibility characters (superscripts, ligatures, circled digits, half-width
+    katakana) into their plain forms.
 
     Returns "" for a title that is entirely reserved characters, which the caller
     resolves by falling back to the slug style for that note rather than by
     failing the write.
     """
-    normalized = unicodedata.normalize("NFC", title)
+    # NFKC is a closed Unicode rule. It runs before the filter so that a full-width colon
+    # is read as the reserved colon it becomes.
+    normalized = unicodedata.normalize("NFKC", title)
     kept: list[str] = []
     for character in normalized:
         # Whitespace is classified BEFORE the category filter. A tab is category
@@ -716,7 +723,8 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
             continue
         else:
             kept.append(character)
-    collapsed = " ".join("".join(kept).split())
+    # Dropping a character can join a base to a mark that follows it, so normalise again.
+    collapsed = " ".join(unicodedata.normalize("NFKC", "".join(kept)).split())
     if max_length and len(collapsed) > max_length:
         # Word boundary, matching what `slugify_title` does, so a truncated name
         # still ends on something readable.
@@ -1062,6 +1070,15 @@ def title_key_from_bytes(raw: bytes, path: Path | str) -> str | None:
     return title_key(title) if title else None
 
 
+def free_name_key(name: str) -> str:
+    """The key under which two file names count as one in a folder.
+
+    NFKC, not the vault's NFC `vault_name_key`: every door opens a path through its NFKC spelling and
+    refuses `AMBIGUOUS_PATH` when two names share one, so a name that NFKC folds onto a taken one is taken.
+    """
+    return vault_name_key(name, form="NFKC")
+
+
 def unique_path(
     directory: Path,
     stem: str,
@@ -1074,7 +1091,7 @@ def unique_path(
 ) -> Path:
     """Return a path that doesn't exist yet, appending -2, -3, ... on collision.
 
-    Collision is tested case-INSENSITIVELY on every platform, not with
+    Collision is tested case-INSENSITIVELY, and on the NFKC form, on every platform, not with
     `Path.exists()`. Windows and default macOS already answer that way, so a
     `Path.exists()` check produced a vault whose contents depended on where the
     write happened: on Linux `Budget Review.md` and `budget review.md` are two
@@ -1113,9 +1130,9 @@ def unique_path(
     if excluding is not None and vault_root is not None:
         own = PurePosixPath(excluding)
         if own.parent.as_posix() == relative_posix(directory, vault_root):
-            own_key, taken_elsewhere = vault_name_key(own.name), name_taken
+            own_key, taken_elsewhere = free_name_key(own.name), name_taken
             name_taken = lambda name: (  # noqa: E731
-                vault_name_key(name) != own_key and taken_elsewhere(name)
+                free_name_key(name) != own_key and taken_elsewhere(name)
             )
     return directory / _first_free_name(stem, suffix, name_taken, title_held)
 
@@ -1126,15 +1143,19 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
     if vault_root is not None:
         from . import prior_claims
 
-        reserved = prior_claims.reserved_names(
-            vault_root, directory.relative_to(vault_root).as_posix()
+        # The claims hold NFC keys; fold them onto the key that `candidate` is tested by.
+        reserved = frozenset(
+            free_name_key(key)
+            for key in prior_claims.reserved_names(
+                vault_root, directory.relative_to(vault_root).as_posix()
+            )
         )
         stored = _stored_folder_names(vault_root, directory, name)
         if stored is not None:
-            held = {vault_name_key(held_name) for held_name in stored} | reserved
-            return lambda candidate: vault_name_key(candidate) in held
+            held = {free_name_key(held_name) for held_name in stored} | reserved
+            return lambda candidate: free_name_key(candidate) in held
     try:
-        taken = {vault_name_key(entry.name) for entry in directory.iterdir()} | reserved
+        taken = {free_name_key(entry.name) for entry in directory.iterdir()} | reserved
     except OSError:
         # Unlistable, most often because it does not exist yet. `exists()` is
         # the weaker test -- case-sensitive on Linux -- but it is the only one
@@ -1142,9 +1163,9 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
         # assumed to pass, or an unlistable-but-populated directory would hand
         # back a path that already holds another note.
         return lambda candidate: (
-            (directory / candidate).exists() or vault_name_key(candidate) in reserved
+            (directory / candidate).exists() or free_name_key(candidate) in reserved
         )
-    return lambda candidate: vault_name_key(candidate) in taken
+    return lambda candidate: free_name_key(candidate) in taken
 
 
 def title_filename(title: str, date_prefix: str = "") -> tuple[str, bool] | None:
@@ -6235,13 +6256,17 @@ def _create_parent_dirs(parent: Path, created_dirs: list[Path | _CreatedDirector
 
 
 def sibling_name_variants(parent: Path, name: str) -> list[str]:
-    """Names in `parent` that share `name`'s `vault_name_key` but not its spelling.
+    """Names in `parent` that share `name`'s `free_name_key` but not its spelling.
 
-    Sorted, empty when `parent` is unreadable or absent.
+    The key is NFKC: a derived name is NFKC, and a path opens only one name with that spelling, so a
+    sibling that NFKC folds onto `name` is its twin. Sorted, empty when `parent` is unreadable or absent.
     """
+    key = free_name_key(name)
     try:
         with os.scandir(parent) as entries:
-            return held_fs.name_variants((entry.name for entry in entries), name)
+            return sorted(
+                entry.name for entry in entries if entry.name != name and free_name_key(entry.name) == key
+            )
     except OSError:
         return []
 

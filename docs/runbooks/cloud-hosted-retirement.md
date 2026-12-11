@@ -2,6 +2,8 @@
 
 # Hosted retirement disposal
 
+Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 ## Preconditions
 
 The repository retires Hosted code and secret destinations. It does not revoke provider keys or delete manually managed Kubernetes Secrets.

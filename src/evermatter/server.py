@@ -728,7 +728,7 @@ class CallTraceMiddleware(Middleware):
 
         # The wall clock the *caller* experiences: everything this middleware
         # does, not just the leaf. `duration_ms` below measures the leaf alone
-        # (it is what the prose trace and `exomem_tool_duration_ms` have always
+        # (it is what the prose trace and `evermatter_tool_duration_ms` have always
         # reported, and changing that would silently redefine a live metric), so
         # a slow guard or a slow `edit_memory` normalization would sit entirely
         # outside it. The ledger carries both, and the gap between them is
@@ -1783,7 +1783,7 @@ def run(
         require_auth = transport != "stdio" and not local_http_allowed(resolved_host)
         if transport != "stdio" and not require_auth:
             log.warning(
-                "exomem starting LOOPBACK-ONLY on %s: GitHub OAuth is skipped because "
+                "evermatter starting LOOPBACK-ONLY on %s: GitHub OAuth is skipped because "
                 "the bind host is loopback, EVERMATTER_BASE_URL is unset, and "
                 "EVERMATTER_REST_API_KEY is set. /api/* still requires that bearer key. "
                 "The MCP endpoints are reachable by any local process — the same "
@@ -1808,11 +1808,11 @@ def run(
         gc.freeze()
 
         if transport == "stdio":
-            log.info("exomem starting on stdio")
+            log.info("evermatter starting on stdio")
             mcp.run(transport="stdio")
         else:
             host = resolved_host
-            log.info("exomem starting on %s host=%s port=%s", transport, host, port)
+            log.info("evermatter starting on %s host=%s port=%s", transport, host, port)
             # A managed worker binds privately, but its authentication decision
             # above must still use the public bind intent. UDS is not permission
             # to turn a remote endpoint into unauthenticated local MCP.

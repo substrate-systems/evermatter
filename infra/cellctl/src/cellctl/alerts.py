@@ -74,7 +74,10 @@ CLEANUP_PENDING_ALERT = "cell-storage-cleanup-pending"
 # refused a fetch. Protocol tokens: the broker's metric name (`exomem.acquisition_broker`) and the alert the
 # receiver keys on; they are not vocabulary.
 ACQUIRE_SATURATED_ALERT = "artifact-broker-acquire-saturated"
-ACQUIRE_SATURATED_METRIC = "exomem_artifact_broker_acquire_saturated"
+ACQUIRE_SATURATED_METRIC = "evermatter_artifact_broker_acquire_saturated"
+# rename-stored-identifiers-to-evermatter D7: a broker from a release before the metric moved serves the old name;
+# read it while such a pod can still answer, and remove it once no broker older than this release runs.
+ACQUIRE_SATURATED_METRIC_BEFORE_RENAME = "exomem_artifact_broker_acquire_saturated"
 # add-cloud-media-store D10: a media prefix holds more bytes than the cell's allowance times the configured
 # headroom, or a physical figure that several tries in a row could not read. The names carry the cell id as
 # above. collect-released-media D4 withdrew the hide alert: every owner deletion now ends in a hide, and the
@@ -380,6 +383,8 @@ def acquire_saturation(scrapes: Mapping[str, str]) -> bool | None:
     for text in scrapes.values():
         samples = _samples(text)
         value = None if samples is None else _gauge(samples, ACQUIRE_SATURATED_METRIC)
+        if samples is not None and value is None:
+            value = _gauge(samples, ACQUIRE_SATURATED_METRIC_BEFORE_RENAME)
         verdicts.append(None if value is None else value > 0)
     return _any(verdicts)
 

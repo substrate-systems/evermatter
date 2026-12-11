@@ -2,6 +2,8 @@
 
 # Dedicated K3s agents (servers Terraform does not create)
 
+Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 Add, unlock, repair or remove an Evermatter Cloud K3s agent on a machine Terraform
 does not create: a Hetzner dedicated or auction server, or a server at another
 provider (openspec `move-cloud-cells-to-local-storage` D2 and D8). You install
@@ -577,7 +579,7 @@ The cell stays ready, so `cell-unavailable` does not fire. The email names no ce
 cellctl reads the count from the same readiness answer as
 [Cell recall lagging](#cell-recall-lagging): `originals.state` and
 `originals.unresolved`. The answer names no file. A cell reads `unknown` before
-its first fixity pass, and `off` while `EXOMEM_DISABLE_ORIGINAL_FIXITY=1` is set.
+its first fixity pass, and `off` while `EVERMATTER_DISABLE_ORIGINAL_FIXITY=1` is set.
 It also reads `unknown`, with `originals.last_pass_at`, when its last pass is
 older than three pass intervals. Each of these keeps that cell's last reading,
 so the alert cannot resolve until every serving cell has a `measured` reading.
@@ -1372,9 +1374,9 @@ Steps:
    printf '%s' "$certificate" | base64 -d > "$work/cert.pem"
    openssl x509 -in "$work/cert.pem" -noout -enddate
    admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$work/ca.pem"
-   k3s kubectl --kubeconfig "$probe" config set-cluster exomem --server="$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')" --certificate-authority="$work/ca.pem" --embed-certs=true >/dev/null
+   k3s kubectl --kubeconfig "$probe" config set-cluster evermatter --server="$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')" --certificate-authority="$work/ca.pem" --embed-certs=true >/dev/null
    k3s kubectl --kubeconfig "$probe" config set-credentials probe --client-certificate="$work/cert.pem" --client-key="$work/key.pem" --embed-certs=true >/dev/null
-   k3s kubectl --kubeconfig "$probe" config set-context probe --cluster=exomem --user=probe >/dev/null
+   k3s kubectl --kubeconfig "$probe" config set-context probe --cluster=evermatter --user=probe >/dev/null
    k3s kubectl --kubeconfig "$probe" config use-context probe >/dev/null
    k3s kubectl --kubeconfig "$probe" auth whoami -o jsonpath='{.status.userInfo.username}'; echo
    )

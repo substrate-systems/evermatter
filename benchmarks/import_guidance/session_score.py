@@ -52,6 +52,7 @@ from epistemic.journeys.f27_replay import discover_agent_envelope, environment_f
 from jsonschema import Draft202012Validator
 
 from evermatter import memory_refs
+from evermatter.env_compat import SETTING_PREFIXES
 
 from . import checks, judge, replay_cases, runner
 from .report import read_rows
@@ -568,7 +569,7 @@ def call_judge(prompt: str, schema: dict, *, model: str, executable: Path, scrat
     empty_mcp = scratch / "empty-mcp.json"
     empty_mcp.write_text('{"mcpServers": {}}', encoding="utf-8")
     env, _removed = environment_floor(os.environ)
-    env = {k: v for k, v in env.items() if not k.startswith("EVERMATTER_")}
+    env = {k: v for k, v in env.items() if not k.startswith(SETTING_PREFIXES)}
     try:
         done = subprocess.run(  # noqa: S603
             runner.judge_argv(executable, prompt, schema, empty_mcp=empty_mcp, model=model),
