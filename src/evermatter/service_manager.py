@@ -28,6 +28,9 @@ from . import managed_runtime, managed_stop
 
 log = logging.getLogger(__name__)
 _LEGACY_WORKER_BOOTSTRAP = Path(__file__).with_name("_legacy_worker_bootstrap.py")
+# A target probe imports a freshly installed release from a cold page cache, often while staging
+# loads the machine, so a limit sized for an idle machine fails a sound upgrade.
+_COLD_RELEASE_PROBE_SECONDS = 120.0
 
 
 class StopRepairTargetError(ValueError):
@@ -2192,7 +2195,9 @@ class WorkerRuntime:
                 raise ValueError("invalid placement probe interpreter")
             if target.get("stop_reservation_protocol") is None:
                 code = _LEGACY_WORKER_BOOTSTRAP.read_text(encoding="utf-8")
-            output = await self._interpreter_probe(interpreter, code, env=environment)
+            output = await self._interpreter_probe(
+                interpreter, code, env=environment, timeout=_COLD_RELEASE_PROBE_SECONDS
+            )
             if output is None or len(output) > 65536:
                 raise ValueError("unavailable placement proof")
             paths = json.loads(output)
@@ -2200,7 +2205,12 @@ class WorkerRuntime:
                 isinstance(path, str) and Path(path).is_absolute() for path in paths
             ):
                 raise ValueError("invalid placement proof")
-        except (OSError, ValueError, TimeoutError) as error:
+        except TimeoutError as error:
+            raise StopRepairTargetError(
+                f"timed out after {_COLD_RELEASE_PROBE_SECONDS:.0f} s proving the replacement's vault and state directory; "
+                "the machine was too busy, so retry the upgrade when it is quieter"
+            ) from error
+        except (OSError, ValueError) as error:
             if target.get("stop_reservation_protocol") is None:
                 raise StopRepairTargetError(
                     "could not prove the legacy replacement's vault and state directory; "
@@ -2327,7 +2337,9 @@ class WorkerRuntime:
             '"offline_migrations":migrations,"state_verdict":state_verdict,'
             '"lifecycle_formats":lifecycle_formats,"stop_reservation_protocol":stop_reservation_protocol}))'
         )
-        output = await self._interpreter_probe(interpreter, code, env=self._transition_environment)
+        output = await self._interpreter_probe(
+            interpreter, code, env=self._transition_environment, timeout=_COLD_RELEASE_PROBE_SECONDS
+        )
         if output is None or len(output) > 4096:
             raise ValueError("target cannot run the managed worker protocol")
         actual = json.loads(output)
