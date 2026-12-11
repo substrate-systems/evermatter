@@ -40,6 +40,11 @@ The `undeclared_referents` block SHALL tell the client to resolve each name firs
 - **THEN** the response carries neither the block nor the sentence
 
 #### Scenario: A slashed link names a person only when its first folder is seen
-- **WHEN** a write links `[[people/Kit Vale]]` and a folder whose name matches `people` by the vault's name key (case and Unicode form ignored) holds a page the writer may see
-- **THEN** the referent is named `Kit Vale`, not `people/Kit Vale`
+- **WHEN** a write links `[[patterns/Kit Vale]]` and a folder whose name matches `patterns` by the vault's name key (case and Unicode form ignored) holds a page the writer may see
+- **THEN** the referent is named `Kit Vale`, not `patterns/Kit Vale`
 - **AND** when every page in that folder is withheld from the writer, the link reads as a title that holds a slash, and the response reveals nothing of the folder
+
+#### Scenario: A link into a registered type folder names the person before the folder holds a page
+- **WHEN** a write links `[[People/Kai Brandt]]` and the entity type registry declares `People` as a type folder
+- **THEN** the referent is named `Kai Brandt`, whatever pages that folder holds
+- **AND** the stored link keeps its written spelling, so it resolves once the Entity exists

@@ -8764,6 +8764,8 @@ def slashed_path_check(
     vault_root: Path,
     folders: Callable[[], Mapping[str, Iterable[str]]],
     visible: Callable[[str], bool] | None = None,
+    *,
+    names_type_folders: bool = True,
 ) -> Callable[[str], bool]:
     """Whether a slashed wikilink page part (`wikilink_page_key`) reads as a path, not a title.
 
@@ -8778,6 +8780,10 @@ def slashed_path_check(
     `folders` (`kb_folder_pages`) is read once, on the first target that it decides, and each first
     segment is decided once: build one check per sweep or request, and a folder created later is
     seen by the next one.
+
+    `names_type_folders` also reads a one-slash link into a folder that an entity type declares as a
+    path, for the callers that name an Entity from the link. A caller that rewrites the link's spelling
+    turns it off: such a folder sits below `Entities/`, so no managed-root path can address it.
     """
     pages: Mapping[str, Iterable[str]] | None = None
 
@@ -8787,13 +8793,15 @@ def slashed_path_check(
             pages = folders()
         return pages.get(key, ())
 
-    return _slashed_path_check(vault_root, in_folder, visible)
+    return _slashed_path_check(vault_root, in_folder, visible, names_type_folders)
 
 
 def indexed_slashed_path_check(
     vault_root: Path,
     entries: tuple[tuple[str, str], ...],
     visible: Callable[[str], bool] | None,
+    *,
+    names_type_folders: bool = True,
 ) -> Callable[[str], bool]:
     """Use the corpus's path order to consider only pages under the requested folder.
 
@@ -8826,13 +8834,14 @@ def indexed_slashed_path_check(
                 for index in range(start, end):
                     yield entries[index][0]
 
-    return _slashed_path_check(vault_root, in_folder, visible)
+    return _slashed_path_check(vault_root, in_folder, visible, names_type_folders)
 
 
 def _slashed_path_check(
     vault_root: Path,
     in_folder: Callable[[str], Iterable[str]],
     visible: Callable[[str], bool] | None,
+    names_type_folders: bool,
 ) -> Callable[[str], bool]:
     held: dict[str, bool] = {}
     # Only a prefixed managed root marks a path by its spelling: in `root` every path splits under it,
@@ -8860,7 +8869,8 @@ def _slashed_path_check(
         # `[[People/Kai Brandt]]` reaches `Entities/People/` through the resolver's trailing-path step:
         # a type folder sits below `Entities/`, so it is no top folder of the managed root. The registry
         # declares it, so it is configuration like a curated tree and names no page.
-        if head and cleaned.count("/") == 1 and names_declared_type_folder(head):
+        # One slash only: `Type/Name` is the spelling an Entity link takes; a deeper link names a page.
+        if names_type_folders and head and cleaned.count("/") == 1 and names_declared_type_folder(head):
             return True
         if head not in held:
             if not head:
@@ -8896,7 +8906,9 @@ def resolver_path_check(
             memo["folders"] = candidate_folder_pages(resolver.candidates_by_key)
         return memo["folders"]
 
-    check = slashed_path_check(vault_root, folders, visible)
+    # The fallback promotes a link to `<managed root>/<link>`, which no type folder satisfies, so only a
+    # folder that holds a page the caller may see counts here.
+    check = slashed_path_check(vault_root, folders, visible, names_type_folders=False)
     memo["check"] = (visible, check)
     return check
 
