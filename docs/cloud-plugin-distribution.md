@@ -65,6 +65,24 @@ The template keeps the release placeholder in its skills and manifest, and the
 server fills in its installed release, so a release cut leaves it unchanged.
 `scripts/cloud-plugin.py check` compares the packaged template with a fresh build.
 
+The Gemini CLI extension is the `gemini` edition: `gemini-extension.json` and every Cloud
+skill, built from `definition.json` (the server address) and the scaffold, with the release
+filled in. Gemini CLI installs from the GitHub release asset whose name starts with its platform
+(`linux.`, `darwin.` or `win32.`), and downloads the whole source tarball when none does. So
+`release_assets` and `release_asset_aliases` upload the one `gemini.zip` as
+`linux.evermatter.zip`, `darwin.evermatter.zip` and `win32.evermatter.zip`; no other release
+asset may start with a platform name. The repository root keeps only `gemini-extension.json`,
+which Gemini CLI's gallery crawler reads, as a byte copy of the archive's manifest that
+release-please bumps like `server.json`. The root must hold none of the folders that Gemini CLI
+loads from an extension root (`GEMINI.md`, `commands`, `agents`, `policies`, `hooks`, `skills`,
+`themes`). `check` rejects a root manifest that differs from the build. The gallery lists a
+public repository through the `gemini-cli-extension` repository topic, which a maintainer sets
+in the repository's About section; the build cannot set it. Users run
+`gemini extensions install https://github.com/substrate-systems/evermatter`. Gemini CLI then
+installs the latest release and finds later ones; a `--ref` would freeze the install on that tag.
+Releases cut before this edition carry no platform archive, so their install is the tarball with
+the server only.
+
 The hooked and connector editions name themselves in `plugins/cloud/definition.json`
 under `edition_identities`. The hooked edition shows as "Evermatter" and the
 connector edition as "Evermatter (self-hosted)". Each description opens with the
@@ -92,10 +110,10 @@ Python distribution. Regenerate when the release version, canonical skill,
 definition or `plugins/cloud/evals/cases.json` changes. Release Please regenerates
 the Cloud packages on its release branch. GitHub release assets carry
 the names that `release_assets` in `plugins/cloud/definition.json` sets:
-`evermatter-claude.zip`, `evermatter-claude-hooks.zip`, `evermatter-openai.zip` and
-`evermatter-release.json`. `release_asset_aliases` also uploads an archive under a
-former name while a published download link still uses it; remove the alias once
-the link moves. Verify their digests against the tagged source before
+`evermatter-claude.zip`, `evermatter-claude-hooks.zip`, `evermatter-openai.zip`, the Gemini CLI
+platform archives and `evermatter-release.json`. `release_asset_aliases` also uploads an archive under
+another name: a former name while a published download link still uses it (remove that alias once
+the link moves), and the other platform names of the Gemini CLI archive. Verify their digests against the tagged source before
 uploading them to a directory.
 
 ## Native acceptance
@@ -223,7 +241,7 @@ The capture hook's episode door returns before it builds any REST request in MCP
 The continuation hook reads local structural state and uses a restricted environment for its fixed Git probes.
 
 The Cloud-shipped scripts no longer contain the self-hosted credential transport.
-`exomem_local_credentials.py` owns every read of a local credential and every authenticated REST request.
+`evermatter_local_credentials.py` owns every read of a local credential and every authenticated REST request.
 It also opens the connection: a hook calls `Lane.post` and imports no network module.
 The producer excludes that module from the archive. The Cloud hook scripts therefore read no credential, import no network module and open no connection themselves.
 The retrieve and capture hooks load it through the continuation script's optional sibling loader.

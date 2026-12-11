@@ -4,7 +4,7 @@ Written at the terminal/interrupted/replayed seam in `writer_lease.invoke()`,
 and for a refusal that reaches a caller without passing it
 (`writer_lease.record_caller_refusal`). Best-effort: a journal write failure
 must never break a mutation — it is swallowed and counted in
-`exomem_log_write_errors_total` instead.
+`evermatter_log_write_errors_total` instead.
 
 `targets` is content-classified: a hosted cell (`content_private_logging_enabled()`)
 records only `target_count`, never the target identifiers themselves.
@@ -185,7 +185,7 @@ def record_mutation(
         try:
             from . import metrics
 
-            metrics.inc_counter("exomem_log_write_errors_total", {"where": "mutation_journal"})
+            metrics.inc_counter("evermatter_log_write_errors_total", {"where": "mutation_journal"})
         except Exception:  # noqa: BLE001
             pass
         log.debug("mutation_journal record failed: %s", exc)

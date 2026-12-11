@@ -72,10 +72,10 @@ def _load_by_path(name: str, relative: str):
 def test_each_standalone_hook_renames_like_env_compat() -> None:
     """A hook cannot import env_compat, so it carries a copy of the rule; one sample keeps them alike."""
     from evermatter._hooks import (
-        exomem_capture_nudge,
-        exomem_continuation_checkpoint,
-        exomem_local_credentials,
-        exomem_retrieve_nudge,
+        evermatter_capture_nudge,
+        evermatter_continuation_checkpoint,
+        evermatter_local_credentials,
+        evermatter_retrieve_nudge,
     )
 
     renamed, conflicts = env_compat.rename_settings(ALIAS_SAMPLE)
@@ -83,10 +83,10 @@ def test_each_standalone_hook_renames_like_env_compat() -> None:
     assert [c.alias for c in conflicts] == ["EXOMEM_DIFFERS", "EXOMEM_EMPTY_DIFFERS"]
 
     for hook in (
-        exomem_capture_nudge,
-        exomem_retrieve_nudge,
-        exomem_continuation_checkpoint,
-        exomem_local_credentials,
+        evermatter_capture_nudge,
+        evermatter_retrieve_nudge,
+        evermatter_continuation_checkpoint,
+        evermatter_local_credentials,
     ):
         environ = dict(ALIAS_SAMPLE)
         names = hook._rename_aliases(environ)
@@ -97,24 +97,24 @@ def test_each_standalone_hook_renames_like_env_compat() -> None:
 def test_the_hooks_skip_on_the_package_placement_settings_and_the_hook_home() -> None:
     """The hooks skip a turn only for a setting that picks data, so their closed set must match the package's."""
     from evermatter._hooks import (
-        exomem_capture_nudge,
-        exomem_continuation_checkpoint,
-        exomem_retrieve_nudge,
+        evermatter_capture_nudge,
+        evermatter_continuation_checkpoint,
+        evermatter_retrieve_nudge,
     )
 
-    for hook in (exomem_capture_nudge, exomem_retrieve_nudge, exomem_continuation_checkpoint):
+    for hook in (evermatter_capture_nudge, evermatter_retrieve_nudge, evermatter_continuation_checkpoint):
         assert hook._PLACEMENT_SETTINGS == env_compat.PLACEMENT_SETTINGS | {"HOOK_HOME"}, hook.__name__
 
 
 def test_a_hook_home_conflict_skips_a_turn_only_when_no_flag_decides_the_home() -> None:
     """The failure: a hook told its home by a flag still skipped every turn over an unused HOOK_HOME conflict."""
     from evermatter._hooks import (
-        exomem_capture_nudge,
-        exomem_continuation_checkpoint,
-        exomem_retrieve_nudge,
+        evermatter_capture_nudge,
+        evermatter_continuation_checkpoint,
+        evermatter_retrieve_nudge,
     )
 
-    for hook in (exomem_capture_nudge, exomem_retrieve_nudge, exomem_continuation_checkpoint):
+    for hook in (evermatter_capture_nudge, evermatter_retrieve_nudge, evermatter_continuation_checkpoint):
         assert hook._skips_turn(["EXOMEM_HOOK_HOME"], home_decided=False), hook.__name__
         assert not hook._skips_turn(["EXOMEM_HOOK_HOME"], home_decided=True), hook.__name__
         # A flag decides the hook's home only; a conflict in the vault still skips the turn.
@@ -537,12 +537,12 @@ def test_the_hook_reads_the_last_duplicate_like_python_dotenv(tmp_path) -> None:
     """The failure: the hook sent the first REST key in service.env while the service read the last one."""
     from dotenv import dotenv_values
 
-    from evermatter._hooks import exomem_local_credentials
+    from evermatter._hooks import evermatter_local_credentials
 
     service_env = tmp_path / "service.env"
     service_env.write_text("EXOMEM_REST_API_KEY=old\nOTHER=x\nEXOMEM_REST_API_KEY=new\n", encoding="utf-8")
 
-    read = exomem_local_credentials.service_env_value("EVERMATTER_REST_API_KEY", service_env)
+    read = evermatter_local_credentials.service_env_value("EVERMATTER_REST_API_KEY", service_env)
 
     assert read == dotenv_values(service_env)["EXOMEM_REST_API_KEY"] == "new"
 

@@ -9656,6 +9656,7 @@ def release_walk_filter(
     tombstones: frozenset[str] | None = None,
     read_page: Callable[[str], bytes] | None = None,
     on_unavailable: Callable[[], None] | None = None,
+    on_path_unavailable: Callable[[str], None] | None = None,
 ) -> Any:
     """A per-file `keep(rel_path) -> bool` predicate for a leaf that WALKS.
 
@@ -9715,6 +9716,8 @@ def release_walk_filter(
         decided = _verdict(rel_path)
         if len(failures) != before:
             unavailable.add(rel_path)
+            if on_path_unavailable is not None:
+                on_path_unavailable(rel_path)
         return decided
 
     def _verdict(rel_path: str) -> tuple[bool, bool]:
@@ -9960,6 +9963,7 @@ def restricted_release_filter(
     *,
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
+    on_path_unavailable: Callable[[str], None] | None = None,
 ) -> Any:
     """Filter bound projections, or a file-mode caller other than the owner.
 
@@ -9970,11 +9974,11 @@ def restricted_release_filter(
     projections for every caller before the walk.
     """
     if bound_writer(vault_root) is not None:
-        return release_walk_filter(vault_root, principal=principal, purpose=purpose)
+        return release_walk_filter(vault_root, principal=principal, purpose=purpose, on_path_unavailable=on_path_unavailable)
     who = file_mode_restricted_caller(vault_root, principal)
     if who is None:
         return None
-    return release_walk_filter(vault_root, principal=who, purpose=purpose)
+    return release_walk_filter(vault_root, principal=who, purpose=purpose, on_path_unavailable=on_path_unavailable)
 
 
 @dataclass(frozen=True, slots=True)
@@ -10020,6 +10024,79 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
         filtering, withheld, compiled, who, declared_purpose, denied, tombstones,
         "" if withheld else _grants_hash(compiled),
     )
+
+
+def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
+    """Whether path evidence alone proves a folder or an unaddressable file is withheld."""
+    basis: ReleaseBasis | None = None
+
+    def concealed(path: str, directory: bool) -> bool:
+        nonlocal basis
+        if basis is None:
+            basis = release_basis(vault_root)
+        if basis.withheld or basis.policy.empty:
+            return False
+        try:
+            if directory:
+                scopes = membership_module.evaluate_path_selectors(
+                    vault_root, path, basis.policy, known_directory=True,
+                )
+            else:
+                # Only a proven scope can conceal a folder through an unreadable child.
+                scopes = membership_module.evaluate_path_only(
+                    vault_root, path, basis.policy, resolve_bytes=False,
+                ).scope_ids
+        except membership_module.MembershipUnresolved:
+            return False
+        return bool(basis.denied.intersection(scopes)) or decide(
+            scopes, audience=basis.who.audience_id, purpose=basis.purpose, policy=basis.policy,
+        ).level < RELEASE_FLOOR
+
+    return concealed
+
+
+def browse_omission_visibility(vault_root: Path) -> Callable[[str], tuple[bool, bool]]:
+    """For an observed read failure, decide whether to report it and whether to name it."""
+    from .. import document_containers
+    from ..collection_store import ownership
+
+    basis: ReleaseBasis | None = None
+
+    def visibility(path: str) -> tuple[bool, bool]:
+        nonlocal basis
+        if basis is None:
+            basis = release_basis(vault_root)
+        if (basis.withheld or caller_restricted(vault_root, principal=basis.who)
+                or lifecycle.is_tombstoned_in(basis.tombstones, path)
+                or document_containers.in_payload_tree(path)
+                or not _registry_bytes_permitted(vault_root, path, basis.who)):
+            return False, False
+        canonical = projection_decision(
+            vault_root, path, policy=basis.policy, audience=basis.who.audience_id,
+            purpose=basis.purpose, authorization_context=basis.who.verified_authorization_session,
+        )
+        if canonical is not None:
+            return canonical.level >= RELEASE_FLOOR, False
+        if ownership.relevant(path) and not ownership.file_only(vault_root):
+            return False, False  # The ordinary path policy cannot prove a store projection's visibility.
+        if policy_empty_without_writer(vault_root, basis.policy):
+            return True, True
+        try:
+            membership = membership_module.evaluate_path_only(
+                vault_root, path, basis.policy, resolve_bytes=False, include_possible_scopes=True,
+            )
+        except membership_module.MembershipUnresolved:
+            return False, False
+        # A failed read cannot establish its parent binding or earn a content grant. An anonymous
+        # notice needs permission under every possible scope when the page metadata is unavailable.
+        scopes = membership.scope_ids if membership.state == "classified" else membership.possible_scope_ids
+        if scopes is None:
+            return False, False
+        decision = decide(scopes, audience=basis.who.audience_id, purpose=basis.purpose,
+                          policy=basis.policy, active_grants=())
+        return decision.level >= RELEASE_FLOOR, False
+
+    return visibility
 
 
 def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str] | None:
@@ -11254,6 +11331,7 @@ def filter_withheld_entries(
     _current_parent_binding: tuple[str, str] | None = None,
     _item_receipt: bool = False,
     _page_version_id: str | None = None,
+    on_path_unavailable: Callable[[str], None] | None = None,
 ) -> Any:
     """Drop list entries naming an item released below the floor.
 
@@ -11393,7 +11471,10 @@ def filter_withheld_entries(
             authorization_session=who.authorization_session_id,
             authorization_context=who.verified_authorization_session,
             tombstones=_tombstone_set(),
+            on_unavailable=None if on_path_unavailable is None else lambda: on_path_unavailable(rel_path),
         )
+        if decision is None and on_path_unavailable is not None:
+            on_path_unavailable(rel_path)
         allowed = decision is not None and decision.level >= RELEASE_FLOOR
         decisions_by_path[rel_path] = decision
         _outcome_for_decision(

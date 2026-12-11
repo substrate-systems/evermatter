@@ -34,22 +34,22 @@ from hook_requests import answer_requests
 
 import evermatter
 from evermatter import repository_identity
-from evermatter._hooks import exomem_continuation_checkpoint as checkpoint
+from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
 
-RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
 PLUGIN_RETRIEVE_SCRIPT = (
     Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
-    / "exomem_retrieve_nudge.py"
+    / "evermatter_retrieve_nudge.py"
 )
 PLUGIN_CHECKPOINT_SCRIPT = (
     Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
-    / "exomem_continuation_checkpoint.py"
+    / "evermatter_continuation_checkpoint.py"
 )
 
 PROMPT = (
@@ -61,7 +61,7 @@ SESSION = "session-under-test"
 
 def _load_hook_module():
     spec = importlib.util.spec_from_file_location(
-        "exomem_retrieve_nudge_working_set_under_test", RETRIEVE_SCRIPT
+        "evermatter_retrieve_nudge_working_set_under_test", RETRIEVE_SCRIPT
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1739,7 +1739,7 @@ def test_an_unreadable_token_store_costs_continuity_and_nothing_else(
 def test_the_hook_copies_are_byte_identical() -> None:
     assert RETRIEVE_SCRIPT.read_bytes() == PLUGIN_RETRIEVE_SCRIPT.read_bytes()
     assert (
-        Path(evermatter.__file__).parent / "_hooks" / "exomem_continuation_checkpoint.py"
+        Path(evermatter.__file__).parent / "_hooks" / "evermatter_continuation_checkpoint.py"
     ).read_bytes() == PLUGIN_CHECKPOINT_SCRIPT.read_bytes()
 
 
@@ -2318,7 +2318,7 @@ def test_the_deployed_retrieve_hook_still_matches_the_packaged_one() -> None:
         / "plugins"
         / "claude-code"
         / "hooks"
-        / "exomem_retrieve_nudge.py"
+        / "evermatter_retrieve_nudge.py"
     ).read_bytes()
     assert deployed == packaged
 

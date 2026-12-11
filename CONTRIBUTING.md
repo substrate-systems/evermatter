@@ -84,7 +84,7 @@ which is exactly how it gets dropped when the chain is reproduced by hand.
 `scripts/install-service.sh --profile hybrid` pulls `torch`, which is pinned to
 the CUDA index on Linux and Windows — multi-GB, and unusable without a GPU. Use
 `--profile onnx` instead: the same bi-encoder served through ONNX Runtime, with
-`EXOMEM_EMBED_BACKEND=onnx` written into the service environment. It is the
+`EVERMATTER_EMBED_BACKEND=onnx` written into the service environment. It is the
 right default for any host without a GPU.
 
 ## Upgrade barriers: a one-way or operator-step change adds its entry

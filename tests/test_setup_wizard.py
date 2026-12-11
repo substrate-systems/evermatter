@@ -789,16 +789,26 @@ def test_configuration_snapshot_restore_preserves_restrictive_mode(tmp_path: Pat
         path.chmod(0o666)
 
 
-def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "plugin_id",
+    # Every plugin-and-marketplace id in the wild: an install added before the
+    # marketplace rename keeps `@exomem`, a new one reads `@evermatter`, and each is
+    # recognised the same way.
+    ["exomem@exomem", "evermatter@exomem", "evermatter@evermatter"],
+)
+def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(
+    tmp_path: Path, plugin_id: str
+) -> None:
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    plugin_name = plugin_id.partition("@")[0]
     legacy = [
         {
-            "id": "exomem@exomem",
+            "id": plugin_id,
             "enabled": True,
             "mcpServers": {
-                "exomem": {
+                plugin_name: {
                     "command": "uvx",
-                    "args": ["exomem", "--transport", "stdio"],
+                    "args": [plugin_name, "--transport", "stdio"],
                 }
             },
         }
@@ -813,7 +823,7 @@ def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(tmp_path: P
     )
 
     assert code == 1
-    assert "claude plugin update exomem@exomem" in out
+    assert f"claude plugin update {plugin_id}" in out
     assert "/reload-plugins" in out
     assert not [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
 
@@ -857,15 +867,16 @@ def test_incomplete_enabled_exomem_plugin_inventory_fails_closed(
     assert not [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
 
 
+@pytest.mark.parametrize("marketplace", ["exomem", "evermatter"])
 def test_an_enabled_plugin_without_an_mcp_server_does_not_block_setup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marketplace: str
 ) -> None:
     # The live host's canary would otherwise decide whether setup reaches registration.
     monkeypatch.setattr(
         setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
     )
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
-    self_hosted_only = [{"id": "evermatter-self-hosted@exomem", "enabled": True}]
+    self_hosted_only = [{"id": f"evermatter-self-hosted@{marketplace}", "enabled": True}]
     recorder = Recorder(results={"plugin list --json": (0, json.dumps(self_hosted_only), "")})
 
     _code, out = _setup(vault, home, recorder, mcp_url="https://kb.example.com/mcp")
@@ -970,7 +981,7 @@ def test_setup_dispatches_from_main(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 # ============================================================================
 # _server_command — launch command preference order: uv in a repo checkout,
-# then the durable `exomem` console script, then `uvx exomem` as the
+# then the durable `evermatter` console script, then `uvx evermatter` as the
 # transient-install fallback.
 # ============================================================================
 
@@ -1001,9 +1012,9 @@ def test_server_command_falls_back_to_console_script_outside_checkout(
 ) -> None:
     _no_repo_checkout(monkeypatch, tmp_path)
     cmd = setup_wizard._server_command(
-        lambda name: "/usr/local/bin/exomem" if name == "exomem" else None
+        lambda name: "/usr/local/bin/evermatter" if name == "evermatter" else None
     )
-    assert cmd == ["/usr/local/bin/exomem", "--transport", "stdio"]
+    assert cmd == ["/usr/local/bin/evermatter", "--transport", "stdio"]
 
 
 def test_server_command_falls_back_to_uvx_when_nothing_found(
@@ -1011,7 +1022,33 @@ def test_server_command_falls_back_to_uvx_when_nothing_found(
 ) -> None:
     _no_repo_checkout(monkeypatch, tmp_path)
     cmd = setup_wizard._server_command(lambda name: None)
-    assert cmd == ["uvx", "exomem", "--transport", "stdio"]
+    assert cmd == ["uvx", "evermatter", "--transport", "stdio"]
+
+
+@pytest.mark.parametrize(
+    ("held_command", "held_args", "route_command"),
+    [
+        ("/usr/local/bin/exomem", ["--transport", "stdio"], ["/usr/local/bin/evermatter", "--transport", "stdio"]),
+        ("uvx", ["exomem", "--transport", "stdio"], ["uvx", "evermatter", "--transport", "stdio"]),
+    ],
+)
+def test_a_registration_made_under_the_old_launcher_is_still_ours(
+    held_command: str, held_args: list[str], route_command: list[str]
+) -> None:
+    """Catches setup asking to replace, on every rerun, an entry that an earlier release wrote."""
+    route = setup_wizard.client_config.McpRoute.stdio(route_command, {})
+    held = {"type": "stdio", "command": held_command, "args": held_args, "env": {}}
+
+    assert setup_wizard._registration_matches(route, held, {})
+
+
+def test_a_registration_with_another_launcher_path_is_not_ours() -> None:
+    route = setup_wizard.client_config.McpRoute.stdio(
+        ["/usr/local/bin/evermatter", "--transport", "stdio"], {}
+    )
+    held = {"type": "stdio", "command": "/opt/other/exomem", "args": ["--transport", "stdio"], "env": {}}
+
+    assert not setup_wizard._registration_matches(route, held, {})
 
 
 # ---- Codex registration: symmetric with Claude Code ----

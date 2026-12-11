@@ -134,7 +134,7 @@ the unchanged collection. Then a bounded wait for media extraction (`process_med
 - `--select-every-file` also names each visible non-markdown file in `overrides`. A product
   that skips such files silently then reports a refusal for each, so the refusal metric is
   not blank.
-- `cloud-like` sets `EXOMEM_MEDIA_ENGINES=documents,ocr`. `personal` leaves the engines at
+- `cloud-like` sets `EVERMATTER_MEDIA_ENGINES=documents,ocr`. `personal` leaves the engines at
   their default.
 - A refusal that carries `retry_after_ms` is repeated after that wait. The log records each wait.
 

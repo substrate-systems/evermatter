@@ -268,7 +268,7 @@ def set_frontmatter_field(
     warnings = list(prepared.warnings)
     rel_no_ext = rel_path.removesuffix(".md") if rel_path.endswith(".md") else rel_path
     log_body = (
-        f"set_frontmatter_field via exomem. {why.strip()} "
+        f"set_frontmatter_field via evermatter. {why.strip()} "
         f"Field: {field!r}. Old: {old_value!r}. New: {value!r}."
     )
     if curated and allow_curated:
@@ -499,7 +499,7 @@ def set_pointer_field(
         expected_hash=expected_hash, today=today, validate_only=validate_only,
         operation=operation, auxiliary=project_plan,
         note=lambda record_id: (
-            f"set_frontmatter_field via exomem (pointer write {record_id}). {why.strip()} "
+            f"set_frontmatter_field via evermatter (pointer write {record_id}). {why.strip()} "
             f"Field: {field!r}. Old: {old_value!r}. New: {value!r}."
         ),
     )
@@ -564,7 +564,7 @@ def revert_pointer_field(
         expected_hash=expected_hash, today=today, validate_only=validate_only,
         operation=operation, auxiliary=(),
         note=lambda new_id: (
-            f"set_frontmatter_field via exomem (pointer write {new_id}). {why.strip()} "
+            f"set_frontmatter_field via evermatter (pointer write {new_id}). {why.strip()} "
             f"Reverted pointer write {record_id}."
         ),
     )

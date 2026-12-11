@@ -220,7 +220,7 @@ class SessionStoreTelemetry:
         try:
             from . import metrics
 
-            metrics.inc_counter("exomem_stale_session_serves_total")
+            metrics.inc_counter("evermatter_stale_session_serves_total")
         except Exception:  # noqa: BLE001 - observability must never break the caller
             pass
         return count

@@ -84,9 +84,9 @@ jobs:
         shell: bash
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_OLDER_READER_VERSION" \
-            "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EXOMEM_TEST_OLDER_READER_PYTHON
+            "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION" \
-            "$RUNNER_TEMP/previous-schema" "$EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256" EXOMEM_TEST_PREVIOUS_SCHEMA_PYTHON
+            "$RUNNER_TEMP/previous-schema" "$EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256" EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON
       # The latency gate is dropped here for two reasons. It asserts *scaling*,
       # which a shared runner cannot measure meaningfully, and this lane exists
       # to expose platform behaviour rather than performance -- it already has
@@ -146,8 +146,8 @@ jobs:
       # here.
       - name: Run tests (lean — BM25/keyword, server media extraction off)
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q

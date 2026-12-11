@@ -77,7 +77,8 @@ def _preview(browser, state: str):
                        follow_redirects=False)
 
 
-@pytest.mark.parametrize("decision", ["landed", "not_landed", "dismiss"])
+# `landed` completes in the agent's own call (OpenSpec settle-unknown-save-outcomes), so it prepares no link.
+@pytest.mark.parametrize("decision", ["not_landed", "dismiss"])
 def test_the_owner_confirms_a_kept_save_once_after_a_fresh_sign_in(vault, browser, decision):
     """The signed-in GET previews the decision and the bound POST alone changes the row."""
     if decision == "dismiss":
@@ -103,8 +104,6 @@ def test_the_owner_confirms_a_kept_save_once_after_a_fresh_sign_in(vault, browse
     assert completed.status_code == 200
     if decision == "dismiss":
         assert _row(vault) is None
-    elif decision == "landed":
-        assert _row(vault) == ("applied", None, 0, 1)
     else:
         assert _row(vault) == ("failed", write_intake_settle.NOT_LANDED_CODE, 1, 1)
     after = _row(vault)

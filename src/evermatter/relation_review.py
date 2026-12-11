@@ -95,7 +95,7 @@ def _record_prevalidated_commit_outcome(outcome: str) -> None:
     try:
         from . import metrics
 
-        metrics.inc_counter("exomem_prevalidated_commit_total", {"outcome": outcome})
+        metrics.inc_counter("evermatter_prevalidated_commit_total", {"outcome": outcome})
     except Exception:  # noqa: BLE001 - observability must never break a commit
         pass
     try:

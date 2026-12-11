@@ -711,7 +711,7 @@ _HOLDS = Watch()
 def observe_hold(vault_root: Path, *, operation: str, holder_kind: str, hold_ms: float) -> None:
     """Feed one released boundary hold to the governed-write hold bar.
 
-    `mutation_lock` calls it beside `exomem_boundary_hold_ms`. The histogram mixes every holder and keeps
+    `mutation_lock` calls it beside `evermatter_boundary_hold_ms`. The histogram mixes every holder and keeps
     no window, so the bar takes the same hold here, with its population: a store-mode vault's governed
     write. Never raises; a mode that cannot be read counts as an observation failure, never as a hold
     that was within the bar.

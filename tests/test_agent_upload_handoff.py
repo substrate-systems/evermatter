@@ -1038,7 +1038,7 @@ def test_cli_checks_the_server_receipt_before_returning_a_handle(upload_env, tmp
     descriptor.write_text(json.dumps(_prepare(upload_env)))
     def changed_receipt(request):
         return httpx.Response(201, json={"state": "held", "size": 0, "hash": "0" * 64,
-            "file": {"download_url": "exomem-held:wrong"}})
+            "file": {"download_url": "evermatter-held:wrong"}})
     assert _attach_main(
         ["--handoff-file", str(descriptor), "--root", str(tmp_path), str(source)],
         transport=httpx.MockTransport(changed_receipt),
@@ -1178,7 +1178,7 @@ def test_a_url_in_a_cancellation_batch_names_the_handle_and_cancels_nothing(uplo
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     monkeypatch.setattr(artifact_lifecycle, "_activated", set())
     with principal.request_scope(who):
-        with pytest.raises(ValueError, match=r"uploads\[1\].*exomem-held:"):
+        with pytest.raises(ValueError, match=r"uploads\[1\].*evermatter-held:"):
             commands.op_transfer_artifact(
                 vault, operation="cancel",
                 uploads=[held["file"]["download_url"], "https://files.example/report.pdf"],

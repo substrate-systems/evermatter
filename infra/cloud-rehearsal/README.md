@@ -198,7 +198,7 @@ Select `owner-export` in the existing `Cloud rehearsal` workflow. This runs step
 1 and 2 before the C6 stage. It does not qualify a production node or enable a
 production export flag. The default twelve-step rehearsal stays unchanged.
 
-The stage enables `EXOMEM_CLOUD_EXPORTS_ENABLED` only in its isolated app.
+The stage enables `EXOMEM_CLOUD_EXPORTS_ENABLED` only in its isolated app. The Substrate control-plane app reads only the `EXOMEM_` spelling of its settings.
 It uses the existing sealed network, synthetic sessions, migrations and grants.
 The report retains source and image identities, archive digests, states and
 cleanup observations. It records failures without provider URLs or credentials.
@@ -268,7 +268,7 @@ The canary and two more cells run on the local storage domain. The baseline rele
 Substrate inserts each cell at 10 GiB, which leaves the pool no slot. The mode sets each cell's row to the 4 GiB default before checkout, and step 13 stops, with the published slots in its evidence, when admission still has no room.
 Each proof is a step record from 13 up. The steps cover the canary rolling at once, an idle cell rolling after its idle minute, a busy cell waiting, a second release leaving the running attempt pinned, a failed canary pausing the rollout and being restored, and the deploy token failing to clear the pause (step 22).
 Step 24 runs the commands of three runbook sections in `docs/runbooks/cloud-platform-deploy.md`, byte for byte, while the pause from step 19 is still set: "Read and clear a paused rollout", "End a forward-only hold" and "Rotate a key under upgrade windows". Its admin-token clear is the proof that the admin token clears the pause.
-The step reads the fenced `bash` blocks with a CommonMark parser, and fails by name when a heading is missing or a block count changes. It runs each block with `bash -o pipefail -c` and only `EXOMEM_ADMIN_TOKEN`, `EXOMEM_SUBSTRATE_URL`, `FIXED_IMAGE`, `FIXED_TAG`, `CELL_ID`, `KUBECONFIG`, `PATH`, `HOME` and `CURL_HOME`.
+The step reads the fenced `bash` blocks with a CommonMark parser, and fails by name when a heading is missing or a block count changes. It runs each block with `bash -o pipefail -c` and only `EXOMEM_ADMIN_TOKEN`, `EVERMATTER_SUBSTRATE_URL`, `FIXED_IMAGE`, `FIXED_TAG`, `CELL_ID`, `KUBECONFIG`, `PATH`, `HOME` and `CURL_HOME`.
 The `.curlrc` in `CURL_HOME` sets curl's `cacert` to the run's CA and `connect-to` to the Substrate port on this runner, so no command is edited. A command whose namespace, label or output differs from the rehearsal's fails the step as a runbook finding, with each block's exit code and redacted output in the evidence.
 The run polls each rolled cell through its switch. An errored call fails step 23, and step 23 is blocked when step 14, which starts the first poll, did not pass.
 When the broken release lands on the canary (step 18), a write loop starts. It writes a note with a unique title through the canary's switch about every 2 seconds and keeps each write that returned success with its time. A refused or errored write ends the loop and is not counted. A watch on the canary's row, independent of the loop, records when cellctl holds the canary for its attempt (`hold_kind` `upgrade`), which is when the cell stops.
@@ -362,6 +362,8 @@ The `store-mode-measure` mode measures a store-mode Cloud cell against file mode
 | A | main A and main B on the main image in file mode; a store arm on the branch image, migrated by cell-init | G2 |
 | B | file A, file B and a store arm on the branch image | G3, G5, G6 |
 | C | one full vault and one small vault on the branch image | G1 inputs, G7 |
+
+Job B measures the bytes that each ladder backup adds with retention off. It then uses an hourly backup with retention on for the restore check.
 
 The branch image is this checkout's `cloud` image with `vault-store-cloud-v1` released (`release_store_cloud.py`), because the batch ships the capability dark. The vault comes from `scripts/synth_vault.py`. A probe container beside each arm reads its queues in its own cgroup, and every CPU and memory figure comes from the arm's cgroup on the host. The read budgets come from `request_latency_contract.json`. G2's hold check reads each governed write's `boundary_hold_ms` from the store arm's own mutation journal (`logs/mutations.jsonl`), the same population that the serving process's hold ring takes, and judges the p99 of the write pairs' window against the `governed-write-hold` bar, which needs at least 100 holds.
 
