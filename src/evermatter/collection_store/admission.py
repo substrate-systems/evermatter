@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import mmap
 import os
 import secrets
@@ -349,12 +350,13 @@ def _replay_create(writer, request_id, receipt):
             "receipt": dict(receipt), "head": {"commit_seq": head[0], "head_hash": head[1]}}
 
 
-def resume_local(session, manager, *, fence_client, on_admit=None):
+def resume_local(session, manager, *, fence_client, on_admit=None, publication_seconds=None):
+    """Finish the pending intent; ``publication_seconds`` bounds its replica copy, by default PUBLICATION_SECONDS."""
     session.verify_custody()
     _ProducerSession.bind(session, manager)
     _bind_fence_client(session, fence_client)
     with manager.consistency_guard(session.root, operation="collection_store_resume"):
-        return _resume_locked(session, fence_client, on_admit=on_admit)
+        return _resume_locked(session, fence_client, on_admit=on_admit, publication_seconds=publication_seconds)
 
 
 def _bind_fence_client(session, fence_client):
@@ -1186,6 +1188,11 @@ def _migrate_schema(session, token):
     return None
 
 
+def _create_waits(seconds, why):
+    """What a request hears while the service waits to resume a create whose last attempt failed for ``why``."""
+    return f"a collection create could not publish ({why}); the service retries it in {math.ceil(seconds)} s"
+
+
 def _routed_store(session, stack):
     """The marker this takeover serves, with the coordinator's store fence bound to it.
 
@@ -1209,15 +1216,18 @@ def _routed_store(session, stack):
             reader.execute("BEGIN")
             intent = authority.pending_create(reader)
             if intent is not None:
-                from .runtime import served
+                from .runtime import create_retry, served
 
                 if (intent["kind"] == authority.CREATE and served(session.root)
                         and authority.intent_status(session.root, reader, intent) == "pending"):
+                    # The marker routes none of the create's collections yet, so while it waits, reads of the
+                    # routed ones go on and writes refuse.
                     if (held := replica.standing_hold(session.root, reader)) is not None:
-                        # No retry finishes it before the owner deletes the kept entries. The marker routes
-                        # none of its collections yet, so reads of the routed ones go on and writes refuse.
+                        # No retry finishes it before the owner deletes the kept entries.
                         return pending(replica.HELD_CODE,
                                        f"a collection create cannot finish while replica {held}")
+                    if (waiting := create_retry(session.root)) is not None:
+                        return pending(takeover.BUSY, _create_waits(*waiting))
                     # The serving store thread resumes it, so the same request succeeds later.
                     raise connection.busy("a collection create is still publishing; retry shortly")
                 if intent["kind"] == authority.MIGRATE:
@@ -1373,7 +1383,7 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
 
 
 @call_spans.timed("collection_create.resume")
-def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=None):
+def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=None, publication_seconds=None):
     """Finish the one pending intent, a create or a migration, in the A5 order after its store is live.
 
     ``on_admit(conn, intent)`` writes in the transaction that ends the intent, after the marker routes its
@@ -1443,7 +1453,7 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
             _require_create_file_ownership(writer, intent)
         except CollectionStoreError as error:
             return {**recovered, "status": "pending", "reason": error.code}
-        published = _publish_current_epoch(session, writer, token)
+        published = _publish_current_epoch(session, writer, token, seconds=publication_seconds)
         if published.status != "published":
             return {**recovered, "status": "pending", "reason": published.reason or published.status,
                     "publication": published.status}
@@ -1495,6 +1505,10 @@ def _creates_sqlite(writer, intent):
     return manifest.storage.strategy == collections.SQLITE_STORAGE
 
 
+#: How long one epoch publication may take to copy the store into the vault replica before it gives up.
+PUBLICATION_SECONDS = 30.0
+
+
 def _publication_authority(session, token):
     def check():
         session.manager._renew_collection_store(token, due_only=True)
@@ -1513,12 +1527,12 @@ def publish_current_epoch(session, writer, token):
 
 
 @call_spans.timed("collection_store.publish_epoch")
-def _publish_current_epoch(session, writer, token, *, unchanged=None):
+def _publish_current_epoch(session, writer, token, *, unchanged=None, seconds=None):
     from ..vault_store import marker as vault_marker
     from . import legacy_originals
 
     manager = session.manager
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + (PUBLICATION_SECONDS if seconds is None else seconds)
     check = _publication_authority(session, token)
     if not _publication_custody(session, token):
         return replica.PublicationResult("custody_unverified", reason=session.custody_reason)

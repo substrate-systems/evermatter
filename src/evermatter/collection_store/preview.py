@@ -244,15 +244,18 @@ def selected_writer(vault_root, selector, *, prove=None):
     if entry is None:
         return None
     if entry["collection_id"] not in proof.admitted:
-        from . import authority, replica, served_import
+        from . import admission, authority, connection, replica, served_import
+        from .runtime import create_retry
 
         intent = authority.pending_create(writer.connection)
         if served_import.finishing(intent, entry["collection_id"]):
             raise served_import.finishing_refusal()
-        if (intent is not None and entry["collection_id"] in authority.intent_collection_ids(intent)
-                and (held := replica.standing_hold(vault_root, writer.connection)) is not None):
-            # Its create finishes only after the owner's step, so the retry that ``unavailable`` asks for never helps.
-            raise CollectionStoreError(replica.HELD_CODE, f"this collection's create cannot finish while replica {held}")
+        if intent is not None and entry["collection_id"] in authority.intent_collection_ids(intent):
+            # Its create waits on the owner's step or on the service's next resume, which ``unavailable`` hides.
+            if (held := replica.standing_hold(vault_root, writer.connection)) is not None:
+                raise CollectionStoreError(replica.HELD_CODE, f"this collection's create cannot finish while replica {held}")
+            if (waiting := create_retry(vault_root)) is not None:
+                raise connection.busy(admission._create_waits(*waiting))
         raise ownership.unavailable()
     return writer
 
