@@ -202,7 +202,7 @@ def cell_app(vault, gateway_key, monkeypatch):
     try:
         yield app
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 @pytest.fixture
