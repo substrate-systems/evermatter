@@ -59,7 +59,7 @@ The owner's decisions for this change:
 
 One hosting node owns the live store for this GA. Backups, explicit restore, local restart and managed upgrade handoff remain required. The existing lease, schema compatibility and single-writer boundaries still apply.
 
-Cross-host takeover, replica transport, fleet custody and divergent-host reconciliation are deferred until a concrete use case can exercise them. Their protocols below describe a future deployment scope; they do not block single-host GA. No file-sync product is required for the single-host deployment.
+Cross-host takeover is removed: `make-vault-store-canonical` task 10.10 keeps each vault on one machine, and a configuration for several machines refuses at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. The multi-host passages below record the design as built and describe no supported deployment. Replica transport, fleet custody and divergent-host reconciliation are deferred until a concrete use case can exercise them; they do not block single-host GA. No file-sync product is required for the single-host deployment.
 
 The in-vault snapshot remains a backup and portability artifact. Its existing publication costs and applicable resource limits remain measured obligations. This scope does not authorize removal of publication or lifecycle guarantees.
 
@@ -79,13 +79,13 @@ The vault carries a **replica**: `Knowledge Base/_Collections/collections.sqlite
 
 Single source of truth is preserved because exactly one live store accepts writes: the one held by the writer-lease holder. The replica is a published copy of it, in the same sense that the Markdown views are.
 
-**Multi-host takeover** (opt-in `multi-host-writer-lease`) is specified in §16 A3 and A4, which supersede the earlier replica-only rule:
+**Takeover** is specified in §16 A3 and A4, which supersede the earlier replica-only rule. `make-vault-store-canonical` removed multi-host coordination, so a new holder is another process on the owning machine, or a copied or restored vault under a new coordinator; a configuration for several machines refuses at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`:
 - The lease holder reports its store head `(store_id, instance_id, commit_seq, head_hash)` to the coordinator on every renew and release.
 - A new holder facing a head recorded by another instance adopts the replica only once the replica reaches that head. Until then it refuses collection writes with the retryable `COLLECTION_STORE_SYNC_PENDING`.
 - A single-host store, where no foreign head was ever recorded, never waits.
 - `exomem collections adopt-local` continues deliberately from local state, recording the fork point.
 - Any foreign replica or view stamp is `COLLECTION_STORE_DIVERGED` immediately. Collection writes refuse, and all reads continue. Knowledge writes continue in file mode; in store mode they refuse with the same code.
-- The crash recovery point is the replica publish interval. Stranded transactions stay in the crashed host's store and are reconciled into held corrections (§15 item 5).
+- The crash recovery point is the replica publish interval. Stranded transactions stay in the crashed instance's store and are reconciled into held corrections (§15 item 5).
 
 *Alternative rejected:* the live store inside the vault. The ratified `machine-local-state-placement` requirement exists because sync agents hash, hold and replace database files, and a WAL database copied mid-checkpoint is corrupt. Ruled (R1): the live store under the per-vault state root, plus the integrity-checked single-file replica at `Knowledge Base/_Collections/collections.sqlite`.
 
@@ -1186,7 +1186,7 @@ Schema and rows therefore change together, atomically, under one audit chain. Th
 **4. Obsidian visibility and edits.** Views are not read-only in effect. The owner chose governed edit-back (option 2): a valid edit becomes an audited update, and an invalid, ambiguous or conflicting one becomes a held correction. An edit is never silently overwritten by the next projection, because edit-back runs on the changed file before any re-render, and a stale-base edit is held with the human's bytes (§6).
 
 **5. Sync tools and two machines writing.** This is the one place the store design is genuinely weaker than files. Today two machines writing different items merge through ordinary file sync, and a same-file conflict becomes a sync conflict copy.
-- **With the multi-host writer lease** (the supported multi-writer setup), only the lease holder writes the store. Edits made on another machine are view edits. They reach the writer's vault through sync and go through edit-back there, so no store merge is ever needed (§1, §6). Sync conflict copies of views are held `VIEW_CONFLICT_COPY`.
+- **With the writer lease**, only the lease holder on the owning machine writes the store. `make-vault-store-canonical` removed multi-host coordination: other machines reach the vault through the owning machine's connector, and a configuration for several machines refuses at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. A view edit that reaches the owning vault through sync goes through edit-back there, so no store merge is ever needed (§1, §6). Sync conflict copies of views are held `VIEW_CONFLICT_COPY`.
 - **Without the lease**, two services each writing their own live store on one synced vault diverge. That includes a Windows and a WSL service on one vault, which have different state roots and locks. Instance identity, replica check-then-swap and stamps (§16 A4) detect it immediately. Collection writes then fail closed with `COLLECTION_STORE_DIVERGED`, while reads continue and, in file mode, knowledge writes continue. In store mode knowledge writes refuse with the same code.
 - **Nothing is lost.** An operator command, `maintain_memory(mode="collections-store-reconcile", dry_run=...)`, takes the divergent store's transactions after the fork point. It turns every changed item into a held view correction on the surviving store, carrying that store's values and diagnostics, and records the reconciliation as one content-free transaction. A human then resolves each one, as with a sync conflict copy today.
 - Running two writers without the lease becomes explicitly unsupported for collection writes. `describe` and the doctor probe say so. Knowledge Markdown is unaffected.

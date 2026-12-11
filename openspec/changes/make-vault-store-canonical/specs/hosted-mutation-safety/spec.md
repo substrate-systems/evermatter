@@ -2,7 +2,7 @@
 
 ### Requirement: The writer lease and the local boundary remain separate
 
-On the one machine that owns a self-hosted vault, the strongly consistent single-host writer lease SHALL select one writable process, while each selected process and each hosted tenant cell SHALL use the local process-safe boundary to serialize its own service and background-worker processes. A local holder sidecar MUST remain local runtime state and MUST NOT be treated as a cross-machine lease or synced vault content.
+On the one machine that owns a self-hosted vault, when writer-lease coordination is configured, the strongly consistent single-host writer lease SHALL select one writable process, while each selected process and each hosted tenant cell SHALL use the local process-safe boundary to serialize its own service and background-worker processes. A local holder sidecar MUST remain local runtime state and MUST NOT be treated as a cross-machine lease or synced vault content.
 
 #### Scenario: One machine owns the vault
 

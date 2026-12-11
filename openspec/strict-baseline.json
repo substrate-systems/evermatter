@@ -499,7 +499,6 @@
     "too-long change/declare-collection-capture-methods/context-activation :: A routed collection serves its declared capture method",
     "too-long change/declare-collection-capture-methods/structured-collections :: A collection manifest may declare one capture method",
     "too-long change/detect-co-tenant-gpu-pressure/resource-governance :: Auto-Quiet Is Optional And Soft-Fail",
-    "too-long change/deterministic-edge-ingress/hosted-gateway-contract :: Edge-Transit Stamp",
     "too-long change/diarization-cpu-sidecar/speaker-diarization :: Diarization Sidecar Provisioning",
     "too-long change/diarization-cpu-sidecar/speaker-diarization :: Isolated Diarization Execution",
     "too-long change/eliminate-mutation-busy-failure-modes/hosted-mutation-safety :: Crash And Cancellation Release Mutation Authority Safely",

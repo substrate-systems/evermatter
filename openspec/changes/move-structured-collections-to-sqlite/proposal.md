@@ -13,7 +13,7 @@ The owner has decided: **knowledge stays Markdown** (Notes, Entities, Sources, E
 
 ## What Changes
 
-**GA deployment scope.** One hosting node owns the live store. Consistent backups, explicit restore, local restart and managed upgrades remain required. Moving the active database between hosts waits for a concrete, exercisable use case. Cross-host takeover, replica transport and fleet custody acceptance are deferred beyond this GA. No file-sync product is a prerequisite. The existing lease and compatibility boundaries still apply.
+**GA deployment scope.** One hosting node owns the live store. Consistent backups, explicit restore, local restart and managed upgrades remain required. Moving the active database between hosts waits for a concrete, exercisable use case. Cross-host takeover is removed: `make-vault-store-canonical` keeps each vault on one machine, and a configuration for several machines refuses at start. Replica transport and fleet custody acceptance are deferred beyond this GA. No file-sync product is a prerequisite. The existing lease and compatibility boundaries still apply.
 
 The in-vault snapshot supports backup and portability; it is not another query server. Existing snapshot publication costs remain subject to performance acceptance. GA retains explicit per-collection editable Markdown or bounded overview modes. There is no automatic size-based conversion. Selective item publication and a human table editor are deferred.
 

@@ -829,7 +829,11 @@ The service keeps its existing durable sessions and FastMCP OAuth storage when
 `EVERMATTER_OAUTH_STORAGE_URL` is absent. Supplying that URL still selects shared
 storage and requires its existing credentials and namespace. A coordinator URL
 without the single-host topology, or the topology `multi-host`, stops the service
-at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`.
+at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. To move such a service, set
+the settings above on the owning machine and stop the service on every other
+machine. If the service then refuses with `COLLECTION_STORE_ADOPTION_REQUIRED`,
+the store already holds the vault's collections: run
+`evermatter collections adopt-local` as that refusal names.
 `evermatter doctor --profile ha --probe` checks the local coordinator and lease
 configuration. It checks
 authenticated lease status and requires HTTP 401 for a credential-free status

@@ -921,6 +921,26 @@ def test_a_service_configured_for_several_machines_refuses_to_start(
     assert "connector" in message
 
 
+
+def test_a_standby_worker_configured_for_several_machines_refuses_before_it_warms(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A standby takes the lease only at promotion, after the previous worker exits, so it must refuse at its start.
+
+    Its runtime start reads the lease settings through the governance read path, not `start_server_lifecycle`.
+    """
+    from evermatter import server, service_standby
+
+    monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "multi-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+    service_standby.enter_standby()
+    try:
+        with pytest.raises(ValueError, match="^WRITER_LEASE_MULTI_HOST_UNSUPPORTED: "):
+            server.build_server(require_auth=False)
+    finally:
+        service_standby.reset_for_tests()
+
 @pytest.mark.parametrize("same_origin", [False, True])
 def test_single_host_coordinator_redirect_cannot_forward_authority_to_another_origin(same_origin, monkeypatch):
     """A local coordinator redirect must not send the writer bearer to another authority."""

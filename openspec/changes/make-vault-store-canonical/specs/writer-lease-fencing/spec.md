@@ -25,14 +25,19 @@ Evermatter SHALL coordinate a vault's writers only on the one machine that owns 
 
 ### Requirement: A configuration for several machines refuses at start
 
-A coordinator URL without the topology, or the topology `multi-host`, SHALL refuse with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED` when the service or a command reads its lease settings, before it requests a lease. The refusal SHALL name `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` on the owning machine and the connector for every other machine. The check SHALL run when the settings are read, never per request.
+A coordinator URL without the topology, or the topology `multi-host`, SHALL refuse with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED` when the service or a command reads its lease settings, before it requests a lease. A standby worker SHALL refuse when it starts, not at promotion. The refusal SHALL name `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` with a loopback `EVERMATTER_WRITER_LEASE_URL` on the owning machine, and the connector for every other machine.
 
 #### Scenario: A configuration for several machines refuses at start
 
 - **WHEN** a service starts with a coordinator URL and no topology, or with the topology `multi-host`
 - **THEN** it refuses to start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`
-- **AND** the refusal names `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` on the owning machine and the connector for every other machine
+- **AND** the refusal names `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` with a loopback `EVERMATTER_WRITER_LEASE_URL` on the owning machine, and the connector for every other machine
 - **AND** it requests no lease and changes no vault byte
+
+#### Scenario: A standby worker refuses before it warms
+
+- **WHEN** a standby worker starts with a coordinator URL and no topology, or with the topology `multi-host`
+- **THEN** it refuses with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED` before it warms, while the previous worker still serves
 
 ### Requirement: Single-host session authority
 
@@ -150,13 +155,13 @@ The lease client SHALL communicate through a documented HTTP JSON contract that 
 
 ### Requirement: Store mode requires a single-host coordinator
 
-A vault in store mode (`make-vault-store-canonical`) keeps its pages in the collection store, whose capability fence, head exchange and takeover live in the coordinator. Evermatter SHALL serve or activate a store-mode vault only under a configured single-host coordinator. The service and the activation command SHALL read this answer from one check.
+A vault in store mode keeps its pages in the collection store, whose capability fence, head exchange and takeover live in the coordinator. Evermatter SHALL serve or activate a store-mode vault only under a configured single-host coordinator. The service and the activation command SHALL read this answer from one check. Single-host coordination SHALL reuse the existing lease, fence, and store-head protocol without changing governance, deadlines, or supported-reader admission.
 
 #### Scenario: Store mode refuses a configuration for several machines
 
 - **GIVEN** a vault is in store mode or is about to enter it
 - **WHEN** the writer-lease settings name a coordinator URL without a topology, or the topology `multi-host`
-- **THEN** the service refuses to start the vault and the activation command refuses, each with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED` naming `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host`
+- **THEN** the service refuses to start the vault and the activation command refuses, each with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED` naming `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` with a loopback `EVERMATTER_WRITER_LEASE_URL`
 - **AND** no vault byte changes
 
 #### Scenario: Store mode refuses an install with no coordinator
