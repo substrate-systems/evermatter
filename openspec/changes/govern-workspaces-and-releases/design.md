@@ -201,11 +201,13 @@ requests that carry only the cell bearer, for every proof purpose, because
 each of these would otherwise act as the workspace owner. An unswitched
 cell keeps version 1 unchanged and refuses version 2.
 
-**System requests carry no member.** Three proof purposes carry no actor:
-membership revision delivery, the import-recipient lookup and the release
-import. The protocol fixes this closed set. Each purpose authorises only its
-one operation and never maps to the owner's audience, so a switched cell
-still receives its first revision and its imports.
+**System requests carry no member.** Four proof purposes carry no actor:
+membership revision delivery, the import-recipient lookup, the release
+transfer on a source cell and the release import on a destination cell. The
+protocol fixes this closed set. Each purpose authorises only its own routes,
+each proof binds the one revision, import or transfer it acts on, and none
+maps to the owner's audience. A switched cell therefore still receives its
+first revision, its imports and its releases.
 
 **Each member is its own audience.** The cell maps each signed actor to an
 audience of its own. Every identity key, memo and cache that depends on the
@@ -300,9 +302,32 @@ frontmatter, because the destination must not resolve source identity. The
 account service creates a random transfer ID. The destination cell creates one
 age recipient key for each transfer, keeps it on its data volume as the
 existing import path does, and signs the public key with its Pod
-registration key. The control plane supplies the signed key with the
-transfer, and the source cell checks the signature before it encrypts. The signature
-binds the transfer ID and stays valid until the transfer expires. The
+registration key. The signature binds the transfer ID and stays valid
+until the transfer expires.
+
+**The control plane carries every transfer step.** Cells never call out,
+and the agent never holds destination identifiers: it names only the
+transfer ID and the approval. The control plane makes these requests:
+
+1. It asks the destination for the transfer's signed recipient (release
+   import purpose).
+2. It delivers a transfer ticket to the source (release transfer purpose).
+   The account service signs the ticket with a transfer key of its own. The
+   ticket holds the transfer ID, the destination workspace, the signed
+   recipient, the destination's registered Pod public key and the expiry.
+   The source checks the ticket, then the recipient's signature against that
+   Pod key, and keeps the ticket in machine-local state that no tenant
+   request reads.
+3. After a member's release request seals the export, it collects the
+   ciphertext from the source (release transfer purpose).
+4. It delivers the ciphertext to the destination (release import purpose).
+   The destination imports it in its own transaction, idempotently by
+   transfer ID, and answers imported or failed.
+5. It reports that outcome to the source (release transfer purpose), which
+   moves the export from sealed-awaiting-receipt to imported or failed.
+
+A member's release request that arrives before the ticket reports that the
+transfer is still being prepared and names the retry. The
 source keeps the destination's cell and Pod identifiers out of everything
 its tenant can read. A
 Pod restart therefore cannot lose a sealed release.
