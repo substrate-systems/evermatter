@@ -125,7 +125,7 @@ When a Source-bound ticket's send is held, the server SHALL save the held bytes 
 
 ### Requirement: A committed arrival save answers saved
 
-An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, also when its reply was withheld or its refusal's public form reports `committed`; its status SHALL then read `saved` with `receipt: pending` until the receipt is known. A refusal that kept its input but committed nothing SHALL NOT answer saved. An uncertain outcome SHALL answer "Whether it was saved is not known yet." with HTTP 202.
+An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, also when its reply was withheld or `write_intake_kept.commit_answer` reads its refusal as committed; its status SHALL then read `saved` with `receipt: pending` until the receipt is known. A refusal that kept its input but committed nothing SHALL NOT answer saved. An uncertain outcome SHALL answer "Whether it was saved is not known yet." with HTTP 202, and so SHALL a refusal that `commit_answer` cannot settle, such as a commit that may have left parts unapplied.
 
 #### Scenario: A committed save whose reply was withheld
 
@@ -134,8 +134,13 @@ An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, a
 
 #### Scenario: A refusal that reports the save committed
 
-- **WHEN** the arrival save's refusal reports `committed: true`
+- **WHEN** the arrival save's refusal reports `committed: true` and names no unapplied part
 - **THEN** the send answers "Saved <title>." with 201, never "Not saved"
+
+#### Scenario: A commit that may have left the file unapplied
+
+- **WHEN** the arrival save's refusal reports `committed: true` and names the file as unapplied
+- **THEN** the send answers "Whether it was saved is not known yet." with 202, and `uploads.status` never reads `saved` from that refusal
 
 ### Requirement: An arrival save of a file already saved names the earlier page
 

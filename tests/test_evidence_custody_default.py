@@ -24,6 +24,7 @@ from evermatter import (
     server_transfer,
     upload_handoff,
 )
+from evermatter.cli_ops import OpError
 from evermatter.governance import capture_redaction, principal
 
 LABEL = b"\x89PNG\r\n\x1a\n invented serial label NW7-2611-0042"
@@ -349,6 +350,68 @@ def test_the_send_page_script_parses_as_javascript(tmp_path):
     script.write_text(server_transfer._SEND_PAGE_SCRIPT, encoding="utf-8")
     checked = subprocess.run(["node", "--check", str(script)], capture_output=True, text=True)
     assert checked.returncode == 0, checked.stderr
+
+
+#: Runs the send page's own script in node against a stubbed page, with the server's reply as the fetch answer.
+_PAGE_RUN = r"""
+const fs = require("node:fs");
+const vm = require("node:vm");
+// `node -e` puts its arguments right after the node binary.
+const [script, reply, ticket] = process.argv.slice(1);
+const out = {textContent: ""};
+const form = {hidden: false, elements: {file: {files: [{name: "label.png"}]}}};
+vm.runInNewContext(fs.readFileSync(script, "utf8"), {
+  location: {hash: "#" + encodeURIComponent(ticket), pathname: "/send"},
+  history: {replaceState() {}},
+  document: {getElementById: (id) => ({out, f: form})[id]},
+  FormData: class { append() {} },
+  fetch: async () => ({json: async () => JSON.parse(fs.readFileSync(reply, "utf8"))}),
+});
+form.onsubmit({preventDefault() {}}).then(() => process.stdout.write(out.textContent));
+"""
+
+_ARRIVAL_INVOKE = server_transfer._arrival_invoke
+
+
+def _committed_then_refused(*args, **kwargs):
+    _ARRIVAL_INVOKE(*args, **kwargs)
+    raise OpError("BATCH_CLEANUP_INCOMPLETE", "the save committed but its cleanup did not finish",
+                  details={"committed": True})
+
+
+def _unsettled(*_args, **_kwargs):
+    raise OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome was not recorded",
+                  details={"status": "uncertain", "committed": None})
+
+
+def _refused(*_args, **_kwargs):
+    raise OpError("PRESERVE_REFUSED", "the save refused the file")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page script")
+@pytest.mark.parametrize(("arrival", "shown"), [
+    (_ARRIVAL_INVOKE, "Saved: Knowledge Base/Evidence/northwind-hp7/warranty/label.png (SHA-256 {hash})"),
+    (_committed_then_refused, "Saved (SHA-256 {hash}). Where it was filed is not known yet. Tell the assistant."),
+    (_unsettled, "Sent. Whether it was saved is not known yet. Tell the assistant."),
+    (_refused, "Not saved: the save refused the file. Tell the assistant."),
+])
+def test_the_send_page_tells_the_person_how_the_save_ended(upload_env, monkeypatch, tmp_path, arrival, shown):
+    # Failure caught: the page read a committed save whose reply was withheld as "Not saved".
+    vault, who, app = upload_env
+    with principal.request_scope(who):
+        ticket = commands.op_transfer_artifact(
+            vault, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+        )
+    monkeypatch.setattr(server_transfer, "_arrival_invoke", arrival)
+    reply = _send(app, ticket["token"])
+    (tmp_path / "send.js").write_text(server_transfer._SEND_PAGE_SCRIPT, encoding="utf-8")
+    (tmp_path / "reply.json").write_text(reply.text, encoding="utf-8")
+    page = subprocess.run(
+        ["node", "-e", _PAGE_RUN, str(tmp_path / "send.js"), str(tmp_path / "reply.json"), ticket["token"]],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert page.returncode == 0, page.stderr
+    assert page.stdout == shown.format(hash=hashlib.sha256(LABEL).hexdigest()), reply.text
 
 
 def test_a_card_followed_by_its_security_code_is_removed_with_the_code():

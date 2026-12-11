@@ -1219,6 +1219,22 @@ def test_a_refusal_that_reports_its_save_committed_answers_saved(upload_env, sou
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
 
 
+def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(
+        upload_env, source_schema, monkeypatch):  # noqa: F811
+    def partly_applied(*_args, **_kwargs):
+        # The commit's result named the one file of the save as unapplied, and could not be persisted.
+        raise writer_lease._PartialResultLost({"count": 1, "positions": [0]})
+
+    monkeypatch.setattr(server_transfer, "_arrival_invoke", partly_applied)
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    sent = _send(upload_env, _ticket(reply), b"the unapplied bytes")
+
+    # Its refusal carries `committed: true`, yet the file may be in no Source: never "Saved".
+    assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert status["state"] == "unknown" and "receipt" not in status, status
+
+
 def test_an_uncertain_save_that_committed_nothing_reads_held_and_its_redeem_reads_saved(
         upload_env, source_schema, monkeypatch):  # noqa: F811
     def unsettled(*_args, **_kwargs):

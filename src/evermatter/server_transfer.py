@@ -1573,12 +1573,16 @@ form.onsubmit = async (event) => {
   try {
     const reply = await fetch("../upload", {method: "POST", body, headers: {Authorization: "Bearer " + ticket}});
     const receipt = await reply.json();
-    const refusal = ((receipt.save && receipt.save.reason) || receipt.reason || "the server refused it").replace(/[.\s]+$/, "");
+    const save = receipt.save || {};
+    const refusal = (save.reason || receipt.reason || "the server refused it").replace(/[.\s]+$/, "");
+    // A committed save whose reply was withheld is saved; only where it was filed is not known yet.
     out.textContent = receipt.stored_path
       ? "Saved: " + receipt.stored_path + " (SHA-256 " + receipt.hash + ")"
-      : receipt.save && receipt.save.state === "unknown"
-        ? "Sent. Whether it was saved is not known yet. Tell the assistant."
-        : "Not saved: " + refusal + ". Tell the assistant.";
+      : save.state === "committed"
+        ? "Saved (SHA-256 " + receipt.hash + "). Where it was filed is not known yet. Tell the assistant."
+        : save.state === "unknown"
+          ? "Sent. Whether it was saved is not known yet. Tell the assistant."
+          : "Not saved: " + refusal + ". Tell the assistant.";
   } catch (error) {
     out.textContent = "Whether it was saved is not known: the server did not answer. Tell the assistant.";
   }
@@ -1612,14 +1616,18 @@ SEND_PAGE_HEADERS = {
 def _save_failure(exc: Exception) -> dict:
     """The refusal row a failed save-on-arrival reports; both arrival saves map their errors through it.
 
-    A save error that says it committed is no refusal: the row reads `committed`, and the send answers saved.
+    A save error that the vault's one reader of a refusal (`commit_answer`) proves committed is no refusal: the row
+    reads `committed`, and the send answers saved. A coded refusal that it cannot settle reads `unknown`.
     """
     from .cli_ops import OpError, public_refusal
-    from .write_intake_kept import _committed
+    from .write_intake_kept import commit_answer
 
     refusal = public_refusal(exc)
-    if refusal is not None and _committed(refusal) is True:
-        return {"state": "committed", "code": refusal.get("code"),
+    # `commit_answer`, not the refusal's own `committed` flag: a commit that may have left parts unapplied also
+    # carries that flag, and it is no saved save.
+    answer = commit_answer(exc)
+    if answer is True:
+        return {"state": "committed", "code": (refusal or {}).get("code"),
                 "reason": "the save committed, but its reply could not be read; its receipt is pending"}
     kept = getattr(exc, "kept", None)
     if isinstance(kept, dict) and kept.get("ref") and kept.get("redeem") is not None:
@@ -1632,13 +1640,15 @@ def _save_failure(exc: Exception) -> dict:
         return {"state": "kept", "code": code, "reason": reason[:300],
                 "kept_as": kept["ref"], "redeem": kept.get("redeem")}
     if isinstance(exc, OpError):
-        state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
-        return {"state": state, "code": exc.code, "reason": exc.message[:300]}
+        # An unknown outcome, a committed failure or a commit that may have left parts unapplied: none is saved.
+        unknown = answer is None or (exc.details or {}).get("status") == "uncertain"
+        return {"state": "unknown" if unknown else "failed", "code": exc.code, "reason": exc.message[:300]}
     if refusal is not None:
         # A coded refusal ("CODE: reason") keeps its code apart, so the reason reads as a sentence.
-        return {"state": "failed", "code": refusal.get("code"),
+        return {"state": "unknown" if answer is None else "failed", "code": refusal.get("code"),
                 "reason": str(refusal.get("message") or "the save refused the file")[:300]}
-    # A fault's text can hold paths and internals: it stays in the row, out of the sentence a person hears.
+    # A fault here came before any commit: the keyed command path answers a fault after a commit with a committed
+    # refusal. Its text can hold paths and internals: it stays in the row, out of the sentence a person hears.
     return {"state": "failed", "code": type(exc).__name__, "reason": "the save could not finish",
             "error": str(exc)[:300]}
 
