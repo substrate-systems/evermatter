@@ -497,7 +497,7 @@ The sign-in capability SHALL let the owner enrol an authenticator app (TOTP) as 
 
 ### Requirement: A locked authenticator app needs two consecutive codes
 
-While the tenant lock is on and the authenticator app is locked after failed codes, the lock's own app checks SHALL accept only the app's current and next codes, and a pass SHALL clear the app's lock. Wrong pairs SHALL count toward a limit of 30 tries an hour for the tenant. Sign-in and the wait start SHALL still refuse a locked app.
+While the tenant lock is on and the authenticator app is locked after failed codes, the lock's own app checks SHALL accept only the app's current and next codes, and a pass SHALL clear the app's lock. Wrong pairs SHALL count toward a limit of 30 tries an hour for each owner session. Sign-in and the wait start SHALL still refuse a locked app.
 
 #### Scenario: A locked app needs two consecutive codes
 
@@ -508,7 +508,8 @@ While the tenant lock is on and the authenticator app is locked after failed cod
 #### Scenario: Guessing pairs is bounded
 
 - **WHEN** a session holder sends wrong pairs for a locked app
-- **THEN** the platform refuses every pair after the 30th within an hour for that tenant, and compares none of them
+- **THEN** the platform refuses every pair after the 30th within an hour in that session, and compares none of them
+- **AND** the owner's own session still passes with the right pair
 
 ### Requirement: Custody changes need an unwrap ceremony
 
@@ -526,7 +527,7 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: Sign-in factor changes under the lock need an unwrap ceremony
 
-While the tenant lock is on, Home's removal of a sign-in passkey or of the authenticator app, and the confirmation of an app, SHALL need the unwrap ceremony's proof for that operation in place of the recent factor check. A removal SHALL also need the app check when the account has a confirmed app, after the proof. With the lock off, each change SHALL need the ordinary recent factor check, and a proof SHALL NOT stand in for it.
+While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check. A removal SHALL also need the app check, after the proof. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply, and a proof SHALL NOT replace it.
 
 #### Scenario: A stolen passkey under the lock
 
@@ -538,6 +539,22 @@ While the tenant lock is on, Home's removal of a sign-in passkey or of the authe
 - **WHEN** the owner unlocks the cell in Home and removes a passkey or the authenticator app
 - **THEN** the removal carries the ceremony proof for that operation, and the app code when the account has a confirmed app, and succeeds
 - **AND** the owner receives the factor-removed notice
+
+#### Scenario: The passkey of the last unlock method
+
+- **WHEN** the owner asks under the tenant lock to remove the sign-in passkey whose wrap is the cell's last working unlock method
+- **THEN** the platform refuses, and the passkey and its wrap stay
+
+#### Scenario: A recovery session adds its first factor
+
+- **WHEN** a recovery session under the tenant lock confirms an authenticator app
+- **THEN** the platform asks for the recovery checks, not a ceremony proof
+
+#### Scenario: The owner who lost only the app device
+
+- **WHEN** an owner under the tenant lock who lost the app device, holds no code and still has a sign-in passkey asks to remove the app
+- **THEN** the platform starts the notified wait for that removal, after a passkey check and a fresh emailed code
+- **AND** the cell locking does not end that wait, and when it matures the app is removed
 
 #### Scenario: A proof with the lock off
 
