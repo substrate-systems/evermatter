@@ -93,8 +93,8 @@ completion or a horizon change from elapsed time: a stated outcome is evidence, 
 someone, what is overdue, and what comes in the next seven days. A vault that keeps its plans and records in files
 has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads three kinds of date field:
 
-- A plan's `window_start` and `window_end` (a single day sets both) and a deadline field that the plan declares as
-  `due` in its manifest. A write that sets either window field on a plan without them adds both to the plan and
+- A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's
+  `due` field when the plan declares one, otherwise in `window_end` alone. A write that sets either window field on a plan without them adds both to the plan and
   says so in its reply (`added_fields`); it needs no confirmed `revise`, at any `proactive_capture` setting. A manifest
   whose `fields` are written in flow style cannot be edited in place, so the write is refused naming `window_start`
   and `window_end`: add them with `plans.revise`.

@@ -226,12 +226,13 @@ _VOCABULARY_DELTA_HEADER = "[Evermatter vocabulary added since this session last
 # spending the render ceiling.
 _CAPTURE_POLICY_MAX_CHARS = 1600
 # The render budget for the block's `rules` text, the full capture rule, which renders after `say`. The server's
-# text was about 800 characters when this was set; this is 25% above that. It has its own bound, so it takes
+# text was about 1,350 characters when this was last set, with the dated-commitment route; this is 25% above
+# that. An older hook omits a longer text whole and keeps `say`. It has its own bound, so it takes
 # no room from the working set or from `say`: the charged working set plus `rules` is at most the working-set
 # ceiling plus 1 (the separator) plus the rules allowance. The positions, stance, skills and profile blocks render
 # beside them under their own bounds.
 # A longer text is omitted whole, never cut.
-_CAPTURE_RULES_MAX_CHARS = 1000
+_CAPTURE_RULES_MAX_CHARS = 1700
 # Unlike the working set below it, this is service policy: it is not retrieved memory.
 _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Service policy, not retrieved memory.]"
 # BEGIN GENERATED RECALL COMPATIBILITY
@@ -3062,6 +3063,75 @@ def _format_subject_records_block(block: object, max_chars: int) -> str:
         none_shown=lambda pairs: f"- {pairs} ledger {'tally' if pairs == 1 else 'tallies'} not shown." if pairs else "")
 
 
+#: The agenda's share of the render ceiling, one part in this many; it mirrors the server's reserve
+#: (`agenda.RESERVE_SHARE`, pinned by a test) so the hook shows what the server held room for and no more.
+_AGENDA_SHARE = 4
+#: The agenda block's row parts in their order, and its list of ended titles. This file runs without the package,
+#: so it keeps its own copy of `agenda.PARTS` and `agenda.ENDED`, which a test pins.
+_AGENDA_PARTS = ("today", "waiting", "overdue", "next_days")
+_AGENDA_ENDED = "ended_open"
+
+
+def _agenda_row_text(row: dict) -> str:
+    """One dated item on one line: its quoted title, the collection it sits in, its state and its dates.
+
+    The title is the owner's own text, so it is JSON-quoted and cannot read as part of the hook's own lines.
+    """
+    title = json.dumps(str(row.get("title") or ""), ensure_ascii=False)
+    place = f" in {json.dumps(str(row['in']), ensure_ascii=False)}" if row.get("in") else ""
+    facts = "; ".join(
+        f"{label} {row[key]}" for key, label in (("state", "state"), ("starts", "starts"), ("ends", "ends"), ("due", "due"))
+        if row.get(key))
+    return f"{title}{place}" + (f" ({facts})" if facts else "") + (f" [{row['id']}]" if row.get("id") else "")
+
+
+def _agenda_lines(block: object) -> tuple[list[str], int]:
+    """The owner's dated agenda, counts first and then one whole line per item, and the items no line shows.
+
+    An agenda the server could not read leads with why, so a missing agenda is never read as an empty day. The
+    block's own part names are its closed shape: a part in the order below renders its items, any other key is not
+    an item list.
+    """
+    if not isinstance(block, dict):
+        return [], 0
+    if block.get("available") is False:
+        return [_packet_line("agenda (unavailable)", str(block.get("reason") or "it could not be read"), "")], 0
+    counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
+    tally = ", ".join(f"{counts[part]} {part.replace('_', ' ')}" for part in (*_AGENDA_PARTS, _AGENDA_ENDED)
+                      if counts.get(part))
+    unchecked = block["unchecked"] if isinstance(block.get("unchecked"), dict) else {}
+    checked = "; ".join(
+        f"{name.replace('_', ' ')} {', '.join(map(str, found)) if isinstance(found, list) else found}"
+        for name, found in unchecked.items())
+    day = str(block.get("day") or "")
+    head = (f"{day}: " if day else "") + (tally or "nothing dated, waiting or overdue") + (
+        f". Not fully checked: {checked}" if checked else "")
+    lines = [_packet_line("agenda", head, "")]
+    for part in _AGENDA_PARTS:
+        for row in block.get(part) or ():
+            if isinstance(row, dict):
+                lines.append(_packet_line(f"agenda {part.replace('_', ' ')}", _agenda_row_text(row), ""))
+    ended = [str(title) for title in block.get(_AGENDA_ENDED) or ()]
+    if ended:
+        lines.append(_packet_line("agenda ended but open", "; ".join(json.dumps(title, ensure_ascii=False) for title in ended), ""))
+    cut = block["cut"] if isinstance(block.get("cut"), dict) else {}
+    return lines, cut["rows"] if type(cut.get("rows")) is int else 0
+
+
+def _format_agenda_block(block: object, max_chars: int) -> str:
+    """`_agenda_lines` cut to whole lines under ``max_chars``, with a last line counting what none shows.
+
+    The server has already cut the block to its reserve; this is the hook's own render ceiling. When no whole line
+    fits, one short line still says the agenda holds items.
+    """
+    if not isinstance(block, dict):
+        return ""  # no agenda in the packet: a caller that is not the owner, or an older service
+    lines, unlisted = _agenda_lines(block)
+    return _cut_whole_lines(
+        lines, unlisted, max_chars, leading=1,
+        none_shown=lambda items: f"- agenda: {items} dated {'item' if items == 1 else 'items'} not shown." if items else "")
+
+
 def _record_row_text(row: dict) -> str:
     """One served row on one line: its key (quoted) or its record ref, then its values, every string quoted.
 
@@ -3595,6 +3665,9 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
         action = _COMPAT_NEXT_ACTION.get("slice_empty", "")
     action = action if len(action) <= min(240, max_chars - len(reset) - (1 if reset else 0)) else ""
     room = max_chars - len(action) - (1 if action else 0) - len(reset) - (1 if reset else 0)
+    # The agenda is retrieved memory like the map, so its lines come out of the same ceiling, before the map's.
+    agenda_text = _format_agenda_block(packet.get("agenda"), min(max_chars // _AGENDA_SHARE, max(room - 1, 0)))
+    room -= len(agenda_text) + (1 if agenda_text else 0)
     # The service records an upkeep item delivered when it attaches it, so it claims room before the map's floor:
     # a map with no room keeps the old token and arrives on the next prompt, while a dropped item is lost.
     # This layout frames upkeep with no header of its own, so none is charged.
@@ -3624,7 +3697,7 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
     # and in 1 of 8 when it came last. Do not move it back.
     parts = (
-        reset, positions_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
+        reset, positions_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
         current, action,
     )
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
@@ -3639,8 +3712,8 @@ def _map_is_held(block: dict, last_generation: str) -> bool:
 def _format_session_context(packet: dict, max_chars: int, last_generation: str, last_stance: str = "") -> tuple[str, bool, bool, bool]:
     """The blocks of an empty-turn packet that the caller does not already hold, under the session-context header.
 
-    An empty turn compiles no turn stage, so the packet carries only the turn-independent map, stance and skills
-    (and upkeep from a service older than this hook). A block the caller holds renders nothing at all, not even
+    An empty turn compiles no turn stage, so the packet carries only the turn-independent map, stance, skills and
+    owner's agenda (and upkeep from a service older than this hook). A block the caller holds renders nothing at all, not even
     the pointer that the working set keeps for it: session context that has not changed costs the prompt nothing.
     Whatever does render follows the data header, so a stance, upkeep or skills line never reaches the agent
     unframed.
@@ -3648,12 +3721,15 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     Returns the block, whether the map rendered whole, whether the stance did, and whether the map reached the
     agent in any form. The last decides the token: a token names the map held, and the service then answers it
     `unchanged`, so a changed map must not be acknowledged unseen. Room goes first to an upkeep item, which the
-    service records delivered when it attaches it, then to the map. A map with no room keeps the old token and
-    comes back on the next prompt. The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
+    service records delivered when it attaches it, then to the owner's agenda (at most a quarter of the ceiling), then
+    to the map. A map with no room keeps the old token and comes back on the next prompt. The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
     """
     room = max_chars - len(_SESSION_CONTEXT_HEADER)
     upkeep = "\n".join(_bounded_lines(_upkeep_lines(packet), room, header=""))
     room -= len(upkeep) + (1 if upkeep else 0)
+    # The empty-turn packet carries the owner's agenda too; it is the day, so it renders each time, before the map.
+    agenda_text = _format_agenda_block(packet.get("agenda"), min(max_chars // _AGENDA_SHARE, max(room - 1, 0)))
+    room -= len(agenda_text) + (1 if agenda_text else 0)
     block = packet["map"]
     stance = packet.get("stance")
     stance_text, stance_complete = ("", True) if _stance_is_held(stance, last_stance) else _format_stance_block(stance, last_stance)
@@ -3662,7 +3738,8 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     skills_text = _format_skills_block(packet.get("skills"))
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
-    body = [part for part in (stance_text, upkeep, skills_text, profiles_text, registers_text, map_text) if part]
+    body = [part for part in (agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, map_text)
+            if part]
     return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(map_text)
 
 
@@ -3769,6 +3846,16 @@ def _format_working_set_block(packet: dict, max_chars: int, last_generation: str
         return ""
     if isinstance(packet.get("map"), dict):
         return _format_map_with_slice(packet, max_chars, last_generation)[0]
+    # A packet with no map still carries the owner's agenda, which leads as it does beside a map.
+    agenda_text = _format_agenda_block(packet.get("agenda"), max_chars // _AGENDA_SHARE)
+    rest = _format_without_map(packet, max_chars - (len(agenda_text) + 1 if agenda_text else 0))
+    return "\n".join(part for part in (agenda_text, rest) if part)
+
+
+def _format_without_map(packet: dict, max_chars: int) -> str:
+    """The abstained and anchors-only renders, which `_format_working_set_block` puts after the agenda."""
+    if max_chars <= 0:
+        return ""
     reason = _abstention_reason(packet)
     if packet.get("abstained"):
         if reason == "ambiguous":

@@ -2,7 +2,7 @@
 name: evermatter-capture
 description: 'Save what a conversation settled into Evermatter: a conclusion, a decision, a fact about a person or thing, a recurring item or measurement, or a proof file. Use when the user says save, remember, log or file this, or when the session lands on something durable that the engagement level allows you to capture.'
 metadata:
-  skill_contract: f9d28c55348d34b0161d0a70ef2635dfbaae756de10dd9d6496efc7981560b29
+  skill_contract: e3d8587d27abc6305b8e408dadf946d3c92ae32025dcb991247174932c0ce40c
   version: "0.2.0"
 ---
 
@@ -43,7 +43,12 @@ is durable: save it when it is agreed, as `proactive_capture` allows.
    - a fact about a known person, place or thing: that entity (step 5);
    - a conclusion, decision, failure or method: a compiled note (step 6).
 3. Records: call `query_records(collection=<name>)` on the collection that fits, then `add_record` or `edit_record` by its natural key. When none fits and the item recurs, `add_record` with `new_collection` creates a minimal one under the capture disposition. A fact that no field holds goes in with `new_fields`, never into another field.
-4. Planning: look for an existing item with `query_plan_items` before `add_plan_item`; change an item with `edit_plan_item`. An observed outcome never moves a plan item by itself.
+4. Planning: look for an existing item with `query_plan_items` before `add_plan_item`; change an item with `edit_plan_item`. An observed outcome never moves a plan item by itself. Dates decide what the owner's agenda shows, so capture them in the fields the agenda reads:
+   1. A booked event that occupies a day or period goes in a Records collection that declares `dated`, when one fits. Otherwise it is a plan item with `window_start` and `window_end`; a single day sets both. A plan that lacks the two fields gains them from that write.
+   2. Anything awaited from someone else, such as an approval, is a plan item in `waiting`; name who it waits on in the title or body.
+   3. A completed step that leaves something open gets a follow-on item.
+   4. A deadline goes in the plan's `due` field when the plan declares one, otherwise in `window_end` alone.
+   When the person says they did, dropped or moved something, update its item or row in that turn. When the agenda in `recall_context` lists overdue or ended items, ask once per conversation whether they happened; never infer it from the date.
 5. Entities: call `inspect_memory(operation="connections.resolve_entity", arguments={"name": ...})`. One match: add the fact with `add_observation` or `edit_note` on that page. No match, and the identity is stable, and central or recurring, and useful beyond this source: `manage_memory(operation="connections.create_entity", arguments={...})`. When the name you write is in another script than the user's spelling of it, add a native-script alias (`aliases` at create, or through `edit_note`). A stable fact about a resolved person, the vault owner's own entity included, goes to that entity under `proactive_capture`, not just in the reply that used it. Contact details (phone, address, email, identifiers) go on the same page in a dedicated `## Contact` section, each as its own `- [contact] ...` unit, never in the summary: recall serves them only when the turn asks to reach the person. Do not create a separate contact page or page type.
 6. Compiled notes: check for an existing note on the same question first, and prefer `edit_note`, `add_observation` or `supersede_note` over a parallel page. Otherwise call `create_note` with the note type that fits, `sources` naming what steps 2 and 3 saved, and the links you already know; ask `create_note(..., suggest_links=true)` or `inspect_memory(operation="connections.suggest_links", arguments={"path": "<page path>"})` (or `"draft_title"` and `"draft_body"` for an unsaved draft) when links are still unknown.
 7. Save each claim at its true strength: a held view attributed and with its uncertainty, an unsure report as unsure, an open question as open, settled values in full. Save what the person says about their aims, priorities, the people they know, their belongings or their past in the turn they say it, whatever the task: just that statement, on the known entity when one resolves. A person who relates to the user also gets a relation to the owner's page in that turn, without being asked ([writing](references/writing.md#people-and-the-owners-page)).
