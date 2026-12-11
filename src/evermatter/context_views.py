@@ -1749,17 +1749,24 @@ def _activation_packet(
                     try:
                         from . import vocabulary_topics
 
+                        subjects = vocabulary_topics.working_subjects(root, repository=repository, workspace=workspace)
                         with _profile_keyword_basis(root, caller, purpose, snapshot) as lexical:
                             # One reading serves the profiles and, below, the skills catalogue's overflow order.
                             reading = domain_profiles.read(
                                 root, caller, turn=turn, turn_vector=working_set_runtime.remembered_turn_vector(turn),
                                 catalogue=catalogue, lexical=lexical,
-                                subject_domains=vocabulary_topics.working_subject_topics(
-                                    root, repository=repository, workspace=workspace,
-                                ),
+                                subject_domains=tuple(dict.fromkeys(
+                                    topic for subject in subjects for topic in subject.topics
+                                )),
                             )
                             packet["domain_profiles"] = domain_profiles.compile_block(
                                 root, caller, turn=turn, catalogue=catalogue, known_generations=known_profiles, reading=reading,
+                                subjects=[
+                                    domain_profiles.Subject(subject.label, subject.how, frozenset(
+                                        vocabulary_resolution.resolve_topics(reading.taxonomy, subject.topics).resolved
+                                    ))
+                                    for subject in subjects
+                                ],
                             )
                     except Exception:  # noqa: BLE001 - optional profiles must leave the map, stance, skills and turn context available
                         log.warning("domain profiles unavailable", exc_info=True)

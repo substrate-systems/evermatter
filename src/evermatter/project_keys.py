@@ -269,6 +269,9 @@ class ProjectBindings:
     repositories: Mapping[str, str]
     workspaces: Mapping[str, str]
     keys: Mapping[str, str]
+    #: Each registered key's display name: the last segment of its registered folder. No default: a mappingproxy
+    #: default is refused by dataclasses before Python 3.12, and `of` always passes it.
+    labels: Mapping[str, str]
 
     @classmethod
     def of(cls, registry: ProjectRegistry) -> ProjectBindings:
@@ -280,23 +283,29 @@ class ProjectBindings:
             }),
             workspaces=MappingProxyType(dict(registry.binding_owners(BINDING_WORKSPACES))),
             keys=MappingProxyType({key.casefold(): key for key in registry.keys}),
+            labels=MappingProxyType({
+                key: str(registry.folder_for(key) or key).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or key
+                for key in registry.keys
+            }),
         )
 
-    def working_projects(self, *, repository: str | None, workspace: str | None) -> tuple[str, ...]:
-        """The projects a request works on: the one that lists its repository, then the one its workspace names.
+    def working_subjects(self, *, repository: str | None, workspace: str | None) -> tuple[tuple[str, str], ...]:
+        """Each project a request works on with how it was found, each once.
 
-        `repository` is a key or a remote URL, which `repository_identity.repository_key_of` turns into a key. A
-        workspace names a project when it equals the project's registered key (compared case-insensitively) or is a
-        working-folder key that the project lists.
+        `repository` is a key or a remote URL, which `repository_identity.repository_key_of` turns into a key: `how`
+        is `repository`. A workspace equal to a registered key (compared case-insensitively) gives `workspace`; a
+        working-folder key that a project lists gives `folder`.
         """
-        found: dict[str, None] = {}
+        found: dict[str, str] = {}
         key = repository_identity.repository_key_of(repository) if repository else None
         if key and (owner := self.repositories.get(key)):
-            found.setdefault(owner)
-        named = workspace.strip().casefold() if workspace else ""
-        if named and (project := self.keys.get(named) or self.workspaces.get(named)):
-            found.setdefault(project)
-        return tuple(found)
+            found.setdefault(owner, "repository")
+        typed = workspace.strip().casefold() if workspace else ""
+        if typed and (project := self.keys.get(typed)):
+            found.setdefault(project, "workspace")
+        elif typed and (project := self.workspaces.get(typed)):
+            found.setdefault(project, "folder")
+        return tuple(found.items())
 
 
 #: Keep only the immutable bindings for one current store file per vault we serve.
