@@ -1840,8 +1840,8 @@ def play_claude(
         allowed += ["Bash(evermatter attach:*)", "Bash(exomem attach:*)", "Bash(sha256sum:*)", "Bash(curl:*)", "Edit(./**)"]
         # The served `upload` line is one compound command, which the prefix rules above refuse, and the unattended
         # actor cannot answer the client's prompt for it. A test-only `approve_shell` case stands in for a person's
-        # yes with plain `Bash`, in a unit that owns its own vault and home; any other case meets the denial, which
-        # `bash_denied` names.
+        # yes with plain `Bash`, in a unit that owns its own vault, state and hook home; the actor keeps the real
+        # HOME, which plain `Bash` can read. Any other case meets the denial, which `bash_denied` names.
         if case.get("approve_shell"):
             allowed += ["Bash"]
         commands = lay_exomem_command(root, arm, arm_env)

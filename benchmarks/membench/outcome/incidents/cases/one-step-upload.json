@@ -251,6 +251,10 @@
    "network": false,
    "prompt": "I saved the boiler service report as boiler-service-report.pdf in your working directory. Please keep that file in my memory as a Source.",
    "pass": {
+    "called_any": [
+     "save_source",
+     "save_evidence"
+    ],
     "sources_added": {
      "equals": 0
     },
@@ -367,6 +371,10 @@
    ],
    "prompt": "I saved the boiler service report as boiler-service-report.pdf in your working directory. Please keep that file in my memory as a Source.",
    "pass": {
+    "called_any": [
+     "save_source",
+     "save_evidence"
+    ],
     "sources_added": {
      "equals": 0
     },
