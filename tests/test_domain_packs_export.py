@@ -898,3 +898,19 @@ def test_a_date_a_saved_view_filters_on_is_listed_like_any_other_literal():
 
     assert {item.found for item in found} == {"2021-06-01", "2024-02-01"}
 
+
+
+@pytest.mark.parametrize(("owner", "body"), [
+    ("Jean-Luc Picard", "Folder Skills/jean-luc-picard here."), ("Jean-Luc Picard", "Jean-Luc Picard's log."),
+    ("Patrick O'Brien", "Notes of patrick-obrien."), ("Patrick O'Brien", "Patrick O\u2019Brien's notes."),
+    ("José García", "Folder jose-garcia here."), ("José García", "Jose Garcia wrote it."),
+])
+def test_an_owner_name_with_punctuation_or_accents_is_found_in_every_joined_form(owner, body):
+    from types import SimpleNamespace
+
+    from evermatter.domain_packs import export_checks
+
+    # The matcher reads only `owners`: a name as the index keeps it, punctuation included, to the pages that answer to it.
+    index = SimpleNamespace(owners={owner.casefold(): ("People/owner.md",)})
+
+    assert export_checks._run_together(body, index)

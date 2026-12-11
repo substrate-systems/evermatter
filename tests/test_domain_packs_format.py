@@ -364,7 +364,7 @@ def test_a_pack_title_must_be_one_short_line():
     assert error.code == "PACK_MANIFEST_INVALID" and error.details["key"] == "title"
 
 
-def _merge_bomb(levels: int = 20) -> str:
+def _merge_bomb(levels: int = 10) -> str:  # ten levels stay under the nesting bound, so the merge key itself is what is refused
     text = "{k: 1}"
     for level in range(levels):
         text = f"{{<<: [&a{level} {text}, *a{level}]}}"
@@ -441,3 +441,33 @@ def test_a_line_of_many_link_openings_is_refused_before_the_link_scan_reads_it()
     files["skills/reading/SKILL.md"] = files["skills/reading/SKILL.md"] + ("\n" + "[[ " * 5000).encode()
 
     assert refused(files).code == "PACK_PART_INVALID"
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r", "\x85", "\u2028"])
+def test_a_line_of_link_openings_is_bounded_however_the_line_is_cut(separator):
+    # The scanner's pattern stops at a newline only, so a different line break must not hide the openings from the bound.
+    files = edited(files_of(), "skills/reading/SKILL.md", "description:", "description:")
+    files["skills/reading/SKILL.md"] += ("\n" + separator.join(["[" * 80] * 150)).encode()
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_a_long_run_of_backticks_is_refused():
+    files = edited(files_of(), "skills/reading/SKILL.md", "description:", "description:")
+    files["skills/reading/SKILL.md"] += ("\nx" + "`" * 20000 + "\n[[a]]\n").encode()
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_yaml_nested_deeper_than_a_real_pack_is_refused_before_a_parser_recurses_over_it():
+    deep = "[" * 30000 + "]" * 30000
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", f"lifecycle: active\nnotes: {deep}")
+    quoted = edited(files_of(), "collections/books.md", "lifecycle: active", f"lifecycle: active\nnotes: '{deep}'")
+
+    assert refused(files).code == "PACK_PART_INVALID" and refused(quoted).code == "PACK_PART_INVALID"
+
+
+def test_a_value_that_is_not_a_finite_number_is_refused():
+    error = refused(edited(files_of(), "collections/books.md", "lifecycle: active", "lifecycle: active\nscore: .nan"))
+
+    assert error.code == "PACK_PART_INVALID"

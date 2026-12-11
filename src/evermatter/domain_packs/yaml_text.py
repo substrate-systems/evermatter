@@ -7,6 +7,7 @@ without bound, so the check reads the loaded value, not the text: it holds for a
 from __future__ import annotations
 
 import datetime
+import math
 import re
 import unicodedata
 from collections.abc import Mapping
@@ -42,6 +43,7 @@ def refuse_expansion(text: str, *, where: str, code: str, **detail: Any) -> None
     Two parsers read pack text: the pure one gates it here and the vault's libyaml loader builds it. They differ on a few inputs,
     so the text must be clean to both. Neither is trusted with what the other refuses.
     """
+    require_shallow(text, where=where, code=code, **detail)
     try:
         refused = any(expands(text, loader) for loader in (yaml.SafeLoader, vault.scalar_loader("")))
     except yaml.YAMLError as error:
@@ -62,6 +64,7 @@ def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: 
     while stack:
         node = stack.pop()
         if isinstance(node, str):
+            require_shallow(node, where=where, code=code, **detail)
             try:
                 refused = expands(node, vault.scalar_loader(node))
             except yaml.YAMLError:
@@ -78,19 +81,45 @@ def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: 
 # Text that no reader of a pack sees: the byte-order mark (one YAML parser skips it at a line start and the other does not) and the
 # characters that hide text from a reader or reorder it: Unicode tag characters and bidirectional controls.
 _HIDDEN = re.compile("[\ufeff\U000e0000-\U000e007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-# One line with this many `[[` is not prose; the wiki link scan costs the line's length for each opening.
-MAX_LINK_OPENINGS_PER_LINE = 40
+# The readers of pack text cost more than its length on a few shapes: the wiki link scan reads to the end of a line from each `[[`, the
+# code-span mask backtracks over a run of backticks, and both YAML parsers recurse once per level of nesting. Each is bounded by shape.
+MAX_LINK_OPENINGS_PER_LINE = 10
+MAX_BACKTICK_RUN = 32
+MAX_FLOW_DEPTH = 32
+MAX_BLOCK_INDENT = 64
+_BACKTICKS = re.compile(f"`{{{MAX_BACKTICK_RUN + 1},}}")
 
 
 def require_plain_text(text: str, *, where: str, code: str, **detail: Any) -> None:
-    """Refuse pack text that holds hidden characters or a line of link openings, before any reader scans it."""
+    """Refuse pack text that holds hidden characters or a shape that makes a reader cost more than the text's length."""
     hidden = _HIDDEN.search(text)
     if hidden is not None:
         raise PackError(code, f"{where} holds the invisible character U+{ord(hidden.group()):04X}, which the owner cannot see in the preview.",
                         f"Remove it from {where}.", **detail)
-    if "[[" in text and any(line.count("[[") > MAX_LINK_OPENINGS_PER_LINE for line in text.splitlines()):
+    # Lines are cut at "\n" only, because the link scanner's pattern stops at nothing else.
+    if "[[" in text and any(line.count("[[") > MAX_LINK_OPENINGS_PER_LINE for line in text.split("\n")):
         raise PackError(code, f"{where} has a line with more than {MAX_LINK_OPENINGS_PER_LINE} link openings.",
                         f"Put the links of {where} on separate lines.", **detail)
+    if "`" * (MAX_BACKTICK_RUN + 1) in text and _BACKTICKS.search(text):
+        raise PackError(code, f"{where} has a run of more than {MAX_BACKTICK_RUN} backticks.", f"Shorten the run in {where}.", **detail)
+
+
+def require_shallow(text: str, *, where: str, code: str, **detail: Any) -> None:
+    """Refuse YAML text that nests deeper than any real pack does, before a parser recurses over it.
+
+    The count over-reads brackets inside quotes; that costs a rewording, and the bound is linear where the parsers are not.
+    """
+    depth = deepest = 0
+    for character in text:
+        if character in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif character in "]}":
+            depth = max(depth - 1, 0)
+    indent = max((len(line) - len(line.lstrip(" \t")) for line in text.split("\n") if line.strip()), default=0)
+    if deepest > MAX_FLOW_DEPTH or indent > MAX_BLOCK_INDENT:
+        raise PackError(code, f"{where} nests deeper than a pack may ({MAX_FLOW_DEPTH} brackets or {MAX_BLOCK_INDENT} spaces of indent).",
+                        f"Flatten {where}.", **detail)
 
 
 def require_tree(value: object, *, where: str, code: str = "PACK_PART_INVALID", **detail: Any) -> None:
@@ -108,6 +137,8 @@ def require_tree(value: object, *, where: str, code: str = "PACK_PART_INVALID", 
                                 f"Write each value out in {where} instead of reusing it.", **detail)
             seen.add(id(node))
             stack.extend(node.values() if isinstance(node, dict) else node)
+        elif isinstance(node, float) and not math.isfinite(node):
+            raise PackError(code, f"{where} holds a value that is not a finite number ({node}).", f"Write {where} with a finite number.", **detail)
         elif not isinstance(node, _PLAIN_VALUES):
             raise PackError(code, f"{where} holds a {type(node).__name__} value, which YAML text does not hold.",
                             f"Write {where} as plain text, lists and mappings.", **detail)

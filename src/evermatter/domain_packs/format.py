@@ -163,7 +163,7 @@ def read_zip(data: bytes) -> Pack:
             total = 0
             for entry in entries:
                 total += entry.info.file_size
-                if entry.info.file_size > MAX_PART_BYTES and entry.path != PACK_FILE:
+                if entry.info.file_size > MAX_PART_BYTES:
                     raise _too_large(entry.path)
                 if total > MAX_TOTAL_BYTES:
                     raise PackError("PACK_TOO_LARGE", f"the pack holds more than {_TOTAL_MIB}.", "Remove files from the pack.")
@@ -198,7 +198,7 @@ def read_folder(folder: Path) -> Pack:
                 if not stat.S_ISREG(info.st_mode):
                     raise PackError("PACK_SOURCE_INVALID", f"{relative} is not a regular file.",
                                     "Remove it from the pack folder.", member=str(relative))
-                if info.st_size > MAX_PART_BYTES and str(relative) != PACK_FILE:
+                if info.st_size > MAX_PART_BYTES:
                     raise _too_large(str(relative))
                 total += info.st_size
                 if len(files) >= MAX_ENTRIES or total > MAX_TOTAL_BYTES:
@@ -283,7 +283,9 @@ def _load_yaml(data: bytes, *, where: str = PACK_FILE) -> dict[str, Any]:
         text = data.decode("utf-8")
         yaml_text.require_plain_text(text, where=where, code="PACK_MANIFEST_INVALID")
         loaded = yaml_text.load(text, where=where, code="PACK_MANIFEST_INVALID")
-    except (UnicodeDecodeError, yaml.YAMLError) as error:
+    except PackError:
+        raise
+    except (UnicodeDecodeError, yaml.YAMLError, RecursionError, ValueError) as error:
         raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} is not valid YAML text.", f"Fix the YAML in {PACK_FILE}.") from error
     if not isinstance(loaded, dict):
         raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} must be a mapping of keys.", f"Write {PACK_FILE} as key: value lines.")
@@ -412,6 +414,10 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
         return Part(header.id, header.kind, header.file, text, registry=header.registry, entries=_vocabulary_entries(header, text))
     try:
         frontmatter, body, block = yaml_text.frontmatter(text, strict=True, where=header.file, pack=True, part=header.id)
+    except PackError:
+        raise
+    except (RecursionError, ValueError) as error:
+        raise PackError("PACK_PART_INVALID", f"{header.file} has frontmatter that cannot be read.", "Fix the YAML block between the --- fences.", part=header.id) from error
     except vault.FrontmatterError as error:
         raise PackError("PACK_PART_INVALID", f"{header.file} has frontmatter that is not valid: {error.reason}.",
                         "Fix the YAML block between the --- fences.", part=header.id) from error

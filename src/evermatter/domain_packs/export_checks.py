@@ -252,6 +252,22 @@ def _spaced(value: str, find: Callable[[str], list[name_mentions.Mention]]) -> l
     return sorted(found.values(), key=lambda mention: mention.start)
 
 
+def _squash(value: str) -> tuple[str, list[int]]:
+    """``value`` with only its letters and digits, case- and accent-folded, and the offset in ``value`` of each kept character.
+
+    The name index keeps a name's own punctuation (a hyphen, an apostrophe), so a name is matched in this form on both sides.
+    """
+    kept: list[str] = []
+    places: list[int] = []
+    for at, character in enumerate(value):
+        for part in unicodedata.normalize("NFKD", character):
+            if part.isalnum() and unicodedata.category(part) != "Mn":
+                folded = part.casefold()
+                kept.append(folded)
+                places.extend([at] * len(folded))
+    return "".join(kept), places
+
+
 def _run_together(value: str, index: name_mentions.NameIndex | None) -> list[name_mentions.Mention]:
     """The mentions of a name of two words or more that nothing separates, such as ``AliceSmith`` or ``alice+smith``.
 
@@ -260,19 +276,12 @@ def _run_together(value: str, index: name_mentions.NameIndex | None) -> list[nam
     """
     if index is None or not index.owners:
         return []
-    letters: list[str] = []
-    places: list[int] = []
-    for at, character in enumerate(value):
-        if character.isalnum():
-            folded = character.casefold()
-            letters.append(folded)
-            places.extend([at] * len(folded))
-    squashed = "".join(letters)
+    squashed, places = _squash(value)
     found: list[name_mentions.Mention] = []
     for key, paths in index.owners.items():
         words = key.split()
-        target = "".join(words).casefold()
-        if len(words) < 2 or len(paths) != 1:
+        target = _squash(key)[0]
+        if len(words) < 2 or len(paths) != 1 or not target:
             continue
         at = squashed.find(target)
         while at >= 0:

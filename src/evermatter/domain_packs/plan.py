@@ -662,7 +662,7 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
     elif plan.needs:
         outcome += f" It needs {len(plan.needs)} resolution(s) before it can be confirmed: " + "; ".join(item["fix"] for item in plan.needs[:3])
     else:
-        outcome += (f" Show the full skill and collection text and the additions. Wait for the owner's approval of this plan, "
+        outcome += (f" Show the full skill and collection text and the additions, each in a code block so that comments and markup stay visible. Wait for the owner's approval of this plan, "
                     f"then call {call} with plan_id {plan.plan_id}.")
     return {
         "outcome": outcome,
