@@ -38,35 +38,37 @@ Spike numbers stay in the owner's private evidence. Each task records its verdic
 
 - [ ] 3.1 Write one schema file for every store command and reply. Generate the Python and Rust types from it, and add a test that fails when either side drifts from it.
   - Proof: a test that adds a field to the schema without regenerating the bindings fails.
-- [ ] 3.2 Build the first slice on the spike branch: commit, apply derived rows, checkpoint and reserve, served by today's store code behind the transport. Apply derived rows carries both derivation and view-tick writes.
+- [ ] 3.2 Build the first slice on the spike branch: commit, apply derived rows, checkpoint and reserve, served by today's store code behind the transport. Apply derived rows carries both derivation and view-tick writes, and the page revisions and collection commits that they read.
   - Proof: each command's black-box tests pass through the adapter, and no production call site changes.
-- [ ] 3.3 After 4.6 picks Arm B or Arm C, and after `keep-saves-off-the-store-thread` decides S2, take the matching branch. When S2 ships, give commands the validity stamp of keep-saves task 3.6. When keep-saves closes S2, record that every save takes the whole path.
+- [ ] 3.3 After 4.7 picks Arm B or Arm C, and after `keep-saves-off-the-store-thread` decides S2, take the matching branch. When S2 ships, give commands the validity stamp of keep-saves task 3.6. When keep-saves closes S2, record that every save takes the whole path.
   - Proof: with S2 shipped, the store refuses a commit as retryable when a key of its stamp moved. Its rows stay byte-identical. With S2 closed, this task records the branch.
 - [ ] 3.4 With the same gate, send stampless saves down the whole path under a reservation, and every save when keep-saves closes S2. Decide a stamped save again once after a stale refusal, then send it down the whole path.
   - Proof: tests for a restricted caller, unmatched status dependencies and a stale definitions witness each run whole. A decision under a reservation sends the store no other command. A contended run keeps stale refusals at or under 1% of saves.
 - [ ] 3.5 With the same gate, classify the store test modules into black-box candidates and tests of Python internals. Meet D4's coverage target.
   - Proof: every `store-engine` scenario, and every canonical scenario that names the collection store or store mode, has a black-box test that runs on both engines.
-- [ ] 3.6 With the same gate, move each remaining call site of `StoreServer.call`, `call_store_unit`, `call_record_request` and `read_write_terminal` to a command.
-  - Proof: a check fails when a new call passes a callable to the store, and each moved call site has its black-box tests.
+- [ ] 3.6 With the same gate, move each remaining call site of `StoreServer.call`, `call_store_unit`, `call_record_request` and `read_write_terminal` to a command. Ship the drop-record migration of D10 with them.
+  - Proof: a check fails when a new call passes a callable to the store, and each moved call site has its black-box tests. On the Python engine, readers check the drop records before they reuse a kept decision.
 
 ## 4. Spike 2: three store shapes with the same turn mix (D3)
 
-- [ ] 4.1 On a diagnostic branch, build one Python worker process that runs derivation and view ticks and sends their rows as apply derived rows commands.
-  - Proof: for the same saves, the worker's rows equal the rows that today's derivation and view ticks write.
+- [ ] 4.1 On a diagnostic branch, build one Python worker process that runs derivation and view ticks and sends their rows as apply derived rows commands. Each apply carries the page revisions and collection commits that it read (D4).
+  - Proof: for the same saves, the worker's rows equal the rows that today's derivation and view ticks write. A save that moves a page after the worker read it makes the store refuse that apply, with no row changed.
 - [ ] 4.2 On the same branch, run today's store code as a Python writer process that serves the first slice (Arm B). The worker of 4.1 feeds it.
   - Proof: the first slice's black-box tests pass against Arm B.
 - [ ] 4.3 On the same branch, build a Rust store process with a tokio writer task and one rusqlite write connection (Arm C). The same worker feeds it.
   - Proof: the first slice's black-box tests pass against Arm C.
-- [ ] 4.4 Give Arms B and C the coupling replacements of D1. They are commit notices with D14's accounting outcome, the announcement before `COMMIT`, and revision waits for own writes.
-  - Proof: in each arm, a commit runs `find.on_store_commit` in the serving process, and an own-write read sees its revision. A commit that names one collection drops that collection's decisions and the unowned ones, and keeps the others. An unaccounted commit drops every kept decision.
-- [ ] 4.5 Run the three arms on both save mixes of D3, with two parallel synthetic uploads at the store load target's save rate. Run five repeats in the order of D2.
-  - Proof: one report holds every metric of D3 for every arm, mix and repeat, including each reservation's queue hold. It names the disk levers in the build.
-- [ ] 4.6 Judge the verdict of D3 on the mix that matches keep-saves' S2 decision, or on both until keep-saves decides S2. Record the outcome here. When Arm B wins, record that a follow-up change proposes the Python store process.
-  - Proof: this task states each ratio of D3 against its margin, names the outcome and names the private report.
-- [ ] 4.7 Trim the `store-engine` delta to the verdict before archive. When Arm B wins, drop the requirements for the Rust engine. When Arm A wins, drop the capability, because typed commands stop at the first slice.
+- [ ] 4.4 On the same branch, add the drop-record migration of D10. Make both writers write drop records and detect an unaccounted commit as `ReleaseCache` does today.
+  - Proof: on both arms, a commit that names one collection records it, and a statement outside the writer's count records a drop of every decision. A rolled-back command leaves no record. Each command's declared collections cover the collection rows that it changed. Both arms write the same records for the same commands.
+- [ ] 4.5 Give Arms B and C the other coupling replacements of D1 and D10. They are the reader's check of drop records, commit notices with gap catch-up, and own-write revision waits.
+  - Proof: in each arm, a commit runs `find.on_store_commit` in the serving process, and an own-write read sees its revision. A commit that names one collection makes a reader decide that collection's decisions and the unowned ones afresh, and reuse the others. When a test kills the store process after such a commit and before its notice, a reader still decides afresh. The notice gap runs no hook for the lost commit.
+- [ ] 4.6 Run the three arms on both save mixes of D3, with two parallel synthetic uploads at the store load target's save rate. Run five repeats in the order of D2.
+  - Proof: one report holds every metric of D3 for every arm, mix and repeat, including each reservation's queue hold, stale applies and drop-record cost. It names the disk levers in the build.
+- [ ] 4.7 Judge the verdict of D3 on the mix that matches keep-saves' S2 decision. Until keep-saves decides S2, judge both mixes, and take the later outcome in D3's list when they differ. Record the outcome here. When Arm B wins, record that a follow-up change proposes the Python store process.
+  - Proof: this task states each ratio of D3 against its margin for each mix judged, names the outcome and names the private report.
+- [ ] 4.8 Trim the `store-engine` delta to the verdict before archive. When Arm B wins, drop the requirements for the Rust engine. When Arm A wins, drop the capability and the drop-record migration, because typed commands stop at the first slice.
   - Proof: at archive, every `store-engine` requirement has a merged task behind it.
 
-## 5. The Rust store engine (only after 4.6 picks Arm C)
+## 5. The Rust store engine (only after 4.7 picks Arm C)
 
 - [ ] 5.1 Run D7's check again: install the service profile on a free-threaded interpreter, import every module and read `sys._is_gil_enabled()`.
   - Proof: this task records the result, and a GIL that stays off reopens D7 before 5.2 starts.

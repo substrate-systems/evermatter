@@ -40,6 +40,22 @@ The store SHALL apply a command only when every key of its stamp still holds. Ot
 - **AND** the registry moves before the save's command reaches the store
 - **THEN** the store refuses the command as retryable and changes nothing
 
+### Requirement: An apply decided on moved state changes nothing
+
+A derivation apply SHALL carry the queue revision of each page that it derived. A view-tick apply SHALL carry the last recorded commit of each collection that it read. The store SHALL refuse an apply as retryable, and change nothing, when one of these has moved since.
+
+#### Scenario: A save after the worker's read makes its derivation apply stale
+
+- **WHEN** the worker derives a page at one revision
+- **AND** a save moves that page's revision before the apply reaches the store
+- **THEN** the store refuses the apply as retryable and changes nothing
+
+#### Scenario: A collection commit after a view tick's read makes its apply stale
+
+- **WHEN** a view tick reads one collection
+- **AND** that collection commits before the tick's apply reaches the store
+- **THEN** the store refuses the apply as retryable and changes nothing
+
 ### Requirement: A stale refusal is retried once, then the save runs whole
 
 After a stale refusal, the serving process SHALL decide the save again at most once. A second stale refusal SHALL send the save down the whole path. Stale refusals SHALL stay at or under 1% of saves in the contended cell of the store load drill.
@@ -69,13 +85,19 @@ A save that cannot carry a stamp SHALL run whole. A restricted caller, unmatched
 
 ### Requirement: A decision under a reservation never waits on the store queue
 
-While it holds a reservation, the serving process SHALL decide the save from reads beside the store. It SHALL send that store no command other than the save's commit until the reservation ends. The reservation's expiry then bounds a decision that overruns.
+While it holds a reservation, the serving process SHALL decide the save from reads beside the store. It SHALL send that store no command other than the save's commit until the reservation ends. The reservation's expiry then bounds a decision that overruns. While it holds a reservation, the store SHALL wait only for the reserved commit or the expiry, and SHALL ask the serving process nothing.
 
 #### Scenario: A decision under a reservation does not wait on the store queue
 
 - **WHEN** the serving process decides a whole save under a reservation
 - **THEN** it reads the state it needs beside the store
 - **AND** it sends the store no command other than the save's commit until the reservation ends
+
+#### Scenario: A reservation waits on nothing in the serving process
+
+- **WHEN** the store holds a reservation
+- **THEN** it waits only for the reserved save's commit or the reservation's expiry
+- **AND** a second reserve command waits at most until the first reservation expires
 
 ### Requirement: Every store engine answers the same commands the same way
 
@@ -96,41 +118,75 @@ Every engine SHALL open the store with the same journal mode, synchronous level,
 - **WHEN** the durability-settings test opens a vault's store on each engine
 - **THEN** each engine's write connection reports the same values for every durability setting
 
-### Requirement: A store process reports every commit to the serving process
+### Requirement: A commit records the kept view decisions that it drops
 
-A store that runs in its own process SHALL send the serving process a notice for every commit. The notice SHALL carry the commit's revision, its changed paths, and its accounting outcome: collection-free, accounted with the collections that it names, or unaccounted. The writer SHALL report a commit as unaccounted when a statement changes a collection table outside the collections that its command declared. The serving process SHALL run its commit hooks from the notice.
+A commit that drops kept view decisions SHALL write one drop record in its own transaction. A commit that accounts for every change and names its collections SHALL record those collections. An unaccounted commit, and a commit that names no collection without being collection-free, SHALL record a drop of every decision. A collection-free commit SHALL write no record. Every engine SHALL write the same records for the same commands.
+
+#### Scenario: A commit that names a collection records it
+
+- **WHEN** a command commits a change to one collection
+- **THEN** the store holds a drop record of that commit that names that collection
+
+#### Scenario: A rolled-back command leaves no record
+
+- **WHEN** a command rolls back
+- **THEN** the store holds no drop record for it
+- **AND** readers keep reusing the kept decisions that it would have dropped
+
+### Requirement: Every writer detects an unaccounted commit the same way
+
+A writer SHALL count the changes of each statement that it runs for a command. It SHALL treat a commit as unaccounted when the connection's total changes differ from that count. It SHALL also treat a commit as unaccounted when another connection's commit or a schema change moved the store since its last check. Each command SHALL declare the collections that its statements write.
+
+#### Scenario: A change outside the writer's count makes the commit unaccounted
+
+- **WHEN** a statement that the writer did not count changes a row before `COMMIT`
+- **THEN** the commit's drop record drops every kept decision
+
+#### Scenario: Another connection's commit drops every kept decision
+
+- **WHEN** another connection commits to the store
+- **THEN** the writer's next commit records a drop of every kept decision
+
+#### Scenario: A command declares every collection that it writes
+
+- **WHEN** the black-box suite runs a command that changes rows of a collection
+- **THEN** the collections that the command declares include that collection
+
+### Requirement: A reader reuses a kept view decision only when its snapshot holds no drop of it
+
+A reader SHALL check the drop records in its own snapshot before it reuses a kept view decision. It SHALL decide afresh when a later record names the decision's collection or drops every decision. For a decision with no owning collection, any later record SHALL make it decide afresh. It SHALL also decide afresh when its snapshot predates the decision's record or lacks pruned records after it.
+
+#### Scenario: A collection's commit drops its decisions and the unowned ones
+
+- **WHEN** a reader's snapshot holds a commit that names one collection
+- **THEN** the reader decides that collection's kept decisions afresh
+- **AND** it decides every kept decision with no owning collection afresh
+- **AND** it reuses the kept decisions of every other collection
+
+#### Scenario: An unaccounted commit drops every kept decision
+
+- **WHEN** a reader's snapshot holds a drop record that drops every decision
+- **THEN** the reader decides every kept view decision afresh
+
+#### Scenario: A store process that exits after its commit leaves no stale decision
+
+- **WHEN** a store process exits after a commit that drops a kept decision and before its notice arrives
+- **THEN** a reader whose snapshot holds the commit decides that decision afresh
+
+### Requirement: A commit notice only speeds up the serving process's caches
+
+A store process SHALL send a notice for each commit, with the revisions before and after it and its changed paths. The serving process SHALL run its commit hooks from the notice. The store process SHALL never wait until the serving process reads a notice. A lost or late notice SHALL never change what a reader may disclose.
 
 #### Scenario: A commit in the store process runs the serving process's hooks
 
 - **WHEN** a store process commits a save of one page
 - **THEN** the serving process runs its commit hooks for that page
 
-#### Scenario: A statement outside the declared collections makes the commit unaccounted
+#### Scenario: A gap in the notices runs no hook for the missing commits
 
-- **WHEN** a command declares one collection and one of its statements changes another collection's table
-- **THEN** the commit's notice reports the commit as unaccounted
-
-### Requirement: The serving process drops kept view decisions by the release-cache rule
-
-The serving process SHALL apply the release cache's drop rule to each notice unchanged. A collection-free commit drops nothing. An accounted commit drops the decisions of the collections that it names and every decision with no owning collection. Every other commit drops every kept decision. A store process SHALL announce a commit that drops kept decisions before its `COMMIT`, and SHALL commit only after the serving process acknowledges.
-
-#### Scenario: A commit that names a collection drops its decisions and the unowned ones
-
-- **WHEN** an accounted commit names one collection
-- **THEN** the serving process drops that collection's kept view decisions
-- **AND** it drops every kept decision with no owning collection
-- **AND** it keeps the decisions of every other collection
-
-#### Scenario: An unaccounted commit drops every kept decision
-
-- **WHEN** a notice reports a commit as unaccounted
-- **THEN** the serving process drops every kept view decision
-
-#### Scenario: A read beside the store never pairs a new commit with a stale decision
-
-- **WHEN** a store process is about to commit a change that drops kept decisions
-- **THEN** it waits for the serving process to acknowledge the announcement before its `COMMIT`
-- **AND** a read beside the store that sees the commit decides afresh
+- **WHEN** a notice's before revision is not the after revision of the last notice applied
+- **THEN** the serving process runs no hook for the missing commits
+- **AND** each resident cache catches up from the store's recorded commits
 
 ### Requirement: A read beside the store sees every acknowledged commit
 
