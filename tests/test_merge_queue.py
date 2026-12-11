@@ -590,3 +590,53 @@ def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_pat
 
     assert [pull.files for pull in filled] == [("tests/test_x.py",), ()]
     assert queue.fixes_main(filled[0], frozenset({("tests.test_x", "test_y")}))
+
+
+def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks(monkeypatch):
+    # A head with more than 100 checks put the queue's own status on page two;
+    # read from page one only, the controller saw no running batch and kept starting new ones.
+    head = "f" * 40
+    first = {
+        "pageInfo": {"hasNextPage": True, "endCursor": "page-2"},
+        "nodes": [{"__typename": "CheckRun", "name": f"job {i}", "conclusion": "SUCCESS"} for i in range(100)],
+    }
+    second = {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [
+            {"__typename": "CheckRun", "name": queue.PR_GATE, "conclusion": "SUCCESS"},
+            {"__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS"},
+            {
+                "__typename": "StatusContext",
+                "context": queue.CONTEXT,
+                "state": "PENDING",
+                "description": f"{queue.TESTING} on main abc1234 alone",
+                "createdAt": "2026-11-23T11:50:00Z",
+                "targetUrl": "https://example.invalid/runs/7",
+            },
+        ],
+    }
+    pull = {
+        "number": 7, "title": "fix: a change", "isDraft": False, "isCrossRepository": False,
+        "headRefOid": head, "headRefName": "fix/a-change", "labels": {"nodes": []},
+        "autoMergeRequest": {"enabledAt": "2026-11-23T11:00:00Z"},
+        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": first}}}]},
+    }
+    asked = []
+
+    def gh(*args):
+        asked.append(args)
+        if any(arg == "contexts=page-2" for arg in args):
+            assert f"oid={head}" in args
+            return json.dumps({"data": {"repository": {"object": {"statusCheckRollup": {"contexts": second}}}}})
+        page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [pull]}
+        return json.dumps({"data": {"repository": {"ref": {"target": {"oid": "a" * 40}}, "pullRequests": page}}})
+
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "run", gh)
+
+    _, pulls = queue.open_pulls()
+
+    assert len(asked) == 2
+    assert pulls[0].checks_passed
+    assert pulls[0].queue.state == "pending" and pulls[0].queue.description.startswith(queue.TESTING)
+    assert queue.busy(pulls, NOW) == "#7 is in a queue run"
