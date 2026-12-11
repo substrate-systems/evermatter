@@ -490,16 +490,20 @@ The sign-in capability SHALL let the owner enrol an authenticator app (TOTP) as 
 - **THEN** the unwrap step serves a wrap only after a current TOTP code, unless the browser already holds the root
 - **AND** the cancel request carries the ceremony proof and no TOTP code
 
-#### Scenario: A locked app blocks the cancel
-
-- **WHEN** a session holder has spent the app's failed codes and locked it, and the owner tries to cancel a live wait
-- **THEN** the unwrap step is refused, so the owner must first remove the app with a passkey check or recover sign-in with a code
-- **AND** a browser that already holds the unwrapped root signs the cancel without the unwrap step, and the cancel goes through
-
 #### Scenario: Derivation inputs
 
 - **WHEN** the client's derivation table is checked
 - **THEN** no wrap key, sign-in key, ceremony key or escrow recipient takes a TOTP seed or a TOTP code as input
+
+### Requirement: A locked authenticator app needs two consecutive codes
+
+While the authenticator app is locked after failed codes, an unlock or unwrap SHALL accept only the app's current and next codes, and that pass SHALL clear the app's lock.
+
+#### Scenario: A locked app needs two consecutive codes
+
+- **WHEN** a session holder has spent the app's failed codes and locked it, and the owner unwraps to cancel a live wait
+- **THEN** the unwrap step refuses one code and accepts the app's current and next codes, and that pass clears the app's lock
+- **AND** a browser that already holds the unwrapped root signs the cancel without the unwrap step, and the cancel goes through
 
 ### Requirement: Custody changes need an unwrap ceremony
 
@@ -514,6 +518,20 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 - **WHEN** the owner of an unlocked cell completes the unwrap ceremony and asks to leave the lock
 - **THEN** the vault moves to a new standard-mode cell, the old locked cell is deleted, and the platform never holds a wrap of the old root
+
+### Requirement: Sign-in factor removal under the lock needs an unwrap ceremony
+
+While the tenant's live cell is locked, Home's removal of a sign-in passkey or of the authenticator app SHALL need the unwrap ceremony's proof for that operation, checked before any app code. With the lock off, each removal SHALL need the ordinary recent factor check.
+
+#### Scenario: A stolen passkey under the lock
+
+- **WHEN** an attacker with a session and a stolen sign-in passkey, and no unlock method or code, asks to remove the owner's authenticator app or another passkey of a locked cell's account
+- **THEN** the platform refuses each removal, and the account's factors stay unchanged
+
+#### Scenario: The owner removes a factor under the lock
+
+- **WHEN** the owner unlocks the cell in Home and removes a passkey or the authenticator app
+- **THEN** the removal carries the ceremony proof for that operation and succeeds, and the owner receives the factor-removed notice
 
 ### Requirement: An unwrap ceremony proves the cell root key
 
@@ -646,7 +664,7 @@ Turning the lock on for any cell SHALL need, in the request for the first tenant
 
 #### Scenario: An account with an authenticator app
 
-- **WHEN** the account has a confirmed authenticator app and the request carries no app code, a wrong one, or arrives while the app is locked after failed codes
+- **WHEN** the account has a confirmed authenticator app and the request carries no app code, a wrong one, or only one code while the app is locked after failed codes
 - **THEN** the lock stays off
 
 #### Scenario: Notice of a new lock
