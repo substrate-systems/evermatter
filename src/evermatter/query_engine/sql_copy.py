@@ -70,17 +70,19 @@ _RECURSIVE = getattr(sqlite3, "SQLITE_RECURSIVE", 33)
 _MIB = 1024 * 1024
 #: Bounds on what a statement may build. Discovery and the sandbox apply the same ones, so a statement that
 #: compiles against the catalogue compiles in the sandbox.
-#: Nested common table expressions compile into a program far larger than their text. The length, compound and
-#: depth limits do not see that, and no deadline runs while SQLite compiles. SQLite refuses a program past this
-#: size at prepare time, as an out-of-memory error that Python raises as ``MemoryError``.
+#: Bounds the program that SQLite generates for a statement, which the length, compound and depth limits do not see.
+#: It does not bound the parse-tree copy per reference to a nested common table expression, which SQLite makes
+#: before any program exists (task 6.1). A program past this size fails at prepare time as an out-of-memory
+#: error that Python raises as ``MemoryError``.
 STATEMENT_OPS = 50_000
+LIKE_PATTERN_BYTES = 500
 STATEMENT_LIMITS = (
     (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 32 * 1024),
     (sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 64),
     (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 200),
     (sqlite3.SQLITE_LIMIT_VDBE_OP, STATEMENT_OPS),
     # LIKE and GLOB cost grows with pattern length times value length inside one step that no deadline can interrupt.
-    (sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 500),
+    (sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, LIKE_PATTERN_BYTES),
 )
 _SANDBOX_LIMITS = (
     *STATEMENT_LIMITS,
@@ -379,6 +381,10 @@ class Sandbox:
             return cost_limit("the statement ran past the profile's CPU deadline", profile=self._profile)
         if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_TOOBIG, sqlite3.SQLITE_NOMEM):
             return cost_limit("the statement passed the sandbox's byte cap", profile=self._profile)
+        # SQLite reports an over-long pattern as a statement error; the prefix check names the cap to change.
+        if str(error).startswith("LIKE or GLOB pattern too complex"):
+            return refusal_at_sql("QUERY_SQL_INVALID", str(error),
+                                  f"Use a LIKE or GLOB pattern of at most {LIKE_PATTERN_BYTES} bytes.")
         # The statement compiled against the catalogue and failed on the caller's own admitted values.
         return refusal_at_sql("QUERY_SQL_INVALID", str(error),
                               "Revise the statement; SQLite stopped it on a value it holds.")

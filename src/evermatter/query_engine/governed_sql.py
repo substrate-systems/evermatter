@@ -428,7 +428,7 @@ _STATEMENT_BYTES = dict(sql_copy.STATEMENT_LIMITS)[sqlite3.SQLITE_LIMIT_SQL_LENG
 
 def _program_too_large() -> Refusal:
     return sql_copy.refusal_at_sql(
-        "QUERY_COST_LIMIT", f"a statement that compiles to at most {sql_copy.STATEMENT_OPS} operations",
+        "QUERY_COST_LIMIT", "a statement that compiles to a smaller program",
         "Simplify the statement: use fewer nested common table expressions, subqueries or repeated expressions.")
 
 
@@ -516,7 +516,7 @@ def _shape(conn, statement: str, found: Catalogue) -> list[dict] | None:
     try:
         conn.execute(f'CREATE TEMP VIEW "__shape" AS {statement}')
         described = conn.execute('PRAGMA temp.table_info("__shape")').fetchall()
-    except (sqlite3.Error, sqlite3.Warning, MemoryError):
+    except (sqlite3.Error, sqlite3.Warning):
         return None
     return [{"name": row[1], "type": tokens.get(row[2], "expression")} for row in described]
 
@@ -704,6 +704,8 @@ def _statement(sandbox, names: Catalogue, found: Discovery, request, *, beside: 
             rows.append(values)
             used += size
         cursor.close()
+    except MemoryError as error:
+        raise _program_too_large() from error
     except sqlite3.Error as error:
         raise sandbox.refusal(error) from error
     return {"columns": columns, "rows": rows, "returned": len(rows), "has_more": has_more}

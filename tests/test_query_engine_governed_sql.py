@@ -516,7 +516,7 @@ def test_runaway_recursion_and_a_cartesian_join_stop_at_the_cost_bound(world):
         assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql") and "analytics" in error["repair"]
 
 
-def test_a_short_statement_that_compiles_to_a_huge_program_is_refused_before_it_is_built(world):
+def test_a_short_statement_that_compiles_to_a_huge_program_is_refused_as_a_cost_limit(world):
     # Each level reads the one below twice, so the compiled program doubles per level while the text stays short.
     levels = ["c0 AS NOT MATERIALIZED (SELECT hours AS a FROM Diary)"] + [
         f"c{n} AS NOT MATERIALIZED (SELECT (SELECT a FROM c{n - 1}) a UNION ALL SELECT (SELECT a FROM c{n - 1}))"
