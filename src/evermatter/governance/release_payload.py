@@ -3,6 +3,11 @@
 The seal reads the exact bytes that the export approval fingerprints and refuses them, with a phrase that names
 what to remove, when one resolver of this vault finds a target in them. Each check calls the resolver that the
 vault already owns for that kind of reference, so a new reference form joins the refusal when its resolver does.
+
+The cost follows the payload, not the vault: the references are found in the text first, and each is resolved through
+the vault's shared page resolver or by one file lookup. Only a wikilink that names an attachment (`![[chart.png]]`)
+walks the vault, because no resolver keeps an index of attachments by name (`obsidian_links.build_attachment_index`
+takes a file listing), and that walk happens once, only for a payload that has such a link.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from .. import (
     page_ids,
     upload_tokens,
 )
+from .. import find as find_module
 from .. import vault as vault_module
 
 # The version markers of the signed grants that `upload_tokens` mints (`v1.`, `v2.`, `v4.`); a closed set the minter fixes.
@@ -49,7 +55,7 @@ def _is_grant_url(url: str) -> bool:
 
 
 def _vault_files(vault_root: Path) -> set[str]:
-    """Every visible file of the vault as a vault-relative POSIX path, so a link target resolves by lookup."""
+    """Every visible file of the vault as a vault-relative POSIX path: the listing that the attachment index is built from."""
     files: set[str] = set()
     for folder, subfolders, names in os.walk(vault_root):
         # Obsidian lists no dot-named folder or file (`obsidian_links.visible`), so a link cannot name one.
@@ -59,6 +65,14 @@ def _vault_files(vault_root: Path) -> set[str]:
             posixpath.join("" if relative == "." else relative, name) for name in names if not name.startswith(".")
         )
     return files
+
+
+def _is_vault_file(vault_root: Path, relative: str) -> bool:
+    """Whether the vault-relative POSIX path `relative` names a visible file inside the vault, by one lookup."""
+    if not relative or relative.startswith(("/", "../")) or relative == "..":
+        return False
+    # Obsidian lists no dot-named folder or file (`obsidian_links.visible`), so a link cannot name one.
+    return not any(part.startswith(".") for part in relative.split("/")) and (vault_root / relative).is_file()
 
 
 def source_identity(vault_root: Path, item_path: str, content: bytes) -> str | None:
@@ -73,23 +87,25 @@ def source_identity(vault_root: Path, item_path: str, content: bytes) -> str | N
         # A `[[...]]` token is a wikilink, which the vault's own wikilink grammar reads below.
         if not match.group(0).startswith("[[") and context_refs.parse_ref(match.group(0)) is not None:
             return "holds a memory, source or vault reference"
-    files = _vault_files(vault_root)
-    attachments = obsidian_links.IndexResolver(obsidian_links.build_attachment_index(files))
+    # Both are made on the first link that needs them, so a payload without that kind of link reads no vault listing.
+    attachments: obsidian_links.IndexResolver | None = None
     resolver: vault_module.WikilinkResolver | None = None
     for reference in find_results.wikilink_references(text):
         if not reference.target:
             continue
-        if obsidian_links.names_attachment(reference.target) and (
-            attachments.resolve(reference.target).outcome is not obsidian_links.Resolution.UNRESOLVED
-        ):
-            return "holds a wikilink or embed of a file in this vault"
-        resolver = resolver or vault_module.WikilinkResolver(vault_root)
+        if obsidian_links.names_attachment(reference.target):
+            attachments = attachments or obsidian_links.IndexResolver(
+                obsidian_links.build_attachment_index(_vault_files(vault_root)))
+            if attachments.resolve(reference.target).outcome is not obsidian_links.Resolution.UNRESOLVED:
+                return "holds a wikilink or embed of a file in this vault"
+        # The writers' process-shared page resolver, kept fresh by the vault's own events, so a seal builds no index of its own.
+        resolver = resolver or find_module.shared_resolver(vault_root)
         if vault_module.wikilink_candidate_paths(reference.target, vault_root, resolver):
             return "holds a wikilink to a page in this vault"
     folder = posixpath.dirname(item_path)
     for link in markdown_regions.local_links(text):
-        named = {posixpath.normpath(posixpath.join(folder, link.target)), posixpath.normpath(link.target.lstrip("/"))}
-        if named & files:
+        named = (posixpath.normpath(posixpath.join(folder, link.target)), posixpath.normpath(link.target.lstrip("/")))
+        if any(_is_vault_file(vault_root, relative) for relative in named):
             return "holds a Markdown link or embed to a file in this vault"
     for token in text.split():
         bare = token.strip(string.punctuation)

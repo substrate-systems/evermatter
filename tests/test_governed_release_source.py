@@ -27,6 +27,7 @@ from test_workspace_members import (  # noqa: F401 - fixtures that these tests b
     CONTEXT,
     OWNER,
     SHARED,
+    TENANT,
     _deliver,
     _govern,
     _mcp,
@@ -41,7 +42,13 @@ from test_workspace_members import (  # noqa: F401 - fixtures that these tests b
 )
 
 from evermatter import cloud_origin, download_links, reserved_paths
-from evermatter.governance import bridges, policy, release_transfer, workspace_members
+from evermatter.governance import (
+    bridges,
+    policy,
+    release_payload,
+    release_transfer,
+    workspace_members,
+)
 from evermatter.governance import principal as principal_module
 from evermatter.governance.principal import (
     RequestPrincipal,
@@ -151,7 +158,15 @@ def _refusal(vault: Path, transfer: str = TRANSFER) -> release_transfer.ReleaseR
 
 
 @pytest.fixture
-def direct(vault, proof_key, age_keys):
+def workspace(vault, switched_cell, revision_key):
+    """A vault whose cell holds membership revision 5, which names the workspace that a seal puts in its manifest."""
+    _govern(vault)  # a second member needs a default-closed policy
+    workspace_members.apply(vault, _revision(revision_key, 5))
+    return vault
+
+
+@pytest.fixture
+def direct(vault, workspace, age_keys):
     """A vault with an approved draft and a delivered ticket, sealed by the owner in process."""
     _govern(vault)
     _approve(vault)
@@ -180,7 +195,7 @@ def test_an_export_approval_is_not_a_release_grant_and_no_bridge_serves_it(vault
     assert (served.allowed, served.reason) == (False, bridges.RELEASE_UNAPPROVED)
 
 
-# ---------------------------------------------------------------- the seal, through the tool of a switched_cell cell
+# ---------------------------------------------------------------- the seal, through the tool of a switched cell
 
 
 def _govern_call(client, proof_key, actor, operation, transfer=TRANSFER, revision=5):
@@ -203,7 +218,7 @@ def test_an_administrator_seals_the_approved_draft_and_only_the_destination_key_
     manifest, content = _decrypt(age_keys, ciphertext)
     assert content == DRAFT_TEXT.encode()
     assert manifest == {
-        "transfer_id": TRANSFER, "source_workspace": "cellabcdefgh2345", "destination_workspace": DESTINATION,
+        "transfer_id": TRANSFER, "source_workspace": TENANT, "destination_workspace": DESTINATION,
         "content_sha256": hashlib.sha256(DRAFT_TEXT.encode()).hexdigest(), "purpose": PURPOSE}
     assert _held(vault) == [f"ciphertext-{TRANSFER}.age", f"record-{APPROVAL}.json", f"ticket-{TRANSFER}.json"]
 
@@ -317,7 +332,7 @@ def test_a_source_that_changed_after_approval_is_refused(vault, proof_key, age_k
     assert _nothing_sealed(vault)
 
 
-def test_a_source_that_is_unchanged_lets_the_seal_through(vault, proof_key, age_keys):
+def test_a_source_that_is_unchanged_lets_the_seal_through(vault, workspace, age_keys):
     _govern(vault)
     _approve(vault, bound_source=True)
     release_transfer.accept_ticket(vault, TRANSFER, _ticket(age_keys))
@@ -325,6 +340,39 @@ def test_a_source_that_is_unchanged_lets_the_seal_through(vault, proof_key, age_
     sealed = _owner_seal(vault)
 
     assert sealed["state"] == "sealed-awaiting-receipt"
+
+
+def test_a_vault_with_no_membership_revision_is_not_a_workspace_and_seals_nothing(vault, proof_key, age_keys):
+    _govern(vault)
+    _approve(vault)
+    release_transfer.accept_ticket(vault, TRANSFER, _ticket(age_keys))
+
+    assert _refusal(vault).code == "RELEASE_NOT_A_WORKSPACE"
+    assert _nothing_sealed(vault)
+
+
+def test_the_manifest_names_the_workspace_and_no_cell_or_pod(direct, age_keys):
+    _owner_seal(direct)
+
+    ciphertext = (release_transfer.state_dir(direct) / f"ciphertext-{TRANSFER}.age").read_bytes()
+    plain = subprocess.run(["age", "-d", "-i", str(age_keys[1])], input=ciphertext, capture_output=True, check=True)
+
+    assert _decrypt(age_keys, ciphertext)[0]["source_workspace"] == TENANT
+    assert b"cellabcdefgh2345" not in plain.stdout
+
+
+def test_a_draft_over_the_payload_cap_is_refused_and_one_at_the_cap_seals(vault, workspace, age_keys):
+    _govern(vault)
+    at_cap = "x" * (release_transfer.MAX_PAYLOAD_BYTES - 1) + "\n"
+    _approve(vault, draft_text=at_cap + "x")
+    release_transfer.accept_ticket(vault, TRANSFER, _ticket(age_keys))
+
+    refused = _refusal(vault)
+
+    assert refused.code == "RELEASE_TOO_LARGE" and "256 KiB" in refused.reason
+    assert _nothing_sealed(vault)
+    _approve(vault, draft_text=at_cap)
+    assert _owner_seal(vault)["state"] == "sealed-awaiting-receipt"
 
 
 def test_one_approval_seals_one_transfer_even_after_the_governance_store_is_restored(direct, age_keys):
@@ -388,6 +436,26 @@ def test_a_draft_that_names_anything_of_the_source_vault_is_refused_at_the_seal(
     assert _nothing_sealed(vault)
 
 
+LISTS_THE_VAULT = "a wikilink embed of a file"
+
+
+@pytest.mark.parametrize(
+    "draft_text", [text for name, text in IDENTITY_CASES.items() if name != LISTS_THE_VAULT],
+    ids=[name for name in IDENTITY_CASES if name != LISTS_THE_VAULT])
+def test_only_a_wikilink_to_an_attachment_makes_the_check_list_the_vault(vault, proof_key, monkeypatch, draft_text):
+    # The check's cost follows the payload: no resolver of another kind may walk the vault.
+    _write(vault, SOURCE_PAGE, "# Source page\n\nPrivate background.\n")
+    _write(vault, ATTACHMENT, "not really a picture")
+
+    def listing(_root):
+        raise AssertionError("the check listed the vault")
+
+    monkeypatch.setattr(release_payload, "_vault_files", listing)
+
+    assert release_payload.source_identity(vault, DRAFT, draft_text.encode()) is not None
+    assert release_payload.source_identity(vault, DRAFT, DRAFT_TEXT.encode()) is None
+
+
 def test_a_short_download_id_that_the_server_holds_is_refused_at_the_seal(vault, proof_key, age_keys, monkeypatch):
     monkeypatch.setattr(download_links, "_serving", True)
     link = download_links.shorten("a-grant", int(time.time()) + 600)
@@ -398,7 +466,7 @@ def test_a_short_download_id_that_the_server_holds_is_refused_at_the_seal(vault,
     assert _refusal(vault).code == "RELEASE_SOURCE_IDENTITY"
 
 
-def test_a_plain_lesson_about_a_known_word_seals(vault, proof_key, age_keys):
+def test_a_plain_lesson_about_a_known_word_seals(vault, workspace, age_keys):
     # Words that merely resemble a page title are not references: only a resolver's match refuses.
     _govern(vault)
     _write(vault, SOURCE_PAGE, "# Source page\n")

@@ -40,6 +40,9 @@ _TICKET_FIELDS = frozenset(  # nosemgrep: ep-word-set -- the ticket contract's c
     {"transfer_id", "approval_id", "destination", "purpose", "recipient", "expires_at"}
 )
 MAX_TICKET_BYTES = 4096
+# A lesson is a few pages of text, so 256 KiB bounds what the seal reads, encrypts and keeps. It counts the approved
+# draft's bytes, not the ciphertext, and the destination's import route imports this same name for its own cap.
+MAX_PAYLOAD_BYTES = 256 * 1024
 MAX_OUTCOME_BYTES = 256
 _TEXT_LIMIT = 256
 _AGE_TIMEOUT_SECONDS = 60
@@ -232,6 +235,16 @@ def _authority(root: Path, who: RequestPrincipal) -> bool:
     return role in APPROVER_ROLES
 
 
+def _source_workspace(root: Path) -> str:
+    """The workspace (tenant) ID that the applied membership revision names; the manifest carries it and no cell ID."""
+    applied = workspace_members.applied(root)
+    if applied is None:
+        raise ReleaseRefused(
+            "RELEASE_NOT_A_WORKSPACE", "This vault is not a workspace, so it cannot seal a release.",
+            "Release from a workspace that has members.", status=409)
+    return applied.tenant
+
+
 def _refuse_unauthorised() -> ReleaseRefused:
     return ReleaseRefused(
         "RELEASE_NOT_AUTHORISED", "You cannot release or read releases in this workspace.",
@@ -287,17 +300,17 @@ def seal(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[str,
         content = _approved_content(root, approval, current)
         if not _authority(root, who):
             raise _refuse_unauthorised()
+        if len(content) > MAX_PAYLOAD_BYTES:
+            raise ReleaseRefused(
+                "RELEASE_TOO_LARGE",
+                f"This release was not sealed because the approved draft is larger than {MAX_PAYLOAD_BYTES // 1024} KiB.",
+                "Shorten the draft or split it into smaller drafts, then ask an administrator for a new export approval.")
         identity = release_payload.source_identity(root, approval.path, content)
         if identity is not None:
             raise ReleaseRefused(
                 "RELEASE_SOURCE_IDENTITY", f"This release was not sealed because the approved draft {identity}.",
                 "Remove it from the draft, then ask an administrator for a new export approval.")
-        try:
-            source_workspace = cloud_cell.configured_cell_id()
-        except cloud_cell.CloudConfigError:
-            raise ReleaseRefused(
-                "RELEASE_NOT_A_WORKSPACE", "This vault is not a workspace cell, so it cannot seal a release.",
-                "Release from a workspace.", status=409) from None
+        source_workspace = _source_workspace(root)
         content_sha256 = hashlib.sha256(content).hexdigest()
         manifest = json.dumps({
             "transfer_id": transfer_id, "source_workspace": source_workspace,
