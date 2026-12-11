@@ -1,7 +1,7 @@
 """The owner's face operations: `faces.status`, `faces.set`, `faces.name` and `faces.delete` (design D9, D11).
 
 Each action first asks `face_search.require_owner`, which decides from the caller's principal alone, so
-no other caller ever opens the face store. Turning faces on happens only in `exomem faces on`, run by a
+no other caller ever opens the face store. Turning faces on happens only in `evermatter faces on`, run by a
 person who reads the disclosure and types the confirmation; `faces.set` with on answers every agent
 surface with that disclosure and the command, and changes nothing.
 """

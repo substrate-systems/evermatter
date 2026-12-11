@@ -1,5 +1,5 @@
 # Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
-# Restart the exomem service properly: wait for STOP_PENDING to finish
+# Restart the Evermatter service properly: wait for STOP_PENDING to finish
 # before starting. No UAC needed (sdset granted RPWPCR to your user).
 #
 # Usage:
@@ -38,9 +38,9 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 # rename still run the service under the oldest name. Resolution tries the
 # install names in order before doing anything else (the venv lookup below is
 # keyed on the resolved name). See docs/deployment.md "Renaming an existing kb-mcp service".
-$resolved = Resolve-ExomemServiceName -ServiceName $ServiceName
+$resolved = Resolve-EvermatterServiceName -ServiceName $ServiceName
 if (-not $resolved) {
-    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:ExomemServiceNames -join ", " }
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:EvermatterServiceNames -join ", " }
     throw "No exomem service is registered (looked for: $lookedFor). Install one with scripts/install-service.ps1."
 }
 if ($ServiceName -and $resolved -ne $ServiceName) {
@@ -52,7 +52,7 @@ $ServiceName = $resolved
 # This script used to hardcode the repo venv, so on a release box the doctor gate
 # below inspected an environment the service never loads -- passing or failing for
 # reasons unrelated to the thing being restarted. Ask NSSM instead.
-$ServicePy = Get-ExomemServicePython -ServiceName $ServiceName
+$ServicePy = Get-EvermatterServicePython -ServiceName $ServiceName
 if ($ServicePy) {
     $VenvPy = $ServicePy
     Write-Host "Service venv: $VenvPy"
@@ -72,7 +72,7 @@ $PyvenvCfg = Join-Path (Split-Path -Parent (Split-Path -Parent $VenvPy)) "pyvenv
 
 function Get-DotenvValue {
     param([string]$Name)
-    return Get-ExomemDotenvValue -RepoRoot $RepoRoot -Name $Name
+    return Get-EvermatterDotenvValue -RepoRoot $RepoRoot -Name $Name
 }
 
 function Invoke-DoctorGate {
@@ -114,7 +114,7 @@ Invoke-DoctorGate -Profile $Profile
 # actually reloaded. A version comparison cannot: /health reports distribution
 # metadata read from disk, so it serves a new version the moment the wheel
 # changes, restart or no restart.
-$workerBefore = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
+$workerBefore = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
 if ($workerBefore) { Write-Host "Worker process before restart: pid $workerBefore" }
 
 Write-Host "Stopping $ServiceName..."
@@ -134,14 +134,14 @@ if ($Force) {
 # only this session while the previous session's diagnostics are still
 # recoverable from logs\archive\. Also prune NSSM's uncapped service.out/err
 # rotation pile.
-$logDir = Get-ExomemLogDir -PythonPath $VenvPy
+$logDir = Get-EvermatterLogDir -PythonPath $VenvPy
 if (-not $logDir) {
     $logDir = Join-Path (Split-Path -Parent $PSScriptRoot) "logs"
     Write-Warning "Could not resolve the app log directory from the service interpreter; falling back to $logDir. Archiving and the tail below may target a directory nothing writes to."
 }
 $logPath = Join-Path $logDir "exomem.log"
-Backup-ExomemAppLog -LogPath $logPath -ArchiveDir (Join-Path $logDir "archive") -Keep 10
-Limit-ExomemServiceLogPile -LogDir $logDir -Keep 20
+Backup-EvermatterAppLog -LogPath $logPath -ArchiveDir (Join-Path $logDir "archive") -Keep 10
+Limit-EvermatterServiceLogPile -LogDir $logDir -Keep 20
 
 Write-Host "Starting $ServiceName..."
 sc.exe start $ServiceName | Out-Null
@@ -153,10 +153,10 @@ Write-Host "  running."
 $workerAfter = 0
 foreach ($attempt in 1..25) {
     Start-Sleep -Milliseconds 400
-    $workerAfter = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
+    $workerAfter = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
     if ($workerAfter -and $workerAfter -ne $workerBefore) { break }
 }
-Assert-ExomemServiceRestarted -Before $workerBefore -After $workerAfter -ServiceName $ServiceName
+Assert-EvermatterServiceRestarted -Before $workerBefore -After $workerAfter -ServiceName $ServiceName
 
 # Give the app a beat to write its startup banner.
 Start-Sleep -Seconds 2

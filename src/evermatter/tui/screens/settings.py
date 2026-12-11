@@ -16,7 +16,7 @@ from textual.widgets import OptionList, Static
 from ..backend import BackendError, VaultState
 from ..format import wrap
 from ..widgets import AppFooter, AppHeader, BarOptionList, BarRow, RecoveryPanel, receipt
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 MODES = (
     ("quiet", "quiet", "low footprint — CPU only"),
@@ -25,13 +25,13 @@ MODES = (
 )
 
 
-class SettingsScreen(ExomemScreen):
+class SettingsScreen(EvermatterScreen):
     SCREEN_TITLE = "Settings"
 
     FOOTER_KEYS = (("enter", "apply"), ("t", "theme"), ("u", "refresh"))
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         Binding("t", "toggle_theme", "theme"),
     ]
 

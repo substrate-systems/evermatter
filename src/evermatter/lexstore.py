@@ -4094,7 +4094,7 @@ def _schedule_repair(
                 except (OSError, ValueError, sqlite3.Error):
                     log.warning("could not settle the managed lexical repair record", exc_info=True)
 
-    # Static name, deliberately — every other exomem thread name is a literal
+    # Static name, deliberately — every other Evermatter thread name is a literal
     # too. Thread names now reach the log through `JsonLinesFormatter`'s
     # `thread` key, and `privacy_log._redact_for_hosted_cell` blanks a record's
     # message/fields/content in place rather than rebuilding it from an

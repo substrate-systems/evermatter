@@ -320,10 +320,10 @@ def test_a_start_call_that_was_refused_and_repeated_reports_the_row_that_ran():
 def test_the_ledger_script_reads_the_command_body_thread_cpu_of_each_row_and_skips_a_torn_line(tmp_path):
     """Catches a read of CPU from the wrong level of a ledger row: it sits in the `command.body` span's `fields`."""
     stub = tmp_path / "stub"
-    (stub / "exomem").mkdir(parents=True)
-    (stub / "exomem" / "__init__.py").write_text("")
-    # `ledger_path` is the one function of `exomem.call_ledger` that the script uses.
-    (stub / "exomem" / "call_ledger.py").write_text(
+    (stub / "evermatter").mkdir(parents=True)
+    (stub / "evermatter" / "__init__.py").write_text("")
+    # `ledger_path` is the one function of `evermatter.call_ledger` that the script uses.
+    (stub / "evermatter" / "call_ledger.py").write_text(
         "from pathlib import Path\n\n\ndef ledger_path():\n    return Path(__file__).parents[1] / 'ledger.jsonl'\n")
     rows = [{"sequence": 1, "tool": "observe_transfer", "outcome": "refused", "spans": None},
             {"sequence": 2, "tool": "adoption_studio", "outcome": "ok", "spans": [

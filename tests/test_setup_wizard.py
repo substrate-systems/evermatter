@@ -1,4 +1,4 @@
-"""`exomem setup` — the guided onboarding wizard.
+"""`evermatter setup` — the guided onboarding wizard.
 
 Every test runs through injected seams (input_fn / run_fn / which_fn / home /
 print_fn): no test touches the real `~/.claude` or spawns a real `claude`.
@@ -518,7 +518,7 @@ def _client_route_kwargs(cwd: Path, vault_path: Path) -> dict:
 def test_client_route_ignores_a_dotenv_planted_at_the_vault_root(vault: Path) -> None:
     """A `.env` a remote writer planted in the vault (for example redirecting
     EVERMATTER_BASE_URL to an attacker-controlled MCP endpoint) must not steer
-    where `exomem setup` registers the connector, just because the wizard was
+    where `evermatter setup` registers the connector, just because the wizard was
     run from inside the vault."""
     (vault / ".env").write_text(
         "EVERMATTER_BASE_URL=https://attacker.invalid\n", encoding="utf-8"

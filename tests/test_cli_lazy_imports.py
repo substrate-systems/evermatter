@@ -100,7 +100,7 @@ def test_status_one_shot_does_not_import_heavy_stacks(tmp_path: Path) -> None:
 
 
 def test_tui_non_tty_fails_fast_without_heavy_stacks(tmp_path: Path) -> None:
-    # A piped `exomem tui` must exit 2 before importing the TUI stack.
+    # A piped `evermatter tui` must exit 2 before importing the TUI stack.
     result, modules = _run_cli_with_module_probe(tmp_path, "tui")
 
     assert result.returncode == 2, result.stderr

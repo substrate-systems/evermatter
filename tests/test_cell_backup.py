@@ -61,7 +61,7 @@ failed = os.environ.get("RESTIC_FAIL", "").split()
 sys.exit(int(command in failed))
 """, encoding="utf-8")
     restic.chmod(0o755)
-    media = bin_dir / "exomem"
+    media = bin_dir / "evermatter"
     media.write_text("""#!/bin/sh
 case "$1" in
   cell-media-manifest) printf '{}';;

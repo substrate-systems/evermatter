@@ -150,7 +150,8 @@ documented in [deployment.md](deployment.md).
 
    With **no** `--profile` flag, only the `exomem` service starts: no host
    port published, no tunnel sidecar running — useful for a LAN-only or
-   locally-debugged setup. Uncomment the `ports:` line in `compose.yaml` to
+   locally-debugged setup. The service keeps the name `exomem`, like the
+   `exomem-data` volume, so that existing containers and volumes keep working. Uncomment the `ports:` line in `compose.yaml` to
    bind `127.0.0.1:8765` for local access.
 
 5. Verify:

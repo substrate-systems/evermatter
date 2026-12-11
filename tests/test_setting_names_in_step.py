@@ -204,9 +204,9 @@ def test_the_shell_readers_choose_like_env_compat(tmp_path) -> None:
         )
         lines.append(
             f"""
-out="$(exomem_dotenv_file_value "{tmp_path}/{index}.env" EVERMATTER_{suffix} 2>/dev/null)"; rc=$?
+out="$(evermatter_dotenv_file_value "{tmp_path}/{index}.env" EVERMATTER_{suffix} 2>/dev/null)"; rc=$?
 echo "dotenv|{index}|$rc|$out"
-out="$(env -i {process} "{BASH}" -c '. "{COMMON_SH}"; exomem_process_setting EVERMATTER_{suffix}' 2>/dev/null)"; rc=$?
+out="$(env -i {process} "{BASH}" -c '. "{COMMON_SH}"; evermatter_process_setting EVERMATTER_{suffix}' 2>/dev/null)"; rc=$?
 echo "process|{index}|$rc|$out"
 """
         )
@@ -243,7 +243,7 @@ def test_the_powershell_readers_choose_like_env_compat(tmp_path) -> None:
 foreach ($row in Get-Content -LiteralPath '{cases_file}') {{
     $index, $name = $row -split ' '
     try {{
-        $value = Get-ExomemDotenvValue -RepoRoot (Join-Path '{tmp_path}' "d$index") -Name $name
+        $value = Get-EvermatterDotenvValue -RepoRoot (Join-Path '{tmp_path}' "d$index") -Name $name
         "$index|ok|$value"
     }} catch {{
         "$index|refused|"
@@ -276,7 +276,7 @@ def _bind(tmp_path: Path, env_lines: list[str], preferred: Path | None) -> subpr
         [
             BASH, "-c",
             f'set -euo pipefail; . "{COMMON_SH}"; '
-            f'exomem_bind_service_state_root "{unit}" "{sys.executable}" "{preferred or ""}" bind',
+            f'evermatter_bind_service_state_root "{unit}" "{sys.executable}" "{preferred or ""}" bind',
         ],
         capture_output=True, text=True, timeout=60, check=False,
     )
@@ -335,7 +335,7 @@ def test_the_powershell_binder_refuses_a_state_root_that_differs_from_the_file_a
     dotenv.write_text(f"EXOMEM_STATE_ROOT={custom}\n", encoding="utf-8")
     script = f"""
 . '{COMMON_PS1}'
-try {{ Ensure-ExomemDotenvStateRootBinding -AppDirectory '{tmp_path}' -ExpectedStateRoot '{preferred}'; 'bound' }}
+try {{ Ensure-EvermatterDotenvStateRootBinding -AppDirectory '{tmp_path}' -ExpectedStateRoot '{preferred}'; 'bound' }}
 catch {{ 'refused: ' + $_.Exception.Message }}
 """
     out = subprocess.run(
@@ -375,7 +375,7 @@ def test_a_command_started_after_a_forced_state_root_runs_despite_an_inherited_a
     plain = _bash(tmp_path, f'export EVERMATTER_STATE_ROOT="{tmp_path / "forced"}"; {child}', **inherited)
     forced = _bash(
         tmp_path,
-        f'exomem_export_setting EVERMATTER_STATE_ROOT "{tmp_path / "forced"}"; echo "root=$EVERMATTER_STATE_ROOT"; {child}',
+        f'evermatter_export_setting EVERMATTER_STATE_ROOT "{tmp_path / "forced"}"; echo "root=$EVERMATTER_STATE_ROOT"; {child}',
         **inherited,
     )
 
@@ -412,7 +412,7 @@ def test_the_installers_process_file_loads_a_dotenv_alias_over_an_inherited_name
     child = " ".join(f'"{part}"' for part in CHILD)
     loaded = _bash(
         tmp_path,
-        f'. "{process_file}"; echo "vault=$(exomem_process_setting EVERMATTER_VAULT_PATH)"; '
+        f'. "{process_file}"; echo "vault=$(evermatter_process_setting EVERMATTER_VAULT_PATH)"; '
         f'echo "port=$EVERMATTER_PORT other=$OTHER_NAME"; env | grep -c "^EXOMEM_\\|^KB_MCP_" || true; {child}',
         EVERMATTER_VAULT_PATH=str(tmp_path / "shell-vault"), EXOMEM_STATE_ROOT=str(tmp_path / "inherited-alias"),
     )
@@ -431,10 +431,10 @@ def test_a_command_started_after_a_forced_state_root_runs_under_powershell_too(t
 $env:EXOMEM_STATE_ROOT = '{tmp_path / "inherited-alias"}'
 [Environment]::SetEnvironmentVariable('EVERMATTER_STATE_ROOT', '{tmp_path / "forced"}', 'Process')
 'plain: ' + ((& {child} 2>&1) | Out-String)
-Set-ExomemProcessSetting -Name 'EVERMATTER_STATE_ROOT' -Value '{tmp_path / "forced"}'
+Set-EvermatterProcessSetting -Name 'EVERMATTER_STATE_ROOT' -Value '{tmp_path / "forced"}'
 'forced: root=' + $env:EVERMATTER_STATE_ROOT + ' ' + ((& {child} 2>&1) | Out-String)
 $env:EVERMATTER_VAULT_PATH = '{tmp_path / "shell-vault"}'
-Set-ExomemProcessEnvFromMap -Map ([ordered]@{{ EXOMEM_VAULT_PATH = '{tmp_path / "dotenv-vault"}'; OTHER_NAME = 'kept' }})
+Set-EvermatterProcessEnvFromMap -Map ([ordered]@{{ EXOMEM_VAULT_PATH = '{tmp_path / "dotenv-vault"}'; OTHER_NAME = 'kept' }})
 'loaded: ' + $env:EVERMATTER_VAULT_PATH + ' ' + $env:OTHER_NAME + ' ' + [string]($null -eq $env:EXOMEM_VAULT_PATH)
 """
     out = subprocess.run(
@@ -485,7 +485,7 @@ def test_the_installer_publishes_each_setting_once_as_evermatter_and_keeps_the_p
         assert "EXOMEM_" not in published and "KB_MCP_" not in published
     assert "EVERMATTER_VAULT_PATH=" in staged.read_text(encoding="utf-8")
     # The process file is deleted by the installer after its own shell sources it, so it keeps the internal name.
-    assert f"exomem_export_setting EVERMATTER_VAULT_PATH {shlex.quote(str(tmp_path / 'vault'))}\n" in process_file.read_text(
+    assert f"evermatter_export_setting EVERMATTER_VAULT_PATH {shlex.quote(str(tmp_path / 'vault'))}\n" in process_file.read_text(
         encoding="utf-8"
     )
 
@@ -512,8 +512,8 @@ def test_a_hosted_state_root_conflict_is_refused_before_anything_stops(tmp_path)
     agreeing = tmp_path / "agreeing.env"
     agreeing.write_text("EXOMEM_HOSTED_STATE_ROOT=/one\nEVERMATTER_HOSTED_STATE_ROOT=/one\n", encoding="utf-8")
 
-    refused = _bash(tmp_path, f'exomem_refuse_hosted_state_root_conflicts "{dotenv}"')
-    accepted = _bash(tmp_path, f'exomem_refuse_hosted_state_root_conflicts "{agreeing}" "{tmp_path / "absent.env"}"')
+    refused = _bash(tmp_path, f'evermatter_refuse_hosted_state_root_conflicts "{dotenv}"')
+    accepted = _bash(tmp_path, f'evermatter_refuse_hosted_state_root_conflicts "{agreeing}" "{tmp_path / "absent.env"}"')
 
     assert refused.returncode != 0
     assert "EXOMEM_HOSTED_STATE_ROOT and EVERMATTER_HOSTED_STATE_ROOT" in refused.stderr
@@ -528,7 +528,7 @@ def test_the_shell_dotenv_reader_takes_the_last_duplicate_like_python_dotenv(tmp
     dotenv = tmp_path / ".env"
     dotenv.write_text("EVERMATTER_PORT=1\nEXOMEM_PORT=7\nEVERMATTER_PORT=2\n", encoding="utf-8")
 
-    read = _bash(tmp_path, f'exomem_dotenv_file_lookup EVERMATTER_PORT "{dotenv}"')
+    read = _bash(tmp_path, f'evermatter_dotenv_file_lookup EVERMATTER_PORT "{dotenv}"')
 
     assert read.stdout.strip() == dotenv_values(dotenv)["EVERMATTER_PORT"] == "2"
 
@@ -561,13 +561,13 @@ def test_the_powershell_writers_publish_evermatter_names_and_read_the_last_dupli
     )
     script = f"""
 . '{COMMON_PS1}'
-Ensure-ExomemDotenvStateRootBinding -AppDirectory '{bind_dir}' -ExpectedStateRoot '{preferred}' | Out-Null
+Ensure-EvermatterDotenvStateRootBinding -AppDirectory '{bind_dir}' -ExpectedStateRoot '{preferred}' | Out-Null
 'bound: ' + ((Get-Content -Raw -LiteralPath '{bind_dir / ".env"}') -replace "`r?`n", '|')
-'dup: ' + (Get-ExomemDotenvValue -RepoRoot '{dup_dir}' -Name 'EXOMEM_PORT')
+'dup: ' + (Get-EvermatterDotenvValue -RepoRoot '{dup_dir}' -Name 'EXOMEM_PORT')
 $map = [ordered]@{{ EXOMEM_VAULT_PATH = '/v'; KB_MCP_PORT = '2'; EVERMATTER_PORT = '3'; OTHER = 'kept' }}
-$published = ConvertTo-ExomemPublishedSettings -Map $map
+$published = ConvertTo-EvermatterPublishedSettings -Map $map
 'published: ' + (($published.Keys | ForEach-Object {{ "$_=$($published[$_])" }}) -join ',')
-try {{ Assert-ExomemHostedStateRootUnambiguous -AppDirectory '{host_dir}'; 'hosted: accepted' }}
+try {{ Assert-EvermatterHostedStateRootUnambiguous -AppDirectory '{host_dir}'; 'hosted: accepted' }}
 catch {{ 'hosted: ' + $_.Exception.Message }}
 """
     out = subprocess.run(

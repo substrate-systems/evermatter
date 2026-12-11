@@ -330,7 +330,7 @@ SESSION_FIRST_PAUSE_SECONDS = 60.0
 SESSION_BACKOFF_SECONDS = 600.0
 
 # Local mirror of extract.py::_env_flag's truthy-parse convention. This script
-# deliberately never imports exomem (see module docstring), so the helper is
+# deliberately never imports evermatter (see module docstring), so the helper is
 # duplicated rather than shared.
 _FALSY_ENV = {"", "0", "false", "no", "off"}
 
@@ -1155,7 +1155,7 @@ def _fetch_via_cli(
     subcommand. Returns the compact hit list, or `None` on ANY failure — script
     not found, non-zero exit, malformed JSON, timeout — never raises. Never falls
     back to `sys.executable -m evermatter`: this hook's interpreter is not assumed to
-    have `exomem` importable."""
+    have `evermatter` importable."""
     script = shutil.which("evermatter") or shutil.which("exomem") or shutil.which("kb")
     if not script:
         return None
