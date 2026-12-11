@@ -74,7 +74,7 @@ class MembershipUnresolved(Exception):
 
 @dataclass(frozen=True)
 class MembershipOutcome:
-    """Non-Markdown membership with the proven scopes retained on an unresolved read."""
+    """Membership with proven scopes and, for metadata-only reads, any still possible scopes."""
 
     state: Literal["classified", "unresolved"]
     scope_ids: frozenset[str]
@@ -88,6 +88,8 @@ class MembershipOutcome:
         "artifact_mismatch",
         "companion_ambiguous",
     ] | None = None
+    # Includes the proven scopes. None means this outcome has no bound on unresolved membership.
+    possible_scope_ids: frozenset[str] | None = None
 
     def require_classified(self) -> frozenset[str]:
         if self.state == "classified":
@@ -402,7 +404,9 @@ def _evaluate_markdown_scopes(subject: MarkdownSubject, policy: Policy) -> froze
     return frozenset(matched)
 
 
-def evaluate_path_selectors(vault_root: Path, rel_path: str, policy: Policy) -> frozenset[str]:
+def evaluate_path_selectors(
+    vault_root: Path, rel_path: str, policy: Policy, *, known_directory: bool = False,
+) -> frozenset[str]:
     """The scopes a page at `rel_path` has from its path alone, before any content exists.
 
     Path and ref selectors, a registry binding, and the residual scope when nothing else
@@ -418,7 +422,7 @@ def evaluate_path_selectors(vault_root: Path, rel_path: str, policy: Policy) -> 
     )
     return _complete(
         policy, matched, classified=_classified_by_registry(vault_root, rel_path, assigned, policy),
-        directory=lambda: _is_directory(vault_root, rel_path),
+        directory=lambda: known_directory or _is_directory(vault_root, rel_path),
     )
 
 
@@ -470,6 +474,7 @@ def evaluate_path_only(
     proposed_companion: companions.BoundCompanion | None = None,
     artifact_copy: reserved_paths.GenericFileCopy | None = None,
     resolve_bytes: bool = True,
+    include_possible_scopes: bool = False,
 ) -> MembershipOutcome:
     """Classify a non-Markdown item's path/ref membership without reading it.
 
@@ -489,6 +494,8 @@ def evaluate_path_only(
 
     `resolve_bytes=False` proves only metadata-free selectors. Unknown identity
     or semantic selectors, including exclusions, retain explicit uncertainty.
+    `include_possible_scopes` also checks whether the residual scope can apply
+    when those selectors cannot be decided.
     """
     if policy.empty or not policy.scopes:
         return MembershipOutcome("classified", frozenset())
@@ -496,6 +503,10 @@ def evaluate_path_only(
     dependency = None
     inherited = frozenset()
     missing_metadata = not resolve_bytes and document_containers.in_payload_tree(rel_path)
+    possible: set[str] | None = None
+    if not resolve_bytes and include_possible_scopes:
+        # An unverified parent may supply any scope. The path below still proves its own matches.
+        possible = set(policy.scopes) if missing_metadata else set()
     if resolve_bytes:
         try:
             dependency = document_containers.parent_for_path(vault_root, rel_path, artifact_copy=artifact_copy)
@@ -542,6 +553,8 @@ def evaluate_path_only(
             )
             if not positive or semantic_exclusion:
                 missing_metadata = True
+                if possible is not None:
+                    possible.add(scope_id)
                 continue
             matched.add(scope_id)
             continue
@@ -551,7 +564,11 @@ def evaluate_path_only(
         if _needs_frontmatter(scope):
             undecided.append((scope_id, scope))
     if missing_metadata:
-        return MembershipOutcome("unresolved", frozenset(matched), "metadata_required")
+        # If no scope is definite, the residual scope can apply when all remaining selectors miss.
+        possible_ids = classified(matched).scope_ids | possible if possible is not None else None
+        return MembershipOutcome(
+            "unresolved", frozenset(matched), "metadata_required", possible_scope_ids=possible_ids,
+        )
     if undecided:
         if assigned is not None and proposed_companion is None:
             try:

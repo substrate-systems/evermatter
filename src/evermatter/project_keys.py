@@ -590,13 +590,19 @@ class InvalidProjectFolderError(ValueError):
 def require_portable_folder(folder: object) -> str:
     """`folder` when it is the name the vault's own writer would give it, else refuse.
 
-    The rule is the note writer's (`vault.corrected_title_name`): one segment, NFC, no character
+    The rule is the note writer's (`vault.corrected_title_name`): one segment, NFKC, no character
     a platform or the wikilink grammar refuses, no leading dot, no trailing dot or space, and no
-    reserved device name.
+    reserved device name. A refusal names the spelling the writer would use, when there is one.
     """
-    if not isinstance(folder, str) or not folder or corrected_title_name(folder).name != folder:
+    if not isinstance(folder, str) or not folder:
         raise InvalidProjectFolderError(
             f"INVALID_PROJECT_FOLDER: project folder {folder!r} is not one portable folder name"
+        )
+    portable = corrected_title_name(folder).name
+    if portable != folder:
+        hint = f"; name it {portable!r} instead" if portable else ""
+        raise InvalidProjectFolderError(
+            f"INVALID_PROJECT_FOLDER: project folder {folder!r} is not one portable folder name{hint}"
         )
     return folder
 

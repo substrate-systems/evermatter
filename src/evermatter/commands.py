@@ -6688,9 +6688,11 @@ def _list_directory_payload(
     if limit is not None:
         payload["truncated"] = result.truncated
         payload["next_cursor"] = (
-            list_directory_module.encode_cursor(listing, recursive, result.entries[-1])
-            if result.truncated and result.entries else None
+            list_directory_module.encode_cursor(listing, recursive, result.resume_after)
+            if result.resume_after is not None else None
         )
+        if result.truncated and result.resume_after is None:
+            payload["outcome"] = "This listing is partial. Evermatter could not continue it. Ask for the page again."
     return payload
 
 
@@ -6901,7 +6903,8 @@ def op_delete(
 
         keep = egress_module.restricted_release_filter(vault_root)
         if not list_directory_module._withheld_target(
-            vault_root, rel, keep, True, {}, is_dir=True
+            vault_root, rel, keep, True, {}, is_dir=True,
+            path_concealed=egress_module.browse_path_concealment(vault_root),
         ):
             raise ValueError(_FOLDER_DELETE_REFUSAL)
         if confirm:

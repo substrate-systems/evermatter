@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import time
+import unicodedata
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -111,8 +112,8 @@ class DeleteFileValidation:
 
 
 def planned_trash_path(vault_root: Path, rel_path: str, now: dt.datetime) -> str:
-    """The vault-relative trash path `rel_path` takes at `now`, before any collision suffix."""
-    sanitized = managed_relative(rel_path).replace("/", "__")
+    """Choose the exact Trash path before a preview, held rename, or receipt uses it."""
+    sanitized = unicodedata.normalize("NFKC", managed_relative(rel_path).replace("/", "__"))
     name = trash_metadata.preserve_floor(rel_path, f"{now.strftime('%H%M%S')}-{sanitized}")
     trash_dir = kb_root(vault_root) / TRASH_SUBPATH / now.strftime("%Y-%m-%d")
     return (trash_dir / name).relative_to(vault_root).as_posix()
@@ -199,8 +200,16 @@ def _delete_file_local(
     evicted_original = None
     try:
         if store_writer is None:
+            _, logical = resolve_under_vault(vault_root, path, refuse_withheld=True)
+            physical, refusal = reserved_paths.physical_spelling(vault_root, logical)
+            if refusal is not None:
+                from .get_page import path_withheld
+
+                if path_withheld(vault_root, logical):
+                    raise DeleteFileError("NOT_FOUND", f"path does not exist: {logical}")
+                raise DeleteFileError(*refusal)
             abs_path, rel_path = resolve_under_vault(
-                vault_root, path, must_exist=True, must_be_file=True, refuse_withheld=True
+                vault_root, physical or path, must_exist=True, must_be_file=True, refuse_withheld=True
             )
         else:
             abs_path, rel_path = store_targets.resolve_existing(vault_root, path)
@@ -243,7 +252,7 @@ def _delete_file_local(
             # that acquiring a file runs first: a family that the store holds is still its owner's.
             raise reserved_paths.ReservedPathLeafError("RESERVED_PATH")
         if evicted_original is None and not stored_page:
-            reserved_paths.inspect_generic_file(vault_root, rel_path)
+            reserved_paths.inspect_generic_file(vault_root, rel_path, physical=True)
     except reserved_paths.ReservedPathLeafError as error:
         if error.code in {
             "CAPABILITY_UNAVAILABLE",
@@ -325,7 +334,7 @@ def _delete_file_local(
     prior_markdown: str | None = None
     if source_rel.lower().endswith(".md"):
         try:
-            snapshot = reserved_paths.read_generic_bytes(vault_root, source_rel)
+            snapshot = reserved_paths.read_generic_bytes(vault_root, source_rel, physical=True)
             catalog_before_hash = hashlib.sha256(snapshot.data).hexdigest()
             text = snapshot.data.decode("utf-8")
             prior_markdown = text
@@ -531,7 +540,9 @@ def _delete_file_local(
     if validate_only or expected_hash is not None:
         try:
             source_hash = (evicted_original.binary_sha256 if evicted_original is not None
-                           else hashlib.sha256(reserved_paths.read_generic_bytes(vault_root, rel_path).data).hexdigest())
+                           else hashlib.sha256(reserved_paths.read_generic_bytes(
+                               vault_root, rel_path, physical=True,
+                           ).data).hexdigest())
         except reserved_paths.ReservedPathLeafError as error:
             raise DeleteFileError(
                 "DELETE_FAILED", "delete source changed during canonical validation"

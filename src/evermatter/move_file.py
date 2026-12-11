@@ -19,6 +19,7 @@ import datetime as dt
 import hashlib
 import logging
 import time
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
@@ -73,6 +74,7 @@ from .vault import (
     read_guarded_text,
     resolve_under_vault,
     respell_new_path,
+    sibling_name_variants,
     walk_vault_md,
     write_log_entry,
 )
@@ -238,9 +240,8 @@ def _held_rename(
         # `old_rel` is always a source this call's caller has already resolved
         # to an existing on-disk spelling (including a macOS-origin NFD name
         # on a byte-exact filesystem); `physical=True` opens exactly that
-        # spelling rather than re-normalizing it away. `new_rel` -- the
-        # destination -- is a name being written, so it always takes the
-        # ordinary NFKC spelling.
+        # spelling rather than re-normalizing it away. The plan has also
+        # chosen `new_rel`, including any spelling that a rollback must restore.
         reserved_paths.move_generic_path(
             vault_root,
             old_rel,
@@ -879,10 +880,10 @@ def _refuse_reserved_destination(
         raise MoveFileError(code=code, reason=error.reason) from None
 
 
-def _refuse_taken_destination(vault_root: Path, new_rel: str) -> None:
+def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) -> None:
     """Refuse a file-mode destination that a file, a folder or an original holds, or that is reserved."""
     try:
-        reserved_paths.inspect_generic_path(vault_root, new_rel)
+        reserved_paths.inspect_generic_path(vault_root, new_rel, physical=True)
     except reserved_paths.ReservedPathLeafError as error:
         if error.code in {
             "CAPABILITY_UNAVAILABLE",
@@ -898,8 +899,11 @@ def _refuse_taken_destination(vault_root: Path, new_rel: str) -> None:
             raise MoveFileError(
                 "MOVE_FAILED", "held destination acquisition was refused"
             ) from None
-        # A pooled or evicted original holds its logical path with no file there.
-        if originals.is_note_path(new_rel) or not originals.available(vault_root, new_rel):
+        destination = PurePosixPath(new_rel)
+        # A spelling-only move may vacate its own matching leaf. Another matching leaf would make the result ambiguous.
+        variants = sibling_name_variants(vault_root / destination.parent, destination.name)
+        if (all(destination.with_name(name).as_posix() == replacing for name in variants)
+                and (originals.is_note_path(new_rel) or not originals.available(vault_root, new_rel))):
             return
     raise MoveFileError(
         code="DEST_EXISTS",
@@ -1094,7 +1098,28 @@ def _move_file_local(
         new_abs, new_rel = resolve_under_vault(vault_root, new_path)
     except VaultPathError as e:
         raise MoveFileError(code=e.code, reason=e.reason) from e
-    respelled = respell_new_path(vault_root, new_rel, replacing=old_rel)
+    destination = PurePosixPath(new_rel)
+    same_folder = destination.parent == PurePosixPath(old_rel).parent
+    keep_parent_spelling = False
+    if not store_read.serves(vault_root, new_rel):
+        # Choose the written leaf before publication. A rename within the source's folder already
+        # has an exact parent, so folding that parent could send it to a different folder.
+        folded = unicodedata.normalize("NFKC", new_rel)
+        if reserved_paths.changes_path_boundaries(new_rel, folded):
+            # A full-width solidus in a leaf would become a folder: refuse it rather than make one.
+            raise MoveFileError(
+                code="INVALID_PATH",
+                reason=f"destination holds a character that Unicode compatibility turns into a path separator: {new_rel}",
+            )
+        if PurePosixPath(folded).parent != destination.parent:
+            if not same_folder:
+                raise MoveFileError(
+                    "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
+                )
+            keep_parent_spelling = True
+        new_rel = destination.with_name(PurePosixPath(folded).name).as_posix()
+        new_abs = vault_root / new_rel
+    respelled = new_rel if keep_parent_spelling else respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:
         # Re-spelling led back to the file's own folder: only moving that
         # folder can change its spelling.
@@ -1266,7 +1291,7 @@ def _move_file_local(
             if (collision := store_read.case_refusal(vault_root, destination, vacated)) is not None:
                 raise MoveFileError(code=collision.code, reason=collision.message)
     else:
-        _refuse_taken_destination(vault_root, new_rel)
+        _refuse_taken_destination(vault_root, new_rel, old_rel)
     if not recovering_from_trash:
         _refuse_reserved_destination(vault_root, old_rel, new_rel, validate_only=validate_only)
 
