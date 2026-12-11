@@ -451,7 +451,10 @@ def test_validate_matches_across_mcp_cli_and_rest(
         headers={"Authorization": "Bearer sekret"},
     )
 
-    assert mcp_result.structured_content == direct
+    served = dict(mcp_result.structured_content)
+    # Only the MCP seam names the vault that answered (name-the-serving-vault); REST and CLI carry the leaf.
+    assert served.pop("store")["kind"] == "personal"
+    assert served == direct
     assert rest.status_code == 200, rest.text
     assert rest.json() == {"success": True, "data": direct}
 

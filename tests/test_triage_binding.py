@@ -18,6 +18,7 @@ from evermatter import (
     mutation_lock,
     review_ids,
     review_state,
+    serving_vault,
     writer_lease,
 )
 from evermatter.cli_ops import OpError
@@ -203,7 +204,7 @@ def test_busy_refusal_keeps_holder_age_and_caller_wait_in_diagnostics(wait_field
     message = reply["error"]["message"]
     assert message == (
         "Memory is busy with another change right now. Try again in about 5 seconds. "
-        "Nothing was saved."
+        "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
     )
     assert reply["error"]["diagnostics"] == {
         "holder_operation": "triage_memory", "holder_age_seconds": 120.1, "caller_wait_seconds": 4.3,
@@ -219,7 +220,7 @@ def test_busy_refusal_omits_unknown_holder_diagnostics() -> None:
     )
     assert reply["error"]["message"] == (
         "Memory is busy with another change right now. Try again in about 5 seconds. "
-        "Nothing was saved."
+        "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
     )
     assert reply["error"]["diagnostics"] == {"caller_wait_seconds": 0.0}
 

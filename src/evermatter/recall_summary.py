@@ -418,8 +418,12 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     """Set `user_summary` and `limits` on the final packet, on every door."""
+    from . import serving_vault
+
     limits = _limits(packet, empty_turn=empty_turn)
-    packet["user_summary"] = _user_summary(packet, limits, empty_turn=empty_turn)
+    summary = _user_summary(packet, limits, empty_turn=empty_turn)
+    # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.
+    packet["user_summary"] = f"{summary} {serving_vault.summary_suffix(mark_read_only=True)}" if summary else summary
     if limits:
         packet["limits"] = limits
 

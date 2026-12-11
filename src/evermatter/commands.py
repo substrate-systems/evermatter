@@ -70,6 +70,7 @@ from . import (
     query_log,
     retrieval_models,
     semantic_census,
+    serving_vault,
     source_capture,
     source_corrections,
     upload_tokens,
@@ -1768,8 +1769,8 @@ def op_bootstrap(
             },
             "compute_policy": compute_policy,
         },
-        # Which Evermatter this connector reaches: two connectors can share a display name.
-        "store": cloud_cell_module.store_identity(),
+        # Which vault this connector reaches: two connectors can share a display name. The MCP seam adds the same block.
+        "store": serving_vault.block(vault_root),
         "active_capabilities": active_descriptor.as_metadata(),
         # How much Evermatter should participate, as a behavioural contract the client can
         # follow directly. Deliberately tool-agnostic: `_filter_bootstrap_payload`
@@ -16844,6 +16845,39 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     if invocation_dispatches_write(command, kwargs):
         return True
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
+
+
+#: The selector adapters whose read form previews or plans a write: a closed set of the registry (egress adapters).
+_PREVIEW_ADAPTERS = frozenset({  # nosemgrep: ep-word-set -- closed adapter names of the selector registry.
+    "validation", "dry-run-default", "dry-run-opt-in", "apply-conditional",
+})
+
+
+def invocation_previews_write(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether a call that the lease serves as a read only validates, previews or plans a write.
+
+    A read-only vault refuses it as it refuses the write: a passing preview of a write that the
+    vault then refuses misleads the agent (OpenSpec name-the-serving-vault D11). The registry's
+    adapters decide; a command without a selector previews only through its `validate_only` form.
+    """
+    if command.read_only or not invocation_is_read_only(command, kwargs):
+        return False
+    selector = egress_module.selector_for_command(command.name)
+    if selector is None:
+        operation = kwargs.get("operation")
+        return kwargs.get("validate_only") is True or (
+            isinstance(operation, dict) and operation.get("validate_only") is True
+        )
+    value = _resolved_invocation_selector(command, kwargs, selector)
+    if not isinstance(value, str):
+        return False
+    adapter = egress_module.assert_selector_covered(command.name, selector, value)
+    if adapter == "import-conditional":
+        from .collection_store.import_modes import PREVIEW_MODES
+
+        request = kwargs.get("import_request")
+        return isinstance(request, dict) and request.get("mode") in PREVIEW_MODES
+    return adapter in _PREVIEW_ADAPTERS
 
 
 def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:

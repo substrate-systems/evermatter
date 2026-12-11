@@ -1,0 +1,284 @@
+## ADDED Requirements
+
+### Requirement: Only the operator makes a vault read-only
+
+A personal, hosted or Cloud vault SHALL serve read-only while its operator configuration says so. Every deployment kind SHALL read `EVERMATTER_VAULT_READ_ONLY` and `EVERMATTER_CLOUD_READ_ONLY`, and either one set to on SHALL turn the mode on. cellctl SHALL render the older name from `desired_state='read_only'`. The service SHALL read the mode once per process, so a change takes effect at the next start. No MCP call, `memory_settings` key, REST route or vault file SHALL set or clear the mode.
+
+#### Scenario: A personal install serves read-only
+
+- **WHEN** the operator starts a personal install with `EVERMATTER_VAULT_READ_ONLY=1`
+- **THEN** the vault refuses new writes and serves reads
+
+#### Scenario: The older setting still works
+
+- **WHEN** the operator starts a personal install with `EXOMEM_CLOUD_READ_ONLY=1`
+- **THEN** the vault serves read-only
+
+#### Scenario: A Cloud cell reads both names
+
+- **WHEN** a Cloud cell starts with `EVERMATTER_VAULT_READ_ONLY=1` and without `EVERMATTER_CLOUD_READ_ONLY`
+- **THEN** the cell serves read-only
+
+#### Scenario: cellctl sets the Cloud mode
+
+- **WHEN** cellctl reconciles a cell whose `desired_state` is `read_only`
+- **THEN** the cell restarts and serves read-only
+
+#### Scenario: A mode change waits for a restart
+
+- **WHEN** the operator removes the setting while the service runs
+- **THEN** the vault keeps serving read-only until the service starts again
+
+#### Scenario: An agent cannot change the mode
+
+- **WHEN** an agent calls `memory_settings` or any other MCP tool to turn the mode off
+- **THEN** no call changes the mode, and the vault still refuses new writes
+
+### Requirement: Every writer of a managed install reads the same settings
+
+On a managed install, a process whose environment lacks a serving-vault setting SHALL read that setting from the install's `service.env`, through the loader that the hooks use. It SHALL do so only when its vault is the install's default vault, which the install manifest names without reading the file. A process on another vault SHALL log one warning and use its own environment. In-process CLI writers SHALL therefore refuse new writes as the service does.
+
+#### Scenario: A CLI writer honours the service's mode
+
+- **WHEN** `service.env` sets `EVERMATTER_VAULT_READ_ONLY=1`, and a CLI command writes to the same vault without that setting in its environment
+- **THEN** the command is refused with `VAULT_READ_ONLY` and the vault is unchanged
+
+#### Scenario: A CLI writer on another vault is not affected
+
+- **WHEN** a CLI command writes to a vault other than the install's default vault
+- **THEN** the command ignores the settings in `service.env`, logs one warning and reads its own environment
+
+### Requirement: The managed fallback never leaves the mode off by mistake
+
+When `service.env` exists but cannot be read, a CLI process on the default vault whose environment lacks the mode SHALL turn the mode on and log one warning that names the file. It SHALL do the same when the file's spellings of a mode setting disagree. The label and the primary SHALL fail soft as before. Where the platform has no `service.env` path, as on Windows, a CLI process SHALL read the mode from its own environment only.
+
+#### Scenario: An unreadable service file refuses writes
+
+- **WHEN** `service.env` exists but cannot be read, and a CLI command writes without the mode in its environment
+- **THEN** the command is refused with `VAULT_READ_ONLY`, and the log names the file
+
+#### Scenario: Two spellings disagree
+
+- **WHEN** `service.env` sets `EVERMATTER_VAULT_READ_ONLY=0` and `EXOMEM_VAULT_READ_ONLY=1`
+- **THEN** a CLI writer that falls back to the file serves read-only and logs a warning
+
+#### Scenario: Windows reads the process environment only
+
+- **WHEN** a CLI command runs on Windows, where no `service.env` path exists
+- **THEN** it reads the mode from its own environment only
+
+### Requirement: A Cloud cell's operator switch survives the billing state
+
+The per-cell Helm map SHALL hold a `readOnly` field, which cellctl SHALL render as `EVERMATTER_CLOUD_READ_ONLY`, the setting that every cell image reads. It SHALL be the operator's switch for a cutover and a rollback, because the entitlement sweep can overwrite `desired_state`. A cell that billing makes read-only through `desired_state` SHALL keep refusing through the older setting and SHALL drain its admitted work. Its refusal SHALL name no primary unless the map gives one.
+
+#### Scenario: The sweep does not undo a cutover
+
+- **WHEN** the operator sets `readOnly` for a cell in the Helm map, and the entitlement sweep later moves its `desired_state` out of `read_only`
+- **THEN** the cell keeps serving read-only
+
+#### Scenario: A past-due cell refuses without a primary
+
+- **WHEN** billing sets a cell's `desired_state` to `read_only`, and the Helm map gives the cell no primary
+- **THEN** the cell refuses new writes with `VAULT_READ_ONLY`, names no primary, and drains its admitted work
+
+### Requirement: An unknown setting value turns the mode on
+
+The values `1`, `true`, `yes` and `on` SHALL turn the mode on. The values `0`, `false`, `no` and `off`, an empty value and an absent setting SHALL leave it off. The comparison SHALL ignore case and surrounding space. Any other value SHALL turn the mode on, and the service SHALL log one warning that names the setting.
+
+#### Scenario: A mistyped value refuses writes
+
+- **WHEN** the operator starts a personal install with `EVERMATTER_VAULT_READ_ONLY=ture`
+- **THEN** the vault serves read-only
+- **AND** the log names `EVERMATTER_VAULT_READ_ONLY` and the value it could not read
+
+#### Scenario: An explicit off value takes writes
+
+- **WHEN** the operator starts a personal install with `EVERMATTER_VAULT_READ_ONLY=Off`
+- **THEN** the vault takes writes
+
+### Requirement: Read-only mode refuses new work before any work
+
+In read-only mode the dispatcher SHALL refuse every invocation that the command registry does not classify as a read, and every invocation that writes outside the writer. A write-intake replay of a row that the vault admitted before the mode began is not new work, and the dispatcher SHALL serve it. The refusal SHALL come before the write intake, the writer lease and any vault access. It SHALL leave the vault, the write intake and the idempotency store unchanged.
+
+#### Scenario: A note write is refused
+
+- **WHEN** an agent calls `create_note` on a read-only vault
+- **THEN** the call is refused with `VAULT_READ_ONLY`
+- **AND** the vault, the write intake and the idempotency store are unchanged
+
+#### Scenario: A write outside the writer is refused
+
+- **WHEN** an agent calls `save_source` with a link to fetch on a read-only vault
+- **THEN** the call is refused with `VAULT_READ_ONLY` and no fetch starts
+
+### Requirement: Validation and preview of a write are refused too
+
+In read-only mode the dispatcher SHALL also refuse the validation, preview and dry-run forms of a write, so that validation rejects every write that commit would reject. The registry's selector adapters SHALL decide the forms: `validation`, the dry runs of `dry-run-default` and `dry-run-opt-in`, the non-applying form of `apply-conditional`, the `preview` mode of `import-conditional`, and the `validate_only` forms of `edit_memory`, `remember` and `replace_memory`.
+
+#### Scenario: A validation call is refused
+
+- **WHEN** an agent calls `edit_note` with `preview` set on a read-only vault
+- **THEN** the call is refused with `VAULT_READ_ONLY` before the edit is validated
+
+#### Scenario: An import preview is refused
+
+- **WHEN** an agent asks for the `preview` mode of a records import on a read-only vault
+- **THEN** the call is refused with `VAULT_READ_ONLY`
+
+#### Scenario: A maintenance dry run is refused and its audit is served
+
+- **WHEN** an agent asks for the default dry run of `maintenance.fix` on a read-only vault
+- **THEN** the call is refused with `VAULT_READ_ONLY`
+- **AND** `maintenance.audit` with the same categories is served and lists the findings
+
+### Requirement: Reads stay served and say they come from a read-only vault
+
+In read-only mode the service SHALL serve every command that the registry declares read-only and every selector value that the registry marks as a read. It SHALL serve the `status` mode of a records import and the non-writing forms of the `save-conditional` and `question-conditional` adapters. Every MCP object result SHALL carry `store.read_only` with the value `true`. Derived and machine-local state, such as search indexes, caches and usage counts, MAY change.
+
+#### Scenario: A read is served from a read-only vault
+
+- **WHEN** an agent calls `read_page` on a read-only vault
+- **THEN** the page is returned and `store.read_only` is `true`
+
+#### Scenario: A records query is served
+
+- **WHEN** an agent calls `query_records` on a read-only vault
+- **THEN** the rows are returned and `store.read_only` is `true`
+
+#### Scenario: An import status is served
+
+- **WHEN** an agent asks for the `status` mode of a records import on a read-only vault
+- **THEN** the import's status is returned
+
+### Requirement: Admitted work drains in read-only mode
+
+Work that the vault admitted before the mode began SHALL complete and land: queued write-intake rows, queued media jobs, pending projections, open link fetches and upload sessions whose bytes all arrived. Because the service reads the mode once per process, every such item SHALL be one that a writable process admitted. In the mode, the write intake SHALL keep no new row. No write-intake row SHALL end as failed with either read-only code.
+
+#### Scenario: A queued save lands after the switch
+
+- **WHEN** the write intake holds a queued save and the operator restarts the service in read-only mode
+- **THEN** the drainer replays the save, and it lands in the vault
+
+#### Scenario: Queued media and projections finish
+
+- **WHEN** a media job is queued and a projection is pending as the service starts in read-only mode
+- **THEN** both complete and change the vault as they would without the mode
+
+#### Scenario: A refused write is not kept
+
+- **WHEN** a covered save is refused with `VAULT_READ_ONLY`
+- **THEN** the write intake stores no row for it
+
+#### Scenario: A replay never fails on the mode
+
+- **WHEN** a replay or a redeem of a write-intake row meets a read-only refusal
+- **THEN** the row stays queued or kept, and never ends as failed with `VAULT_READ_ONLY` or `CLOUD_CELL_READ_ONLY`
+
+### Requirement: A refused redeem carries the kept save's call
+
+In read-only mode the dispatcher SHALL refuse a redeem of a kept save like any new write, and the kept row SHALL stay kept. The refusal SHALL carry `error.call`, the kept save's public tool and arguments with the redeem's overrides merged, only when the caller owns the row, the call fits the write-outcome byte bound and it names no handle that lives only on this vault. Otherwise the refusal SHALL say that the save stays held on this vault.
+
+#### Scenario: A redeem is refused with the call to resend
+
+- **WHEN** an agent redeems a kept `create_note` save on a read-only vault
+- **THEN** the call is refused with `VAULT_READ_ONLY`, `error.call` holds `create_note` and the kept arguments, and the row stays kept
+
+#### Scenario: A call that cannot travel stays held
+
+- **WHEN** an agent redeems a kept save that names an upload handle, or a save that another caller owns
+- **THEN** the refusal carries no `error.call`, says that the save stays held on this vault, and the row stays kept
+
+### Requirement: Reads report the admitted work still pending
+
+While the vault serves read-only, `store.pending` SHALL count the admitted items that have not landed: queued write-intake rows, queued media jobs, pending projections, open link fetches and open upload commits. The service SHALL refresh the count off the result path, at most once per interval. `pending` SHALL be `null`, never 0, while the count or any part of it is unknown. An export SHALL keep its own drain and its drained-export proof, whatever `pending` says.
+
+#### Scenario: A read shows the drain
+
+- **WHEN** an agent reads from a read-only vault whose intake holds two queued saves
+- **THEN** `store.pending` is 2, and it reaches 0 after both saves land and the count is refreshed
+
+#### Scenario: An unreadable count stays unknown
+
+- **WHEN** the media job store cannot be read while the count is refreshed
+- **THEN** `store.pending` is `null`, not 0
+
+#### Scenario: A resumed upload keeps the drain open
+
+- **WHEN** the service starts in read-only mode with an upload session whose bytes all arrived
+- **THEN** `store.pending` counts the session until its commit lands
+
+### Requirement: Reads report the work that the mode holds
+
+While the vault serves read-only, `store.held` SHALL count the kept saves and the parked import stages. They wait for a person or the operator and never drain on their own. `held` SHALL follow the refresh and unknown rules of `pending`. No result or status SHALL present the drain as finished while `pending` or `held` is above 0 or `null`.
+
+#### Scenario: Held work keeps the drain open
+
+- **WHEN** a read-only vault has no queued work, one kept save and one parked import stage
+- **THEN** `store.pending` is 0 and `store.held` is 2, and nothing says that the drain has finished
+
+### Requirement: Scheduled work starts no new canonical write
+
+While the mode is on, no scheduled or background job SHALL start a new write of canonical vault content. A job that would SHALL defer until a process without the mode runs it. Import filing SHALL park with the read-only need. The mode SHALL govern only Evermatter's own processes.
+
+#### Scenario: A scheduled job defers
+
+- **WHEN** a scheduled job that writes notes comes due on a read-only vault
+- **THEN** the job writes nothing and runs once a process without the mode starts
+
+### Requirement: The refusal names the primary vault
+
+The refusal SHALL carry the code `VAULT_READ_ONLY` and no `retry`. Its message SHALL say that nothing was saved and name this vault. With a configured primary, it SHALL carry `error.primary` with the primary's `label`, `address` and `vault_id`, and the message SHALL state rule 1 of `serving-vault-identity` for that `vault_id`. Without a primary, the message SHALL tell the agent to tell the person and write nothing elsewhere.
+
+#### Scenario: The refusal points at the primary
+
+- **WHEN** a vault labelled "Archive vault" serves read-only, with a primary labelled "Home notes" at `https://memory.example.org/mcp`, and refuses a write
+- **THEN** `error.code` is `VAULT_READ_ONLY`, and `error.primary` holds that label, that address and the primary's `vault_id`
+- **AND** the message tells the agent to send the same call once through the memory connector whose results show that `vault_id`, and through no other connector
+
+#### Scenario: No primary is configured
+
+- **WHEN** a read-only vault without a primary refuses a write
+- **THEN** the refusal carries no `error.primary`
+- **AND** the message tells the agent to tell the person and write nothing elsewhere
+
+### Requirement: The primary comes from operator configuration
+
+Every deployment kind SHALL read the primary from `EVERMATTER_PRIMARY_VAULT_LABEL`, `EVERMATTER_PRIMARY_VAULT_ADDRESS` and `EVERMATTER_PRIMARY_VAULT_ID`. The primary SHALL count as configured only when all three are valid. The label SHALL follow the vault label's rule. The address SHALL be an absolute `http` or `https` URL of at most 200 printable ASCII bytes, with no space, quote or backslash. The id SHALL take the form of a `store.vault_id`: a UUID or a cell id.
+
+#### Scenario: An invalid address counts as no primary
+
+- **WHEN** the operator sets the primary address to `memory.example.org` without a scheme
+- **THEN** the service starts, logs one warning naming `EVERMATTER_PRIMARY_VAULT_ADDRESS`, and refuses writes as without a primary
+
+#### Scenario: A primary without an id counts as no primary
+
+- **WHEN** the operator sets the primary label and address but no primary vault id
+- **THEN** the refusal carries no `error.primary`, and the log names `EVERMATTER_PRIMARY_VAULT_ID`
+
+### Requirement: Both read-only codes name one refusal
+
+New refusals SHALL carry `VAULT_READ_ONLY`. Every reader of a refusal code SHALL treat `CLOUD_CELL_READ_ONLY` and `VAULT_READ_ONLY` as the same refusal, and every list or map that names one SHALL name both. Stored write-intake rows and parked imports SHALL keep the code they hold. A requirement that names `CLOUD_CELL_READ_ONLY`, or a cloud cell's read-only mode, describes this mode.
+
+#### Scenario: An import parks on either code
+
+- **WHEN** a filing call of a parked import is refused with `VAULT_READ_ONLY`, and another with `CLOUD_CELL_READ_ONLY`
+- **THEN** both imports park with the read-only need and keep their stored calls
+
+#### Scenario: A stored row keeps the old code
+
+- **WHEN** the write intake reads a row stored with `error_code='CLOUD_CELL_READ_ONLY'`
+- **THEN** it treats the row as refused by the read-only mode
+
+### Requirement: The new code keeps the old code's HTTP statuses
+
+The dispatcher and the personal REST facade SHALL answer `VAULT_READ_ONLY` with status `400`, and the upload routes SHALL answer it with `503`, as they answer `CLOUD_CELL_READ_ONLY` today.
+
+#### Scenario: The REST facade keeps its status
+
+- **WHEN** a read-only personal install refuses a write through the personal REST facade
+- **THEN** it answers `400` with `VAULT_READ_ONLY`
+
+#### Scenario: An upload route keeps its status
+
+- **WHEN** a read-only Cloud cell receives a `POST /upload` with a valid ticket
+- **THEN** it answers `503` with `VAULT_READ_ONLY` and leaves the ticket unspent

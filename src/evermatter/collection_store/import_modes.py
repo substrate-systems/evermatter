@@ -8,6 +8,8 @@ from __future__ import annotations
 
 #: Modes that write nothing. Lease and egress classify these as reads and every other mode as a mutation.
 READ_ONLY_MODES = frozenset({"preview", "status"})
+#: The read modes whose answer plans a later write: a read-only vault refuses them (OpenSpec name-the-serving-vault D11).
+PREVIEW_MODES = frozenset({"preview"})  # nosemgrep: ep-word-set -- the request grammar fixes these modes.
 #: Each mode's required and optional request fields.
 MODE_FIELDS = {
     # A preview derives the format from the file when it names none, and only a preview without a collection takes

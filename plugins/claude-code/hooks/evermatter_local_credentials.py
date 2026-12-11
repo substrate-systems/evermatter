@@ -187,12 +187,24 @@ def service_env_value(name: str, path: Path | None) -> str:
     The file's EXOMEM_ and KB_MCP_ names fill an unset EVERMATTER_ name. When the file sets
     EXOMEM_X and EVERMATTER_X to different values it returns nothing: it never picks one.
     """
+    status, value = service_env_lookup(name, path)
+    return value if status == "set" else ""
+
+
+def service_env_lookup(name: str, path: Path | None) -> tuple[str, str]:
+    """`service_env_value` with its outcome: `set`, `absent`, `unreadable` or `conflict`, and the value when set.
+
+    A caller that must fail closed tells an unreadable file and disagreeing spellings apart from
+    an absent value; `service_env_value` folds all three into "" for the hooks, which fail softly.
+    """
     if path is None:
-        return ""
+        return "absent", ""
     try:
         text = path.read_text(encoding="utf-8").lstrip("\ufeff")
-    except Exception:  # noqa: BLE001 — hooks must fail softly
-        return ""
+    except FileNotFoundError:
+        return "absent", ""
+    except Exception:  # noqa: BLE001 — hooks must fail softly; the caller decides what unreadable means
+        return "unreadable", ""
     found: dict[str, str] = {}
     for candidate in (
         name,
@@ -209,8 +221,8 @@ def service_env_value(name: str, path: Path | None) -> str:
                 value = value[1:-1]
             found[candidate] = value.strip()
     if _rename_aliases(found):
-        return ""
-    return found.get(name, "")
+        return "conflict", ""
+    return ("set", found[name]) if name in found else ("absent", "")
 
 
 def rest_key() -> tuple[str, str]:

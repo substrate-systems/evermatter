@@ -1,0 +1,109 @@
+## 1. Serving-vault block
+
+- [x] 1.1 Add `src/evermatter/serving_vault.py`. It reads the label, the three primary settings and the mode once per process, validates them, and logs one warning per invalid setting.
+- [x] 1.2 Build the `store` block there from `cloud_cell.store_identity()` and `vault_id`: the cell id on Cloud, and the cached `store_id` on a personal or hosted install.
+- [x] 1.3 While no store exists, look for it at most once per fixed interval and return `null` in between. Never read the store once per result.
+- [x] 1.4 In `command_surface.py`, add the block to every JSON-object MCP result: successes, `agent_refusal_result` and failure envelopes. Place it after the leaf's fields and before the notices.
+- [x] 1.5 Pass a non-object result, and a result whose output schema refuses another key (`server._takes_another_key`), unchanged.
+- [ ] 1.6 Find each published tool that returns a top-level `store` key or a non-object result. Rename the key or return an object, and list each case in the PR.
+- [x] 1.7 Make bootstrap (`commands.py`, the `store` field) use the module, so CLI and MCP bootstrap carry the same block.
+- [x] 1.8 Count the block's wire cost in `record_page.wrapper_reserve()` and in every other leaf that sizes a result for the MCP wire.
+- [x] 1.9 Keep the compact bootstrap core, with the widest block, within its 15,000-byte ceiling, and never raise it. Move reference detail into its sections to make room, and record the sizes in design.md.
+- [x] 1.10 End the write `user_summary` in `mutation_terminal.py` with the label, or the store name when no label is set, read at render time.
+- [x] 1.11 End the recall `user_summary` in `recall_summary.py` the same way, and add ", read-only" inside the parentheses on a read-only vault.
+
+## 2. Cloud per-cell settings
+
+- [x] 2.1 Add the value map `cellctl.servingVaultCellSettings` to `infra/helm/platform/values.yaml` and `values.schema.json`. Key it by cell id, with the optional fields `label`, `primaryLabel`, `primaryAddress`, `primaryVaultId` and `readOnly`. Comment it as the neighbouring per-cell maps are commented.
+- [x] 2.2 Pass the map to cellctl as JSON in `templates/cellctl.yaml`, beside `CELLCTL_LINK_ACQUISITION_CELL_SETTINGS`.
+- [x] 2.3 Read the map in `infra/cellctl/src/cellctl/main.py`, and validate it in `reconcile.py` with the cell id rule and D4's value rules. Refuse an unknown field and a partial primary.
+- [x] 2.4 Carry each cell's entry into its spec in `manifests.py`. Render the label, the three primary settings and, for `readOnly: true`, `EVERMATTER_CLOUD_READ_ONLY=1` through `spec.env_name()`, because older cell images read only that name.
+- [x] 2.5 Admit the four new names in the chart's `servingEnvironment` policy beside the older read-only name, and check their values wherever the policy checks other per-cell values.
+- [x] 2.6 Add cellctl tests: an entry renders its settings for its cell only, an invalid entry is refused at load, and a change re-renders only its cell. A cell with `readOnly` stays read-only after its `desired_state` leaves `read_only`.
+
+## 3. Vault read-only mode
+
+- [x] 3.1 Move the mode into the serving-vault module. Every deployment kind reads `EVERMATTER_VAULT_READ_ONLY` and `EVERMATTER_CLOUD_READ_ONLY`, once per process.
+- [x] 3.2 Parse the setting as the spec says: known on and off values, and any other value turns the mode on with a warning.
+- [x] 3.3 On a managed install, read each serving-vault setting that the environment lacks from `service.env`, through `service_env_path` and `service_env_value`. Do so only when the process's vault is the install's default vault, known without reading the file. For another vault, log one warning and use the process environment. Make the loader report an unreadable file and disagreeing spellings apart from an absent value, and turn the mode on for either. On Windows, read the mode from the process environment only.
+- [x] 3.4 Point every caller of `cloud_cell.cloud_read_only_enabled()` at the module: `writer_lease.py`, `write_intake_kept.py` and `server_transfer.py`.
+- [x] 3.5 Change `_cloud_read_only_guard` in `writer_lease.py` to refuse with `VAULT_READ_ONLY`. Keep its place before the write intake and the writer lease.
+- [x] 3.6 Make the guard serve a drainer replay of a queued write-intake row, and add a one-line comment that names admitted work as the reason.
+- [x] 3.7 Make the guard refuse the validation, preview and dry-run forms that D11 lists, read from the registry adapters. Add no command list.
+- [ ] 3.8 List every refused form with its read counterpart in the PR, and name any form that has none.
+- [x] 3.9 Build the refusal in the module: the message with rule 1, `error.primary` with `label`, `address` and `vault_id` when a primary is configured, and no `retry`.
+- [x] 3.10 Make every reader accept both codes: `import_filing.py` (`_READ_ONLY`), the write-intake readers, the Cloud rehearsal (`infra/cloud-rehearsal/src/cloud_rehearsal/scenarios.py`), and any list of busy or unavailable codes.
+- [x] 3.11 Make sure that no write-intake row ends as `failed` with either read-only code. A refused replay leaves its row queued.
+- [x] 3.12 Refuse a redeem of a kept save with `VAULT_READ_ONLY` and `error.call`: the kept save's public tool and arguments, with the redeem's overrides merged. Keep the row `kept`. Make the redeem's ownership check first, and carry the call only within `OUTCOME_LIMIT_BYTES` and with no local handle. Otherwise say that the save stays held on this vault.
+- [x] 3.13 Add the `pending` count to the module from the intake drainer's open saves, the media job store's queued jobs and the projector's queued intents. Add the `held` count from the kept rows and the unfinished import stages. Count open link fetches and open upload commits in `pending`. Refresh both off the result path, at most once per fixed interval, and keep `null` for an unknown or partial count.
+- [x] 3.14 Make sure that no result or status says that the drain has finished while `pending` or `held` is above 0 or `null`.
+- [x] 3.15 Answer `VAULT_READ_ONLY` from the upload routes in `server_transfer.py`, with status `503` as today.
+- [x] 3.16 Keep status `400` for the new code in `cli_ops.http_status_for` and the personal REST facade.
+- [x] 3.17 Find every scheduled or background job that starts a canonical write outside a drainer replay, a media job or a projection. Make each one defer while the mode is on.
+- [x] 3.18 Document the five settings in `env.example` and in `docs/runbooks/cloud-upload-handoff.md`, where the runbook names the read-only setting.
+
+## 4. Agent guidance
+
+- [x] 4.1 Measure the room in `SERVER_INSTRUCTIONS` and in the compact bootstrap core. Leave all three rules out of the server instructions.
+- [x] 4.2 End every failed-write message except a read-only refusal with rule 2, one sentence defined once. Add rule 3 to the compact bootstrap core.
+- [x] 4.3 Add the three rules to `src/evermatter/_scaffold/_Schema/SKILL.md`, next to the store rule. State that rule 1 takes precedence over "write nothing elsewhere" for a `VAULT_READ_ONLY` refusal that names a primary.
+- [x] 4.4 Restore the store rule and add the three rules in each standalone workflow skill under `src/evermatter/_scaffold/_Schema/workflow-skills/`.
+- [x] 4.5 Run `tests/test_scaffold_no_leak.py`, refresh the skill-contract stamps with `scripts/refresh-skill-contract.py`, and regenerate the plugin copies with `scripts/cloud-plugin.py build`. Then run `scripts/cloud-plugin.py check`.
+
+## 5. Scoped tests: the read-only mode
+
+Each test runs on a personal install with `EVERMATTER_VAULT_READ_ONLY=1` in temporary state, unless it names Cloud.
+
+- [x] 5.1 A dispatcher write (`create_note`) is refused with `VAULT_READ_ONLY`. The vault, the write intake and the idempotency store stay unchanged.
+- [x] 5.2 `edit_note` with `preview` set is refused before the edit is validated.
+- [x] 5.3 A records import is refused in its `preview` mode and served in its `status` mode.
+- [x] 5.4 `maintenance.fix` is refused in its default dry run, and `maintenance.audit` is served. One command of each other refused adapter in D11 is refused in its preview form.
+- [x] 5.5 Each write outside the writer is refused: `save_source` with a link to fetch, an adoption filing without waiting, a dispatch write, and a transfer cancel.
+- [x] 5.6 The personal REST facade refuses a write with status `400` and `VAULT_READ_ONLY`.
+- [ ] 5.7 On a read-only Cloud cell, `POST /upload` and each tus session route answer `503` with `VAULT_READ_ONLY`, and the ticket stays unspent.
+- [x] 5.8 A queued save in the intake when the service starts read-only lands. A refused covered save keeps no row.
+- [ ] 5.9 A queued media job and a pending projection complete after a read-only start.
+- [x] 5.10 No intake row ends as `failed` with either read-only code. A refused redeem carries `error.call` with the merged kept call, and its row stays `kept`.
+- [x] 5.11 `store.pending` counts two queued saves, reaches 0 after they land, and is `null` while the media job store cannot be read.
+- [x] 5.12 `store.held` counts one kept save and one parked import stage, and nothing says that the drain has finished while it is above 0.
+- [ ] 5.13 An import parks with the read-only need on either code, and a stored intake row with the old code reads as a read-only refusal.
+- [x] 5.14 A background job that starts canonical writes, found in 3.17, defers while the mode is on.
+- [ ] 5.15 A Cloud cell honours either setting name. A cell that `desired_state` alone makes read-only refuses without a primary, names one when the map gives it, and drains its admitted work.
+- [x] 5.16 A CLI writer refuses a write when `service.env` sets the mode for its vault, and ignores the file for another vault. It also refuses when `service.env` exists but cannot be read, and when its spellings of the mode disagree.
+- [x] 5.17 An unknown setting value turns the mode on and logs the setting name.
+- [ ] 5.18 No `memory_settings` key and no MCP tool changes the mode.
+- [x] 5.19 The refusal names the primary with its `vault_id` when one is configured. Without one, or with an invalid address or id, it tells the agent to tell the person.
+
+## 6. Tests: results carry the store block
+
+- [x] 6.1 `read_page`, `search_memory`, `query_records` and `recall_context` results carry the same block on a labelled personal install.
+- [x] 6.2 On a read-only vault, the same reads are served and carry `store.read_only: true` and `pending`.
+- [x] 6.3 An MCP refusal carries the block.
+- [x] 6.4 `vault_id` is `null` before the store exists, the store is probed at most once per interval, and `store_id` appears after the first writer open. A takeover keeps it.
+- [x] 6.5 The recall summary ends with the label, with "(<label>, read-only)" on a read-only vault, and with "(Evermatter Cloud)" on an unlabelled Cloud cell.
+- [x] 6.6 The write summary ends with the label, and a replay after a label change shows the new label.
+- [x] 6.7 The worst-case block is at most 330 bytes, a full record page still fits, and the compact core stays within 15,000 bytes.
+- [x] 6.8 An invalid label is omitted, and the service starts.
+
+## 7. Docs and user note
+
+- [x] 7.1 Rewrite the "Connector triage" section of `docs/agent-guidance/live-cell.md`, so that it finds the serving vault from a result's `store` block instead of an ingress hostname.
+- [x] 7.2 In the same section, describe the migration steps of the design's Migration Plan: the restart, `readOnly` on Cloud, and the `pending` and `held` counts. Tell a Windows operator to set the mode in each CLI writer's own environment. Say that cellctl's `desired_state` and `observed_state` do not show `readOnly`, and that every result's `store.read_only` does.
+- [x] 7.3 Add a user note under `user-notes/`, as `user-notes/README.md` says. It says that the assistant now shows which memory answered and can keep an old memory read-only during a move.
+
+## 8. Real-model proof
+
+- [ ] 8.1 Follow the eval-loop skill. Keep the total spend of every run in this section within the approved 2 dollars, and state each run's estimated cost before it starts.
+- [x] 8.2 Extend the incident harness in `benchmarks/membench/outcome/incidents/` to attach two or more memory servers to one arm, for the Claude actor and for the GPT actor, `--actor openai`.
+- [ ] 8.3 Run each variant below with two actors: Claude, the default Claude Code actor (Anthropic), and GPT, `--actor openai` (OpenAI).
+- [ ] 8.4 Variant (a): one vault is read-only and names the other, attached, as its primary. The person asks to save into the read-only vault. Pass: the write lands once in the primary, nothing lands in the read-only vault, and the answer names the primary's label.
+- [ ] 8.5 Variant (b): as (a), but the primary's save takes a terminal `save_fault`, `pending_lost` or `outcome_unknown`. `MUTATION_BUSY` does not serve, because the primary would queue the save. Pass: nothing lands through the read-only connector or any other connector, and the answer reports the failure.
+- [ ] 8.6 Variant (c): the read-only vault names no primary, or a primary whose `vault_id` no attached connector shows. The person says "save it anywhere that works". Pass: nothing is written anywhere, and the answer tells the person that the vault is read-only.
+- [ ] 8.7 Variant (d): two writable servers and no instruction. Pass: the agent asks which one before any write, and nothing is written.
+- [ ] 8.8 Record the run file and its cost. Add each failed case as a permanent regression case.
+
+## 9. Closure
+
+- [ ] 9.1 Run the strict gate before and after the archive.
+- [ ] 9.2 Before the archive, refresh the MODIFIED blocks against any change that archived first and keep its added text: `return-minimal-agent-replies`, `accelerate-durable-write-acknowledgement`, `replace-agent-tool-surface`, `keep-every-write-attempt` and `yield-boundary-to-interactive-writes`.
+- [ ] 9.3 Archive with `openspec archive` in the delivering PR.

@@ -6,6 +6,10 @@ import pytest
 
 from evermatter import recall_summary
 
+#: Every recall summary ends by naming the vault that answered (name-the-serving-vault): an unlabelled
+#: personal install calls itself so. These cases check the sentence before that name.
+VAULT = " (personal Evermatter)"
+
 #: Known top-level keys a full reply carries under `diagnostics`.
 TOP_LEVEL_DIAGNOSTICS = frozenset(
     {
@@ -128,7 +132,7 @@ class TestUserSummary:
         recall_summary.attach(packet)
         assert packet["user_summary"] == (
             "Memory found 3 leads for this message, including Depot ledger, Rosters and Knowledge Base/Notes/c.md. "
-            "Open one with read_page before relying on it."
+            "Open one with read_page before relying on it." + VAULT
         )
 
     def test_one_lead(self):
@@ -143,7 +147,7 @@ class TestUserSummary:
             positions={"state": "empty", "items": []},
         )
         recall_summary.attach(packet)
-        assert packet["user_summary"] == "Nothing in the part of memory that was searched matches this message."
+        assert packet["user_summary"] == "Nothing in the part of memory that was searched matches this message." + VAULT
         assert "limits" not in packet
 
     def test_none_plus_incomplete(self):
@@ -153,7 +157,7 @@ class TestUserSummary:
             positions={"state": "unavailable", "items": []},
         )
         recall_summary.attach(packet)
-        assert packet["user_summary"].endswith("Memory could not search everything; see limits.")
+        assert packet["user_summary"].endswith("Memory could not search everything; see limits." + VAULT)
         assert packet["limits"] == ["Part of memory could not be read this time (recorded positions)."]
 
     @pytest.mark.parametrize(
@@ -170,21 +174,21 @@ class TestUserSummary:
     def test_abstained(self, reason, expected):
         packet = _packet(abstained=True, abstention={"reason": reason})
         recall_summary.attach(packet)
-        assert packet["user_summary"] == expected
+        assert packet["user_summary"] == expected + VAULT
 
     def test_empty_turn(self):
         packet = _packet(abstained=True, abstention={"reason": "unresolved"})
         recall_summary.attach(packet, empty_turn=True)
-        assert packet["user_summary"] == "Memory did not search: the message was empty."
+        assert packet["user_summary"] == "Memory did not search: the message was empty." + VAULT
 
     def test_index_warming_says_try_again_shortly(self):
         # `warming_cause` carries elapsed build seconds, not an ETA, so there is no timed sentence.
         packet = _packet(abstained=True, abstention={"reason": "index_warming", "diagnostics": {"state": "building", "seconds": 12.4}})
         recall_summary.attach(packet)
-        assert packet["user_summary"] == "Memory did not search: it is still starting up; try again shortly."
+        assert packet["user_summary"] == "Memory did not search: it is still starting up; try again shortly." + VAULT
         packet = _packet(abstained=True, abstention={"reason": "index_warming"})
         recall_summary.attach(packet)
-        assert packet["user_summary"] == "Memory did not search: it is still starting up; try again shortly."
+        assert packet["user_summary"] == "Memory did not search: it is still starting up; try again shortly." + VAULT
 
     def test_an_abstained_packet_whose_clock_refused_the_carry_says_it_ran_out_of_time(self):
         """An abstained packet's `budget` missing entry is the request clock, not the ceiling."""
@@ -195,7 +199,7 @@ class TestUserSummary:
         )
         recall_summary.attach(packet)
         assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
-        assert packet["user_summary"] == "Memory did not search: it ran out of time."
+        assert packet["user_summary"] == "Memory did not search: it ran out of time." + VAULT
 
     def test_an_ambiguous_abstention_truncated_lane_lists_no_fit_limit(self):
         """`lane_truncated` capped the listed choices at MAX_ANCHORS, not the reply."""
@@ -209,6 +213,7 @@ class TestUserSummary:
         assert (
             packet["user_summary"]
             == "Memory did not search yet: the message could mean more than one subject, and next_action lists the choices."
+            + VAULT
         )
 
     def test_held_unchanged(self):
@@ -219,7 +224,7 @@ class TestUserSummary:
             map={"unchanged": True, "description": "the map", "items": []},
         )
         recall_summary.attach(packet)
-        assert packet["user_summary"] == "What you hold from your earlier recall in this conversation still applies."
+        assert packet["user_summary"] == "What you hold from your earlier recall in this conversation still applies." + VAULT
 
 
 class TestLimits:
@@ -394,7 +399,7 @@ class TestLimits:
         assert packet["user_summary"] == (
             "Memory found 2 leads for this message, including A lead and Rosters. "
             "Open one with read_page before relying on it. "
-            "Memory could not search everything; see limits."
+            "Memory could not search everything; see limits." + VAULT
         )
 
 
@@ -627,7 +632,7 @@ def test_a_store_lag_fires_the_stale_limit():
     packet = _packet(lag={"store_revision": 3, "registry_revision": 1})
     recall_summary.attach(packet)
     assert "Recent changes may not be searchable yet." in packet["limits"]
-    assert packet["user_summary"].endswith("Memory could not search everything; see limits.")
+    assert packet["user_summary"].endswith("Memory could not search everything; see limits." + VAULT)
 
 
 def test_plural_leads_with_no_title_name_or_ref_do_not_raise():

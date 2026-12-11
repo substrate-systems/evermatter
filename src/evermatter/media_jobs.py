@@ -629,6 +629,11 @@ def is_guarded_sidecar_sharing_violation(
     return os.path.lexists(destination)
 
 
+def open_job_count(vault_root: Path) -> int:
+    """Queued and running media jobs of `vault_root`; it raises when the job store cannot be read."""
+    return MediaJobStore(vault_root, create=False).open_count()
+
+
 def job_store_path(vault_root: Path) -> Path:
     from . import state_paths
 
@@ -3427,6 +3432,17 @@ class MediaJobStore:
         out = {state: 0 for state in STATES}
         out.update({str(row["state"]): int(row["n"]) for row in rows})
         return out
+
+    def open_count(self) -> int:
+        """Queued and running jobs, read without writing: a read-only vault still drains them."""
+        if not self.path.exists():
+            return 0
+        conn = self._connect(readonly=True)
+        try:
+            row = conn.execute("SELECT count(*) FROM jobs WHERE state IN (?, ?)", (PENDING, RUNNING)).fetchone()
+        finally:
+            conn.close()
+        return int(row[0])
 
     def worker_pid(self) -> int | None:
         conn = self._connect()

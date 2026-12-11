@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 0e7e0951c7612fe0da5da4fc65c5af756663138da71955aabae9437c053c1965
+  skill_contract: a8cb9542ef3a7089eff7247d69559df7280b12bcc3ceed225692031ecf7bd144
   version: "0.32.0"
 ---
 
@@ -143,10 +143,23 @@ Tell the user the user_summary. Give codes, ids, hashes, retries and sync state
 only if asked. State a blocker plainly. Working on Evermatter does not make an unrelated
 conversation diagnostic.
 
-Bootstrap's `store` names the Evermatter this connector reaches. When the user asks for a
-different Evermatter, use the connector they named; if it is unavailable, say so plainly and
-write nothing elsewhere. Never tell the user a write landed in a store other than the
-one `user_summary` names.
+Bootstrap's `store` names the Evermatter this connector reaches, and every result carries
+the same `store` block. When the user asks for a different Evermatter, use the connector they
+named; if it is unavailable, say so plainly and write nothing elsewhere. Never tell the user
+a write landed in a store other than the one `user_summary` names.
+
+When more than one memory connector is attached, follow three more rules:
+
+1. A `VAULT_READ_ONLY` refusal with `error.primary` names the vault that takes writes now.
+   Send the refused call once, only through the connector whose results show that `vault_id`
+   as `store.vault_id`. For a refused redeem, send the call in `error.call`. If no connector
+   shows that id, tell the user and write nothing elsewhere. For this refusal only, this rule
+   comes before "write nothing elsewhere".
+2. Report every other failed write, a failure at the primary included. Never send that
+   content through another memory connector.
+3. When two or more writable connectors could hold an item and the user has not said which,
+   ask which one before the first write. A connector whose results show
+   `store.read_only: true` is not writable.
 
 `recall_context` also returns `task_context`: source-bound leads and reusable methods.
 Read a lead before treating it as a fact or an ongoing commitment.

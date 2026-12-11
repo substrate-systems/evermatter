@@ -16,6 +16,7 @@ from evermatter import (
     mutation_terminal,
     operation_entries,
     relation_review,
+    serving_vault,
     writer_lease,
 )
 from evermatter import server as server_module
@@ -244,12 +245,14 @@ def test_a_review_error_through_the_tool_names_the_field_and_never_an_empty_list
         },
     )
 
-    assert set(refused) == {"error"}
+    assert set(refused) == {"error", "store"}
     assert refused["error"]["code"] == "INVALID_RELATION_REVIEW"
     assert "relation_review_hash" in refused["error"]["message"]
     assert "(missing: [])" not in refused["error"]["message"]
     assert refused["error"]["message"].startswith("Not saved:")
-    assert refused["error"]["message"].endswith(f"Your input is kept as {refused['error']['kept']['ref']}.")
+    assert refused["error"]["message"].endswith(
+        f"Your input is kept as {refused['error']['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}"
+    )
 
 
 def test_the_public_tool_asks_for_a_reason_when_a_page_stands_alone(

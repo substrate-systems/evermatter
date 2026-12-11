@@ -430,7 +430,10 @@ def test_entity_type_resolution_schema_and_dispatch_match_across_surfaces(
         headers={"Authorization": "Bearer sekret"},
     )
 
-    assert mcp_result.structured_content == direct
+    served = dict(mcp_result.structured_content)
+    # Only the MCP seam names the vault that answered (name-the-serving-vault); REST and CLI carry the leaf.
+    assert served.pop("store")["kind"] == "personal"
+    assert served == direct
     assert rest.status_code == 200, rest.text
     assert rest.json() == {"success": True, "data": direct}
     assert (

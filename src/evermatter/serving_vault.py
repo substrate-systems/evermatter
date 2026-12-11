@@ -1,0 +1,532 @@
+"""Which vault serves this process, and whether it serves read-only (OpenSpec name-the-serving-vault).
+
+One module owns the operator's serving-vault settings, the `store` block that every MCP result
+carries, the read-only mode, its drain counts and its refusal. Bootstrap, the result seam, the
+summaries, the dispatcher guard, the write intake, import filing and the upload routes read them
+here, so each rule lives in one place.
+
+Only the operator sets these values, in the process environment or, for a CLI process on a
+managed install, in the install's `service.env`. No MCP call, settings key or vault file sets them.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import json
+import logging
+import os
+import re
+import threading
+import time
+import unicodedata
+import uuid
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from . import cloud_cell
+
+log = logging.getLogger(__name__)
+
+LABEL_ENV = "EVERMATTER_VAULT_LABEL"
+PRIMARY_LABEL_ENV = "EVERMATTER_PRIMARY_VAULT_LABEL"
+PRIMARY_ADDRESS_ENV = "EVERMATTER_PRIMARY_VAULT_ADDRESS"
+PRIMARY_ID_ENV = "EVERMATTER_PRIMARY_VAULT_ID"
+READ_ONLY_ENV = "EVERMATTER_VAULT_READ_ONLY"
+#: The mode's two names: the older one predates other deployment kinds and keeps working.
+READ_ONLY_ENVS = (READ_ONLY_ENV, cloud_cell.CLOUD_READ_ONLY_ENV)
+SETTINGS = (LABEL_ENV, PRIMARY_LABEL_ENV, PRIMARY_ADDRESS_ENV, PRIMARY_ID_ENV, *READ_ONLY_ENVS)
+
+VAULT_READ_ONLY = "VAULT_READ_ONLY"
+#: The code that Cloud cells returned before the mode served every deployment kind; stored rows keep it.
+CLOUD_CELL_READ_ONLY = "CLOUD_CELL_READ_ONLY"
+#: Every reader treats both codes as one refusal: a wait that ends when the operator lifts the mode.
+READ_ONLY_CODES = frozenset({VAULT_READ_ONLY, CLOUD_CELL_READ_ONLY})
+
+LABEL_MAX_CHARACTERS = 40
+ADDRESS_MAX_BYTES = 200
+#: The block's own compact UTF-8 JSON never exceeds this. The worst case is about 325 bytes.
+BLOCK_MAX_BYTES = 330
+#: A boolean setting's spellings: a closed protocol set, not a reading of free text.
+_ON = frozenset({"1", "true", "yes", "on"})  # nosemgrep: ep-word-set -- a boolean setting's fixed spellings.
+_OFF = frozenset({"0", "false", "no", "off", ""})  # nosemgrep: ep-word-set -- a boolean setting's fixed spellings.
+#: Characters that end a line or control a terminal; a label is one printable line.
+_LINE_BREAKING_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})  # nosemgrep: ep-word-set -- Unicode category codes.
+_ADDRESS_SCHEMES = frozenset({"http", "https"})  # nosemgrep: ep-word-set -- the URL schemes an MCP address uses.
+#: The address rule refuses every character that JSON escapes, so the size bound holds for every valid address.
+_ADDRESS_REFUSED = frozenset('"\\')
+
+#: How often the store is looked for while it does not exist yet, and how often the drain counts are refreshed.
+#: A cost bound, not a product value: a count may lag a landing by one interval.
+PROBE_SECONDS = 30.0
+COUNT_SECONDS = 15.0
+
+_warned: set[tuple[str, str]] = set()
+_warned_lock = threading.Lock()
+
+
+def _warn_once(setting: str, raw: str, message: str) -> None:
+    with _warned_lock:
+        if (setting, raw) in _warned:
+            return
+        _warned.add((setting, raw))
+    log.warning(message)
+
+
+# --------------------------------------------------------------------------- settings
+
+
+def valid_label(raw: str | None) -> str | None:
+    """The label when `raw` is one line of 1 to 40 characters with no control character, else None."""
+    if raw is None:
+        return None
+    label = raw.strip()
+    if not 1 <= len(label) <= LABEL_MAX_CHARACTERS:
+        return None
+    if any(unicodedata.category(character) in _LINE_BREAKING_CATEGORIES for character in label):
+        return None
+    return label
+
+
+def valid_address(raw: str | None) -> str | None:
+    """An absolute http or https URL of at most 200 printable ASCII bytes with no space, quote or backslash."""
+    if raw is None:
+        return None
+    address = raw.strip()
+    if not address or len(address) > ADDRESS_MAX_BYTES:
+        return None
+    if any(not 0x21 <= ord(character) <= 0x7E or character in _ADDRESS_REFUSED for character in address):
+        return None
+    try:
+        parts = urlsplit(address)
+    except ValueError:
+        return None
+    return address if parts.scheme in _ADDRESS_SCHEMES and parts.netloc else None
+
+
+def valid_vault_id(raw: str | None) -> str | None:
+    """A UUID in its canonical spelling, or a Cloud cell id; else None."""
+    if raw is None:
+        return None
+    value = raw.strip()
+    if re.fullmatch(cloud_cell.CELL_ID_PATTERN, value):
+        return value
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        return None
+
+
+def _mode_value(name: str, raw: str) -> bool:
+    """Whether one mode setting turns the mode on. An unknown value turns it on and warns once."""
+    value = raw.strip().lower()
+    if value in _ON:
+        return True
+    if value in _OFF:
+        return False
+    # A typo during a migration would otherwise split writes across two vaults.
+    _warn_once(name, raw, f"{name} has an unknown value; the vault serves read-only until it reads 1 or 0")
+    return True
+
+
+class _Fallback:
+    """What a managed install's `service.env` says, read once per process for one vault."""
+
+    __slots__ = ("values", "fail_closed")
+
+    def __init__(self, values: Mapping[str, str], fail_closed: bool) -> None:
+        self.values = dict(values)
+        self.fail_closed = fail_closed
+
+
+#: Keyed by the vault as the caller spelled it, so a call reads the cache without resolving a path.
+_FALLBACKS: dict[str, _Fallback] = {}
+_FALLBACK_LOCK = threading.Lock()
+_NO_FALLBACK = _Fallback({}, False)
+
+
+def _resolved(path: Path | str) -> Path | None:
+    try:
+        return Path(path).expanduser().resolve()
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def _fallback(vault_root: Path | str | None) -> _Fallback:
+    """The `service.env` values for `vault_root`, when this process may read them; read once per process."""
+    if vault_root is None:
+        return _NO_FALLBACK
+    key = os.fspath(vault_root)
+    with _FALLBACK_LOCK:
+        cached = _FALLBACKS.get(key)
+    if cached is not None:
+        return cached
+    vault = _resolved(vault_root)
+    found = _NO_FALLBACK if vault is None else _read_fallback(vault)
+    with _FALLBACK_LOCK:
+        _FALLBACKS.setdefault(key, found)
+        return _FALLBACKS[key]
+
+
+def _read_fallback(vault: Path) -> _Fallback:
+    from ._hooks.evermatter_local_credentials import service_env_lookup, service_env_path
+    from .install_info import managed_vault_root
+
+    # Windows has no `service.env` path: a CLI process there reads its own environment only.
+    path = service_env_path()
+    if path is None or not os.path.lexists(path):
+        return _NO_FALLBACK
+    managed = managed_vault_root()
+    if managed is None or _resolved(managed) != vault:
+        # The file describes the managed install's default vault, which the manifest names without reading it.
+        if not any(os.environ.get(name, "").strip() for name in READ_ONLY_ENVS):
+            _warn_once("service.env", str(path), f"{path} belongs to another vault; this process reads only its own environment")
+        return _NO_FALLBACK
+    values: dict[str, str] = {}
+    fail_closed = False
+    for name in SETTINGS:
+        status, value = service_env_lookup(name, path)
+        if status == "set":
+            values[name] = value
+        elif status in ("unreadable", "conflict") and name in READ_ONLY_ENVS:
+            # A writable vault that refuses one CLI write costs less than a read-only vault that takes one.
+            fail_closed = True
+            _warn_once(name, status, f"{path} cannot say {name} ({status}); the vault serves read-only")
+    return _Fallback(values, fail_closed)
+
+
+def _setting(name: str, vault_root: Path | str | None) -> str | None:
+    raw = os.environ.get(name)
+    if raw is not None and raw.strip():
+        return raw
+    if vault_root is None:
+        return raw
+    return _fallback(vault_root).values.get(name, raw)
+
+
+def label(vault_root: Path | str | None = None) -> str | None:
+    """The operator's label for this vault, or None. An invalid label is omitted with one warning."""
+    raw = _setting(LABEL_ENV, vault_root)
+    if raw is None or not raw.strip():
+        return None
+    found = valid_label(raw)
+    if found is None:
+        _warn_once(LABEL_ENV, raw, f"{LABEL_ENV} is not one line of 1 to {LABEL_MAX_CHARACTERS} characters; it is ignored")
+    return found
+
+
+def primary(vault_root: Path | str | None = None) -> dict[str, str] | None:
+    """The vault that takes writes instead of this one: label, address and vault id, all valid, or None."""
+    raws = {name: _setting(name, vault_root) for name in (PRIMARY_LABEL_ENV, PRIMARY_ADDRESS_ENV, PRIMARY_ID_ENV)}
+    if not any(raw is not None and raw.strip() for raw in raws.values()):
+        return None
+    found = {
+        "label": valid_label(raws[PRIMARY_LABEL_ENV]),
+        "address": valid_address(raws[PRIMARY_ADDRESS_ENV]),
+        "vault_id": valid_vault_id(raws[PRIMARY_ID_ENV]),
+    }
+    for (name, raw), value in zip(raws.items(), found.values(), strict=True):
+        if value is None:
+            _warn_once(name, str(raw), f"{name} is missing or invalid; no primary vault is configured")
+    return found if all(found.values()) else None  # type: ignore[return-value]
+
+
+def read_only(vault_root: Path | str | None = None) -> bool:
+    """Whether this vault serves read-only: either mode setting on, or a `service.env` that cannot say."""
+    raws = {name: os.environ.get(name) for name in READ_ONLY_ENVS}
+    present = {name: raw for name, raw in raws.items() if raw is not None and raw.strip()}
+    if present:
+        return any([_mode_value(name, raw) for name, raw in present.items()])
+    fallback = _fallback(vault_root)
+    if fallback.fail_closed:
+        return True
+    return any([_mode_value(name, fallback.values[name]) for name in READ_ONLY_ENVS if name in fallback.values])
+
+
+def display_name(vault_root: Path | str | None = None) -> str:
+    """The name a summary gives this vault: the operator's label, else the store's name."""
+    return label(vault_root) or cloud_cell.store_identity()["name"]
+
+
+def summary_suffix(*, mark_read_only: bool = False) -> str:
+    """The parenthesis that ends a `user_summary`, read at render time: "(Home notes)" or "(Home notes, read-only)".
+
+    A summary has no vault in scope, so it names the vault that this process serves.
+    """
+    root = bound_root()
+    name = display_name(root)
+    return f"({name}, read-only)" if mark_read_only and read_only(root) else f"({name})"
+
+
+_BOUND: list[Path] = []
+
+
+def bind(vault_root: Path | str) -> None:
+    """Name the vault that this process serves, for a result built where no call names it (a refusal)."""
+    resolved = _resolved(vault_root)
+    if resolved is not None:
+        _BOUND[:] = [resolved]
+
+
+def bound_root() -> Path | None:
+    return _BOUND[0] if _BOUND else None
+
+
+# --------------------------------------------------------------------------- the vault id
+
+
+class _StoreId:
+    __slots__ = ("value", "probed_at")
+
+    def __init__(self) -> None:
+        self.value: str | None = None
+        self.probed_at: float | None = None
+
+
+_STORE_IDS: dict[Path, _StoreId] = {}
+_STORE_IDS_LOCK = threading.Lock()
+
+
+def _read_store_id(vault: Path) -> str | None:
+    from contextlib import closing
+
+    from .collection_store import connection, schema
+
+    path = connection.store_path(vault)
+    if not path.is_file():
+        return None
+    try:
+        with closing(connection.open_reader(path, oldest=0, governed=False)) as conn:
+            row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (schema.META_STORE_ID,)).fetchone()
+    except Exception:  # noqa: BLE001 - an unreadable store is an unknown id, never an invented one
+        log.debug("the store id could not be read", exc_info=True)
+        return None
+    return str(row[0]) if row is not None and row[0] else None
+
+
+def vault_id(vault_root: Path | str | None) -> str | None:
+    """The cell id on Cloud, else the collection store's `store_id`; None while no store exists.
+
+    A store never changes its id, so a found id is kept for the process. A missing store is looked
+    for at most once per `PROBE_SECONDS`, never once per result.
+    """
+    if cloud_cell.cloud_mode_enabled():
+        cell = os.environ.get("EVERMATTER_CLOUD_CELL_ID", "").strip()
+        return cell or None
+    key = None if vault_root is None else _resolved(vault_root)
+    if key is None:
+        return None
+    with _STORE_IDS_LOCK:
+        entry = _STORE_IDS.setdefault(key, _StoreId())
+        if entry.value is not None:
+            return entry.value
+        now = time.monotonic()
+        if entry.probed_at is not None and now - entry.probed_at < PROBE_SECONDS:
+            return None
+        entry.probed_at = now
+    found = _read_store_id(key)
+    if found is not None:
+        with _STORE_IDS_LOCK:
+            entry.value = found
+    return found
+
+
+# --------------------------------------------------------------------------- admitted work
+
+_ADMITTED: contextvars.ContextVar[bool] = contextvars.ContextVar("serving_vault_admitted", default=False)
+
+
+@contextlib.contextmanager
+def admitted_work():
+    """Mark the calls inside as work that the vault admitted before the mode began, which the guard serves (D12).
+
+    A drainer replay carries its own mark; this one serves admitted work that is not an intake row, such as a
+    link fetch that a writable process accepted. The mode is read once per process, so no such work can be
+    admitted while the mode is on.
+    """
+    token = _ADMITTED.set(True)
+    try:
+        yield
+    finally:
+        _ADMITTED.reset(token)
+
+
+def in_admitted_work() -> bool:
+    return _ADMITTED.get()
+
+
+# --------------------------------------------------------------------------- the drain counts
+
+
+class _Counts:
+    __slots__ = ("pending", "held", "refreshed_at", "running")
+
+    def __init__(self) -> None:
+        self.pending: int | None = None
+        self.held: int | None = None
+        self.refreshed_at: float | None = None
+        self.running = False
+
+
+_COUNTS: dict[Path, _Counts] = {}
+_COUNTS_LOCK = threading.Lock()
+
+
+def _sum(parts: list[int | None]) -> int | None:
+    # One unreadable part makes the whole count unknown: a partial count is never shown as the whole.
+    return None if any(part is None for part in parts) else sum(parts)  # type: ignore[arg-type]
+
+
+def _guarded(read) -> int | None:
+    try:
+        return read()
+    except Exception:  # noqa: BLE001 - an unreadable counter is unknown, never 0
+        log.debug("a drain counter could not be read", exc_info=True)
+        return None
+
+
+def drain_counts(vault_root: Path | str) -> tuple[int | None, int | None]:
+    """Read `pending` and `held` now: admitted work that has not landed, and work that waits for a person."""
+    from . import import_filing, link_acquisition, media_jobs, upload_sessions, write_intake
+    from .vault_store import mode
+
+    vault = Path(vault_root)
+    intake = _guarded(lambda: write_intake.drain_counts(vault))
+    open_saves, kept = (None, None) if intake is None else intake
+    pending = _sum([open_saves, _guarded(lambda: media_jobs.open_job_count(vault)),
+                    _guarded(lambda: mode.queued_projections(vault)),
+                    _guarded(lambda: link_acquisition.open_count(vault)),
+                    _guarded(lambda: upload_sessions.open_commit_count(vault))])
+    held = _sum([kept, _guarded(lambda: import_filing.unfinished_count(vault))])
+    return pending, held
+
+
+def refresh_drain_counts(vault_root: Path | str) -> tuple[int | None, int | None]:
+    """Refresh the cached counts now and return them; the background refresh calls this."""
+    key = _resolved(vault_root)
+    if key is None:
+        return None, None
+    pending, held = drain_counts(key)
+    with _COUNTS_LOCK:
+        entry = _COUNTS.setdefault(key, _Counts())
+        entry.pending, entry.held, entry.refreshed_at, entry.running = pending, held, time.monotonic(), False
+    return pending, held
+
+
+def _cached_counts(vault_root: Path | str | None) -> tuple[int | None, int | None]:
+    """The last counts, starting a refresh off the result path when they are older than `COUNT_SECONDS`."""
+    key = None if vault_root is None else _resolved(vault_root)
+    if key is None:
+        return None, None
+    with _COUNTS_LOCK:
+        entry = _COUNTS.setdefault(key, _Counts())
+        stale = entry.refreshed_at is None or time.monotonic() - entry.refreshed_at >= COUNT_SECONDS
+        start = stale and not entry.running
+        if start:
+            entry.running = True
+        pending, held = entry.pending, entry.held
+    if start:
+        def refresh() -> None:
+            try:
+                refresh_drain_counts(key)
+            except Exception:  # noqa: BLE001 - a failed refresh leaves the counts unknown
+                log.debug("the drain counts could not be refreshed", exc_info=True)
+                with _COUNTS_LOCK:
+                    entry.running = False
+
+        threading.Thread(target=refresh, name="serving-vault-counts", daemon=True).start()
+    return pending, held
+
+
+# --------------------------------------------------------------------------- the block
+
+
+def block(vault_root: Path | str | None) -> dict[str, Any]:
+    """The `store` block: which vault served this result, and whether it serves read-only.
+
+    It reads no store per result: settings are environment reads, the id is cached, and the
+    counts come from the last background refresh.
+    """
+    found: dict[str, Any] = {**cloud_cell.store_identity(), "vault_id": vault_id(vault_root)}
+    if (name := label(vault_root)) is not None:
+        found["label"] = name
+    if read_only(vault_root):
+        pending, held = _cached_counts(vault_root)
+        found.update(read_only=True, pending=pending, held=held)
+    if block_bytes(found) > BLOCK_MAX_BYTES:
+        # Page and bootstrap budgets reserve this bound; a wide label with huge counts gives way, the name stays.
+        found.pop("label", None)
+    return found
+
+
+def block_bytes(found: Mapping[str, Any]) -> int:
+    return len(json.dumps(found, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+# --------------------------------------------------------------------------- the refusal
+
+#: Rule 2: every failed-write message ends with it, so it arrives when it applies. A read-only refusal
+#: carries rule 1 instead, and a refusal whose change was saved carries none. The fix that the refusal
+#: names still runs here.
+FAILED_WRITE_RULE = (
+    "Never send this write through another memory connector; if it cannot succeed here, tell the person."
+)
+#: Rule 3: the compact bootstrap core carries it, because it applies before the first write.
+WRITABLE_SERVERS_RULE = (
+    "If two or more writable memory servers could take the item and the person has not chosen one, "
+    "ask which before the first write. A store.read_only server does not count."
+)
+
+
+def refusal(
+    vault_root: Path | str | None,
+    *,
+    call: Mapping[str, Any] | None = None,
+    held_here: bool = False,
+    resend: bool = True,
+):
+    """The `VAULT_READ_ONLY` refusal: it names this vault, states rule 1 for a primary, and never offers a retry.
+
+    `call` is the kept call that a refused redeem carries in `error.call`. `held_here` says that a
+    kept save stays held on this vault because its call cannot travel. `resend` is False for a call
+    that no other vault could take, such as a redeem of a save that this caller cannot see.
+    """
+    from .cli_ops import OpError
+
+    name = display_name(vault_root)
+    found = primary(vault_root)
+    details: dict[str, Any] = {"committed": False}
+    lead = f"Nothing was saved: {name} is read-only."
+    if held_here:
+        message = f"{lead} This kept save stays held on this vault. Tell the person, and write nothing elsewhere."
+    elif found is not None and resend:
+        what = "the call in error.call" if call is not None else "this same call"
+        message = (f"{lead} Send {what} once, only through the memory connector whose results show "
+                   f"store.vault_id {found['vault_id']} ({found['label']}). "
+                   "If no connector shows it, tell the person and write nothing elsewhere.")
+    else:
+        message = f"{lead} Tell the person, and write nothing elsewhere."
+    if found is not None:
+        details["primary"] = found
+    if call is not None:
+        details["call"] = dict(call)
+    return OpError(VAULT_READ_ONLY, message, "", details=details)
+
+
+def upload_refusal(vault_root: Path | str | None) -> dict[str, str]:
+    """The body of an upload route's read-only answer (status 503); the route refuses before its ticket is spent."""
+    return {"code": VAULT_READ_ONLY, "reason": f"{display_name(vault_root)} is serving read-only"}
+
+
+def reset_for_tests() -> None:
+    """Forget every cached read, so a test sees its own settings and store."""
+    with _FALLBACK_LOCK:
+        _FALLBACKS.clear()
+    with _STORE_IDS_LOCK:
+        _STORE_IDS.clear()
+    with _COUNTS_LOCK:
+        _COUNTS.clear()
+    with _warned_lock:
+        _warned.clear()

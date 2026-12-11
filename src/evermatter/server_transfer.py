@@ -921,7 +921,14 @@ def resume_upload_sessions(vault_root: Path) -> None:
         upload_stage.sweep(vault_root)
     except OSError:
         log.warning("upload stage sweep failed; leftover stages stay until the next start", exc_info=True)
-    committer = functools.partial(commit_session, vault_root)
+    from . import serving_vault
+
+    def committer(part: Path, record: dict) -> dict:
+        # A writable process admitted a session whose bytes all arrived, so a read-only start lands it (D12).
+        # The mark rides on the committer, so a reattempt from a timer thread carries it too.
+        with serving_vault.admitted_work():
+            return commit_session(vault_root, part, record)
+
     for pending in upload_sessions.startup_sweep(vault_root):
         upload_sessions.start_commit(pending, committer)
 
@@ -1525,7 +1532,7 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     The route requires the gateway's proof for the exact ticket before it
     claims the ticket or reads a body byte.
     """
-    from . import cloud_cell, cloud_origin
+    from . import cloud_origin, serving_vault
 
     @mcp_app.custom_route("/upload", methods=["POST"])
     async def _cloud_upload(request: Request) -> JSONResponse:
@@ -1538,8 +1545,8 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
         if request_origin is None:
             return _handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
-        if cloud_cell.cloud_read_only_enabled():
-            return JSONResponse({"code": "CLOUD_CELL_READ_ONLY", "reason": "this Evermatter Cloud cell is serving read-only"}, status_code=503)
+        if serving_vault.read_only(vault_root):
+            return JSONResponse(serving_vault.upload_refusal(vault_root), status_code=503)
         with cloud_origin.bound(request_origin):
             try:
                 claimed = await upload_handoff.claim_upload(
@@ -2102,16 +2109,14 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
     requires the `upload-session` proof for the session id in its path before any body byte is
     read; the cell secret the gateway forwards is then checked as on a personal server.
     """
-    from . import cloud_cell, cloud_origin
+    from . import cloud_origin, serving_vault
 
     session_max_bytes = upload_sessions.max_bytes_from_env()
     # One per route: its proof is computed in the background and cached, so a per-request instance never answers.
     source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
 
     def _read_only() -> JSONResponse:
-        return JSONResponse(
-            {"code": "CLOUD_CELL_READ_ONLY", "reason": "this Evermatter Cloud cell is serving read-only"},
-            status_code=503)
+        return JSONResponse(serving_vault.upload_refusal(vault_root), status_code=503)
 
     @mcp_app.custom_route(upload_sessions.SESSIONS_PATH, methods=["POST", "OPTIONS"])
     async def _cloud_create_upload_session(request: Request) -> Response:
@@ -2125,7 +2130,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         if request_origin is None:
             return _handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
-        if cloud_cell.cloud_read_only_enabled():
+        if serving_vault.read_only(vault_root):
             return _read_only()
         if (refused := _tus_version_refused(request)) is not None:
             return refused
@@ -2147,7 +2152,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         if request_origin is None:
             return _handoff_unavailable()
         # The read-only window refuses every session request; a pending commit stays retryable on disk.
-        if cloud_cell.cloud_read_only_enabled():
+        if serving_vault.read_only(vault_root):
             return _read_only()
         with cloud_origin.bound(request_origin):
             return await _serve_upload_session(

@@ -491,6 +491,67 @@ def _take(
         raise write_intake.reference_unavailable(started_at, lookup=False) from None
 
 
+#: What a read-only refusal of a redeem carries: the kept call, a note that the save stays held, or neither.
+CALL, HELD_HERE, NO_CALL = "call", "held_here", "no_call"
+
+
+def refused_call(vault_root: Path, ref: Any, overrides: Any) -> tuple[str, dict[str, Any] | None]:
+    """The kept save's call that a read-only vault's refusal of its redeem carries, for another vault to take.
+
+    It runs `_take`'s own login and row checks, read-only, so a caller that could not redeem the row
+    learns nothing of it (`NO_CALL`). A row that the caller owns gives `CALL` with the public tool and
+    the arguments, `overrides` merged as a redeem merges them. It gives `HELD_HERE` when the call names
+    bytes that only this vault holds, or exceeds the stored-outcome bound: the save then stays held here.
+    """
+    from . import capabilities, context_refs, write_intake, write_intake_access, write_intake_kept
+    from .governance.principal import current_principal
+
+    if overrides is not None and not isinstance(overrides, Mapping):
+        return NO_CALL, None
+    intake_id = context_refs.parse_ref(ref, write_intake.NAMESPACE) if isinstance(ref, str) else None
+    if not intake_id:
+        return NO_CALL, None
+    try:
+        caller = access(vault_root, current_principal())
+        with write_intake._store(Path(vault_root), mode="read") as conn:  # noqa: SLF001
+            if not reaches(conn, intake_id, caller):
+                return NO_CALL, None
+            row = conn.execute(
+                "SELECT state, command, arguments, argument_form, surface, kept_custody, file_states, "
+                f"({write_intake_access.unresolved_effect_sql()} "
+                f"OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved FROM intake WHERE id = ?",
+                (intake_id,),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - a row that cannot be checked is never sent elsewhere
+        log.debug("a refused redeem could not read its kept row", exc_info=True)
+        return NO_CALL, None
+    if row is None or not row["kept_custody"]:
+        return NO_CALL, None
+    if row["state"] not in (write_intake_kept.KEPT, write_intake.FAILED) or row["arguments"] is None or row["unresolved"]:
+        # A redeem would not send it either; an unknown outcome is never sent to a second vault.
+        return HELD_HERE, None
+    form = row["argument_form"] or "leaf"
+    tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool")
+    merged = merge(json.loads(row["arguments"]), overrides or {})
+    if not isinstance(merged, Mapping) or write_intake_pins.names_local_file(
+        merged, write_intake_pins.parameters(row["command"], form, tool)
+    ):
+        return HELD_HERE, None
+    if form == "wire" and isinstance(tool, str):
+        call = {"tool": tool, "arguments": dict(merged)}
+    else:
+        try:
+            spelled_tool, spelled = capabilities.active_spell_call(row["command"], dict(merged))
+        except ValueError:
+            return HELD_HERE, None
+        call = {"tool": spelled_tool, "arguments": spelled}
+    text = json.dumps(call, ensure_ascii=False, separators=(",", ":"), default=str)
+    # The stored-outcome bound: a call that the intake could not keep as an outcome is too large to carry.
+    if len(text.encode("utf-8")) > write_intake.OUTCOME_LIMIT_BYTES:
+        return HELD_HERE, None
+    return CALL, call
+
+
 def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None) -> dict[str, Any]:
     """A redeem of an applied row: its own first outcome, else a reply that writes nothing."""
     from . import write_intake

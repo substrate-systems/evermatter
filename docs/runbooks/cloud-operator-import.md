@@ -13,7 +13,7 @@ The owner's source vault was checked on 2026-09-28: its governance store is at s
 
 This procedure replaces the Evermatter Cloud owner's cell vault with the owner's existing Evermatter vault from another machine. It applies to the **owner's own vault only**. The operator mints the key that decrypts the archive, which is acceptable only when the operator and the vault's owner are the same person. Any other user's restore uses the key their own cell mints (`add-exomem-cloud-vault-import`, design D1), never this procedure. To restore a cell from one of its own backups, use [cloud operator restore](cloud-operator-restore.md).
 
-What moves is the vault directory, as a point-in-time copy. The source machine's machine-local state (indexes, the governance store) does not move; the cell rebuilds its own. The source keeps running and stays the owner's primary vault. Writes made after the copy are not in Cloud.
+What moves is the vault directory, as a point-in-time copy. The source machine's machine-local state (indexes, the governance store) does not move; the cell rebuilds its own. Step 7a can carry the source's embedding index. The source keeps running and stays the owner's primary vault. Writes made after the copy are not in Cloud.
 
 Three machines take part:
 
@@ -313,6 +313,78 @@ kubectl -n exomem-cloud rollout status deployment/cellctl --timeout=300s
 ```
 
 Scale the StatefulSet back by hand, as above, before you resume cellctl, so the cell starts while you watch it. cellctl would also restore the replica when it resumes: its row still reads `running`, and it applies a served cell that runs no replica again. `cell-init` migrates state for the new vault, and the runtime serves while its indexes build in the background. A large vault takes minutes to become fully searchable.
+
+## 7a. Carry the source's embedding index (optional)
+
+**Status:** not yet rehearsed.
+
+The cell encodes every chunk of the vault on its own CPU, which takes hours for a large vault. The source's embedding index holds vectors for the same chunks. The cell keeps a copied index only when the index records the cell's own model and encoder build. It refuses any other index and rebuilds on its own CPU, so a refused copy costs only the copy.
+
+Copy only after the cell's first start in step 7. Before that start, the cell's state root has no migration manifest, and `cell-init` refuses state that it did not migrate.
+
+1. On the source, find the vault's state directory and take a consistent copy of the index that serves recall.
+2. Stream the encrypted copy to the node.
+3. Stop the cell as in step 5.
+4. Start the helper pod as in step 6.
+5. Replace the cell's own index with the copy.
+6. Delete the helper pod and start the cell as in step 7.
+7. Check that the cell accepted the copy.
+
+On the source. The SQLite backup reads a running service's index safely, and the copy stays on the source:
+
+```bash
+: "${VAULT:?absolute path of the source vault}"
+STATE_ROOT=$(evermatter doctor --vault "$VAULT" --json \
+  | python3 -I -c 'import json, sys; print(next(c["details"]["state_root"] for c in json.load(sys.stdin)["checks"] if c["id"] == "state.placement"))')
+COPY_DIR=$(mktemp -d)
+python3 -I - "$STATE_ROOT" "$COPY_DIR/embeddings.sqlite" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+state = Path(sys.argv[1])
+pointer = state / ".embeddings.active"
+name = pointer.read_text().strip() if pointer.is_file() else ".embeddings.sqlite"
+sqlite3.connect(state / name).backup(sqlite3.connect(sys.argv[2]))
+print(f"copied {name}")
+PY
+echo "copy=$COPY_DIR/embeddings.sqlite"
+```
+
+On the operator machine, with the variables of step 4:
+
+```bash
+: "${COPY:?the copy= path that the source printed}"
+inner="age -r $RECIPIENT < $(printf '%q' "$COPY") | tee >(sha256sum >&2)"
+# shellcheck disable=SC2029
+ssh "$SOURCE" "bash -o pipefail -c $(printf '%q' "$inner")" \
+  | ssh "$NODE" "cat > /var/lib/exomem-import/$IMPORT_ID/embeddings.sqlite.age && sha256sum /var/lib/exomem-import/$IMPORT_ID/embeddings.sqlite.age"
+```
+
+The two SHA-256 lines must match. Then remove `$COPY_DIR` on the source.
+
+On the node, after the stop of step 5 and the helper pod of step 6. The swap moved the prior state aside, so the cell's state root holds one vault directory, the one that the first start made:
+
+```bash
+CELL_STATE=$(helper sh -c 'ls -d /data/host/.local/state/*/state/vault-*')
+[ "$(printf '%s\n' "$CELL_STATE" | wc -l)" -eq 1 ] || echo 'not exactly one vault state directory; stop' >&2
+set -o pipefail
+no_runtime_pod \
+  && helper sh -euc 'cd "$1" && rm -f -- .embeddings.active .embeddings*.sqlite .embeddings*.sqlite-*' clear "$CELL_STATE" \
+  && age -d -i "$KEY_DIR/identity" "$WORK/embeddings.sqlite.age" \
+  | helper sh -euc 'cat > "$1/.embeddings.sqlite"' copy "$CELL_STATE" \
+  && echo 'copied; delete the helper pod and start the cell'
+```
+
+If the copy fails, the cell has no index and builds its own on start, as it would without this step.
+
+After the start, read the cell's log and its CPU use. The start-up sync reports no count of reused chunks, so CPU use is the sign:
+
+```bash
+kubectl -n "$NS" logs statefulset/cell --since=1h | grep -F 'recall' || echo 'no recall re-embed lines'
+kubectl -n "$NS" top pod -l app.kubernetes.io/name=exomem-cell
+```
+
+- **Accepted:** the log has no `recall re-embed` or `recall sidecar cut over` line. The cell's CPU use falls to idle within minutes of the start.
+- **Refused:** the log shows the re-embed or its cut-over, and the CPU stays at its limit for hours. The cell rebuilds on its own CPU, and dense recall is off until the rebuild ends. Nothing needs undoing.
 
 ## 8. Verify
 

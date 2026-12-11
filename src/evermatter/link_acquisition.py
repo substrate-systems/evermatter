@@ -504,6 +504,12 @@ def _acquirer(vault_root: Path) -> tuple[Acquirer, bool]:
     return acquirer, True
 
 
+def open_count(vault_root: Path) -> int:
+    """How many link fetches are still open: admitted work that a read-only vault still lands."""
+    return sum(1 for path in _store(vault_root).glob("*.json")
+               if (record := _read(vault_root, path.stem)) is not None and record["state"] == _OPEN)
+
+
 def start(vault_root: Path) -> Acquirer:
     """Start this process's acquirer for one vault and run its open jobs again: the serving runtime calls it once."""
     acquirer, created = _acquirer(vault_root)
@@ -1261,7 +1267,7 @@ class _Job:
     def _capture(self, principal: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """File through the normal write path, as the owner who asked. The job's id is the identity, so a crash repeats it once."""
         from . import schema as schema_module
-        from . import write_intake, writer_lease
+        from . import serving_vault, write_intake, writer_lease
 
         if not self.acquirer.running(self.record["id"]) or not _record_open(
                 self.vault_root, self.record["id"], self.acquirer.token(self.record["id"])):
@@ -1271,7 +1277,8 @@ class _Job:
             (self.vault_root, schema_module.load_source_schema(self.vault_root)) if command.needs_schema
             else (self.vault_root,))
         descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
-        with writer_lease.as_background_work():
+        # A writable process admitted this fetch, so a read-only restart lands it rather than strand it (D12).
+        with writer_lease.as_background_work(), serving_vault.admitted_work():
             reply = write_intake.invoke_in_background(
                 principal, descriptor, command, *injected, idempotency_key=f"link-acquire:{self.record['id']}",
                 idempotency_principal_scope=principal.audience_id, mutation_request_id=str(uuid.uuid4()), **arguments)

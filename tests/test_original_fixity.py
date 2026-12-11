@@ -899,6 +899,22 @@ def test_status_reads_unknown_until_the_first_pass_when_stale_and_off_with_the_s
     assert original_fixity.start(vault) is None
 
 
+def test_a_read_only_vault_defers_every_pass_until_the_mode_ends(vault: Path, monkeypatch) -> None:
+    """A pass may restore an original into the vault, which would write to a vault frozen for a move."""
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setenv("EVERMATTER_ORIGINAL_FIXITY_PASS_SECONDS", "0.05")
+    walked = threading.Event()
+    monkeypatch.setattr(original_fixity, "walk", lambda _vault: walked.set())
+
+    original_fixity.start(vault)
+    try:
+        assert not walked.wait(0.5)
+        monkeypatch.delenv("EVERMATTER_VAULT_READ_ONLY")
+        assert walked.wait(10)
+    finally:
+        original_fixity.stop()
+
+
 def test_a_lost_table_is_rebuilt_from_the_bindings_and_still_finds_the_damage(vault: Path) -> None:
     original = _stored(vault, "Recordings")
     original_fixity.walk(vault)

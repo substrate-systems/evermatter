@@ -1,0 +1,493 @@
+"""Which vault served a call, and the operator's read-only mode (OpenSpec name-the-serving-vault).
+
+An agent with two memory connectors can only tell the vaults apart by the `store` block that every
+result carries, and can only move a refused write to the right vault through the refusal's primary.
+These cases send calls the way an agent or a CLI writer sends them and read what comes back.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+from test_write_intake import _Hold, _remember_kwargs, _send, _wait_for_state
+from test_write_intake import (
+    _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
+)
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_no_loss import _mcp, _mcp_call
+
+from evermatter import (
+    agent_refusal,
+    commands,
+    media_jobs,
+    serving_vault,
+    write_intake,
+    writer_lease,
+)
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import RequestPrincipal, local_owner_principal, request_scope
+
+PRIMARY_ID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+PRIMARY = {"label": "Home notes", "address": "https://memory.example.org/mcp", "vault_id": PRIMARY_ID}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_settings(monkeypatch: pytest.MonkeyPatch):
+    """Each case sets its own operator settings; the module caches what it read for the process."""
+    for name in serving_vault.SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    # No managed install unless a case makes one, so no machine's own `service.env` leaks in.
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", "/nonexistent/service.env")
+    serving_vault.reset_for_tests()
+    yield
+    serving_vault.reset_for_tests()
+
+
+def _read_only_with_primary(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_LABEL", PRIMARY["label"])
+    monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ADDRESS", PRIMARY["address"])
+    monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ID", PRIMARY_ID)
+
+
+def _command(name: str):
+    return next(c for c in commands.product_commands_for("mcp") if c.name == name)
+
+
+def _invoke(vault: Path, name: str, arguments: dict):
+    with request_scope(local_owner_principal(surface="mcp")):
+        return writer_lease.invoke_command(_command(name), vault, **arguments)
+
+
+def _intake_rows(vault: Path) -> list[tuple]:
+    if not write_intake.store_path(vault).exists():
+        return []
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        return conn.execute("SELECT state, command FROM intake ORDER BY seq").fetchall()
+
+
+# --------------------------------------------------------------------------- the refusal
+
+
+def test_a_read_only_vault_refuses_a_write_with_its_primary_and_changes_nothing(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: a write to the old vault of a move landed there, or the agent sent it anywhere."""
+    _read_only_with_primary(monkeypatch)
+    pages_before = sorted(path.relative_to(vault) for path in vault.rglob("*.md"))
+
+    reply = _mcp_call(_mcp(monkeypatch), "create_note", {
+        "title": "Field notes", "content": "# Field notes\n\nThe north meadow floods in spring.",
+        "unlinked_reason": "synthetic",
+    })
+
+    error = reply["error"]
+    assert error["code"] == "VAULT_READ_ONLY"
+    assert error["primary"] == PRIMARY
+    assert "retry" not in error
+    assert error["message"].startswith("Nothing was saved: Archive is read-only.")
+    assert f"store.vault_id {PRIMARY_ID}" in error["message"]
+    assert reply["store"]["read_only"] is True and reply["store"]["label"] == "Archive"
+    assert sorted(path.relative_to(vault) for path in vault.rglob("*.md")) == pages_before
+    assert _intake_rows(vault) == []  # a refused covered save keeps no row
+
+
+@pytest.mark.parametrize(
+    ("code", "committed", "write", "carries"),
+    [
+        ("MUTATION_OUTCOME_UNKNOWN", None, True, True),
+        ("VAULT_READ_ONLY", False, True, False),
+        ("BATCH_CLEANUP_INCOMPLETE", True, True, False),
+        ("NOT_FOUND", False, False, False),
+    ],
+    ids=["failed-write", "read-only-refusal", "saved-write", "failed-read"],
+)
+def test_rule_2_ends_every_failed_write_message(code: str, committed: bool | None, write: bool, carries: bool) -> None:
+    """Defect this prevents: an agent whose save failed at one vault sent it through another memory connector."""
+    refusal = {"code": code, "message": "The call did not complete.", "committed": committed}
+
+    reply = agent_refusal.reply(
+        refusal, None, command="create_note", called={}, parameters=(), write=write, full=False, envelope=refusal
+    )
+
+    assert reply["error"]["message"].endswith(serving_vault.FAILED_WRITE_RULE) is carries
+
+
+def test_without_a_valid_primary_the_refusal_says_to_tell_the_person(vault: Path, monkeypatch, caplog) -> None:
+    """An invalid address must not become a destination: the agent would send the write to an unknown server."""
+    _read_only_with_primary(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ADDRESS", "memory.example.org/mcp")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"), pytest.raises(OpError) as refused:
+        _invoke(vault, "remember", {"title": "Field notes", "content": "# Field notes\n\nA note."})
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+    assert "primary" not in refused.value.details
+    assert refused.value.message.endswith("Tell the person, and write nothing elsewhere.")
+    assert "EVERMATTER_PRIMARY_VAULT_ADDRESS" in caplog.text
+
+
+# Each form below only previews or plans a write. A passing preview of a write that the vault then refuses
+# wastes the agent's work, so the mode refuses it too (D11). One case per registry adapter that branches.
+@pytest.mark.parametrize(("name", "arguments"), [
+    ("remember", {"title": "Field notes", "content": "# Field notes\n\nA note.", "validate_only": True}),
+    ("edit_memory", {"path": "Knowledge Base/Notes/x.md", "why": "fix", "validate_only": True,
+                     "operation": {"kind": "replace_string", "old_string": "a", "new_string": "b"}}),
+    ("manage_memory_file", {"operation": "create", "validate_only": True}),
+    ("maintain_memory", {"mode": "fix"}),
+    ("maintain_memory", {"mode": "reconcile", "dry_run": True}),
+    ("maintain_memory", {"mode": "tag-variants"}),
+    ("record_memory", {"action": "import", "import_request": {"mode": "preview", "source_ref": "x"}}),
+    ("capture_source", {"title": "Article", "fetch_link": "https://example.org/a"}),
+    ("adoption_studio", {"action": "file", "path": "_Imports/imp-a", "wait": False}),
+    ("transfer_artifact", {"operation": "cancel"}),
+])
+def test_a_read_only_vault_refuses_each_preview_and_each_write_outside_the_writer(
+    vault: Path, monkeypatch, name: str, arguments: dict
+) -> None:
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+
+    with pytest.raises(OpError) as refused:
+        _invoke(vault, name, arguments)
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+
+
+@pytest.mark.parametrize(("name", "arguments"), [
+    ("maintain_memory", {"mode": "audit"}),
+    ("record_memory", {"action": "import", "import_request": {"mode": "status", "import_id": "imp-unknown"}}),
+    ("read_memory", {"path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"}),
+])
+def test_a_read_only_vault_still_serves_the_read_counterparts(vault: Path, monkeypatch, name: str, arguments: dict) -> None:
+    """Defect this prevents: the mode hid the findings and statuses that the person needs to finish a move."""
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+
+    try:
+        _invoke(vault, name, arguments)
+    except OpError as error:  # the leaf may refuse an unknown import; the mode must not
+        assert error.code not in serving_vault.READ_ONLY_CODES
+
+
+# --------------------------------------------------------------------------- the mode setting
+
+
+def test_an_unknown_mode_value_serves_read_only_and_names_the_setting(vault: Path, monkeypatch, caplog) -> None:
+    """A typo during a migration must not leave the old vault writable and split the writes."""
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "enabled")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        assert serving_vault.read_only(vault) is True
+
+    assert "EVERMATTER_VAULT_READ_ONLY" in caplog.text
+
+
+def _managed_install(tmp_path: Path, monkeypatch, vault: Path) -> Path:
+    """A managed install whose default vault is `vault`; returns where its `service.env` lives."""
+    manifest = tmp_path / "managed-install.json"
+    manifest.write_text(json.dumps({"schema_version": 1, "vault_root": str(vault)}), encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
+    service_env = tmp_path / "config" / "service.env"
+    service_env.parent.mkdir()
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(service_env))
+    return service_env
+
+
+def test_a_cli_writer_on_the_default_vault_honours_the_services_mode(vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Defect this prevents: a CLI write landed in a vault that the service refused writes for."""
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+
+    with pytest.raises(OpError) as refused:
+        _invoke(vault, "remember", {"title": "Field notes", "content": "# Field notes\n\nA note."})
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+
+
+@pytest.mark.parametrize("broken", ["unreadable", "conflict"])
+def test_a_service_file_that_cannot_say_the_mode_turns_it_on(
+    vault: Path, tmp_path: Path, monkeypatch, caplog, broken: str
+) -> None:
+    """A writable vault that refuses one CLI write costs less than a read-only vault that takes one."""
+    service_env = _managed_install(tmp_path, monkeypatch, vault)
+    if broken == "unreadable":
+        service_env.mkdir()  # exists, but reading it fails
+    else:
+        service_env.write_text("EVERMATTER_VAULT_READ_ONLY=0\nEXOMEM_VAULT_READ_ONLY=1\n", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        assert serving_vault.read_only(vault) is True
+
+    assert str(service_env) in caplog.text
+
+
+def test_a_cli_writer_on_another_vault_ignores_the_service_file(vault: Path, tmp_path: Path, monkeypatch, caplog) -> None:
+    """The file describes the managed vault only: reading it for another vault would freeze a vault by mistake."""
+    other = tmp_path / "other-vault"
+    other.mkdir()
+    _managed_install(tmp_path, monkeypatch, other).write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        assert serving_vault.read_only(vault) is False
+
+    assert "belongs to another vault" in caplog.text
+
+
+# --------------------------------------------------------------------------- admitted work drains
+
+
+def test_a_save_queued_before_the_switch_lands_and_pending_counts_it_down(vault: Path, managers, drainer, monkeypatch) -> None:
+    """Defect this prevents: a save that a writable process accepted was lost or failed when the mode began.
+
+    The restart also renames the vault, and the landed save names it as it is now, not as it was when queued.
+    """
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        ref = _send(_command("remember"), vault, _remember_kwargs(vault, 1))["queued_write"]["ref"]
+        write_intake.stop(vault)
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")  # the restart in read-only mode
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")
+
+    assert serving_vault.refresh_drain_counts(vault) == (1, 0)
+    write_intake.start(vault)
+    applied = _wait_for_state(vault, ref, "applied")
+
+    assert applied["outcome"]["user_summary"].startswith("Saved")
+    assert applied["outcome"]["user_summary"].endswith("(Archive)")
+    assert serving_vault.refresh_drain_counts(vault) == (0, 0)
+
+
+def test_an_upload_commit_resumed_in_read_only_mode_counts_in_pending_until_it_lands(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: `pending` reads 0, so the operator exports, while a resumed upload is still landing."""
+    from test_upload_sessions import _verified
+
+    from evermatter import server_transfer, upload_sessions
+
+    session, secret = _verified(vault, b'{"samples": [{"heart_rate": 61}]}')
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")  # the restart in read-only mode
+
+    assert serving_vault.refresh_drain_counts(vault) == (1, 0)
+    server_transfer.resume_upload_sessions(vault)
+    deadline = time.monotonic() + 30
+    while (state := upload_sessions.open_session(vault, session.id, secret).view())["state"] not in (
+        upload_sessions.COMMITTED, upload_sessions.FAILED,
+    ):
+        assert time.monotonic() < deadline, state
+        time.sleep(0.05)
+
+    assert state["state"] == upload_sessions.COMMITTED, state
+    assert serving_vault.refresh_drain_counts(vault) == (0, 0)
+
+
+def test_pending_is_unknown_while_one_counter_cannot_be_read(vault: Path, monkeypatch) -> None:
+    """A partial count shown as 0 would tell the operator that the drain finished and the export is safe."""
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+
+    def unreadable(_vault):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(media_jobs, "open_job_count", unreadable)
+
+    pending, _held = serving_vault.refresh_drain_counts(vault)
+
+    assert pending is None
+    assert serving_vault.block(vault)["pending"] is None
+
+
+# --------------------------------------------------------------------------- a refused redeem
+
+
+def _kept_plan_item(monkeypatch) -> tuple[object, str]:
+    """A plan item that its tool refused for an unknown collection, kept as its caller sent it."""
+    mcp = _mcp(monkeypatch)
+    sent = {"collection": "Planning/Roadmap", "item": "Ship the beta", "why": "agreed at the planning review"}
+    return mcp, _mcp_call(mcp, "add_plan_item", sent)["error"]["kept"]["ref"]
+
+
+def _redeem(ref: str, overrides: dict | None = None) -> dict:
+    arguments: dict = {"ref": ref}
+    if overrides is not None:
+        arguments["overrides"] = overrides
+    return {"operation": "review.redeem_save", "arguments": arguments}
+
+
+def test_a_refused_redeem_carries_the_kept_call_with_its_overrides_and_the_save_stays_kept(
+    vault: Path, monkeypatch
+) -> None:
+    """The primary holds no such kept row: without the call, the person's save is stranded on the old vault."""
+    mcp, ref = _kept_plan_item(monkeypatch)
+    _read_only_with_primary(monkeypatch)
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"collection": "Planning/Launch"}))["error"]
+
+    assert error["code"] == "VAULT_READ_ONLY"
+    assert error["call"] == {"tool": "add_plan_item", "arguments": {
+        "collection": "Planning/Launch", "item": "Ship the beta", "why": "agreed at the planning review",
+    }}
+    assert "Send the call in error.call once" in error["message"]
+    assert serving_vault.refresh_drain_counts(vault)[1] == 1  # still held
+    assert [state for state, _ in _intake_rows(vault)] == ["kept"]
+
+
+def test_a_refused_redeem_by_another_login_learns_nothing_of_the_save(vault: Path, monkeypatch) -> None:
+    """The guard runs before the redeem's own ownership check: it must not hand one login another's save."""
+    _mcp_handle, ref = _kept_plan_item(monkeypatch)
+    _read_only_with_primary(monkeypatch)
+    redeem = {"action": "redeem-save", "ref": ref}
+
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as owner_refused:
+        writer_lease.invoke_command(_command("triage_memory"), vault, **redeem)
+    with request_scope(RequestPrincipal(audience_id="audience-b", surface="mcp")), pytest.raises(OpError) as refused:
+        writer_lease.invoke_command(_command("triage_memory"), vault, **redeem)
+
+    assert owner_refused.value.details["call"]["tool"] == "add_plan_item"  # the same call reaches the kept row
+    assert refused.value.code == "VAULT_READ_ONLY"
+    assert "call" not in refused.value.details
+    assert "Ship the beta" not in refused.value.message
+
+
+@pytest.mark.parametrize("overrides", [
+    {"why": "evermatter-held:abcdefghijklmnop"},  # a held upload that only this vault can resolve
+    {"why": "x" * (write_intake.OUTCOME_LIMIT_BYTES + 1)},  # larger than the intake keeps an outcome
+], ids=["local-handle", "over-bound"])
+def test_a_kept_call_that_cannot_travel_stays_held_here(vault: Path, monkeypatch, overrides: dict) -> None:
+    """Sending such a call to the primary would fail there or name bytes it never received."""
+    mcp, ref = _kept_plan_item(monkeypatch)
+    _read_only_with_primary(monkeypatch)
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["code"] == "VAULT_READ_ONLY"
+    assert "call" not in error
+    assert "stays held on this vault" in error["message"]
+    assert [state for state, _ in _intake_rows(vault)] == ["kept"]
+
+
+# --------------------------------------------------------------------------- the store block
+
+
+def test_every_read_names_the_same_vault(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: with two connectors attached, an agent could not tell which vault answered."""
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Home notes")
+    mcp = _mcp(monkeypatch)
+
+    blocks = [
+        _mcp_call(mcp, "read_page", {"page": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"}),
+        _mcp_call(mcp, "search_memory", {"query": "feature flag rollout"}),
+        _mcp_call(mcp, "query_records", {}),
+        _mcp_call(mcp, "recall_context", {"turn": "how do we roll out feature flags?"}),
+    ]
+
+    stores = [reply.get("store") or reply.get("result", {}).get("store") for reply in blocks]
+    assert stores[0]["label"] == "Home notes" and "read_only" not in stores[0]
+    assert stores == [stores[0]] * len(stores)
+
+
+def test_a_read_only_vault_still_serves_reads_and_says_so(vault: Path, monkeypatch) -> None:
+    _read_only_with_primary(monkeypatch)
+
+    reply = _mcp_call(_mcp(monkeypatch), "read_page", {
+        "page": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+    })
+
+    assert "error" not in reply
+    assert reply["store"]["read_only"] is True
+    assert "pending" in reply["store"] and "held" in reply["store"]
+
+
+def test_the_block_stays_within_its_bound_with_the_widest_label_and_counts(monkeypatch) -> None:
+    """Page and bootstrap budgets reserve this bound; a block past it would push a full page over the wire limit."""
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "\U0001F5C2" * serving_vault.LABEL_MAX_CHARACTERS)
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setattr(serving_vault, "vault_id", lambda _root: PRIMARY_ID)
+    monkeypatch.setattr(serving_vault, "_cached_counts", lambda _root: (10**18 - 1, 10**18 - 1))
+
+    found = serving_vault.block(Path("/vault"))
+
+    assert serving_vault.block_bytes(found) <= serving_vault.BLOCK_MAX_BYTES
+    assert found["name"] and found["vault_id"] == PRIMARY_ID
+
+
+def test_an_invalid_label_is_left_out_and_the_vault_still_serves(vault: Path, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "two\nlines")
+
+    reply = _mcp_call(_mcp(monkeypatch), "read_page", {
+        "page": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+    })
+
+    assert "label" not in reply["store"]
+
+
+def test_the_vault_id_appears_once_the_store_exists_and_is_never_invented(vault: Path, monkeypatch) -> None:
+    """A guessed id would let rule 1 send a write to the wrong vault."""
+    from evermatter.collection_store import connection
+
+    path = connection.store_path(vault)
+    if path.exists():
+        path.unlink()
+    assert serving_vault.vault_id(vault) is None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with connection.open_writer(path, lease_check=lambda: True):
+        pass  # the store's first writer gives it its id
+    assert serving_vault.vault_id(vault) is None  # within the interval: no result pays for a probe
+    monkeypatch.setattr(serving_vault, "PROBE_SECONDS", 0.0)
+
+    found = serving_vault.vault_id(vault)
+
+    assert found is not None and serving_vault.valid_vault_id(found) == found
+    assert serving_vault.vault_id(vault) == found
+
+
+# --------------------------------------------------------------------------- summaries
+
+
+def test_the_recall_summary_names_the_vault_and_its_mode(vault: Path, monkeypatch) -> None:
+    _read_only_with_primary(monkeypatch)
+
+    reply = _mcp_call(_mcp(monkeypatch), "recall_context", {"turn": "how do we roll out feature flags?"})
+
+    assert reply["user_summary"].endswith("(Archive, read-only)")
+
+
+def test_an_unlabelled_cloud_cell_is_named_by_its_kind(monkeypatch) -> None:
+    """Without a label the summary still tells a Cloud cell from a personal install."""
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+
+    assert serving_vault.summary_suffix(mark_read_only=True) == "(Evermatter Cloud)"
+
+
+def test_a_write_summary_names_the_vault_by_its_label(vault: Path, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Home notes")
+    mcp = _mcp(monkeypatch)
+
+    reply = _mcp_call(mcp, "create_note", {
+        "title": "Field notes", "type": "insight", "unlinked_reason": "A standalone test note.",
+        "content": "# Field notes\n\n## Observations\n\n- [finding] The north meadow floods in spring #land\n",
+    })
+
+    assert "(Home notes)" in reply["user_summary"], reply
+    assert reply["store"]["label"] == "Home notes"
+
+
+# --------------------------------------------------------------------------- cellctl agrees with the runtime
+
+
+@pytest.mark.parametrize("value", [
+    "Home notes", "", " ", "x" * 40, "x" * 41, "two\nlines", "tab\tinside", " ", "\U0001F5C2" * 40,
+    "https://memory.example.org/mcp", "http://localhost:8765/mcp", "ftp://example.org", "memory.example.org/mcp",
+    "https://example.org/a b", 'https://example.org/"', "https://" + "a" * 200,
+    PRIMARY_ID, PRIMARY_ID.upper(), "abcdefghijklmnop", "ABCDEFGHIJKLMNOP", "not-an-id",
+])
+def test_cellctl_refuses_exactly_the_values_that_the_runtime_ignores(monkeypatch, value: str) -> None:
+    """cellctl keeps copies of the value rules; a drift would pass an entry that the cell then ignores."""
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root / "infra" / "cellctl" / "src"))
+    monkeypatch.syspath_prepend(str(root / "infra" / "key-custodian" / "src"))
+    from cellctl import serving_vault_values
+
+    assert serving_vault_values.label_ok(value) == (serving_vault.valid_label(value) is not None)
+    assert serving_vault_values.address_ok(value) == (serving_vault.valid_address(value) is not None)
+    assert serving_vault_values.vault_id_ok(value) == (serving_vault.valid_vault_id(value) is not None)

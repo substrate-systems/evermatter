@@ -2,7 +2,7 @@
 name: evermatter-reflect
 description: 'Turn a session or project episode into reusable memory: decisions, failures, patterns, open questions and next actions. Use when the user asks what was learned, to reflect, to wrap up or close an episode, or to extract patterns from a session.'
 metadata:
-  skill_contract: 0e7e0951c7612fe0da5da4fc65c5af756663138da71955aabae9437c053c1965
+  skill_contract: a8cb9542ef3a7089eff7247d69559df7280b12bcc3ceed225692031ecf7bd144
   version: "0.2.0"
 ---
 
@@ -32,6 +32,11 @@ What was saved, what was deliberately not saved, and the open questions.
 
 ## Save rules
 Save conclusions, not a transcript, with enough context to reuse them. Prefer one strong note over several weak ones.
+
+## Memory connectors
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. Never tell the user a write landed in a store other than the one `user_summary` names.
+After a `VAULT_READ_ONLY` refusal with `error.primary`, send the refused call once, only through the connector whose results show that `vault_id` as `store.vault_id`; for a refused redeem, send the call in `error.call`. If no connector shows that id, tell the user and write nothing elsewhere.
+Report every other failed write, and never send its content through another memory connector. When two or more writable connectors could hold an item and the user has not said which, ask which one before the first write. A connector whose results show `store.read_only: true` is not writable.
 
 ## Mistakes to avoid
 Do not capture every turn. Do not flatten failures and patterns into generic summaries. Do not erase uncertainty or next actions.

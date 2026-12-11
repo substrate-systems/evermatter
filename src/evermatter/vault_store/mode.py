@@ -223,6 +223,20 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
 UNHELD_INTENT = (
     "NOT EXISTS (SELECT 1 FROM store_held h WHERE h.path = q.path OR h.path = q.from_path)"
 )
+
+
+def queued_projections(vault_root: Path) -> int:
+    """Intents that the projector can still act on, for the read-only drain count; 0 outside store mode."""
+    if not state_migration.vault_store_recorded(vault_root):
+        return 0
+    row = _stored_row(
+        vault_root,
+        "SELECT (SELECT mode FROM store_mode WHERE id = 1), "
+        f"(SELECT COUNT(*) FROM store_projection_queue q WHERE {UNHELD_INTENT})",
+    )
+    return int(row[1]) if row is not None and row[0] == STORE_MODE else 0
+
+
 #: What ``status`` reports for a record it cannot read: never a zero, which would pass for empty.
 UNKNOWN = "unknown"
 #: The report's own field names for a store-mode vault: the figures that it adds to mode and gate.

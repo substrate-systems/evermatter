@@ -4796,7 +4796,7 @@ def test_a_cloud_read_only_cell_refuses_a_busy_planning_write_before_intake(serv
                     command, root, implicit_idempotency_scope="principal:session-b", action="add",
                     collection=RELEASE_PLAN_ID, why="size the release",
                     item={"title": "Ship it", "kind": "area", "effort": "medium"})
-            assert refused.value.code == "CLOUD_CELL_READ_ONLY"
+            assert refused.value.code == "VAULT_READ_ONLY"
             assert [item["ref"] for item in write_intake.read(root)["items"]] == [first["queued_write"]["ref"]]
     finally:
         write_intake.stop(root)

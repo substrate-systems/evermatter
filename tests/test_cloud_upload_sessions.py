@@ -306,7 +306,7 @@ def test_the_read_only_window_refuses_a_session_request(session_cell, monkeypatc
         return response.status_code, response.json()
 
     status, payload = _run(app, scenario)
-    assert status == 503 and payload["code"] == "CLOUD_CELL_READ_ONLY"
+    assert status == 503 and payload["code"] == "VAULT_READ_ONLY"
 
 
 def test_attach_creates_resumes_and_commits_through_the_gateway(session_cell, tmp_path, capsys):

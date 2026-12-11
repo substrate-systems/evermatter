@@ -2,7 +2,7 @@
 name: evermatter-ingest
 description: 'Add an external article, PDF, pasted text, dataset, image, audio, video or a whole folder to Evermatter: keep the original, then compile what matters. Use when the user says ingest, import, add this, process this source, or shares a file to keep.'
 metadata:
-  skill_contract: 0e7e0951c7612fe0da5da4fc65c5af756663138da71955aabae9437c053c1965
+  skill_contract: a8cb9542ef3a7089eff7247d69559df7280b12bcc3ceed225692031ecf7bd144
   version: "0.2.0"
 ---
 
@@ -35,6 +35,11 @@ Report the originals kept, the notes written and the scope actually read. Name u
 
 ## Save rules
 Originals stay in Sources or Evidence; conclusions go in compiled notes that cite them.
+
+## Memory connectors
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. Never tell the user a write landed in a store other than the one `user_summary` names.
+After a `VAULT_READ_ONLY` refusal with `error.primary`, send the refused call once, only through the connector whose results show that `vault_id` as `store.vault_id`; for a refused redeem, send the call in `error.call`. If no connector shows that id, tell the user and write nothing elsewhere.
+Report every other failed write, and never send its content through another memory connector. When two or more writable connectors could hold an item and the user has not said which, ask which one before the first write. A connector whose results show `store.read_only: true` is not writable.
 
 ## Mistakes to avoid
 Do not skip keeping the original. Do not paste a large source into a note. Do not claim you inspected media without an extraction, frame, transcript or page view you actually used.

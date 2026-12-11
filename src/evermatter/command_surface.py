@@ -1058,7 +1058,7 @@ def agent_refusal_result(
     from . import agent_refusal, cli_ops
 
     detail = arguments.get("response_detail") or default_detail
-    return with_service_notice(agent_refusal.reply(
+    return with_service_notice(with_store_block(agent_refusal.reply(
         refusal,
         error if error is not None else ValueError(refusal.get("message")),
         command=command_name,
@@ -1067,7 +1067,7 @@ def agent_refusal_result(
         write=write,
         full=detail == "full",
         envelope=cli_ops.envelope(False, error=dict(refusal)),
-    ))
+    )))
 
 
 def _published_defaults(visible: Iterable[inspect.Parameter]) -> dict[str, typing.Any]:
@@ -1115,6 +1115,14 @@ def bind_vault(
             key: value for key, value in kwargs.items()
             if key in selectors or key not in defaults or value != defaults[key]
         }
+
+    store_fits: list[bool] = []
+
+    def takes_store() -> bool:
+        # Computed on the first call, not at bind time: rendering every return schema slows each start.
+        if not store_fits:
+            store_fits.append(_return_takes_another_key(resolved.get("return")))
+        return store_fits[0]
 
     def wrapper(**kwargs):
         from .governance import authorization_request
@@ -1301,6 +1309,9 @@ def bind_vault(
                     result = recall_summary.project(
                         result, str(kwargs.get("response_detail") or "compact")
                     )
+                if takes_store():
+                    # After the leaf's fields and before the notices: which vault served this call.
+                    result = with_store_block(result, injected[0])
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)
                 result = with_disk_warning(result, tool_name, principal, injected[0])
@@ -1710,6 +1721,49 @@ def gateway_service_notice() -> dict[str, typing.Any] | None:
     if notice is None:
         _note_ignored_service_notice()
     return notice
+
+
+def takes_another_key(schema: typing.Any) -> bool:
+    """Does a reply under this output schema accept one more top-level key?"""
+    if not isinstance(schema, dict):
+        return True
+    definitions = schema.get("$defs", {})
+    if schema.get("x-fastmcp-wrap-result"):
+        schema = schema.get("properties", {}).get("result", {})
+    reference = schema.get("$ref") if isinstance(schema, dict) else None
+    if isinstance(reference, str) and reference.startswith("#/$defs/"):
+        schema = definitions.get(reference.removeprefix("#/$defs/"), {})
+    return not isinstance(schema, dict) or schema.get("additionalProperties", True) is not False
+
+
+def _return_takes_another_key(annotation: typing.Any) -> bool:
+    """Whether the output schema that FastMCP derives from a tool's return annotation accepts another key."""
+    if annotation is None or annotation is inspect.Signature.empty:
+        return True
+    try:
+        schema = TypeAdapter(annotation).json_schema(mode="serialization")
+    except Exception:  # noqa: BLE001 - an annotation that pydantic cannot render publishes no schema
+        return True
+    return takes_another_key(schema)
+
+
+def with_store_block(result: typing.Any, vault_root: Path | None = None) -> typing.Any:
+    """`result` with the serving vault's `store` block after the leaf's fields, when it is a JSON object.
+
+    It goes before the notices, which the caller adds after it. It replaces a `store` key that a
+    leaf returned, so one name keeps one meaning. A result that is not an object passes unchanged.
+    The result is copied, never changed in place.
+    """
+    if not isinstance(result, dict):
+        return result
+    from . import serving_vault
+
+    try:
+        block = serving_vault.block(vault_root if vault_root is not None else serving_vault.bound_root())
+    except Exception:  # noqa: BLE001 - the block names the vault; a failure to build it never fails the call
+        _log.debug("the store block could not be built", exc_info=True)
+        return result
+    return {key: item for key, item in result.items() if key != "store"} | {"store": block}
 
 
 def with_service_notice(result: typing.Any) -> typing.Any:

@@ -10389,28 +10389,54 @@ def _invocation_provenance(
     return wrapped
 
 
-def _cloud_read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
-    """Refuse writes before intake or the store can take custody of them."""
+def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Refuse new work on a read-only vault before intake or the store can take custody of it.
+
+    New work includes a write outside the writer and a call that validates, previews or plans a
+    write (OpenSpec name-the-serving-vault D11); every other read is served.
+    """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
-        from . import cloud_cell
+        from . import serving_vault, write_intake
 
-        if cloud_cell.cloud_read_only_enabled():
-            from .commands import invocation_writes_outside_writer
+        vault_root = injected[0] if injected else None
+        # A drainer replay and a resumed link fetch are work that the vault admitted before the mode began,
+        # so they land (D12).
+        admitted = write_intake._REPLAY.get() is not None or serving_vault.in_admitted_work()  # noqa: SLF001
+        if not admitted and serving_vault.read_only(vault_root):
+            from .commands import (
+                invocation_dispatches_write,
+                invocation_previews_write,
+                invocation_writes_outside_writer,
+            )
 
             if command.name == "edit_memory":
                 from .edit_operations import normalize_edit_surface_arguments
 
                 kwargs = normalize_edit_surface_arguments(kwargs)
-            if not _invocation_reads_only(command, kwargs) or invocation_writes_outside_writer(command, kwargs):
-                raise OpError(
-                    "CLOUD_CELL_READ_ONLY",
-                    "this Evermatter Cloud cell is serving read-only",
-                    "wait for the cell to leave read-only mode, or read instead of write",
-                )
+            if (
+                not _invocation_reads_only(command, kwargs)
+                or invocation_writes_outside_writer(command, kwargs)
+                or invocation_previews_write(command, kwargs)
+            ):
+                if invocation_dispatches_write(command, kwargs):
+                    raise _refused_redeem(vault_root, kwargs)
+                raise serving_vault.refusal(vault_root)
         return function(command, *injected, **kwargs)
 
     return wrapped
+
+
+def _refused_redeem(vault_root: Any, kwargs: dict[str, Any]) -> OpError:
+    """A redeem's refusal carries the kept call for the primary when the caller may see it; the row stays kept."""
+    from . import serving_vault, write_intake_redeem
+
+    found, call = write_intake_redeem.refused_call(vault_root, kwargs.get("ref"), kwargs.get("overrides"))
+    if found == write_intake_redeem.CALL:
+        return serving_vault.refusal(vault_root, call=call)
+    if found == write_intake_redeem.HELD_HERE:
+        return serving_vault.refusal(vault_root, held_here=True)
+    return serving_vault.refusal(vault_root, resend=False)
 
 
 def _busy_write_intake(
@@ -11321,7 +11347,7 @@ def _worker_write_reply(
 
 
 @_invocation_provenance
-@_cloud_read_only_guard
+@_read_only_guard
 @_busy_write_intake
 @_foreground_command_activity
 @_fixed_projected_command_completion

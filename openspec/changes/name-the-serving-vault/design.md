@@ -1,0 +1,286 @@
+## Context
+
+- `cloud_cell.store_identity()` returns `kind` and `name` by deployment kind only: "personal Evermatter", "Evermatter Hosted" or "Evermatter Cloud".
+- `mutation_terminal` appends that name to the write `user_summary`. Bootstrap carries it as `store` in the session, full, diagnostics and `section=all` payloads.
+- No read, recall, search, records or error result names the store.
+- `cloud_cell.cloud_read_only_enabled()` reads `EVERMATTER_CLOUD_READ_ONLY` with no deployment check.
+- `_cloud_read_only_guard` in `writer_lease.py` wraps `invoke_command` and refuses with `CLOUD_CELL_READ_ONLY`. It runs after the provenance decorator and before the busy-write intake.
+- The guard lets through every invocation that `commands.invocation_is_read_only` classifies as a read. That classification includes the validation, dry-run and preview forms of write commands, so those forms pass today.
+- A kept write-intake row holds a refused save for the person to redeem or discard. A redeem dispatches the kept call, with the person's overrides merged, through `invoke_command`.
+- A drainer replay of a queued write-intake row runs through `invoke_command`. The guard therefore refuses it in the mode today, and the drainer ends the row as `failed`.
+- `write_intake_kept.capture` keeps no row while the mode is on, and the kept-schema upgrade at start skips a read-only vault.
+- The write intake, import filing and the upload routes also read the mode. Import filing matches the code and parks with the `read_only` need. The upload routes answer `503` with the code in a JSON body. The dispatcher and the personal REST facade answer `400`.
+- Write-intake rows can store `error_code='CLOUD_CELL_READ_ONLY'`.
+- No status counts the admitted work that has not landed. The write intake's drainer counts its open saves, the media job store counts jobs by state, and the projector holds queued intents. An export drains the projector itself and writes a drained-export proof.
+- cellctl renders `EXOMEM_CLOUD_READ_ONLY=1` from `desired_state='read_only'`, through `spec.env_name()`.
+- `desired_state='read_only'` is also the state of a past-due cell, and the entitlement sweep can overwrite it. The operator runbook therefore forbids a direct `read_only` change as a durable maintenance override.
+- cellctl already carries per-cell settings from Helm values: `linkAcquisitionCellSettings` is a map keyed by cell id, and `facesHostedCellIds` and `dedicatedCellIds` are lists of cell ids. The chart passes each one to cellctl as JSON, cellctl validates the cell ids, and the chart's serving-environment policy names each setting that cellctl renders.
+- `model_env` is an allow-list: `MODEL_ENV_KEYS` in `manifests.py` names the only settings that it may carry.
+- The collection store keeps `store_id`, a UUID, and `instance_id` in `store_meta`. A takeover or adoption keeps `store_id` and mints a new `instance_id`. The first writer open creates the store. A cell id is 16 base32 characters.
+- A managed install keeps its settings in `service.env`. The hooks read it through `service_env_path` and `service_env_value`. `service_env_value` returns an empty value both for an unreadable file and for spellings that disagree. `service_env_path` returns no path on Windows.
+- The MCP seam in `command_surface.py` adds the service, disk and update notices to every JSON-object result, by copy. A list result passes unchanged. `agent_refusal_result` sends every MCP refusal through the same seam.
+- The published public tools declare no output schema, so `server._takes_another_key` accepts another key on them. `search_memory` returns an object through `_agent_search_reply`.
+- `record_page.wrapper_reserve()` reserves the bytes that the MCP wrapper adds after a leaf returns.
+- The server instructions hold 889 characters. `conversation-aware-activation` bounds them at 900 characters and forbids raising the bound.
+- The compact bootstrap core has a 15,000-byte ceiling that the tests forbid raising. At `maximal` on `claude-code`, its leaf already sits close to that ceiling, so the store block must fit in the room left.
+- The only specification of the mode is an ADDED requirement in the active change `adopt-exomem-cloud-plain-cells`, capability `cloud-cell`. That change keeps live-deployment tasks open, and no canonical `cloud-cell` spec exists.
+
+## Goals / Non-Goals
+
+Goals:
+
+- Every MCP result says which vault served it, and two vaults of one kind can be told apart.
+- An operator can make any vault refuse new writes, and the refusal tells the agent where to write instead.
+- Work that a vault admitted before the mode began still lands, and a read shows how much is left.
+- The agent receives one consistent set of rules for several memory connectors.
+
+Non-goals: sync between vaults, a new role or vocabulary set, a change to which server a client connects to, and rename work.
+
+## Decisions
+
+### D1. The key stays `store`
+
+Bootstrap and the shipped skill already name `store`, and a second key would give one thing two names.
+
+### D2. The block shape
+
+```json
+{"kind": "personal", "name": "personal Evermatter", "vault_id": "0f8fad5b-d9cb-469f-a165-70867728950e", "label": "Home notes", "read_only": true, "pending": 2, "held": 1}
+```
+
+- `kind` and `name` keep their current values and source.
+- `vault_id` is a string, or `null` while no store exists.
+- `label` is present only when the operator sets a valid label.
+- `read_only`, with the value `true`, `pending` and `held` are present only while the vault serves read-only. D12 defines the two counts.
+
+Absent fields keep the common block small, and a reader never has to interpret a `false` or an empty label.
+
+### D3. Where `vault_id` comes from
+
+- On Cloud, `vault_id` is the cell id from `EVERMATTER_CLOUD_CELL_ID`. Cloud identifies a tenant by its cell.
+- On a personal or hosted install, `vault_id` is the collection store's `store_id`. A takeover or an adoption keeps it, and `instance_id` changes on both.
+- The process reads `store_id` once and caches it, because a store never changes it.
+- While no store exists, `vault_id` is `null`. The process looks for the store at most once per fixed interval, never once per result, and results in between carry `null`. The block never invents an id, because a made-up id that changes later is worse than a visible gap.
+
+A copied vault shares `store_id` with its source, so the operator label is what tells a copy apart during a migration. The risks name this.
+
+### D4. Where the label and the primary come from
+
+Every deployment kind reads the same five operator settings. Each `EXOMEM_` spelling works through `env_compat`.
+
+| Setting | Meaning | Valid value |
+|---|---|---|
+| `EVERMATTER_VAULT_LABEL` | The name this vault shows | One line of 1 to 40 characters, with no control character |
+| `EVERMATTER_PRIMARY_VAULT_LABEL` | The label of the vault that takes writes | Same rule as the label |
+| `EVERMATTER_PRIMARY_VAULT_ADDRESS` | The MCP address of that vault | An absolute `http` or `https` URL of at most 200 printable ASCII bytes, with no space, quote or backslash |
+| `EVERMATTER_PRIMARY_VAULT_ID` | The `store.vault_id` of that vault | A UUID or a cell id |
+| `EVERMATTER_VAULT_READ_ONLY` | The mode, beside the older `EVERMATTER_CLOUD_READ_ONLY` | D9 |
+
+- An invalid label is omitted. An invalid primary counts as not configured. In both cases the service starts and logs one warning that names the setting. A display setting must not stop the memory service.
+- The primary counts as configured only when its label, address and id are all valid. The agent finds the primary's connector by its `vault_id`, because two connectors can show the same label. The label and the address tell the person which vault it is.
+- The address rule refuses every character that JSON escapes. The size bound in the result-size table therefore holds for every valid address.
+
+### D5. A Cloud cell takes its settings through cellctl
+
+A Cloud cell reads the label and the primary from the same settings. cellctl renders them from the operator's Helm values, through the path that per-cell settings already use:
+
+1. The chart holds one value map keyed by cell id, for example `cellctl.servingVaultCellSettings`. Each entry holds `label`, `primaryLabel`, `primaryAddress`, `primaryVaultId` and `readOnly`. Each field is optional, and the three primary fields come together.
+2. The chart passes the map to cellctl as JSON, as it passes `linkAcquisitionCellSettings`.
+3. cellctl validates the map when it loads its settings. It refuses a key that is not a base32 cell id, an unknown field, a partial primary, and a value that breaks D4's rules.
+4. cellctl renders each entry into that cell's environment through `spec.env_name()`. `readOnly: true` renders `EVERMATTER_CLOUD_READ_ONLY=1`, because a cell image older than this change reads only that name.
+5. The chart's serving-environment policy admits the four new names beside the older read-only name.
+
+- Only the operator edits Helm values. A tenant request, a gateway header and a cell owner's setting cannot set them, because a label that a request sets would let any caller rename a vault.
+- A change re-renders only the cells whose settings change, and the new environment restarts their pods. The runtime reads the settings once per process, so a restart is the only way a change takes effect.
+- `readOnly` is the operator's switch for a cutover and a rollback. `desired_state='read_only'` cannot serve: billing also sets it for a past-due cell, and the entitlement sweep can overwrite it.
+- cellctl's `desired_state` and `observed_state` do not show the `readOnly` switch. Every result's `store.read_only` shows it, so the runbook tells the operator to read that instead.
+- A past-due cell keeps refusing through the older setting, and drains its admitted work as D12 says. Its refusal names no primary unless the map gives the cell one.
+- cellctl refuses an invalid entry at load. The operator sees the refusal at deploy time, and an unrefused entry reaches the cell already valid. The runtime still validates every setting, because a personal install has no cellctl.
+
+### D6. One module owns the serving vault
+
+A new module, for example `src/evermatter/serving_vault.py`, owns the settings, the block, the mode, the pending count and the refusal.
+
+- `cloud_cell.store_identity()` keeps `kind` and `name`.
+- Bootstrap, the result seam, `mutation_terminal`, `recall_summary`, the dispatcher guard, the write intake, import filing and the upload routes all call the module.
+- The module puts each rule in one place, and keeps the label and primary out of `cloud_cell`, which is about Cloud.
+
+### D7. The result seam adds the block
+
+- `command_surface` adds the block to every JSON-object result: successes, MCP refusals and failure envelopes.
+- The block follows the leaf's fields and comes before the service, disk and update notices. It never leads, because `user_summary` and an `activate_context` packet's `positions` lead.
+- A leaf's own top-level `store` key is replaced. A task finds each published tool that returns one and renames its key first.
+- A result that is not a JSON object passes unchanged, as the notices do today. A tool whose output schema refuses another key also passes unchanged.
+- The public tools declare no output schema and return objects, so these gaps cover only internal tools. A task confirms this for each public tool.
+- Bootstrap builds the same block inside its leaf, so CLI bootstrap carries it too. Over MCP the seam replaces it with an identical copy.
+
+The block is scoped to MCP results. REST and CLI results other than bootstrap stay unchanged, because the confusion comes from several MCP connectors in one client.
+
+### D8. The vault name in `user_summary`
+
+- The write summary and the recall summary end with the label in parentheses, or the store name when no label is set. The label is the name that the person chose to tell vaults apart.
+- A recall from a read-only vault ends with "(<label or name>, read-only)".
+- The suffix never adds a sentence, so the recall summary keeps its sentence limit.
+- Both are read at render time from configuration, never from a stored terminal. A replay repeats the stored sentence and shows the current label in the parentheses.
+
+### D9. Only the operator sets the mode
+
+- Every deployment kind reads `EVERMATTER_VAULT_READ_ONLY` and the older `EVERMATTER_CLOUD_READ_ONLY`. Either one set to on turns the mode on.
+- cellctl keeps rendering only the older name from `desired_state`. A cell owner cannot set either name: `model_env` admits only the names in `MODEL_ENV_KEYS`, and that allow-list names neither.
+- On a managed install, a process whose environment lacks a setting reads it from `service.env` through the hooks' loader, when its vault is the install's default vault. The install manifest names that vault, so the check needs no read of the file. An in-process CLI writer therefore refuses new writes as the service does.
+- A CLI process for another vault logs one warning and uses its own environment, because the file describes the managed vault only.
+- The fallback fails closed for the mode, and only on the default vault. When `service.env` exists but cannot be read, or its spellings of a mode setting disagree, the process turns the mode on and logs a warning that names the file. A writable vault that refuses one CLI write costs less than a read-only vault that takes one. The label and the primary still fail soft. The loader therefore reports an unreadable file and a disagreement apart from an absent value.
+- On Windows, `service_env_path` returns no path. A CLI process there reads the mode from its own environment only, and the docs tell the operator to set it there.
+- The service reads the mode once per process, so a switch takes effect at the next start. D12 depends on this.
+- No MCP call, `memory_settings` key, REST route or vault file sets the mode. The agent is the party that the mode restrains.
+- `1`, `true`, `yes` and `on` turn the mode on. `0`, `false`, `no`, `off`, an empty value and an absent setting leave it off. The comparison ignores case and surrounding space.
+- Any other value turns the mode on and logs one warning that names the setting. Today such a value leaves the vault writable, and during a migration a typo would split writes across two vaults. That costs more than a refused write that the warning explains. cellctl renders only `1`, so Cloud behaviour does not change.
+
+### D10. The refusal and its code
+
+- New refusals carry `VAULT_READ_ONLY` on every deployment kind.
+- Every reader in this repository treats `CLOUD_CELL_READ_ONLY` as the same refusal: import filing, the write intake, the Cloud rehearsal, and any list of busy or unavailable codes. Stored rows keep the code they hold.
+- HTTP statuses do not change. The dispatcher and the personal REST facade answer `400`, and the upload routes answer `503`.
+- The MCP refusal follows the existing refusal shape. `error.message` says that nothing was saved and names this vault. `error.primary` holds `label`, `address` and `vault_id`.
+- With a primary, the message states rule 1 for that `vault_id`. Without one, it tells the agent to tell the person and write nothing elsewhere.
+- The refusal carries no `retry`, because a retry at this vault cannot succeed.
+- The refusal carries rule 1 itself, so an agent without the skill still learns the rule at the moment it applies.
+- A redeem of a kept save is refused like any new write. Its refusal carries `error.call`: the public tool and the arguments of the kept save, with the redeem's overrides merged as a redeem merges them. Rule 1 resends that call to the primary, never the redeem, because the primary holds no such kept row. The merge keeps the person's correction, which the kept call alone would lose.
+- The guard runs before the redeem leaf, so it makes the leaf's ownership check itself. A caller that does not own the row gets the refusal without the call.
+- `error.call` travels only when the kept call fits the write-outcome byte bound, `OUTCOME_LIMIT_BYTES`, and names no handle that lives only on this vault, such as an upload handle. Otherwise the refusal says that the save stays held on this vault, and `held` keeps it visible.
+
+Example message: "Nothing was saved: Archive vault is read-only. Send this same call once, only through the memory connector whose results show store.vault_id 1b4e28ba-2fa1-11d2-883f-0016d3cca427 (Home notes, https://memory.example.org/mcp). If no connector shows it, tell the person and write nothing elsewhere."
+
+### D11. What the mode refuses and serves, per selector value
+
+The guard keeps its place in the decorator chain, before the write intake, the writer lease and any vault access. It reads the registry's selector adapters, which are a closed set, so the rule adds no command list. Validation must reject every write that commit would reject: a passing preview followed by a refused commit wastes the agent's work and misleads it.
+
+| Form | Example | In the mode | Read counterpart |
+|---|---|---|---|
+| A command or selector value that the registry marks as a read | `read_page`, `schema_memory` `inspect` | Served | Itself |
+| `validation` and the `validate_only` forms of `edit_memory`, `remember` and `replace_memory` | `edit_note` with `preview` | Refused | `read_page` reads the current page |
+| The `preview` mode of `import-conditional` | records import `preview` | Refused | `query_records` and records `inspect` read the collection |
+| The `status` mode of `import-conditional` | records import `status` | Served | Itself |
+| The dry runs of `dry-run-default` and `dry-run-opt-in` | `maintenance.fix` without `dry_run` | Refused | `maintenance.audit` lists the findings |
+| The non-applying form of `apply-conditional` | `maintenance.tag-variants` without `apply` | Refused | `maintenance.audit` lists the findings |
+| The non-writing forms of `save-conditional` and `question-conditional` | `schema_memory` `infer` without `save` | Served | Itself |
+| Any write, and any call that writes outside the writer | `create_note`, `save_source` with a link | Refused | None needed |
+
+- The maintenance reports that run as a dry run by default are refused. Each one returns a plan that only its write consumes, and a read-only vault cannot take that write. `maintenance.audit` stays served, so the findings stay readable.
+- An import preview is refused for the same reason. The agent previews an import at the vault that will take it.
+- `infer` and the vocabulary question stay served. Their output is an analysis that stands on its own, and no plan of theirs binds a later write.
+- A selector value that the registry marks as a read is served, whatever its name, for example `collections-cutover`. The registry stays the one classification.
+- A task lists every refused form with its read counterpart in the PR, and names any form that has none.
+
+### D12. The mode freezes new work, then drains admitted work
+
+The mode refuses work that the vault has not yet admitted. Work that the vault admitted before the mode began completes and lands:
+
+- rows already queued in the write intake;
+- queued media jobs;
+- pending projections;
+- open link fetches, which a writable process accepted;
+- upload sessions whose bytes all arrived, which the service commits when it resumes them.
+
+The service reads the mode once per process, so a read-only process admits nothing. Every queued item therefore came from a writable process, before the switch.
+
+- The dispatcher guard serves a drainer replay of a queued row: the replay is the end of an admitted save, not new work.
+- `capture` keeps no row in the mode, as it does today, so a refused write leaves the intake unchanged.
+- No write-intake row ends as `failed` with either read-only code. A redeem of a kept row is a new write, so the mode refuses it with `error.call`, and the row stays `kept`. A drainer replay that meets the refusal through another path leaves its row queued.
+- Kept saves and parked import stages are held, not drained. They wait for a person or the operator, and no process finishes them on its own.
+- A scheduled or background job that would start a new canonical write defers until a process without the mode runs it. Import filing parks with the `read_only` need, as today. The original-fixity pass defers, because a pass may restore an original into the vault.
+- A resumed link fetch and a resumed upload commit run as admitted work, because a writable process accepted each one. The guard serves them through a context mark that only these two resume paths set.
+- Derived and machine-local state may change, for example search indexes, caches and usage counts. Reads need them, and they do not travel with a migrated vault.
+- The mode governs Evermatter's own processes only. An editor or a file sync that writes the vault folder directly is outside it.
+
+`store.pending` counts the admitted items that have not landed: queued intake rows, queued media jobs, pending projections, open link fetches and open upload commits. An open upload commit is a session whose bytes all arrived and whose commit has not ended, which the service resumes at its start. No status counts them all today, so the module adds one from the existing counters.
+
+- The service refreshes the count off the result path, at most once per fixed interval. Each result reads the cached value, so the block keeps its no-I/O rule.
+- The count is `null` while it is unknown or any part could not be read. It never shows 0 for an unknown count.
+`store.held` counts the kept saves and the unfinished import stages, working or parked. It follows the same refresh and unknown rules as `pending`.
+
+- The drain has finished only when `pending` and `held` are both 0. No result or status says that it has finished while either count is above 0 or `null`.
+- The drained-export proof stays the check before an export: an export drains the projector itself, whatever `pending` says.
+
+### D13. Agent guidance
+
+The agent receives three rules:
+
+1. After a `VAULT_READ_ONLY` refusal that names a primary, send the refused call once, only through a memory connector whose earlier result showed that primary's `vault_id`. For a refused redeem, the refused call is the kept save's call in `error.call`. A read through a candidate connector shows its `store`. When no attached connector shows it, tell the person and write nothing elsewhere.
+2. Report any other failed write, and never send its content through another memory connector. A failure at the primary itself, such as `MUTATION_OUTCOME_UNKNOWN`, falls under this rule. A busy primary queues the save, so `MUTATION_BUSY` is no failure here.
+3. When two or more writable memory servers could hold the item, and no standing instruction from the person says which, ask which one to use before the first write. A server whose results show `store.read_only: true` does not count.
+
+| Carrier | Rules |
+|---|---|
+| The read-only refusal message | 1 |
+| Every other failed-write message | 2 |
+| The compact bootstrap core | 3 |
+| The shipped core skill and each standalone workflow skill | 1, 2 and 3 |
+
+- Rule 1 lives where it applies: in the refusal that triggers it, and in the skills. The server instructions do not carry it.
+- Rule 2 lives where it applies too. One sentence, `serving_vault.FAILED_WRITE_RULE`, ends every failed-write message at the refusal seam, `agent_refusal.reply`. A refusal whose change was saved, such as an incomplete cleanup after the commit, does not carry it. It keeps the write on this server, so the fix that a refusal names still runs.
+- Rule 3 applies before the first write, so the compact bootstrap core carries it as `write.writable_servers`.
+- The server instructions keep their 900-character bound and stay unchanged. They use 889 characters and keep every phrase that a test pins, so they carry none of the rules.
+- To make room for rule 3 and the widest `store` block, the core stops copying reference detail that a section serves. `write.preflight` stays in `authoring`, and the note-type lists in `routing`. The records, planning and workflow-contract routes stay in `records_planning`; `routing.by_intent` names the two tools. The entity capture rule stays in `vocabulary`.
+- The ask applies before the first write only. A read names the vault that answered, so reading from both is safe and useful.
+- Rule 1 narrows the older skill rule "use the connector they named and write nothing elsewhere" for this one refusal. The refusal names the destination, and the operator set it.
+- The standalone workflow skills lost the store rule when they were rebuilt on the published tool surface, although `mutation-terminal-contract` still requires it. This change restores the rule there with the new ones.
+
+### D14. Where the read-only requirements live
+
+The read-only requirements are in the new capability `vault-read-only-mode`. The only current specification of the mode is an ADDED requirement in the active change `adopt-exomem-cloud-plain-cells`. A MODIFIED delta cannot target a requirement that no canonical spec holds yet, and the mode now applies to every deployment kind.
+
+- The two canonical requirements that name the old code get MODIFIED deltas: the busy-write-intake requirement on Planning values, and the adoption-studio requirement on filing stops.
+- A bridge requirement states that any requirement naming `CLOUD_CELL_READ_ONLY`, or a cloud cell's read-only mode, describes this mode. It covers `cloud-cell` and the active changes that name the old code, without copying their blocks.
+
+### D15. Spec drift
+
+The MODIFIED blocks change "personal Exomem", "Exomem Hosted" and "Exomem Cloud" to the names that the code returns. The store names now live once, in `serving-vault-identity`, and the bootstrap requirement refers to that block.
+
+OpenSpec warns when a MODIFIED requirement grows past 500 characters and past its canonical length. The blocks therefore drop a few redundant words, such as "have" in "have already loaded", and change no meaning. The connector rules live in `serving-vault-identity`, not in the narration rule, for the same reason.
+
+## Result-size cost
+
+The compact size is the block's own UTF-8 JSON. The wire cost is `copy_cost({"store": block})`: the keyed block's structured copy and escaped text copy, as `record_page.copy_cost` counts them.
+
+| Block | Compact | Wire cost |
+|---|---|---|
+| Personal, no label | 98 bytes | 230 bytes |
+| Personal, label "Home notes" | 119 bytes | 276 bytes |
+| Read-only, label "Home notes", `pending` 3, `held` 0 | 157 bytes | 358 bytes |
+| Worst case: 40-character label of 4-byte characters, 36-character `vault_id`, `read_only`, 10-digit `pending` and `held` | 325 bytes | 694 bytes |
+
+- The spec bounds the block at 330 bytes compact. On a 10 KB recall reply, a typical block adds about 2 percent. Without `held`, the worst case is 656 bytes on the wire.
+- `error.primary` adds at most 445 bytes compact to a refusal, its key included, and `copy_cost({"primary": primary})` is at most 908 bytes. The worst case has a 40-character label of 4-byte characters, a 200-byte address and a 36-character `vault_id`. A refusal is small, so the cost is acceptable.
+- `error.call` on a refused redeem carries the kept arguments, so its size follows the kept row's. A redeem refusal is rare, and the agent needs the whole call to resend it.
+- `record_page.wrapper_reserve()` reserves `copy_cost({"store": block})`, as it reserves the notices. Every other leaf that sizes a result for the wire reserves the same cost.
+- The compact bootstrap core keeps its 15,000-byte ceiling, and the ceiling tests count the widest block. The core's measure escapes each 4-byte label character to 12 bytes, so the widest block costs 673 bytes there, and a labelled one 137 bytes. With the widest block, the core stays inside the ceiling at `maximal` on `claude-code`.
+- The block takes no per-result I/O. The settings are read once per process and `store_id` once per store. The store probe and the two counts run at most once per interval.
+
+## Risks / Trade-offs
+
+- **Instruction bound.** The server instructions have 11 characters to spare and carry none of the rules. An agent without the skill receives rules 1 and 2 in a refusal, and rule 3 only when it reads the bootstrap core.
+- **Core room.** The core has 224 bytes to spare with the widest block. A client without the skill reads the moved reference detail from its section, one call later.
+- **Copied vaults.** A copied vault shares `store_id` with its source. Without a label, the two show the same block, and rule 1 cannot tell them apart. The docs tell the operator to set a label on each vault during a migration and to make the copy read-only before it is attached.
+- **Unmanaged CLI writers.** A CLI writer outside a managed install, or on Windows, reads only its own environment. The docs tell the operator to set the mode where every such writer runs.
+- **Long drains.** A large intake or media queue keeps `pending` above 0 for a while. The person sees the count fall, and the export drains whatever remains.
+- **Held work.** `held` never falls on its own in the mode, because discarding a kept save and finishing or cancelling a stage are writes. The drain therefore does not read as finished until the operator deals with each held item, as the Migration Plan says.
+- **Archive order.** `return-minimal-agent-replies` and `accelerate-durable-write-acknowledgement` modify "Compact Success Is The Default Projection". `replace-agent-tool-surface` modifies "One Narration Rule Reaches The Agent Through Two Carriers". `keep-every-write-attempt` modifies the busy-write-intake requirement, and `yield-boundary-to-interactive-writes` modifies the adoption-studio requirement. Whichever change archives later must refresh its MODIFIED blocks and keep the text that the others add.
+- **External clients.** A client outside this repository that matches `CLOUD_CELL_READ_ONLY` on a fresh refusal stops matching. The user note and the release note name the new code.
+- **Fail-closed parse.** An unknown value for the mode setting refuses writes. The warning names the setting, so the operator can fix it.
+
+## Migration Plan
+
+1. Ship the readers of both codes, the new emitter, the drain and the cellctl map in one release. All of them live in this repository.
+2. To migrate, the operator sets a label on both vaults. On Cloud, the operator sets it in the Helm map.
+3. The operator finishes or cancels every import stage of the old vault, and the person redeems or discards its kept saves. The aim is `store.held` at 0 before the mode starts.
+4. The operator sets the read-only setting and the three primary settings on the old vault, then restarts it. On Cloud, the operator sets `readOnly` and the primary in the Helm map. The settings take effect only at a start.
+5. The old vault drains the work that it admitted before the restart. The operator waits until a read shows `store.pending` at 0.
+6. Each kept save or parked import stage that remains shows in `store.held`. The person moves a kept save to the primary through a refused redeem and rule 1. The operator finishes or cancels a parked stage after a restart without the mode, or redoes the import at the primary.
+7. If a held save remains whose refusal carries no `error.call`, the operator lifts the mode briefly. The person redeems the save, and the operator sets the mode again.
+8. The operator exports or copies the old vault once `pending` is 0 and each held item is dealt with. The export drains and proves the store itself.
+9. To roll back, the operator removes the read-only setting, or `readOnly` on Cloud, and restarts the vault. Stored rows keep their codes, and readers accept both.
+
+## Open Questions
+
+None.
