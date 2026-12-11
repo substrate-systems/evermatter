@@ -718,7 +718,7 @@ def test_a_cut_parts_send_checks_the_file_before_resuming(upload_env, monkeypatc
             file.write_bytes(payload.ljust(cap + 1, b"\0"))
         rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
         if change is not None:
-            assert rc != 0 and output.splitlines()[0] == "The file changed. This attempt sent nothing.", output
+            assert rc != 0 and output.splitlines()[0] == "Not kept this time: the file changed after its upload began.", output
             assert upload_handoff._READ_STATUS in output.splitlines()
             assert not _stored(upload_env[0], payload) and not _stored(upload_env[0], file.read_bytes())
             file.write_bytes(payload)
@@ -1226,7 +1226,9 @@ def test_an_uncertain_upload_with_no_published_reply_reads_unknown(upload_env, s
     assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
     status = _status(upload_env, reply["diagnostics"]["status"])
     assert status["state"] == "unknown", status
+    # The save may still publish its result, so the next step is a later read, never a second save.
     assert "file" not in status and "read this status again" in status["next"], status
+    assert status["outcome"] == "Not known yet: check again shortly.", status
 
 
 def test_a_refusal_that_reports_its_save_committed_answers_saved(upload_env, source_schema, monkeypatch):  # noqa: F811
@@ -1274,6 +1276,10 @@ def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(
     assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
     status = _status(upload_env, reply["diagnostics"]["status"])
     assert status["state"] == "unknown" and "receipt" not in status, status
+    # Nothing will settle this save later, so a later read would answer the same: the step is a new save, which
+    # answers "already saved" when this one kept the file.
+    assert status["next"] == upload_handoff._SAVE_AGAIN, status
+    assert status["outcome"] == "Not known yet: save the file again; if it is already kept, that save says so."
 
 
 def test_an_uncertain_save_that_committed_nothing_reads_held_and_its_redeem_reads_saved(
@@ -1344,7 +1350,9 @@ def test_a_held_status_reads_failed_only_once_its_hold_expired_with_no_save_runn
     # A save that claimed the hold may still store the file: past the hold it reads not known, never failed.
     upload_handoff.mark_redeeming(upload_env[0], name)
     monkeypatch.setattr(upload_handoff, "_now", lambda: after_hold)
-    assert _status(upload_env, name)["state"] == "unknown"
+    status = _status(upload_env, name)
+    # Past its hold that save can no longer mark the status, so the step is a new save, not a later read.
+    assert (status["state"], status["next"]) == ("unknown", upload_handoff._SAVE_AGAIN), status
 
     # With no save claiming it, a hold that expired kept nothing.
     upload_handoff.mark_held_again(upload_env[0], name, after_hold - 1)
@@ -1448,7 +1456,8 @@ def test_a_missing_file_is_named_and_the_ticket_still_works(upload_env, monkeypa
             "title": "Held recording", "source_kind": "session", "upload": {"path": str(tmp_path / "absent.bin")}})
         rc, output = _run_line(reply["send"]["shell"], tmp_path)
     assert rc != 0
-    assert output.splitlines() == [upload_handoff._SENT_FILE, upload_handoff._READ_STATUS], output
+    # The first line is what the agent repeats: the person's terms, with no path, step or call in it.
+    assert output.splitlines() == ["Not kept this time: the file could not be read.", upload_handoff._READ_STATUS], output
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
 
 
@@ -1490,7 +1499,7 @@ def test_an_over_cap_rerun_does_not_contradict_its_earlier_save(upload_env, monk
 
     assert second != 0
     assert output.splitlines() == [
-        "Not sent: the file is 65 bytes and Evermatter keeps one file of at most 64 bytes.",
+        "Not kept this time: the file is 65 bytes, over Evermatter's limit of 64 bytes.",
         upload_handoff._READ_STATUS,
     ]
     status = _status(upload_env, reply["diagnostics"]["status"])
@@ -1512,8 +1521,8 @@ def _sender_app(status: int, text: str):
                                    lambda request: PlainTextResponse(text, status_code=status))])
 
 
-NO_REACH = "This sandbox could not reach Evermatter."
-REFUSED_START = "Evermatter refused this send."
+NO_REACH = "Not kept this time: this sandbox could not reach Evermatter."
+REFUSED = "Not kept this time: Evermatter refused this send."
 
 
 @needs_shell
@@ -1540,8 +1549,11 @@ def test_an_upgraded_sender_points_a_repeat_to_its_confirmed_save(upload_env, tm
         changed = True
         again, output = _run_line(line, tmp_path)
 
-    assert again != 0 and output.splitlines() == ["Evermatter refused this send.", upload_handoff._READ_STATUS], output
-    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
+    assert again != 0 and output.splitlines() == [
+        REFUSED, "diagnostics: curl exit 0", upload_handoff._READ_STATUS], output
+    # The status read that the line names settles the earlier attempt in the person's terms.
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert status["state"] == "saved" and status["outcome"] == "Kept as Held recording.", status
     assert len(_stored(upload_env[0], payload)) == 1
 
 
@@ -1591,17 +1603,20 @@ def test_a_truncated_cloud_receipt_does_not_confirm_a_save(tmp_path):
 
 @needs_shell
 @pytest.mark.parametrize(
-    ("answer", "sentence"),
-    [("unreachable", NO_REACH),
-     ("proxy-refused", NO_REACH),
-     ("refused", REFUSED_START),
-     ("foreign", REFUSED_START),
-     ("forged", REFUSED_START),
-     ("no-curl", upload_handoff._SENT_NO_CURL)],
+    ("answer", "sentence", "exit_code"),
+    [("unreachable", NO_REACH, 7),
+     ("proxy-refused", NO_REACH, 56),
+     ("refused", REFUSED, 22),
+     ("foreign", REFUSED, 0),
+     ("forged", REFUSED, 0),
+     # A proxy that inspects TLS: the sandbox's own request failed, and Evermatter refused nothing.
+     ("tls-proxy", "Not kept this time: this sandbox could not complete its request to Evermatter.", 60),
+     ("no-curl", "Not kept this time: this sandbox has no curl.", 127)],
 )
 def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
-        upload_env, tmp_path, monkeypatch, answer, sentence):  # noqa: F811
-    """The sandbox's network, a missing curl and Evermatter's refusal each get their own sentence.
+        upload_env, tmp_path, monkeypatch, answer, sentence, exit_code):  # noqa: F811
+    """The sandbox's network, a missing curl, any other failed request and Evermatter's refusal each get their own
+    sentence, which says that nothing was kept; curl's exit code stays in diagnostics.
 
     A page that starts like the sender but is not the bytes this server renders is never run with the ticket.
     """
@@ -1611,11 +1626,11 @@ def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
     if answer == "unreachable":
         line = reply["send"]["shell"].replace("https://capture.example", f"http://127.0.0.1:{_closed_port()}")
         rc, output = _run_line("set -e; " + line, tmp_path)
-    elif answer == "proxy-refused":
-        # An egress proxy that refuses the CONNECT makes curl exit 56 before any byte reaches Evermatter.
+    elif answer in ("proxy-refused", "tls-proxy"):
+        # An egress proxy that refuses the CONNECT makes curl exit before any byte reaches Evermatter.
         tools = tmp_path / "proxy-bin"
         tools.mkdir()
-        (tools / "curl").write_text("#!/bin/sh\nexit 56\n")
+        (tools / "curl").write_text(f"#!/bin/sh\nexit {exit_code}\n")
         (tools / "curl").chmod(0o755)
         done = subprocess.run([shutil.which("sh"), "-c", reply["send"]["shell"]], capture_output=True, text=True,
                               timeout=60, env={"PATH": str(tools), "TMPDIR": str(tmp_path)})
@@ -1633,7 +1648,7 @@ def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
             line = reply["send"]["shell"].replace("https://capture.example", "http://{}:{}".format(*listener))
             rc, output = _run_line(line, tmp_path)
     assert rc != 0
-    assert output.splitlines() == [sentence, upload_handoff._READ_STATUS], output
+    assert output.splitlines() == [sentence, f"diagnostics: curl exit {exit_code}", upload_handoff._READ_STATUS], output
 
 
 def _save_source_line(upload_env, monkeypatch, tmp_path, file: Path) -> dict:  # noqa: F811
@@ -1721,8 +1736,10 @@ def test_a_line_in_a_sandbox_without_a_digest_tool_says_so_and_sends_nothing(
             "title": "Small recording", "source_kind": "session", "upload": {"path": str(file)}})
         rc, output = _run_line("set -e; " + reply["send"]["shell"], tmp_path, tools=tools)
     assert rc != 0
-    assert output.splitlines() == ["Not sent: this sandbox has no sha256sum or shasum.", upload_handoff._READ_STATUS], output
-    assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
+    assert output.splitlines() == ["Not kept this time: this sandbox has no sha256sum or shasum.", "diagnostics: curl exit 0",
+                                   upload_handoff._READ_STATUS], output
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert (status["state"], status["outcome"]) == ("not_received", "Not kept yet: no file has arrived."), status
 
 
 # Two files of one name.

@@ -71,7 +71,7 @@ def test_the_personal_line_fits_one_command_with_no_placeholder(upload_env, monk
     reply = _save_source_over_mcp(upload_env, monkeypatch, tmp_path, PATH)
 
     line = reply["send"]["shell"]
-    assert len(line) <= 775, len(line)
+    assert len(line) <= 850, len(line)
     # The agent runs the line as given: nothing in it is left for the agent to fill.
     assert not re.search(r"<[a-z_ ]+>", line), line
     # The ticket and the sender's digest are the line's only long hex runs, and each stays at 64 characters.

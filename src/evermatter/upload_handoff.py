@@ -481,11 +481,48 @@ def refused_ticket_sentence(vault_root: Path, token: str) -> str:
 
 
 def read_status(vault_root: Path, name: object) -> dict:
-    """Release an upload status and its receipt under the caller's current disclosure decision."""
+    """Release an upload status and its receipt under the caller's current disclosure decision.
+
+    The answer leads with `outcome`, one sentence the agent can repeat to the person as it stands; the fields after
+    it are for the agent: `state` to branch on, and the step that `next` or `retry` names.
+    """
     status = _status_record(vault_root, name)
+    title = None
     if status.get("state") == "saved" and "receipt" in status:
-        status["receipt"], _ = visible_saved_receipt(vault_root, status["receipt"], record=False)
-    return status
+        status["receipt"], title = visible_saved_receipt(vault_root, status["receipt"], record=False,
+                                                         include_title=True)
+    return {"outcome": outcome_sentence(_status_outcome(status, title)), **status}
+
+
+def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
+    """What became of the file, in the person's terms: no step, handle, path or call, which stay in the fields."""
+    from .client_artifacts import reused_copy
+
+    state = status.get("state")
+    reason = str(status.get("reason") or "").rstrip(".")
+    if state == "saved":
+        receipt = status.get("receipt")
+        kept = "Already kept" if isinstance(receipt, Mapping) and reused_copy(receipt) else "Kept"
+        # A title only the disclosure check released; a pending or withheld receipt names no page.
+        return f"{kept} as {title}." if title else f"{kept}."
+    if state == "held" or state == "kept":
+        return f"Not kept yet: {reason or 'the save did not finish'}. The file is held for now, so it can still be saved."
+    if state == "failed" or state == "refused":
+        return f"Not kept: {reason or 'the save failed'}."
+    if state == "waiting":
+        return f"Not kept yet: {reason or 'the save cannot run now'}, so the save waits for a retry."
+    if state == "arriving":
+        return "Not kept yet: the file is still arriving."
+    if state == "not_received":
+        return "Not kept yet: no file has arrived."
+    if state == "expired":
+        return "Not kept: this upload expired before a file arrived."
+    if state == "not_found":
+        return "Not known: no upload with this status is readable here."
+    if status.get("next") == _SAVE_AGAIN:
+        return "Not known yet: save the file again; if it is already kept, that save says so."
+    # `unknown` that can still change, and a save of a held file that is still running.
+    return "Not known yet: check again shortly."
 
 
 def _status_record(vault_root: Path, name: object) -> dict:
@@ -553,12 +590,17 @@ def _expired_pin_status(vault_root: Path, record: dict) -> dict:
 
 #: What a status reads while a save of its held file runs.
 _REDEEMING = "redeeming"
+#: The next step of an `unknown` that can still change: the save may still finish, or the store may read again.
 _READ_AGAIN = "The save's outcome is not readable yet: read this status again shortly."
+#: The next step of an `unknown` that nothing will settle. A new save of the same bytes is safe: when this upload kept
+#: them, that save answers that the file is already saved and keeps no second copy.
+_SAVE_AGAIN = ("This upload's outcome can no longer be read: keep the same file again with a new upload. If this "
+               "upload kept it, the new save answers that it is already saved and keeps no second copy.")
 
 
-def _replayed(record: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, bool, bool]:
-    """What the arrival save's own replay records prove: its stored result, whether an attempt committed, and
-    whether an attempt is unreadable or unsettled.
+def _replayed(record: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, bool, bool, bool]:
+    """What the arrival save's own replay records prove: its stored result, whether an attempt committed, whether
+    an attempt is unsettled, and whether the store could not be read now.
 
     The stored result is the canonical wrapper of a save that committed, or of one that found its file already
     saved: that save wrote nothing, so its result settles and never commits, and its row names the earlier page.
@@ -567,7 +609,7 @@ def _replayed(record: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, bool
     from .writer_lease import get_manager
 
     replay = [identity for identity in record.get("replay") or [] if isinstance(identity, Mapping)]
-    committed = uncertain = False
+    committed = uncertain = unreadable = False
     try:
         store = get_manager().idempotency
         for identity in reversed(replay):
@@ -576,13 +618,13 @@ def _replayed(record: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, bool
             if mutation_terminal.is_canonical_terminal(terminal) and (
                     terminal.get("state") == "committed"
                     or mutation_terminal.is_reused_capture(terminal["leaf_result"])):
-                return terminal, committed, uncertain
+                return terminal, committed, uncertain, unreadable
             earlier = store.earlier_attempt_committed(key, digest)
             committed = committed or earlier is True
             uncertain = uncertain or earlier is None
     except Exception:  # noqa: BLE001 - an unreadable replay store proves nothing, so the status stays unknown, never failed
-        uncertain = True
-    return None, committed, uncertain
+        uncertain = unreadable = True
+    return None, committed, uncertain, unreadable
 
 
 def _first_row(terminal: Mapping[str, Any]) -> dict:
@@ -620,13 +662,15 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
     committed result, or one that found the file already saved, reads `saved` with its receipt. A save
     that committed nothing reads `held` with the redeem step only while its hold is still there. A held
     file whose hold window passed with no save of it reads `failed`, because every save of a hold marks
-    its status. Anything else stays `unknown`.
+    its status. Anything else stays `unknown`: a later read is its next step only while the save can still
+    finish or the store could not be read, and a new save of the same file is the next step of the rest.
     """
     state = record.get("state")
     hold_ended = float(record.get("hold_expires") or 0) and float(record["hold_expires"]) <= _now()
     if state == _REDEEMING:
-        # A save claimed the hold; its outcome is not on the record yet, so it is never read as failed.
-        return ({"state": "unknown", "next": _READ_AGAIN} if hold_ended else
+        # A save claimed the hold; its outcome is not on the record yet, so it is never read as failed. Past the
+        # hold, that save can no longer mark this status, so no later read settles it.
+        return ({"state": "unknown", "next": _SAVE_AGAIN} if hold_ended else
                 {"next": "A save of the held file is running: read this status again shortly."})
     pending = state == "saved" and record.get("receipt") == "pending"
     # A bound save can lose its final reply before the arrival records its outcome. Destination uploads
@@ -635,7 +679,7 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
     if state not in ("held", "unknown") and not pending and not in_flight:
         return {}
     # A save that found its file already saved spent the hold, so the replay is read before the hold.
-    terminal, committed, uncertain = _replayed(record)
+    terminal, committed, uncertain, unreadable = _replayed(record)
     if terminal is not None:
         return {"state": "saved", "receipt": _first_row(terminal) or "pending"}
     if committed or pending:
@@ -653,7 +697,9 @@ def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
             return {} if state == "held" else {
                 "state": "held", "file": handle["file"], "hold_until": handle["expires_at"],
                 "next": redeem_step(handle["lane"])}
-    return {"state": "unknown", "next": _READ_AGAIN}
+    # The arrival save has ended, and its hold is gone or its replay cannot tell: nothing will write the outcome
+    # later, so only a store that could not be read now is worth reading again.
+    return {"state": "unknown", "next": _READ_AGAIN if unreadable else _SAVE_AGAIN}
 
 
 def redeem_step(lane: str) -> str:
@@ -688,19 +734,30 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
     }
 
 
-#: The sentences the sender and the served lines print; the first one a failure leads with.
-_SENT_FILE = "The file could not be read. This attempt sent nothing."
-_SENT_CHANGED = "The file changed. This attempt sent nothing."
-_SENT_FOLDER = "Not sent: the sandbox could not open a private upload folder."
-_SENT_NETWORK = "This sandbox could not reach Evermatter."
+#: The sentences the sender and the served lines print; the first one a failure leads with. A failure before any
+#: byte of the file is sent leads with `_NOT_KEPT` and its reason in the person's terms, so the agent can repeat it
+#: as it stands; the personal line fills it with printf, so its reasons are kept apart from it. It says "this time"
+#: because a rerun can fail after an earlier run kept the file, and a plain "Not kept" would deny that save.
+_NOT_KEPT = "Not kept this time: %s."
+_FILE_UNREADABLE = "the file could not be read"
+_NO_REACH = "this sandbox could not reach Evermatter"
+_REFUSED = "Evermatter refused this send"
+#: The personal line checks the sender's digest before it runs it, so every personal send needs one of the two.
+_NO_DIGEST = "this sandbox has no sha256sum or shasum"
+_NO_CURL = "this sandbox has no curl"
+#: Any other failure of the sandbox's request, such as a proxy that inspects TLS: neither the network nor a refusal.
+_UNFINISHED = "this sandbox could not complete its request to Evermatter"
+_SENT_FILE = _NOT_KEPT % _FILE_UNREADABLE
+_SENT_CHANGED = _NOT_KEPT % "the file changed after its upload began"
+_SENT_FOLDER = _NOT_KEPT % "this sandbox could not open a private folder for the upload"
+_SENT_NETWORK = _NOT_KEPT % _NO_REACH
 _SENT_PART = ("Not sent: a part of the file could not be sent. The file is not kept yet; "
               "run the same line again to resume.")
 SENT_UNKNOWN = "Whether it was saved is not known yet."
-_SENT_OPEN = "The upload opening was not confirmed."
+_SENT_OPEN = _NOT_KEPT % "the upload could not start"
 _RETRY_OPEN = "diagnostics: run the same line again to open or resume the upload"
-_SENT_REFUSED = "Not sent: Evermatter refused this send."
-#: The personal line checks the sender's digest before it runs it, so every personal send needs one of the two.
-_SENT_NO_DIGEST = "Not sent: this sandbox has no sha256sum or shasum."
+_SENT_REFUSED = _NOT_KEPT % _REFUSED
+_SENT_NO_DIGEST = _NOT_KEPT % _NO_DIGEST
 _SENT_RUNNING = "This upload is already running; wait for it to finish."
 #: A rerun whose credential was spent: the line says the upload may have been saved; the status read
 #: that answers it sits on the `diagnostics:` line, where mechanics belong.
@@ -708,11 +765,9 @@ SENT_SPENT = "This upload was already used or has expired; it may have been save
 #: A refused send whose ticket left no status here: it was never issued, or it was a plain ticket whose own send
 #: already answered. No save of it can be pending, so the sentence names none.
 SENT_NOT_VALID = "Not sent: this upload was never valid here, or it was already used; ask for a new upload."
-_READ_STATUS = 'diagnostics: inspect_memory operation="uploads.status"'
-#: Failures before the personal sender runs still direct a repeat to status. An upgrade can change the
+#: Failures before the personal sender runs still name the status read for a repeat: an upgrade can change the
 #: sender's digest after a previous attempt saved the file.
-_SENT_NO_CURL = "This sandbox has no curl."
-_LINE_REFUSED = "Evermatter refused this send."
+_READ_STATUS = 'diagnostics: inspect_memory operation="uploads.status"'
 #: The gateway's own answers on the Cloud line, which carry no `outcome` of the cell's. A 429 and a 503 share
 #: one sentence that names no time: the gateway puts it in `Retry-After`, which only a curl from 7.84 on can
 #: print, and as a number of seconds or a date.
@@ -792,8 +847,7 @@ def render_sender(base: str) -> str:
         "SENT_FILE": _sh(_SENT_FILE), "SENT_CHANGED": _sh(_SENT_CHANGED),
         "SENT_FOLDER": _sh(_SENT_FOLDER), "SENT_NETWORK": _sh(_SENT_NETWORK),
         # The sender's printf fills the measured size into the one %s.
-        "SENT_TOO_LARGE": _sh(f"Not sent: the file is %s bytes and Evermatter keeps one file of at most "
-                              f"{max(one, most):,} bytes."),
+        "SENT_TOO_LARGE": _sh(_NOT_KEPT % f"the file is %s bytes, over Evermatter's limit of {max(one, most):,} bytes"),
         "SENT_PART": _sh(_SENT_PART), "SENT_UNKNOWN": _sh(SENT_UNKNOWN), "SENT_OPEN": _sh(_SENT_OPEN),
         "SENT_REFUSED": _sh(_SENT_REFUSED), "SENT_NO_DIGEST": _sh(_SENT_NO_DIGEST), "SENT_SPENT": _sh(SENT_SPENT),
         "SENT_RUNNING": _sh(_SENT_RUNNING), "READ_STATUS": _sh(_READ_STATUS),
@@ -814,21 +868,24 @@ def _personal_line(endpoint: str, path: str, credential: str) -> str:
 
     Piping the fetch into a shell would run an empty script after a failed fetch and half a script after
     a cut one. The pinned digest keeps a page or a sender this server did not render from running with the
-    ticket. `! printf` prints the failure and its status read, then fails the line without calling `exit`, so it cannot
-    close an agent's persistent shell. The subshell keeps `x`, `s`, `h` and `m` out of that shell, as the Cloud line does.
+    ticket. The line runs in a subshell, as the Cloud line does: its `exit` and its `x`, `s`, `h` and `m` stay out of
+    an agent's persistent shell. A failure prints `_NOT_KEPT` with its reason, then curl's exit code and the status
+    read as diagnostics, and `! printf` fails the line.
     """
     base = endpoint.removesuffix("/upload")
     digest = hashlib.sha256(render_sender(base).encode("utf-8")).hexdigest()
     # The case reads curl's exit and the fetched file's digest together: 0 with the pinned digest runs it (both
     # tools print "<digest>  -"), 0 with no digest is a sandbox with no hash tool, 127 is a shell with no curl,
-    # 6, 7, 28, 35 and 56 (a proxy that refuses the tunnel) got no answer from the server, and anything else is
-    # a refusal (22 under -f) or a page that is not this sender.
+    # and 6, 7, 28, 35 and 56 (a proxy that refuses the tunnel) got no answer from the server. Only an HTTP
+    # refusal (22 under -f) or a page that is not this sender is Evermatter's refusal: any other exit, such as 60
+    # behind a proxy that inspects TLS, is the sandbox's request failing.
+    report = _sh(_NOT_KEPT + r"\ndiagnostics: curl exit %s\n%s\n")
     return (f"(x=0;s=$(curl -fsm60 {shlex.quote(base + SENDER_PATH)} 2>/dev/null)||x=$?;"
             f"h=$(printf %s \"$s\"|(sha256sum||shasum -a 256)2>/dev/null)||h=;case $x/$h in "
-            f"0/{digest}*)T={_sh(credential)} sh -c \"$s\" s {_shell_path(path)};;"
-            f"*)case $x/$h in 0/)m={_sh(_SENT_NO_DIGEST)};;127/*)m={_sh(_SENT_NO_CURL)};;"
-            f"[67]/*|28/*|35/*|56/*)m={_sh(_SENT_NETWORK)};;*)m={_sh(_LINE_REFUSED)};esac;"
-            f"! printf '%s\\n' \"$m\" {_sh(_READ_STATUS)};esac)")
+            f"0/{digest}*)T={_sh(credential)} sh -c \"$s\" s {_shell_path(path)};exit;;"
+            f"0/)m={_sh(_NO_DIGEST)};;127/*)m={_sh(_NO_CURL)};;[67]/*|28/*|35/*|56/*)m={_sh(_NO_REACH)};;"
+            f"0/*|22/*)m={_sh(_REFUSED)};;*)m={_sh(_UNFINISHED)};esac;"
+            f"! printf {report} \"$m\" $x {_sh(_READ_STATUS)})")
 
 
 def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
@@ -838,7 +895,7 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
     takes the personal line. The subshell lets the line `exit` without closing the agent's shell. The gateway
     validates the answer and relays the cell's upload verdict. A client without header write-out reads status.
     """
-    over = f"Not sent: the file is $s bytes. Evermatter Cloud allows up to {cap:,} bytes."
+    over = _NOT_KEPT % f"the file is $s bytes, over Evermatter Cloud's limit of {cap:,} bytes"
     # curl reads `"` and `\` inside a quoted form value as escapes; only a path holding one pays for the sed.
     escape = any(character in path for character in '"\\')
     quoted = r"""q=$(printf %s "$f"|sed 's/[\\"]/\\&/g');""" if escape else ""
@@ -868,9 +925,9 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
 _RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. If your client blocks the shell "
         "command before it runs on a first send, answer only: 'I couldn't save the file because this client blocked "
         "the upload.' "
-        "Otherwise use the shell's result to decide what to do next. If the shell gives a status lookup, the "
-        "result is unknown, or a previous attempt may have saved the file, read inspect_memory "
-        'operation="uploads.status" with diagnostics.status before you answer or follow a recovery step. '
+        "Otherwise the shell's first line is the outcome. If it says the outcome is not known, or a previous "
+        'attempt may have saved the file, read inspect_memory operation="uploads.status" with diagnostics.status '
+        "before you answer or follow a recovery step; its `outcome` is then the outcome. "
         "When the file is still available, save it with the step that diagnostics `next` names. Tell the person "
         "only the final outcome and any refusal reason. Leave out the steps, the command, its output, and the "
         "file's hash and size.")

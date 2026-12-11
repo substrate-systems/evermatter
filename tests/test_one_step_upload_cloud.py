@@ -187,7 +187,7 @@ def test_the_line_refuses_an_over_cap_file_before_a_byte_moves(cell, tmp_path, m
 
     assert rc != 0
     assert output.splitlines() == [
-        "Not sent: the file is 2048 bytes. Evermatter Cloud allows up to 1,024 bytes."]
+        "Not kept this time: the file is 2048 bytes, over Evermatter Cloud's limit of 1,024 bytes."]
     assert seen == []
 
 

@@ -1989,7 +1989,9 @@ def test_an_unused_ticket_reads_expired_once_its_link_is_dead(upload_env, monkey
     ticket = _destination_ticket(upload_env)
     issued = upload_handoff._now()
     monkeypatch.setattr(upload_handoff, "_now", lambda: issued + upload_tokens.DEFAULT_TTL + 1)
-    assert _status(upload_env, who, ticket["status"]) == {"status": ticket["status"], "state": "expired"}
+    assert _status(upload_env, who, ticket["status"]) == {
+        "outcome": "Not kept: this upload expired before a file arrived.", "status": ticket["status"],
+        "state": "expired"}
 
 
 def test_the_upload_sweep_removes_expired_statuses_outside_ticket_issue(upload_env):
