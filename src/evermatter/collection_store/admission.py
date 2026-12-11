@@ -253,6 +253,11 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                             return {**result, "status": "pending", "reason": published.reason or published.status}
                     session.require(token)
                     return result
+                if replay is None and (held := replica.standing_hold(session.root, writer.connection)) is not None:
+                    # A create finishes only once the replica carries it, so an intent committed now would keep
+                    # the store the create's until the owner deletes the kept entries.
+                    raise CollectionStoreError(replica.HELD_CODE, f"the collection was not created because replica {held}, "
+                                                                  "then send the create again")
                 with manager._report_lock:
                     try:
                         if replay is not None:
@@ -1208,6 +1213,11 @@ def _routed_store(session, stack):
 
                 if (intent["kind"] == authority.CREATE and served(session.root)
                         and authority.intent_status(session.root, reader, intent) == "pending"):
+                    if (held := replica.standing_hold(session.root, reader)) is not None:
+                        # No retry finishes it before the owner deletes the kept entries. The marker routes
+                        # none of its collections yet, so reads of the routed ones go on and writes refuse.
+                        return pending(replica.HELD_CODE,
+                                       f"a collection create cannot finish while replica {held}")
                     # The serving store thread resumes it, so the same request succeeds later.
                     raise connection.busy("a collection create is still publishing; retry shortly")
                 if intent["kind"] == authority.MIGRATE:
@@ -1435,7 +1445,8 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
             return {**recovered, "status": "pending", "reason": error.code}
         published = _publish_current_epoch(session, writer, token)
         if published.status != "published":
-            return {**recovered, "status": "pending", "reason": published.reason or published.status}
+            return {**recovered, "status": "pending", "reason": published.reason or published.status,
+                    "publication": published.status}
         current = (published.commit_seq, published.head_hash)
         try:
             manager._renew_collection_store(token)

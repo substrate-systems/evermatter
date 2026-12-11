@@ -1104,6 +1104,79 @@ def test_a_served_create_that_misses_its_publication_deadline_recovers_without_a
     service.stop()  # the handoff publishes; a pending create would refuse it as FLUSH_PENDING
 
 
+def test_a_served_create_refuses_before_it_writes_while_kept_entries_hold_publication(service, monkeypatch):
+    """Defect: a create commits its intent although the held publication can never carry it, and that intent
+    then turns every read and save of the vault into a busy refusal until the owner deletes the entries."""
+    root = service.root
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)  # the next write publishes promptly
+    kept = [replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "Before the hold"},
+                why="row")["outcome"] == "committed"
+    _until(lambda: schema.META_REPLICA_PUBLICATION_HELD in store_meta(root))
+    head = store_meta(root)[schema.META_COMMIT_SEQ]
+
+    with pytest.raises((OpError, CollectionStoreError)) as held:
+        call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+             why="summary", idempotency_key="held-create")
+
+    assert held.value.code == replica.HELD_CODE
+    assert all(workspace.name in str(held.value) for workspace in kept)
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert store_meta(root)[schema.META_COMMIT_SEQ] == head
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "After the refusal"},
+                why="row")["outcome"] == "committed"
+    for workspace in kept:
+        shutil.rmtree(workspace)
+
+
+def test_a_hold_that_begins_during_a_served_create_keeps_reads_going_and_names_the_owner_step(service):
+    """Defect: when kept entries hold the publication of a create whose intent already committed, every read
+    and save of the vault refuses as busy, "retry shortly", for as long as the owner leaves the entries."""
+    root = service.root
+    # No publication runs between these folders and the create, so the create's own publication holds first.
+    kept = [replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+
+    created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                   why="summary", idempotency_key="daily-create", response_detail="full")
+
+    assert operational(created)["status"] == "committed"
+    assert created["warnings"][-1].startswith("collection_publication_held")
+    assert "retry" not in created["warnings"][-1]
+    assert authority.PENDING_CREATE in store_meta(root)
+    assert titles(root, CID) == ["Canonical"]
+    with pytest.raises((OpError, CollectionStoreError)) as write:
+        call(root, "record_memory", action="append", collection=CID, item={"title": "During the hold"},
+             why="row")
+    assert write.value.code == replica.HELD_CODE
+    assert "owner deletes" in str(write.value) and "retry" not in str(write.value)
+    with pytest.raises((OpError, CollectionStoreError)) as created_write:
+        call(root, "record_memory", action="append", collection=DAILY, item={"title": "During the hold"},
+             why="summary write")
+    assert created_write.value.code == replica.HELD_CODE
+    assert "delete them" in str(created_write.value) and "retry" not in str(created_write.value).lower()
+    for workspace in kept:
+        shutil.rmtree(workspace)
+
+    def written():
+        try:
+            return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
+                        why="summary write")["outcome"] == "committed"
+        except (OpError, CollectionStoreError) as error:
+            # The create finishes within a tick of the deletion; until then its collection is not routed yet.
+            assert error.code in {"COLLECTION_STORE_BUSY", "COLLECTION_STORE_UNAVAILABLE", replica.HELD_CODE}, error
+            return False
+
+    _until(written, seconds=30)
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert titles(root, DAILY) == ["Daily row"]
+
+
 def test_unresolved_ownership_withholds_ambiguous_records_but_keeps_disjoint_notes_usable(service, tmp_path):
     """An unreadable intent cannot supply a complete negative for a collection-layer path."""
     root = service.root

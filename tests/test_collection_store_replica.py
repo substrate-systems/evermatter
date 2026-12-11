@@ -155,6 +155,75 @@ def test_empty_prefixed_folders_and_stray_files_do_not_hold_publication(store):
     assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
 
 
+def test_folders_whose_only_entry_is_an_empty_stage_do_not_hold_publication(store):
+    """SQLite's rollback of a copy that failed before its commit truncates the stage to zero bytes. No
+    content proves such a stage, so two of them held publication until the owner deleted them by hand."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    rolled_back = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in rolled_back:
+        workspace.mkdir()
+        (workspace / f"{snapshot._PREFIX}{workspace.name[-32:]}.sqlite").write_bytes(b"")
+    expected = _commit(writer)
+
+    resumed = _publish(root, writer)
+
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+    assert not any(workspace.exists() for workspace in rolled_back)
+    assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
+
+
+def test_a_hold_that_an_earlier_release_recorded_for_empty_stages_lifts_at_the_next_attempt(store, monkeypatch):
+    """A retry that finds the recorded folders still named skips settlement, so on a store that an earlier
+    release held for empty stages, the attempt that would remove them never ran."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    rolled_back = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in rolled_back:
+        workspace.mkdir()
+        (workspace / f"{snapshot._PREFIX}{workspace.name[-32:]}.sqlite").write_bytes(b"")
+    expected = _commit(writer)
+    with monkeypatch.context() as earlier_release:
+        earlier_release.setattr(replica, "_empty_stage", lambda *args, **kwargs: False)
+        assert _publish(root, writer).status == "held"
+    assert schema.META_REPLICA_PUBLICATION_HELD in _metadata(writer)
+
+    # A create asks this before it writes; the next attempt removes these folders, so it must not refuse.
+    assert replica.standing_hold(root, writer.connection) is None
+    resumed = _publish(root, writer)
+
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+    assert not any(workspace.exists() for workspace in rolled_back)
+    assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
+
+
+def test_an_empty_stage_beside_its_journal_and_a_stage_with_bytes_still_hold_publication(store):
+    """A rollback journal can restore a stage's pages, and a stage with bytes may be a store copy that no
+    content proves: removing either could lose the only copy of what it holds."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    journalled = collections / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
+    journalled.mkdir()
+    stage = journalled / f"{snapshot._PREFIX}{'a' * 32}.sqlite"
+    stage.write_bytes(b"")
+    stage.with_name(stage.name + "-journal").write_bytes(b"pages the rollback restores")
+    filled = collections / f"{replica.WORKSPACE_PREFIX}{'b' * 32}"
+    filled.mkdir()
+    (filled / f"{snapshot._PREFIX}{'b' * 32}.sqlite").write_bytes(b"an unproved copy")
+    _commit(writer)
+
+    held = _publish(root, writer)
+
+    assert held.status == "held"
+    assert sorted(path.name for path in journalled.iterdir()) == [stage.name, stage.name + "-journal"]
+    assert (filled / f"{snapshot._PREFIX}{'b' * 32}.sqlite").read_bytes() == b"an unproved copy"
+    assert schema.META_REPLICA_PUBLICATION_HELD in _metadata(writer)
+    assert replica.standing_hold(root, writer.connection) == held.reason
+
+
 def test_publication_resumes_once_an_owner_empties_a_held_folder(store):
     """The held retry compared folder names only, so a folder whose owner deleted its files but kept
     the folder held publication until the replica itself changed."""

@@ -1300,8 +1300,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
         )
     now, kept, running = time.time(), [], 0
     for workspace in workspaces:
-        if not _has_entries(workspace):
-            continue  # Publication removes an empty folder at its next attempt (replica.kept_workspaces).
+        if not replica.keeps_entry(workspace.parent, workspace.name):
+            continue  # Publication removes a folder that holds no bytes at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
         if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
             running += 1
@@ -1333,23 +1333,12 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     return _check(
         "collection_replica_workspaces", "warn",
         " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-                  f"{_bytes_text(kept)}. Publication removes only empty folders, and it holds while "
+                  f"{_bytes_text(kept)}. Publication removes only folders that hold no bytes, and it holds while "
                   f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
     )
-
-
-def _has_entries(folder: Path) -> bool:
-    """Whether ``folder`` still holds a name; an unreadable folder counts as holding, so doctor lists it."""
-    try:
-        with os.scandir(folder) as found:
-            return next(found, None) is not None
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
 
 
 def _entry_bytes(path: Path) -> int | None:

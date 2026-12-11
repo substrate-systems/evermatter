@@ -1329,19 +1329,23 @@ def test_a_fresh_rebuild_temporary_is_not_reported_as_an_orphan(
 def test_doctor_reports_kept_replica_workspaces_and_not_a_running_copy(tmp_path: Path) -> None:
     """No process removes a workspace with files that a hard death left, so without this line its copy
     of the store would hold disk unseen. A running copy's workspace must not be reported as kept, nor
-    an empty one, which publication removes at its next attempt."""
-    from evermatter.collection_store import replica
+    an empty one or one whose only entry is an empty stage, which publication removes at its next attempt."""
+    from evermatter.collection_store import replica, snapshot
 
     collections = replica.replica_path(tmp_path).parent
     kept = collections / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
     running = collections / f"{replica.WORKSPACE_PREFIX}{'b' * 32}"
     empty = collections / f"{replica.WORKSPACE_PREFIX}{'c' * 32}"
+    rolled_back = collections / f"{replica.WORKSPACE_PREFIX}{'d' * 32}"
     for workspace in (kept, running):
         workspace.mkdir(parents=True)
         (workspace / "stage.sqlite").write_bytes(b"x" * 4096)
     empty.mkdir()
+    rolled_back.mkdir()
+    stage = rolled_back / f"{snapshot._PREFIX}{'d' * 32}.sqlite"
+    stage.write_bytes(b"")
     old = time.time() - (replica.KEPT_WORKSPACE_AGE_SECONDS + 600)
-    for path in (kept / "stage.sqlite", kept, empty):
+    for path in (kept / "stage.sqlite", kept, empty, stage, rolled_back):
         os.utime(path, (old, old))
 
     check = doctor_module._check_kept_replica_workspaces(tmp_path)
