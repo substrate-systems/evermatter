@@ -28,9 +28,6 @@ def test_transfer_sampler_reads_the_import_job_instead_of_prepare_or_cleanup(tmp
         stack = SimpleNamespace(workdir=tmp_path)
         a = SimpleNamespace(cell_id="test-cell")
 
-        def namespace(self, cell_id):
-            return f"exo-cell-{cell_id}"
-
         def kube_json(self, *args):
             assert args[-1].endswith("=import")
             return {"items": [{

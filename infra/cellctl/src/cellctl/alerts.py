@@ -76,7 +76,7 @@ CLEANUP_PENDING_ALERT = "cell-storage-cleanup-pending"
 ACQUIRE_SATURATED_ALERT = "artifact-broker-acquire-saturated"
 ACQUIRE_SATURATED_METRIC = "evermatter_artifact_broker_acquire_saturated"
 # rename-stored-identifiers-to-evermatter D7: a broker from a release before the metric moved serves the old name;
-# read it while such a pod can still answer, and delete it with task 6.2.4.
+# read it while such a pod can still answer, and remove it once no broker older than this release runs.
 ACQUIRE_SATURATED_METRIC_BEFORE_RENAME = "exomem_artifact_broker_acquire_saturated"
 # add-cloud-media-store D10: a media prefix holds more bytes than the cell's allowance times the configured
 # headroom, or a physical figure that several tries in a row could not read. The names carry the cell id as

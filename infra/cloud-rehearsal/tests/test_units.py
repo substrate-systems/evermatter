@@ -41,8 +41,7 @@ def test_cloud_discovery_checks_public_renderings_and_keeps_its_denials(monkeypa
     monkeypatch.setattr(scenarios, "WARM_ITERATIONS", 0)
     ctx = SimpleNamespace(a=SimpleNamespace(session=object(), cell_id="a" * 26), resolver=None, browser=None,
                           substrate=SimpleNamespace(redirect_uri=client.redirect_uri),
-                          exec_in=lambda *args: SimpleNamespace(stdout=policy),
-                          namespace=lambda cell_id: f"exo-cell-{cell_id}")
+                          exec_in=lambda *args: SimpleNamespace(stdout=policy))
     record = report.StepRecord(number=3, name="oauth_mcp_tools_list")
     if surface == "valid":
         asyncio.run(scenarios.step_3_oauth_mcp(ctx, record))
@@ -556,9 +555,7 @@ def test_owner_export_names_each_object_a_completed_export_left(leftover) -> Non
         kind, metadata, name = expected[leftover]
         listed[kind].append({"metadata": metadata})
         named.append(name)
-    ctx = SimpleNamespace(
-        kube_json=lambda _get, kind, *_args: {"items": listed[kind]}, namespace=lambda cell_id: f"exo-cell-{cell_id}",
-    )
+    ctx = SimpleNamespace(kube_json=lambda _get, kind, *_args: {"items": listed[kind]})
     assert owner_export.export_leftovers(ctx, "a" * 26, export_id) == named
 
 
@@ -820,25 +817,3 @@ def test_the_s3_double_lists_each_name_newest_first_so_a_purged_file_is_not_curr
 
     assert [version.version_id for version in listed] == ["d1", "v1", "v3", "d2", "v2"]
     assert current_names(listed) == ["cells/a/restored"]
-
-
-def test_the_harness_addresses_a_cell_by_the_namespace_its_row_stores(monkeypatch) -> None:
-    """A rehearsal that kept building `exo-cell-` names would miss every cell whose row stores `evm-cell-`."""
-    import asyncio
-
-    from cloud_rehearsal.scenarios import Context
-
-    cell_id = "abcdefghijklmnop"
-    row = {"cell_id": cell_id, "namespace": None}
-    ctx = Context(stack=None, substrate=None, images=None, resolver=None, report=None)
-
-    async def fetchrow(sql, *args):
-        return dict(row)
-
-    monkeypatch.setattr(ctx, "fetchrow", fetchrow)
-    assert ctx.namespace(cell_id) == f"exo-cell-{cell_id}"
-    asyncio.run(ctx.cell(cell_id))
-    assert ctx.namespace(cell_id) == f"exo-cell-{cell_id}"
-    row["namespace"] = f"evm-cell-{cell_id}"
-    asyncio.run(ctx.cell(cell_id))
-    assert ctx.namespace(cell_id) == f"evm-cell-{cell_id}"

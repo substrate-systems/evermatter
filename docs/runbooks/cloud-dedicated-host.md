@@ -494,14 +494,14 @@ the first pass that sees the cell unready, so a cellctl restart delays the email
 by up to that threshold. The email names no cell.
 
 1. List the cells that fire: `kubectl -n exomem-cloud logs deployment/cellctl | grep cell-unavailable`.
-2. Set `CELL_ID` to a listed cell and `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says. Read the pod's IP and node: `kubectl -n "$NS" get pod cell-0 --output wide`.
-3. If the pod has no IP, read why: `kubectl -n "$NS" describe pod cell-0`.
+2. Set `CELL_ID` to a listed cell, then read the pod's IP and node: `kubectl -n "exo-cell-$CELL_ID" get pod cell-0 --output wide`.
+3. If the pod has no IP, read why: `kubectl -n "exo-cell-$CELL_ID" describe pod cell-0`.
 4. On that node, read the readiness reasons: `curl --silent --max-time 10 "http://<pod IP>:8765/health/ready"`.
    The `reasons` array names what blocks readiness, such as `retrieval_unavailable`.
 5. If a reason points at the vault or its indexes, read the volume's free space on the node:
    `sudo df -h "/var/lib/kubelet/pods/<pod uid>/volumes/kubernetes.io~csi/<pv name>/mount"`.
-   The pod UID is `kubectl -n "$NS" get pod cell-0 --output jsonpath='{.metadata.uid}'`.
-   The PV name is `kubectl -n "$NS" get pvc cell-data --output jsonpath='{.spec.volumeName}'`.
+   The pod UID is `kubectl -n "exo-cell-$CELL_ID" get pod cell-0 --output jsonpath='{.metadata.uid}'`.
+   The PV name is `kubectl -n "exo-cell-$CELL_ID" get pvc cell-data --output jsonpath='{.spec.volumeName}'`.
 6. If the volume is full, follow [Cell disk low](#cell-disk-low). Otherwise fix the reason that step 4 shows.
 
 Expected result: the cell answers `200` on `/health/ready`, and a
@@ -521,7 +521,7 @@ cannot resolve until each cell has a new report. The email names no cell.
 1. List the cells that fire: `kubectl -n exomem-cloud logs deployment/cellctl | grep cell-disk-low`.
 2. For each listed cell, raise `storage_gib` as in step 2 of [cloud-operator-import.md](cloud-operator-import.md#2-size-the-cell).
    The volume cannot shrink, so size for the vault's growth and not only for today's use.
-3. Set `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says. Confirm that the claim grew: `kubectl -n "$NS" get pvc cell-data --output jsonpath='{.status.capacity.storage}'`.
+3. Confirm that the claim grew: `kubectl -n "exo-cell-$CELL_ID" get pvc cell-data --output jsonpath='{.status.capacity.storage}'`.
 4. On local storage, cellctl already grows a cell past 80% use. A cell that still fires is at its cap, or its node has no room.
    `storage-growth-blocked` fires with it.
 
@@ -555,12 +555,12 @@ and recall. A restarted cell stays unready until it has warmed again, and its
 age starts again from zero, so you lose the measure of the stall.
 
 1. List the cells that fire: `kubectl -n exomem-cloud logs deployment/cellctl | grep cell-recall-lagging`.
-2. Set `CELL_ID` to a listed cell and `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says. Read the pod's IP and node: `kubectl -n "$NS" get pod cell-0 --output wide`.
+2. Set `CELL_ID` to a listed cell, then read the pod's IP and node: `kubectl -n "exo-cell-$CELL_ID" get pod cell-0 --output wide`.
 3. On that node, read the cell's readiness: `curl --silent --max-time 10 "http://<pod IP>:8766/health/ready"`.
    `retrieval.lagging_scopes` names the scopes whose catalogue trails, and `retrieval.repair` shows the lexical repair.
 4. If `retrieval.repair.phase` is not `idle`, read the answer again in ten minutes, and wait while the repair runs.
 5. If `cell-disk-low` also lists this cell, follow [Cell disk low](#cell-disk-low).
-6. Otherwise, save the readiness answer and the cell's log, and file the stall as a defect: `kubectl -n "$NS" logs cell-0 --since=1h`.
+6. Otherwise, save the readiness answer and the cell's log, and file the stall as a defect: `kubectl -n "exo-cell-$CELL_ID" logs cell-0 --since=1h`.
 
 Expected result: the cell's readiness shows `retrieval.state` `ready`, and a
 `RESOLVED: cell-recall-lagging` email follows within a few minutes. If no email
@@ -583,7 +583,7 @@ older than three pass intervals. Each of these keeps that cell's last reading,
 so the alert cannot resolve until every serving cell has a `measured` reading.
 
 1. List the cells that fire: `kubectl -n exomem-cloud logs deployment/cellctl | grep cell-originals-damaged`.
-2. Set `CELL_ID` to a listed cell and `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says. Read the pod's IP and node: `kubectl -n "$NS" get pod cell-0 --output wide`.
+2. Set `CELL_ID` to a listed cell, then read the pod's IP and node: `kubectl -n "exo-cell-$CELL_ID" get pod cell-0 --output wide`.
 3. On that node, read the count: `curl --silent --max-time 10 "http://<pod IP>:8766/health/ready"`. Expect `originals.unresolved` above zero.
 4. Tell the owner. Their attention items name each original, its state and the candidate copies the cell found.
 5. If the owner asks for a backed-up copy, follow [Restore one original](cloud-operator-restore.md#restore-one-original).
@@ -690,14 +690,14 @@ Preconditions:
   `kubectl cordon "$NODE"`, or the new claim can land on it again. A cell on a
   Hetzner volume needs no cordon: its node has no local pool.
 
-Steps, with `CELL_ID` set to the cell's ID and `NS` set as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says:
+Steps, with `CELL_ID` set to the cell's ID:
 
 1. Agree the window with the cell's owner. For the owner's cell, agree it
    before the move (OpenSpec task 7.1).
 2. Read the volume the cell is on, and record its governance status:
 
    ```bash
-   : "${NS:?set NS as the runbook step Find a cell's namespace says}"
+   NS="exo-cell-$CELL_ID"
    VOLUME=$(kubectl get pv "$(kubectl -n "$NS" get persistentvolumeclaim cell-data -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')
    kubectl -n "$NS" exec cell-0 -c exomem -- exomem governance-schema status --vault /data/vault --json > "governance-$CELL_ID-before.json"
    ```
@@ -836,10 +836,10 @@ Preconditions:
   needs the per-volume layer of OpenSpec task 1.6 first.
 - No other hold runs on the cell. A move waits until an upgrade, backup or restore on it ends.
 
-Steps, with `CELL_ID` set to the cell's ID and `NS` set as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says:
+Steps, with `CELL_ID` set to the cell's ID:
 
 1. Agree the window with the cell's owner. For the owner's cell, agree it before the move.
-2. Run step 2 of [Move a cell to a new claim](#move-a-cell-to-a-new-claim). It sets `VOLUME` and saves the governance status before the move.
+2. Run step 2 of [Move a cell to a new claim](#move-a-cell-to-a-new-claim). It sets `NS` and `VOLUME` and saves the governance status before the move.
 3. Set the class that the cell moves to, record the old volume's PV for a rollback, and prove the shared-key test on the old volume. Run this step and step 9 from the admin tier: the test reads a Secret in `exomem-platform`, which the routine tier cannot read. Set `NODE_LOGIN` to your administrator login on the node that runs the cell (`kubectl -n "$NS" get pod cell-0 --output wide`):
 
    ```bash
@@ -907,7 +907,7 @@ If the move fails, follow "If the move fails" in the move above. Where it says t
 Run this only when the soak is over and the cell is accepted. It cannot be undone: the old volume and its data are gone,
 so rollback is no longer possible.
 
-1. Check that the cell serves from the new volume. The row's `volume_id` must be `$NEW_VOLUME`, not `$VOLUME`. If the shell of the move is gone, set the variables again from the row before the move is accepted: `VOLUME` is its `relocation_old_volume_id`, `NEW_VOLUME` its `volume_id`, `NS` is the cell's namespace, as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says, and `OLD_PV` comes from the command in step 3.
+1. Check that the cell serves from the new volume. The row's `volume_id` must be `$NEW_VOLUME`, not `$VOLUME`. If the shell of the move is gone, set the variables again from the row before the move is accepted: `VOLUME` is its `relocation_old_volume_id`, `NEW_VOLUME` its `volume_id`, `NS` is `exo-cell-<cell id>`, and `OLD_PV` comes from the command in step 3.
 2. Delete the old volume at the provider:
 
    ```bash

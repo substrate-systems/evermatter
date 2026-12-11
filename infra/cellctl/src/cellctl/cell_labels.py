@@ -36,7 +36,6 @@ from .manifests import (
     RESTORE_HELPER_LABELS,
     CellManifestSpec,
     ResourceSettings,
-    namespace_of,
     render_backup_job,
     render_catalogue_build_job,
     render_cell_manifests,
@@ -92,7 +91,7 @@ def _cell_namespaces(cell_id: str) -> list[dict]:
     combination of the labels that only the platform sets, because one selector can name any of them."""
     namespaces = []
     for media_edge_access, *platform in product((False, True), repeat=1 + len(PLATFORM_NAMESPACE_LABELS)):
-        namespace = render_cell_namespace(cell_id, namespace=namespace_of(cell_id, None), media_edge_access=media_edge_access)
+        namespace = render_cell_namespace(cell_id, media_edge_access=media_edge_access)
         namespace["metadata"]["labels"].update(
             {label: "true" for label, present in zip(PLATFORM_NAMESPACE_LABELS, platform, strict=True) if present})
         namespaces.append(namespace)

@@ -85,10 +85,6 @@ MEDIA_USAGE_COLUMNS = ("vault_used_bytes", "media_used_bytes", "media_allowance_
 # add-cloud-media-store D9, D12: the custody observation's key for a cell's media store record. Substrate
 # has no column for it, and a new one needs a Substrate migration; the observation is cellctl's to write.
 MEDIA_STORE_RECORD = "media_store"
-# Substrate migration 0123: the namespace that Substrate stores for a cell. cellctl only reads it, and only when
-# it is present, so it sits outside CELL_COLUMNS: cellctl runs without it on a database that predates 0123, such
-# as a restored old dump. A row that stores none means the legacy name.
-NAMESPACE_COLUMN = "namespace"
 
 ROLLOUT_COLUMNS = ("paused", "error_code", "held_cell_id", "last_good_image")
 ROLLOUT_READ_COLUMNS = (*ROLLOUT_COLUMNS, "id")
@@ -135,14 +131,14 @@ async def connect(dsn: str) -> asyncpg.Connection:
     )
 
 
-def _cell_columns(media_keys: bool, namespace: bool = False) -> str:
-    return ", ".join((*CELL_COLUMNS, *(MEDIA_KEY_COLUMNS if media_keys else ()), *((NAMESPACE_COLUMN,) if namespace else ())))
+def _cell_columns(media_keys: bool) -> str:
+    return ", ".join((*CELL_COLUMNS, *MEDIA_KEY_COLUMNS) if media_keys else CELL_COLUMNS)
 
 
 def _row_from_record(record: asyncpg.Record) -> CellRow:
     values = {column: record[column] for column in CELL_COLUMNS}
-    # A read without the media key or namespace columns leaves them at the row's default, None.
-    values.update({column: record[column] for column in (*MEDIA_KEY_COLUMNS, NAMESPACE_COLUMN) if column in record})
+    # A read without the media key columns leaves them at the row's default, None.
+    values.update({column: record[column] for column in MEDIA_KEY_COLUMNS if column in record})
     if isinstance(values["import_limits"], str):
         values["import_limits"] = json.loads(values["import_limits"])
     return CellRow(**values)
@@ -154,17 +150,6 @@ async def has_media_key_columns(connection: asyncpg.Connection) -> bool:
         "SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() "
         "AND table_name = 'exomem_cloud_cells' AND column_name = ANY($1::text[])", list(MEDIA_KEY_COLUMNS))
     return present == len(MEDIA_KEY_COLUMNS)
-
-
-async def has_namespace_column(connection: asyncpg.Connection) -> bool:
-    """Whether Substrate's `namespace` column exists and cellctl's role may read it. A column that the migration
-    added before its grants lists in the information schema yet refuses cellctl's reads, so it counts as absent
-    until the grants land. cellctl never writes the column, so it needs no UPDATE grant."""
-    return bool(await connection.fetchval(
-        "SELECT count(*) FROM information_schema.columns "
-        "WHERE table_schema = current_schema() AND table_name = 'exomem_cloud_cells' AND column_name = $1 "
-        "AND has_column_privilege(current_user, format('%I.%I', table_schema, table_name), column_name, 'SELECT')",
-        NAMESPACE_COLUMN))
 
 
 async def has_media_usage_columns(connection: asyncpg.Connection) -> bool:
@@ -213,10 +198,8 @@ def _rollout_from_record(record: asyncpg.Record) -> RolloutRow:
     return RolloutRow(**{column: record[column] for column in ROLLOUT_COLUMNS})
 
 
-async def select_all_rows(
-    connection: asyncpg.Connection, *, media_keys: bool = False, namespace: bool = False,
-) -> list[CellRow]:
-    records = await connection.fetch(f"SELECT {_cell_columns(media_keys, namespace)} FROM exomem_cloud_cells")
+async def select_all_rows(connection: asyncpg.Connection, *, media_keys: bool = False) -> list[CellRow]:
+    records = await connection.fetch(f"SELECT {_cell_columns(media_keys)} FROM exomem_cloud_cells")
     rows = []
     for record in records:
         row = _row_from_record(record)

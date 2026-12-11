@@ -19,7 +19,7 @@ from cloud_rehearsal import images, original_fixity
 from cloud_rehearsal.report import StepFailure
 
 CELL_ID = "a" * 16
-VARIABLES = {"CELL_ID": CELL_ID, "NS": f"exo-cell-{CELL_ID}", "SNAPSHOT": "0" * 64, "ORIGINAL": "Evidence/private-name.bin", "KIND": "file",
+VARIABLES = {"CELL_ID": CELL_ID, "SNAPSHOT": "0" * 64, "ORIGINAL": "Evidence/private-name.bin", "KIND": "file",
              "EXPECTED": "1" * 64}
 
 

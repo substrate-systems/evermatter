@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from cellctl.manifests import namespace_name
+
 from . import images
 from . import substrate as substrate_mod
 from .large_import import TRANSIENT_ATTEMPTS, import_summary
@@ -455,7 +457,7 @@ async def copy_vault(ctx: Context, tenant: Tenant, destination: Path) -> dict[st
             code, stderr = -1, "no runtime pod"
             await asyncio.sleep(5 * (attempt + 1))
             continue
-        command = ["docker", "exec", ctx.stack.k3s.container, "kubectl", "exec", "--namespace", ctx.namespace(tenant.cell_id),
+        command = ["docker", "exec", ctx.stack.k3s.container, "kubectl", "exec", "--namespace", namespace_name(tenant.cell_id),
                    pod["metadata"]["name"], "--container", "exomem", "--", "python3", "-c", VAULT_SCRIPT]
         with archive.open("wb") as sink:
             done = subprocess.run(command, stdout=sink, stderr=subprocess.PIPE, check=False, timeout=SCORE_TIMEOUT_S)

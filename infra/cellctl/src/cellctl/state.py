@@ -191,9 +191,6 @@ class CellRow:
     # Read only: a cell never backed up ages its backup alert from here.
     created_at: datetime | None = None
     import_limits: dict | None = None
-    # Substrate migration 0123: the namespace that the row stores, read when the column is present. cellctl never
-    # writes it. None means the row stores none, and readers address the cell by its legacy name; use `cell_namespace`.
-    namespace: str | None = None
 
     @property
     def tenant_locked(self) -> bool:

@@ -58,7 +58,6 @@ from .export_layout import (
     verification_secret_name,
 )
 from .setting_alias import canonical_name, emitted_name, emitted_prefix
-from .state import CellRow
 from .storage.topolvm import FamilyRequest
 from .storage_config import GROWTH_THRESHOLD_PERCENT, LEGACY_CLASS
 
@@ -406,17 +405,6 @@ def memory_mib(quantity: str) -> int:
     return _memory_mib(quantity)
 
 
-def namespace_of(cell_id: str, stored: str | None) -> str:
-    """The cell's namespace: the name its row stores, or the legacy name while the row stores none. Every site that
-    names or looks up a cell's namespace reads this, so the legacy derivation lives in this one fallback (Substrate
-    migration 0123 reads a NULL name the same way)."""
-    return stored if stored is not None else namespace_name(cell_id)
-
-
-def cell_namespace(row: CellRow) -> str:
-    return namespace_of(row.cell_id, row.namespace)
-
-
 @dataclass(frozen=True)
 class CellManifestSpec:
     """Everything the D5 renderers need for one cell, for one reconcile pass."""
@@ -553,9 +541,6 @@ class CellManifestSpec:
     # The image history's release tags by digest (db.read_image_releases). They choose the prefix of the
     # setting names rendered for `image`, so a spec copied onto another image renders that image's names.
     image_releases: Mapping[str, str] = field(default_factory=dict, repr=False)
-    # The namespace the cell's row stores, or None before one is recorded (`namespace_of`). A spec built from a
-    # row sets it from `row.namespace`; one that leaves it unset renders the legacy name.
-    stored_namespace: str | None = None
 
     def __post_init__(self) -> None:
         check_artifact_broker_url(self.artifact_broker_url)
@@ -590,7 +575,7 @@ class CellManifestSpec:
 
     @property
     def namespace(self) -> str:
-        return namespace_of(self.cell_id, self.stored_namespace)
+        return namespace_name(self.cell_id)
 
     @property
     def secret_name(self) -> str:
@@ -625,16 +610,16 @@ def _selector_labels(spec: CellManifestSpec) -> dict[str, str]:
 
 
 def render_namespace(spec: CellManifestSpec) -> dict:
-    return render_cell_namespace(spec.cell_id, namespace=spec.namespace, media_edge_access=bool(spec.media_edge_url))
+    return render_cell_namespace(spec.cell_id, media_edge_access=bool(spec.media_edge_url))
 
 
-def render_cell_namespace(cell_id: str, *, namespace: str, media_edge_access: bool) -> dict:
+def render_cell_namespace(cell_id: str, *, media_edge_access: bool) -> dict:
     """A cell's namespace with every label cellctl owns on it, so an apply of it alone drops none."""
     return {
         "apiVersion": "v1",
         "kind": "Namespace",
         "metadata": {
-            "name": namespace,
+            "name": namespace_name(cell_id),
             "labels": {
                 **_cell_labels(cell_id),
                 CLOUD_CELL_LABEL: cell_id,

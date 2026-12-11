@@ -340,7 +340,7 @@ that names only a scratch namespace leaves the live cell running. The certificat
 and kubeconfig live in a private directory in memory (`/dev/shm`) and are removed
 when the task ends. Nothing standing is written.
 
-Run the mint on the node as root, from the release checkout. Set `CELL_ID` first, then `NS` as [Find a cell's namespace](cloud-platform-deploy.md#find-a-cells-namespace) says.
+Run the mint on the node as root, from the release checkout. Set `CELL_ID` first.
 The script reads the group, the role, the TTL label, the name prefix and the TTL
 bound from the platform chart's ConfigMap `exomem-break-glass` in
 `exomem-platform`. It asks for a one-hour certificate and checks that the signer
@@ -355,8 +355,7 @@ the export runbook does.
 <!-- rehearsed: mint-break-glass -->
 ```bash
 : "${CELL_ID:?set CELL_ID to the cell ID}"
-: "${NS:?set NS to the cell's namespace}"
-BREAK_GLASS_DIR=$(bash infra/scripts/cloud_break_glass.sh mint "$CELL_ID" "$NS") || BREAK_GLASS_DIR=""
+BREAK_GLASS_DIR=$(bash infra/scripts/cloud_break_glass.sh mint "$CELL_ID" "exo-cell-$CELL_ID") || BREAK_GLASS_DIR=""
 BREAK_GLASS_KUBECONFIG="$BREAK_GLASS_DIR/kubeconfig"
 if [ -n "$BREAK_GLASS_DIR" ] && [ -s "$BREAK_GLASS_KUBECONFIG" ]; then
   BREAK_GLASS_CSR=$(sed -n 's/^csr=//p' "$BREAK_GLASS_DIR/opening")
@@ -371,7 +370,7 @@ Use it for the exec alone, in the same shell, naming the kubeconfig on the
 command, for example:
 
 ```bash
-k3s kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" -n "$NS" exec -it cell-0 -- sh
+k3s kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" -n "exo-cell-$CELL_ID" exec -it cell-0 -- sh
 ```
 
 Run everything else as the admin kubeconfig. When the task creates a scratch

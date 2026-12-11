@@ -883,8 +883,6 @@ topolvm:
 memoryHealth:
   enabled: false
   cellId: ""
-  # The synthetic cell's stored namespace, from `cells.namespace`. Empty means the legacy `exo-cell-<cellId>`.
-  namespace: ""
   databaseSecretName: ""
   databaseSecretKey: url
   bearerSecretName: ""

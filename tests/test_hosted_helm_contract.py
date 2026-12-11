@@ -774,54 +774,6 @@ def test_memory_health_runner_has_only_synthetic_cell_and_database_authority() -
     )
 
 
-def test_memory_health_runner_reaches_the_cell_under_its_stored_namespace() -> None:
-    cell_id = "abcdefghijklmnop"
-    stored = f"evm-cell-{cell_id}"
-    documents = _render(
-        PLATFORM,
-        PLATFORM / "values.validation.yaml",
-        namespace="exomem-platform",
-        extra_args=(
-            "--set",
-            "memoryHealth.enabled=true",
-            "--set",
-            f"memoryHealth.cellId={cell_id}",
-            "--set",
-            f"memoryHealth.namespace={stored}",
-            "--set-string",
-            "memoryHealth.page=Knowledge Base/Notes/Insights/synthetic-health.md",
-            "--set-string",
-            "memoryHealth.bodyTemplate=Synthetic proof {{nonce}}",
-            "--set",
-            "memoryHealth.databaseSecretName=synthetic-health-database",
-            "--set",
-            "memoryHealth.bearerSecretName=synthetic-cell-bearer",
-        ),
-    )
-    cronjob = _find(documents, "CronJob", "exomem-memory-health-runner")
-    container = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
-    env = {entry["name"]: entry.get("value") for entry in container["env"]}
-    assert env["EVERMATTER_HEALTH_MEMORY_MCP_URL"] == f"http://cell.{stored}.svc.cluster.local:8765/mcp"
-    runner = _find(documents, "NetworkPolicy", "exomem-memory-health-runner")
-    assert runner["spec"]["egress"][1]["to"][0]["namespaceSelector"]["matchLabels"] == {
-        "kubernetes.io/metadata.name": stored
-    }
-    ingress = _find(documents, "NetworkPolicy", "exomem-memory-health-ingress")
-    assert ingress["metadata"]["namespace"] == stored
-
-
-@pytest.mark.parametrize("namespace", ["other-cell-abcdefghijklmnop", "evm-cell-abcdefghijklmnop-extra"])
-def test_memory_health_refuses_a_namespace_that_is_not_a_cell_name(namespace: str) -> None:
-    result = _render_process(
-        PLATFORM,
-        PLATFORM / "values.validation.yaml",
-        namespace="exomem-platform",
-        extra_args=("--set", f"memoryHealth.namespace={namespace}"),
-    )
-    assert result.returncode != 0
-    assert "/memoryHealth/namespace" in result.stdout + result.stderr
-
-
 @pytest.mark.parametrize("contract", ["exomem-hosted-schedules-v1.json", "observability-v1.json"])
 def test_chart_copy_of_a_contract_matches_the_canonical_contract(contract: str) -> None:
     # A copy, not a symlink: Helm reads only files inside the chart, and the

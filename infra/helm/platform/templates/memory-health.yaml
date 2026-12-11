@@ -1,7 +1,6 @@
 {{- if .Values.memoryHealth.enabled }}
 {{- $health := .Values.memoryHealth -}}
-{{- /* The cell's stored namespace (cells.namespace); a cell that stores none lives under the legacy name. */ -}}
-{{- $syntheticNamespace := default (printf "exo-cell-%s" $health.cellId) $health.namespace -}}
+{{- $syntheticNamespace := printf "exo-cell-%s" $health.cellId -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

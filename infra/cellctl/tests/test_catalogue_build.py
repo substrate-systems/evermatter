@@ -705,7 +705,7 @@ async def test_build_cancellation_deletes_job_when_the_owning_statefulset_is_gon
     cluster.patch_statefulset_annotations = missing
     job = BuildJob(catalogue_build_name(IMAGE_B), IMAGE_B, "worker-one", NOW)
     obs = _observation(statefulset_exists=False, catalogue_builds=(job,))
-    await reconcile._cancel_catalogue_builds(cluster, CELL, namespace_name(CELL), obs, NOW, jobs={job.name})
+    await reconcile._cancel_catalogue_builds(cluster, CELL, obs, NOW, jobs={job.name})
     assert cluster.events == [("delete_catalogue_build_job", namespace_name(CELL), job.name)]
 
 

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from cellctl.imports import JOB_FAILED_LOG_PHRASE
+from cellctl.manifests import namespace_name
 from kubernetes.utils.quantity import parse_quantity
 
 from . import drill_cluster, host_speed, platform
@@ -732,7 +733,7 @@ def exec_json(ctx: Context, script: str, *args: str, attempts: int = 4) -> Any:
         try:
             if pod is None:
                 raise RuntimeError("the cell has no runtime pod")
-            result = ctx.exec_in(ctx.namespace(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", script, *args)
+            result = ctx.exec_in(namespace_name(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", script, *args)
             return json.loads(result.stdout)
         except (CommandFailed, RuntimeError, ValueError) as error:
             last = error
@@ -765,7 +766,7 @@ def read_cell(ctx: Context) -> dict[str, Any] | None:
     pod = ctx.runtime_pod(ctx.a.cell_id)
     if pod is None:
         return None
-    result = ctx.exec_in(ctx.namespace(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", SAMPLE_SCRIPT)
+    result = ctx.exec_in(namespace_name(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", SAMPLE_SCRIPT)
     return json.loads(result.stdout)
 
 
@@ -775,7 +776,7 @@ def read_import_job_volume(ctx: Context) -> dict[str, Any] | None:
 
     from .drill import FILESYSTEM_USE
 
-    namespace = ctx.namespace(ctx.a.cell_id)
+    namespace = namespace_name(ctx.a.cell_id)
     pods = ctx.kube_json("get", "pods", "--namespace", namespace, "--selector", f"{JOB_KIND_LABEL}=import")["items"]
     for pod in pods:
         # The controller's job_name ends with the C5 phase. Prepare and cleanup use the same label and container name.
@@ -1136,7 +1137,7 @@ def enospc_count(ctx: Context, seen: dict[str, int]) -> None:
         return
     name = pod["metadata"]["name"]
     for flags in ((), ("--previous",)):
-        logs = ctx.kubectl("logs", "--namespace", ctx.namespace(ctx.a.cell_id), name, "--container", "exomem",
+        logs = ctx.kubectl("logs", "--namespace", namespace_name(ctx.a.cell_id), name, "--container", "exomem",
                            *flags, check=False).stdout
         # ENOSPC's strerror and the product's apply_stop code are fixed strings, not meanings read from text.
         count = logs.count("No space left on device") + logs.count("INSUFFICIENT_SPACE")
@@ -1161,7 +1162,7 @@ def save_cell_logs(ctx: Context) -> None:
     pod = ctx.runtime_pod(ctx.a.cell_id)
     if pod is None:
         return
-    logs = ctx.kubectl("logs", "--namespace", ctx.namespace(ctx.a.cell_id), pod["metadata"]["name"],
+    logs = ctx.kubectl("logs", "--namespace", namespace_name(ctx.a.cell_id), pod["metadata"]["name"],
                        "--container", "exomem", "--tail=3000", check=False)
     (ctx.stack.workdir / "diagnostics" / "cell-pod.log").write_text(logs.stdout + logs.stderr, encoding="utf-8")
 
@@ -1408,7 +1409,7 @@ async def run_folder(ctx: Context, agent: Agent, plan: LargeImportPlan, out: dic
 
 
 async def volume_state(ctx: Context) -> dict[str, Any]:
-    pvc = await asyncio.to_thread(ctx.kube_json, "get", "pvc", "cell-data", "--namespace", ctx.namespace(ctx.a.cell_id))
+    pvc = await asyncio.to_thread(ctx.kube_json, "get", "pvc", "cell-data", "--namespace", namespace_name(ctx.a.cell_id))
     cell = await ctx.cell(ctx.a.cell_id)
     requested = pvc["spec"]["resources"]["requests"]["storage"]
     return {"pvc_request": requested, "pvc_request_bytes": int(parse_quantity(requested)),

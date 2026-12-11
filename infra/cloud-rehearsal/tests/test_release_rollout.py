@@ -276,11 +276,11 @@ def test_only_the_line_where_the_pause_alert_fires_for_the_canary_counts() -> No
 def test_the_key_rotation_listing_passes_only_with_a_start_time_for_every_cell() -> None:
     """A pod that is still Pending lists `<none>` as its start, and a cell missing from the listing leaves the
     runbook's wait for a restart with nothing to read."""
-    cells = ["exo-cell-aaaaaaaaaaaaaaaa", "evm-cell-bbbbbbbbbbbbbbbb"]
-    listing = "NAMESPACE              STARTED\nexo-cell-aaaaaaaaaaaaaaaa   2026-11-15T10:00:00Z\nevm-cell-bbbbbbbbbbbbbbbb   {}\n"
+    cells = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]
+    listing = "NAMESPACE              STARTED\nexo-cell-aaaaaaaaaaaaaaaa   2026-11-15T10:00:00Z\nexo-cell-bbbbbbbbbbbbbbbb   {}\n"
     assert lists_start_times(listing.format("2026-11-15T10:01:00Z"), cells) is None
-    assert "evm-cell-bbbbbbbbbbbbbbbb" in lists_start_times(listing.format("<none>"), cells)
-    assert "evm-cell-bbbbbbbbbbbbbbbb" in lists_start_times(listing.split("evm-cell-bbbb")[0], cells)
+    assert "exo-cell-bbbbbbbbbbbbbbbb" in lists_start_times(listing.format("<none>"), cells)
+    assert "exo-cell-bbbbbbbbbbbbbbbb" in lists_start_times(listing.split("exo-cell-bbbb")[0], cells)
 
 
 class _Session:

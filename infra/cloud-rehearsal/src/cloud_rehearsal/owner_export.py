@@ -25,6 +25,7 @@ from cellctl.export_layout import (
     staging_claim_name,
     verification_secret_name,
 )
+from cellctl.manifests import namespace_name
 
 from .infra import STAGING_BUCKET, docker_labels
 from .report import StepFailure
@@ -55,7 +56,7 @@ def export_leftovers(ctx: Context, cell_id: str, export_id: str) -> list[str]:
     Secret that remain in the cell namespace. cellctl removes each of them once
     the export has ended."""
 
-    namespace = ctx.namespace(cell_id)
+    namespace = namespace_name(cell_id)
     jobs = {legacy_job_name(export_id), *(job_name(export_id, step) for step in STEPS)}
 
     def listed(kind: str, *selector: str) -> list[dict]:
@@ -150,7 +151,7 @@ async def run_export(ctx: Context, verifier_image: str, *, timeout_seconds: floa
         if pod is None:
             raise StepFailure("the synthetic runtime is absent")
         ctx.exec_in(
-            ctx.namespace(cell_id),
+            namespace_name(cell_id),
             pod["metadata"]["name"],
             "python3",
             "-c",

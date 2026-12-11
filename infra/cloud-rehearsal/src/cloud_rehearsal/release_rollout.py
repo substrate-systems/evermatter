@@ -43,6 +43,7 @@ from cellctl.manifests import (
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
     clone_claim_name,
+    namespace_name,
 )
 from cellctl.storage_config import GIB, LocalStorage
 from mcp.shared.exceptions import McpError
@@ -370,7 +371,7 @@ def prints_true(stdout: str) -> str | None:
     return None if stdout.strip() == "true" else f"printed {stdout.strip()[:200]!r}, not true"
 
 
-def lists_start_times(stdout: str, namespaces: list[str]) -> str | None:
+def lists_start_times(stdout: str, cell_ids: list[str]) -> str | None:
     """Every cell's namespace shows a pod with a start time. The listing is kubectl's two custom columns."""
 
     started: dict[str, list[str]] = {}
@@ -379,13 +380,13 @@ def lists_start_times(stdout: str, namespaces: list[str]) -> str | None:
         if len(columns) == 2:
             started.setdefault(columns[0], []).append(columns[1])
     unlisted = []
-    for namespace in namespaces:
+    for cell_id in cell_ids:
         try:
-            parsed = [dt.datetime.fromisoformat(value) for value in started.get(namespace, [])]
+            parsed = [dt.datetime.fromisoformat(value) for value in started.get(namespace_name(cell_id), [])]
         except ValueError:
             parsed = []
         if not parsed:
-            unlisted.append(namespace)
+            unlisted.append(namespace_name(cell_id))
     return f"no pod with a start time in {unlisted}" if unlisted else None
 
 
@@ -582,7 +583,7 @@ async def set_windows(ctx: Context, tenants: list[Tenant], hour: int) -> None:
     day = dt.datetime.now(dt.UTC).date()
     for tenant in tenants:
         await asyncio.to_thread(
-            ctx.kubectl, "annotate", "statefulset", "cell", "--namespace", ctx.namespace(tenant.cell_id),
+            ctx.kubectl, "annotate", "statefulset", "cell", "--namespace", namespace_name(tenant.cell_id),
             *window_annotations(hour, day), "--overwrite",
         )
 
@@ -591,7 +592,7 @@ async def set_windows(ctx: Context, tenants: list[Tenant], hour: int) -> None:
 
 
 async def annotations_of(ctx: Context, cell_id: str) -> dict[str, str]:
-    statefulset = await asyncio.to_thread(ctx.kube_json, "get", "statefulset", "cell", "--namespace", ctx.namespace(cell_id))
+    statefulset = await asyncio.to_thread(ctx.kube_json, "get", "statefulset", "cell", "--namespace", namespace_name(cell_id))
     return statefulset["metadata"].get("annotations") or {}
 
 
@@ -896,7 +897,7 @@ class Rollout:
     async def forced_readiness_failure_pauses_and_restores_the_canary(self, record: StepRecord) -> None:
         ctx = self.ctx
         a = ctx.a.cell_id
-        namespace = ctx.namespace(a)
+        namespace = namespace_name(a)
         started = time.monotonic()
         seen: set[str] = set()
         snapshots: set[str] = set()
@@ -964,7 +965,7 @@ class Rollout:
         if not pod or pod["status"].get("phase") != "Running" or image not in [c["image"] for c in pod["spec"]["containers"]]:
             return None
         probe = await asyncio.to_thread(
-            ctx.exec_in, ctx.namespace(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", MARKER_PROBE,
+            ctx.exec_in, namespace_name(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", MARKER_PROBE,
             build.BROKEN_MARKER, check=False)
         if probe.returncode != 0:
             return None
@@ -1030,7 +1031,7 @@ class Rollout:
             problems.append("the restored canary has no running pod to read")
         else:
             probe = await asyncio.to_thread(
-                ctx.exec_in, ctx.namespace(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", MARKER_PROBE,
+                ctx.exec_in, namespace_name(ctx.a.cell_id), pod["metadata"]["name"], "python3", "-c", MARKER_PROBE,
                 build.BROKEN_MARKER, check=False)
             after = parse_marker_probe(probe.stdout) if probe.returncode == 0 else None
             record.evidence["marker_probe_after_restore"] = after
@@ -1127,7 +1128,7 @@ class Rollout:
             (PAUSED_ROLLOUT, 1, loaded, lambda out: view_shows_paused(out, False)),
             (FORWARD_ONLY_HOLD, 1, held_cell, prints_true),
             (FORWARD_ONLY_HOLD, 2, held_cell, prints_true),
-            (ROTATE_KEY, 1, loaded, lambda out: lists_start_times(out, [ctx.namespace(cell) for cell in (a, b, c)])),
+            (ROTATE_KEY, 1, loaded, lambda out: lists_start_times(out, [a, b, c])),
         ]
         findings: list[str] = []
         record.evidence["runbook_findings"] = findings

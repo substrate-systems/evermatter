@@ -115,7 +115,6 @@ from .manifests import (
     ResourceSettings,
     backup_job_store,
     backup_store,
-    cell_namespace,
     check_artifact_broker_url,
     check_media_slot_url,
     check_operation_key_rotation,
@@ -123,6 +122,7 @@ from .manifests import (
     dedicated_placement,
     hold_job_name,
     memory_mib,
+    namespace_name,
     raise_memory,
     render_backup_family_secret,
     render_backup_job,
@@ -346,7 +346,6 @@ def _is_refusal(error: ApiException) -> bool:
 def _apply_cell_manifests(
     cluster: ClusterGateway,
     cell_id: str,
-    namespace: str,
     manifests: list[dict],
     *,
     hold_active: bool,
@@ -386,7 +385,7 @@ def _apply_cell_manifests(
                 continue
         try:
             if kind == "StatefulSet" and patched_hold:
-                cluster.patch_statefulset_annotations(namespace, dict.fromkeys(sorted(patched_hold)))
+                cluster.patch_statefulset_annotations(namespace_name(cell_id), dict.fromkeys(sorted(patched_hold)))
             cluster.apply_all([manifest])
         except ApiException as error:
             if not _is_refusal(error):
@@ -737,10 +736,6 @@ class ClusterConfig:
     store_migration_cell_ids: tuple[str, ...] = ()
     store_migration_fleet_default: bool = False
     store_migration_rollback_cell_ids: tuple[str, ...] = ()
-    # Whether the schema has the namespace column (Substrate migration 0123). run_loop observes it on each connect; it
-    # is never configured. cellctl reads the column when present and runs without it on a database that predates it,
-    # such as a restored old dump. cellctl never writes it: a row that stores no name means the legacy name.
-    namespace_column: bool = False
     # add-cloud-media-store D4-D6: the media edge's settings; None leaves every cell as before.
     media_edge: MediaEdgeConfig | None = None
     # Whether the schema has the media key columns. run_loop observes it on each connect; it is
@@ -1472,7 +1467,7 @@ def _run_prepare_jobs(
         seen_nodes.add(node)
         spec = CellManifestSpec(
             cell_id=row.cell_id, image=target, replicas=0, read_only=False,
-            storage_gib=row.storage_gib, stored_namespace=row.namespace,
+            storage_gib=row.storage_gib,
         )
         try:
             cluster.run_job(render_prepare_job(spec, node=node, image=target))
@@ -1504,7 +1499,7 @@ async def _probe_upgrade_candidates(
             continue
         try:
             # A cell stopped for an upgrade that admission cannot admit stays down at least until the target apply.
-            await asyncio.to_thread(cluster.probe_image_admission, cell_namespace(rows_by_id[candidate]), target)
+            await asyncio.to_thread(cluster.probe_image_admission, namespace_name(candidate), target)
         except ApiException as error:
             if _is_refusal(error):
                 logger.error(
@@ -1733,7 +1728,7 @@ async def _sync_rollout_annotations(
         if not changes:
             continue
         try:
-            await asyncio.to_thread(cluster.patch_statefulset_annotations, cell_namespace(row), changes)
+            await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(row.cell_id), changes)
         except Exception as error:  # noqa: BLE001 - the next pass tries again
             logger.error("cellctl: the rollout annotations of cell %s could not be written: %s", row.cell_id,
                          _describe_error(error))
@@ -1774,9 +1769,8 @@ def _catalogue_cancellations(
     return key, set(prior.get("jobs", ())) if prior.get("window") == key else set()
 
 
-async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, namespace: str,
-                                  observation: ClusterObservation, now: datetime,
-                                  *, jobs: set[str] | None = None) -> ClusterObservation:
+async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, observation: ClusterObservation,
+                                  now: datetime, *, jobs: set[str] | None = None) -> ClusterObservation:
     from .manifests import CATALOGUE_BUILD_CANCELLED_ANNOTATION, CATALOGUE_BUILD_OUTCOME_ANNOTATION
 
     outcome = observation.catalogue_build_outcome if jobs is None else "cancelled"
@@ -1793,18 +1787,18 @@ async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, namesp
         outcome = "cancelled"
     # A deleted owner has no metadata record left to preserve before deleting its Job.
     if observation.statefulset_exists:
-        await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace, {
+        await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(cell_id), {
             CATALOGUE_BUILD_CANCELLED_ANNOTATION: record, CATALOGUE_BUILD_OUTCOME_ANNOTATION: outcome,
         })
     for name in sorted(jobs):
-        await asyncio.to_thread(cluster.delete_catalogue_build_job, namespace, name)
+        await asyncio.to_thread(cluster.delete_catalogue_build_job, namespace_name(cell_id), name)
     return (dataclass_replace(observation, catalogue_build_cancelled=record, catalogue_build_outcome=outcome)
             if observation.statefulset_exists else observation)
 
 
 def _with_waiting_catalogue_builds(
-    observations: dict[str, ClusterObservation], builds: dict | None, namespaces: Mapping[str, str], *,
-    blocked: frozenset[str] = frozenset(), unknown_nodes: frozenset[str] = frozenset(),
+    observations: dict[str, ClusterObservation], builds: dict | None, *, blocked: frozenset[str] = frozenset(),
+    unknown_nodes: frozenset[str] = frozenset(),
 ) -> dict[str, ClusterObservation]:
     """Index the existing census once; a serving stop must not release capacity to a waiting peer."""
     from .catalogue_build import BuildJob
@@ -1814,7 +1808,7 @@ def _with_waiting_catalogue_builds(
     if builds is None:
         unknown.update(node for obs in observations.values() if obs.catalogue_build_job
                        and (node := obs.pod_node or obs.pv_node) is not None)
-    cells = {namespaces[cell_id]: cell_id for cell_id in observations if cell_id in namespaces}
+    cells = {namespace_name(cell_id): cell_id for cell_id in observations}
     for namespace, family in (builds or {}).items():
         cell_id = cells.get(namespace)
         obs = observations.get(cell_id)
@@ -1851,8 +1845,6 @@ async def _sync_catalogue_builds(
 
     memory = memory if memory is not None else LoopMemory()
     memory.catalogue_cancellation_invalid.intersection_update(observations)
-    # The builds census is keyed by namespace, so each cell's stored name maps it back (never re-derived here).
-    namespaces = {row.cell_id: cell_namespace(row) for row in rows}
     config = cluster_config.catalogue_prewarm
     if config is None and not any(obs.catalogue_build_job for obs in observations.values()):
         return observations
@@ -1862,7 +1854,7 @@ async def _sync_catalogue_builds(
         logger.warning("cellctl: catalogue build observation unavailable: %s", _describe_error(error))
         return _with_waiting_catalogue_builds({
             cell: dataclass_replace(obs, catalogue_builds=None) if obs.catalogue_build_job else obs
-            for cell, obs in observations.items()}, None, namespaces)
+            for cell, obs in observations.items()}, None)
     occupied = {job.node for family in builds.values() for job in family if job.node and
                 (not (job.succeeded or job.failed))}
     for row in rows:
@@ -1881,9 +1873,9 @@ async def _sync_catalogue_builds(
     live_rows = [row for row in rows if row.desired_state != "deleted"]
     canary = owner_cell(live_rows) if live_rows else None
     for row in sorted(rows, key=lambda item: (item.rollout_priority, item.cell_id)):
-        namespace = namespaces[row.cell_id]
-        obs = dataclass_replace(observations[row.cell_id], catalogue_builds=builds.get(namespace, ()))
+        obs = dataclass_replace(observations[row.cell_id], catalogue_builds=builds.get(namespace_name(row.cell_id), ()))
         updated[row.cell_id] = obs
+        namespace = namespace_name(row.cell_id)
         try:
             if _identity_conflict(row, obs, cluster_config.storage):
                 blocked.add(row.cell_id)
@@ -1917,7 +1909,7 @@ async def _sync_catalogue_builds(
                 and (now - job.created_at).total_seconds() >= config.timeout_seconds
                 and not (job.succeeded or job.failed)) for job in family)
             if obsolete:
-                obs = await _cancel_catalogue_builds(cluster, row.cell_id, namespace, obs, now)
+                obs = await _cancel_catalogue_builds(cluster, row.cell_id, obs, now)
             elif family:
                 obs = dataclass_replace(obs, catalogue_build_outcome=family[-1].outcome)
             updated[row.cell_id] = obs
@@ -1934,7 +1926,6 @@ async def _sync_catalogue_builds(
                 job_egress_except=cluster_config.job_egress_except,
                 media_collector_url=(cluster_config.media_edge.url if cluster_config.media_edge and
                                      _media_collects(cluster_config, row) else ""),
-                stored_namespace=row.namespace,
             )
             # Record before creation so a restarted, disabled controller still cancels this Job.
             await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace, {
@@ -1960,7 +1951,7 @@ async def _sync_catalogue_builds(
     if created:
         try:
             builds = await asyncio.to_thread(cluster.observe_catalogue_builds)
-            updated = {cell: dataclass_replace(obs, catalogue_builds=builds.get(namespaces[cell], ()))
+            updated = {cell: dataclass_replace(obs, catalogue_builds=builds.get(namespace_name(cell), ()))
                        if cell not in failed_cells else obs for cell, obs in updated.items()}
         except Exception as error:  # noqa: BLE001 - only recorded Jobs need absence proof
             logger.warning("cellctl: new catalogue builds could not be observed: %s", _describe_error(error))
@@ -1968,7 +1959,7 @@ async def _sync_catalogue_builds(
             updated = {cell: dataclass_replace(obs, catalogue_builds=None) if obs.catalogue_build_job else obs
                        for cell, obs in updated.items()}
     # Let a new builder bind before deciding whether it must yield to a stop.
-    return _with_waiting_catalogue_builds(updated, builds, namespaces, blocked=frozenset(blocked),
+    return _with_waiting_catalogue_builds(updated, builds, blocked=frozenset(blocked),
                                         unknown_nodes=frozenset(created_nodes))
 
 async def _due_cells(
@@ -2275,7 +2266,7 @@ def _label_media_edge_namespaces(
                 or observation.namespace_cell_label != row.cell_id or observation.namespace_media_edge_access):
             continue
         try:
-            cluster.apply_all([render_cell_namespace(row.cell_id, namespace=cell_namespace(row), media_edge_access=True)])
+            cluster.apply_all([render_cell_namespace(row.cell_id, media_edge_access=True)])
         except Exception as error:  # noqa: BLE001 - one cell's namespace must not stop the pass; the next one retries
             logger.error("cellctl could not label cell %s for the media edge: %s", row.cell_id, _describe_error(error))
 
@@ -2449,8 +2440,7 @@ async def reconcile_once(
         # Close the old domain before inventory/workloads. An earlier redemption
         # must commit before this barrier, so it is included in the inventory.
         await db.write_capacity_snapshot(connection, capacities={}, observed_at=now)
-    rows = await db.select_all_rows(
-        connection, media_keys=cluster_config.reads_media_keys, namespace=cluster_config.namespace_column)
+    rows = await db.select_all_rows(connection, media_keys=cluster_config.reads_media_keys)
     if not memory.cleanup_seeded:
         memory.cleanup_pending |= {row.cell_id for row in rows if row.desired_state == "deleted"
                                    and row.observed_state == "deleted" and row.b2_key_id is not None}
@@ -2483,7 +2473,7 @@ async def reconcile_once(
     # D4 API budget: one list per kind for the whole fleet, not reads per cell.
     observations: dict[str, ClusterObservation] = {}
     try:
-        observed = cluster.observe_cells({row.cell_id: cell_namespace(row) for row in rows})
+        observed = cluster.observe_cells({row.cell_id: namespace_name(row.cell_id) for row in rows})
     except Exception as error:  # noqa: BLE001 - every row goes unobserved this pass
         logger.error("cellctl could not observe the fleet: %s", _describe_error(error))
         observed = {}
@@ -2755,7 +2745,6 @@ async def reconcile_once(
                 backup_listing=backup_listing,
                 export_slots=export_slots,
                 fleet_observations=observations,
-                fleet_namespaces={fleet_row.cell_id: cell_namespace(fleet_row) for fleet_row in rows},
                 managed_work=managed_work,
                 default_backup_retention=default_backup_retention,
                 store_migration=store_migrations.get(row.cell_id),
@@ -3838,7 +3827,6 @@ async def _reconcile_row(
     refusal_parked: bool,
     memory: LoopMemory,
     fleet_observations: dict[str, ClusterObservation],
-    fleet_namespaces: Mapping[str, str],
     managed_work: set[str],
     start_relocation: bool = False,
     storage_room: StorageRoom | None = None,
@@ -3857,7 +3845,7 @@ async def _reconcile_row(
 
     if row.desired_state == "deleted" and not _identity_conflict(row, observation, cluster_config.storage):
         try:
-            cluster.delete_cell_secrets(cell_namespace(row), cell_id=row.cell_id)
+            cluster.delete_cell_secrets(namespace_name(row.cell_id), cell_id=row.cell_id)
         except ApiException as error:
             logger.warning("cellctl: child key retirement pending for cell %s: %s",
                            row.cell_id, _describe_error(error))
@@ -3948,7 +3936,7 @@ async def _reconcile_row(
     item = await db.read_import(connection, row.cell_id)
     import_decision = None
     if item is not None and not _identity_conflict(row, observation, cluster_config.storage):
-        jobs = cluster.observe_import_jobs(cell_namespace(row), item.import_id)
+        jobs = cluster.observe_import_jobs(namespace_name(row.cell_id), item.import_id)
         import_decision = decide_import(row, item, observation, jobs, now=now, config=config)
     exports = await db.read_exports(connection, row.cell_id)
     await _settle_exports(connection, cluster, row, exports, secrets_config, cluster_config, config, now)
@@ -3971,7 +3959,7 @@ async def _reconcile_row(
     if export_item is not None and import_decision is None and not _identity_conflict(
             row, observation, cluster_config.storage) and not (
             claim_missing(observation) and row.volume_id is not None and row.desired_state != "deleted"):
-        export_job = cluster.observe_export_job(cell_namespace(row), export_item.export_id, step=PAUSE)
+        export_job = cluster.observe_export_job(namespace_name(row.cell_id), export_item.export_id, step=PAUSE)
         volume_unavailable = (
             relocation_volume(row, observation, cluster_config.storage) is not None
             or planned_move_volume(row, observation, cluster_config.storage) is not None
@@ -3991,7 +3979,7 @@ async def _reconcile_row(
             and export_state(export_item).get("step") == TRANSFER and row.desired_state != "deleted"):
         # D8: after the pause, the upload and the pack run beside the serving
         # runtime, so routine reconciliation decides the cell meanwhile.
-        jobs = {step: cluster.observe_export_job(cell_namespace(row), export_item.export_id, step=step)
+        jobs = {step: cluster.observe_export_job(namespace_name(row.cell_id), export_item.export_id, step=step)
                 for step in (UPLOAD, PACK, VERIFY)}
         transfer = transfer_step(row, export_item, jobs, now=now, config=config,
                                  protected_exports=bool(cluster_config.export_executor_for(observation)))
@@ -4128,15 +4116,15 @@ async def _reconcile_row(
                              or observation.catalogue_build_job or waiting is None or waiting):
         for cell_id, jobs in (waiting or {}).items():
             if cell_id != row.cell_id:
-                peer = await _cancel_catalogue_builds(cluster, cell_id, fleet_namespaces[cell_id],
-                                                     fleet_observations[cell_id], now, jobs={job.name for job in jobs})
+                peer = await _cancel_catalogue_builds(cluster, cell_id, fleet_observations[cell_id], now,
+                                                     jobs={job.name for job in jobs})
                 # A later row apply must retain its cancellation, rather than restore stale annotations.
                 fleet_observations[cell_id] = peer
-        observation = await _cancel_catalogue_builds(cluster, row.cell_id, cell_namespace(row), observation, now)
+        observation = await _cancel_catalogue_builds(cluster, row.cell_id, observation, now)
         fleet_observations[row.cell_id] = observation
         if start_upgrade and decision.hold_kind == "upgrade":
             # This patch owns the hold keys; the next StatefulSet apply removes them first (_apply_cell_manifests).
-            await asyncio.to_thread(cluster.patch_statefulset_annotations, cell_namespace(row),
+            await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(row.cell_id),
                                     upgrade_start_annotations(decision.hold_started_at.isoformat(),
                                                               decision.previous_image, decision.upgrade_target,
                                                               decision.store_migration))
@@ -4180,9 +4168,7 @@ async def _reconcile_row(
                 connection, row.cell_id, item.import_id, media_keys=cluster_config.reads_media_keys)
             if current is None:
                 return False  # Rearmed discard, lifecycle or a newer observation wins; reread next pass.
-            # `current` is read without the namespace column; a stored name never changes, so the pass's own stands.
-            row = dataclass_replace(current, namespace=row.namespace, hold_kind=None, hold_started_at=None,
-                                    last_error_code=None)
+            row = dataclass_replace(current, hold_kind=None, hold_started_at=None, last_error_code=None)
             decision.hold_kind = None
             decision.hold_started_at = None
             decision.replicas = 0 if row.desired_state == "stopped" else 1
@@ -4220,7 +4206,7 @@ async def _reconcile_row(
         # Journal cleanup before a Job removes private keys or a completion Job disappears.
         await db.write_import(connection, item.import_id, decision.import_updates)
         for phase in decision.stop_import_jobs:
-            cluster.delete_job(cell_namespace(row), job_name(item.import_id, phase))
+            cluster.delete_job(namespace_name(row.cell_id), job_name(item.import_id, phase))
         # The row hold survives a crash before the StatefulSet has been stopped.
         if decision.hold_kind == "import" and (row.hold_kind != "import" or row.hold_started_at != decision.hold_started_at):
             await db.write_observed(connection, row.cell_id,
@@ -4258,7 +4244,7 @@ async def _reconcile_row(
         # D4/D8: before the cell restarts. The Job's name derives from the
         # hold-started-at string it was rendered with (manifests.hold_job_name).
         cluster.delete_job(
-            cell_namespace(row),
+            namespace_name(row.cell_id),
             hold_job_name(BACKUP_JOB_NAME, observation.statefulset_hold_started_at.isoformat()),
         )
 
@@ -4279,7 +4265,7 @@ async def _reconcile_row(
             request = FamilyRequest.parse(observation.statefulset_backup_family_request) if observation.statefulset_backup_family_request else None
             snapshot_name = snapshot_backup_name(SNAPSHOT_NAME, row.cell_id, started, request)
             clone_name = snapshot_backup_name(CLONE_CLAIM_NAME, row.cell_id, started, request)
-        cluster.delete_snapshot_backup(cell_namespace(row), snapshot_name, clone_name)
+        cluster.delete_snapshot_backup(namespace_name(row.cell_id), snapshot_name, clone_name)
 
     # D4 relocation: the old PV is set to Retain one pass, and its claim is
     # deleted only on a later pass that observes Retain (admission checks it
@@ -4309,7 +4295,7 @@ async def _reconcile_row(
             if decision.retain_volume:
                 cluster.retain_volume(decision.retain_volume)
             if decision.delete_claim:
-                cluster.delete_claim(cell_namespace(row))
+                cluster.delete_claim(namespace_name(row.cell_id))
         except ApiException as error:
             if not _is_refusal(error):
                 raise
@@ -4465,7 +4451,6 @@ async def _reconcile_row(
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),
             b2_key_id=key_id,
             b2_key_secret=key_secret,
-            stored_namespace=row.namespace,
             **secret_material,
             **media_fields,
         )
@@ -4491,7 +4476,6 @@ async def _reconcile_row(
         refused, statefulset_applied = _apply_cell_manifests(
             cluster,
             row.cell_id,
-            spec.namespace,
             manifests,
             hold_active=hold_active,
             statefulset_exists=observation.statefulset_exists,
@@ -4514,8 +4498,7 @@ async def _reconcile_row(
                 store_restore_point=None,
             )
             reject_refused, reject_applied = _apply_cell_manifests(
-                cluster, row.cell_id, spec.namespace, render_cell_manifests(reject_spec), hold_active=True,
-                statefulset_exists=True,
+                cluster, row.cell_id, render_cell_manifests(reject_spec), hold_active=True, statefulset_exists=True,
                 patched_hold=observation.statefulset_patched_hold,
             )
             if reject_refused or not reject_applied:
@@ -4628,7 +4611,7 @@ async def _reconcile_row(
                     # hosted-tenant-cell: an admission floor that predates restore points refuses the Job. The hold
                     # drops its admission, which no later pass restores, and the ordinary backup runs instead.
                     job_refused.pop()
-                    await asyncio.to_thread(cluster.patch_statefulset_annotations, cell_namespace(row),
+                    await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(row.cell_id),
                                             {STORE_MIGRATION_ANNOTATION: None})
                     spec = dataclass_replace(spec, store_migration=None, store_restore_point=None)
                     _run_cell_job(
@@ -4676,7 +4659,7 @@ async def _reconcile_row(
         applied_cleanly = not refused
 
     if decision.delete_namespace:
-        cluster.delete_namespace(cell_namespace(row))
+        cluster.delete_namespace(namespace_name(row.cell_id))
     if decision.delete_staging_objects:
         _staged_objects(cluster_config, secrets_config).remove(cell_object_prefix(row.cell_id))
     if decision.storage_cleanup_pending:
@@ -4774,7 +4757,7 @@ async def _sync_restic_work(
             continue
         if observation.namespace_cell_label != row.cell_id or not observation.statefulset_uid:
             continue
-        namespace = cell_namespace(row)
+        namespace = namespace_name(row.cell_id)
         location = backup_store(config, stored_key=bool(row.b2_key_id and row.has_stored_object_store_key))
         repository = restic_verification_repository(row.cell_id, **location)
         eligible = bool(
@@ -4807,7 +4790,6 @@ async def _sync_restic_work(
             cell_id=row.cell_id, image=observation.statefulset_image, replicas=1,
             read_only=row.desired_state == "read_only", bearer_current="", backup_password="",
             b2_key_id=row.b2_key_id if row.has_stored_object_store_key else "", resources=resources, placement=placement,
-            stored_namespace=row.namespace,
         )
         return cluster.create_restic_verification_job(render_restic_verify_job(
             spec, **location, attempt_id=receipt.attempt_id, part=receipt.part, total=receipt.total,
@@ -4831,7 +4813,7 @@ async def _remove_export(
     outcome is recorded anyway; the staging bucket's lifecycle removes a
     leftover object. A protected row has no `storage`: the executor removes its object."""
 
-    namespace = cell_namespace(row)
+    namespace = namespace_name(row.cell_id)
     try:
         # D8: an ended export leaves no step Job and no staging claim; a retry repeats each removal.
         for name in (*(export_job_name(item.export_id, step) for step in STEPS),
@@ -4881,7 +4863,7 @@ async def _export_transport(
     """The pause decision's object-storage step and C6 write, journalled
     before the hold is written and the StatefulSet applied."""
 
-    namespace = cell_namespace(row)
+    namespace = namespace_name(row.cell_id)
     storage = _row_storage(item, secrets_config, cluster_config) if decision.export_transport else None
     if decision.export_transport == "create":
         decision.export_updates["upload_id"] = await asyncio.to_thread(storage.create, item)
@@ -4904,7 +4886,7 @@ async def _apply_transfer(
     """One transfer step's object-storage work, C6 write and removals, in that
     order. Returns the step Job this pass still has to run, if any."""
 
-    namespace = cell_namespace(row)
+    namespace = namespace_name(row.cell_id)
     updates, transport = dict(transfer.export_updates), transfer.transport
     storage = _row_storage(item, secrets_config, cluster_config) if transport else None
     if transport == "complete":
@@ -5130,8 +5112,7 @@ async def run_loop(
                     cluster_config = await _observe_media_key_columns(connection, cluster_config)
                     cluster_config = await _observe_media_usage_columns(connection, cluster_config)
                     cluster_config = dataclass_replace(
-                        cluster_config, namespace_column=await db.has_namespace_column(connection),
-                        deletion_grant_column=await db.has_deletion_grant_column(connection))
+                        cluster_config, deletion_grant_column=await db.has_deletion_grant_column(connection))
                     backoff = RECONNECT_BACKOFF_INITIAL_SECONDS
                 except (MediaKeyColumnsMissing, SchemaGap):
                     # A deploy-order fault, not an outage: stop, so the rollout fails where it started.

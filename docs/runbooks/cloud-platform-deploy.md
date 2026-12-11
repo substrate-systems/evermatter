@@ -1106,7 +1106,7 @@ is for a stopped self-hosted server; this runbook has no Cloud procedure for it.
 | `cloud-cell-pinned` | A running or read-only cell has its own image, and it differs from the fleet's `cell_image`. The log shows `CELLS_PINNED <count>` | "Find the cells pinned off the fleet image", then clear each cell's own image. The next run resolves the alert |
 | `cloud-deploy-failing` | The newest `cloud-deploy` run ended on a failing code that has no alert of its own, such as `ATTESTATION_UNVERIFIED`, `CELL_IMAGE_NOT_PUBLISHED`, `GITHUB_API_FAILED`, `REGISTRY_LOOKUP_FAILED` or a `SUBSTRATE_` code. The run's log shows the code | Read the code in the newest `cloud-deploy` run's log and fix its cause. The next run resolves the alert |
 | `cloud-rollout-paused` | The rollout is paused, for any error code | "Read and clear a paused rollout". For `UPGRADE_FORWARD_ONLY`, "End a forward-only hold" |
-| `cloud-rollout-held` | A cell's upgrade or restore hold is older than `alerts.rollout_held_warn_seconds` | Find the cell in cellctl's log (`grep cloud-rollout-held`). Set `NS` as [Find a cell's namespace](#find-a-cells-namespace) says. Check its pod and its backup or restore Job with `kubectl -n "$NS" get pods,jobs` |
+| `cloud-rollout-held` | A cell's upgrade or restore hold is older than `alerts.rollout_held_warn_seconds` | Find the cell in cellctl's log (`grep cloud-rollout-held`). Check its pod and its backup or restore Job with `kubectl -n exo-cell-<cell id> get pods,jobs` |
 | `cloud-rollout-stalled` | A cell has stayed behind its target for longer than `alerts.rollout_stalled_warn_seconds` | Find the cell in cellctl's log. A busy cell rolls only in the last `cellctl.upgradeWindow.forceMinutes` of its window: raise that value, or set `cellctl.upgradeWindow.enabled: false` for one platform upgrade |
 | `cloud-rollout-canary-waiting` | The canary has stayed behind its target for longer than `alerts.canary_wait_warn_seconds` | Check the canary's pod and readiness. A canary that is stopped or refused holds every tenant |
 
@@ -1158,36 +1158,6 @@ upgrade window. A step that retires the previous key version must wait until eve
 For an urgent re-render, set `cellctl.upgradeWindow.enabled: false` for the rotation's platform upgrade. cellctl then
 re-applies cells one at a time as soon as each is eligible. Set it back to `true` after the retire step.
 
-## Cell namespaces
-
-A cell lives in one Kubernetes namespace. A new cell takes the name `exo-cell-<cell id>`.
-The cell's row can store another name, `evm-cell-<cell id>`, in `exomem_cloud_cells.namespace`. cellctl reads that name and never writes it.
-A row that stores no name means `exo-cell-<cell id>`.
-A per-cell `kubectl` command in these runbooks takes the namespace from the step below and never builds the name.
-
-### Find a cell's namespace
-
-1. Set `CELL_ID` to the cell's ID, then read the namespace by the label cellctl puts on it:
-
-   ```bash
-   : "${CELL_ID:?set CELL_ID to the cell ID}"
-   [[ "$CELL_ID" =~ ^[a-z2-7]{16}$ ]] || echo 'not a cell ID; stop' >&2
-   NS=$(kubectl get namespace --selector "exomem.io/cloud-cell=$CELL_ID" --output 'jsonpath={.items[*].metadata.name}')
-   echo "$NS"
-   ```
-
-2. If the output is empty, the namespace is gone or cellctl has not created it. Read the name from the row:
-
-   ```bash
-   NS=$(psql "$EXOMEM_CELLCTL_DSN" --tuples-only --no-align --command "SELECT coalesce(namespace, 'exo-cell-' || cell_id) FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'")
-   echo "$NS"
-   ```
-
-   An error that names the column `namespace` means that the database predates migration 0123, as a restored old dump does. The name is then `exo-cell-$CELL_ID`.
-3. If step 1 lists two names, cellctl reports `IDENTITY_CONFLICT`. Follow "Clear an `IDENTITY_CONFLICT`".
-
-Expected result: one name, `exo-cell-<cell id>` or `evm-cell-<cell id>`, in `$NS`. Keep the shell open: the steps that follow use `$NS`.
-
 ### Clear an `IDENTITY_CONFLICT`
 
 `IDENTITY_CONFLICT` means that cellctl found a namespace or volume that the cell's row does not account for.
@@ -1202,10 +1172,10 @@ These are the causes:
 1. Set `CELL_ID`, then read the row:
 
    ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT cell_id, namespace, observed_state, last_error_code, volume_id, generation, observed_generation FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'"
+   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT cell_id, observed_state, last_error_code, volume_id, generation, observed_generation FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'"
    ```
 
-   Expect `last_error_code` to read `IDENTITY_CONFLICT`. `namespace` is the stored name, and it is empty for a row that stores none.
+   Expect `last_error_code` to read `IDENTITY_CONFLICT`.
 2. Read the cell's namespaces and their labels, under both names:
 
    ```bash
@@ -1213,9 +1183,9 @@ These are the causes:
    ```
 
 3. If both namespaces exist, list the claims and pods in each: `kubectl -n "<name>" get persistentvolumeclaim,pods`.
-4. If the namespace that the row names holds the cell's `cell-data` claim, delete the other namespace. Delete it only when it holds no claim and no pod.
-5. If the other namespace holds the claim, stop. The row names the wrong namespace. Only Substrate's database owner can correct a stored name.
-6. If the namespace has no label for the cell, or a volume does not match, stop. Find the cell's data first, as "Row error codes" in [Cloud node loss](cloud-node-loss.md#row-error-codes) says. Never relabel to clear the code.
+4. If `exo-cell-$CELL_ID` holds the cell's `cell-data` claim, delete `evm-cell-$CELL_ID`. Delete it only when it holds no claim and no pod.
+5. If `evm-cell-$CELL_ID` holds the claim, stop. Find the cell's data first, as "Row error codes" in [Cloud node loss](cloud-node-loss.md#row-error-codes) says.
+6. If a namespace has no label for the cell, or a volume does not match, stop. Find the cell's data first, as step 5 says. Never relabel to clear the code.
 7. After you remove the cause, raise the row's generation so that cellctl looks at the cell again. Only the control database's owner can do this, and it is a production write: run it only with that authority.
 
    ```sql

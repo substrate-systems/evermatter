@@ -55,6 +55,7 @@ from cellctl.manifests import (
     UPGRADE_TARGET_ANNOTATION,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
+    namespace_name,
 )
 
 from . import substrate as substrate_mod
@@ -752,7 +753,7 @@ class Run:
         self.profile = profile or {}
         self.diagnostics = diagnostics
         self.cell_id = ctx.b.cell_id or ""
-        self.namespace = ctx.namespace(self.cell_id)
+        self.namespace = namespace_name(self.cell_id)
         self.record = record
         self.checks: dict[str, bool] = record["checks"]
         self.problems: list[str] = []
@@ -1507,7 +1508,7 @@ async def run_catalogue_prewarm(ctx: Context, plan: CataloguePlan) -> dict:
         record["state"] = "PARTIAL"
         record["failure"] = str(error)[:400] if isinstance(error, StepFailure) else _where(error)
         if ctx.b.cell_id:
-            record["failure_diagnostics"] = diagnostics.capture("stage", ctx.namespace(ctx.b.cell_id), [])
+            record["failure_diagnostics"] = diagnostics.capture("stage", namespace_name(ctx.b.cell_id), [])
         raise StepFailure(f"catalogue prewarm stopped during {record['phase']}: {record['failure'][:300]}") from None
     finally:
         record["diagnostics"] = diagnostics.stop()

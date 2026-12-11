@@ -19,7 +19,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from cellctl.manifests import _pod_security_fields
+from cellctl.manifests import _pod_security_fields, namespace_name
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -322,7 +322,7 @@ async def run_measurement(ctx: Context, image: str, *, archive_bytes: int = DEFA
     if not ctx.a.cell_id:
         raise StepFailure("the relay measurement needs the provisioned synthetic owner")
     cell_id = ctx.a.cell_id
-    namespace = ctx.namespace(cell_id)
+    namespace = namespace_name(cell_id)
     export_id = uuid.uuid4()
     suffix = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(5))
     pod_name = f"export-{export_id.hex}-pack-{suffix}"
