@@ -11,14 +11,14 @@ on `class`, and never on a status value. The shipped pack SHALL include `status.
 
 ### Requirement: A pack that grows does not lock out a vault
 When the vault overlay defines a key that the shipped pack also defines, the overlay SHALL still load. A vault
-entry equal to the shipped one is redundant and the shipped one applies. A vault entry whose attributes differ
-keeps its own meaning in that vault, so no stored item changes class. Each case SHALL be reported as a warning
-finding, and no finding SHALL make the overlay unavailable.
+entry with the shipped class and parents that sets no other attribute differently is redundant, and the shipped
+entry applies with its `awaits`. Any other vault entry keeps its own meaning in that vault, so no stored item
+changes class. Each case SHALL be a warning finding, and no finding SHALL make the overlay unavailable.
 
 #### Scenario: A vault already defined waiting
 - **WHEN** a vault overlay saved `status.waiting` with class `open` before the pack shipped it
-- **THEN** the overlay's other values still load, `waiting` reads as the vault defined it, and a finding names the
-  duplicate
+- **THEN** the overlay's other values still load, `waiting` takes the shipped entry with `awaits`, and a finding
+  names the duplicate
 
 #### Scenario: A vault entry equal to the shipped one
 - **WHEN** a vault overlay repeats `status.waiting` exactly as the pack ships it
@@ -38,9 +38,10 @@ be refused.
 - **THEN** the write is refused as before
 
 ### Requirement: The window addition rides the write's authority
-The field addition SHALL carry no authority check of its own and SHALL succeed exactly when the write it serves
-succeeds. Where the manifest cannot be revised automatically, the write SHALL be refused as before, with a message
-that names the fields to add.
+The field addition SHALL carry no authority check of its own and SHALL run only for a write that is permitted and
+whose values are valid. A row refused after the addition, such as on a stale guard, MAY leave the optional pair
+declared. Where the manifest cannot be revised automatically, the write SHALL be refused as before, naming the
+fields to add.
 
 #### Scenario: A refused write adds nothing
 - **WHEN** the same write is refused by the capture settings
@@ -51,7 +52,7 @@ that names the fields to add.
 - **THEN** the write is refused and the message names `window_start` and `window_end` as the fields to add
 
 ### Requirement: Planning ships fixed values
-Shipped kinds SHALL be `area`, `outcome`, `initiative`, and `work-item`. Shipped statuses SHALL be `candidate`, `planned`, `active`, `blocked`, `waiting`, `completed`, and `cancelled`; shipped priorities `critical`, `high`, `medium`, `low`, and `none`; shipped commitments `uncommitted`, `considering`, and `committed`; shipped horizons `inbox`, `week`, `month`, `quarter`, `year`, and `multi-year`. A vault MAY add values; shipped values SHALL NOT change.
+Shipped kinds SHALL be `area`, `outcome`, `initiative`, and `work-item`. Shipped statuses SHALL be `candidate`, `planned`, `active`, `blocked`, `waiting`, `completed`, and `cancelled`; shipped priorities `critical`, `high`, `medium`, `low`, and `none`; shipped commitments `uncommitted`, `considering`, and `committed`; shipped horizons `inbox`, `week`, `month`, `quarter`, `year`, and `multi-year`. A vault MAY add values. A save SHALL NOT change a shipped value; an overlay entry that differs keeps its vault meaning, as the pack-growth requirement says.
 
 #### Scenario: The shipped statuses include waiting
 - **WHEN** a caller lists the shipped Planning statuses
@@ -82,7 +83,7 @@ Revision SHALL require a complete manifest, exact current manifest hash, exact c
 - **WHEN** a caller revises a Planning manifest without the current container hash
 - **THEN** the revision refuses and changes nothing
 ### Requirement: Planning registry entries keep their shipped meaning
-Shipped entries SHALL NOT be overridden or deprecated, except that a vault entry saved before the pack shipped its key keeps its own meaning in that vault. A status SHALL declare its planning `class` (`open`, `done`, or `dropped`) and MAY declare the boolean `awaits`; a kind SHALL declare `parents`, a list of registered kinds. `class` and `parents` SHALL be fixed once saved. Code SHALL branch on `class`, `awaits` and `parents`, never on a vault value.
+Shipped entries SHALL NOT be overridden or deprecated through a save, except that an overlay entry that differs from a shipped key keeps its own meaning in that vault. A status SHALL declare its planning `class` (`open`, `done`, or `dropped`) and MAY declare the boolean `awaits`; a kind SHALL declare `parents`, a list of registered kinds. `class` and `parents` SHALL be fixed once saved. Code SHALL branch on `class`, `awaits` and `parents`, never on a vault value.
 
 #### Scenario: A shipped entry cannot be overridden
 - **WHEN** the owner saves a vault entry for a shipped key that the vault never defined before

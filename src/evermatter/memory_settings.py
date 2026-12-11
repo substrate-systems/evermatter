@@ -251,7 +251,7 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
                 if zone.name
                 else f"Evermatter reads the agenda's days by the UTC date, because {zone.why}."
             ),
-            "choices": "any zone name from the IANA time zone database, such as Europe/Tallinn",
+            "choices": "any zone name from the IANA time zone database, such as Europe/Athens",
             "applies": "every context",
         }
     )

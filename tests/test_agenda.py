@@ -79,7 +79,7 @@ def titles(block, part):
 def test_each_row_lands_in_the_first_part_whose_rule_it_meets(vault):
     """A row listed twice, or a window that ended counted as overdue, would make the day's counts add up wrong."""
     root, writer = vault
-    time_zone_setting.set_zone(root, "Europe/Tallinn")
+    time_zone_setting.set_zone(root, "Europe/Athens")
     plan(writer, 1, "Paint the fence", window_start="2026-12-10", window_end="2026-12-12")
     plan(writer, 2, "Await the quote", status="waiting", window_start="2026-12-24")
     plan(writer, 3, "Renew the permit", deadline="2026-12-09")
@@ -95,7 +95,7 @@ def test_each_row_lands_in_the_first_part_whose_rule_it_meets(vault):
     block = agenda.prepare(root, 40000)
 
     assert block["available"] is True, block
-    assert block["day"] == "2026-12-11 in Europe/Tallinn"
+    assert block["day"] == "2026-12-11 in Europe/Athens"
     assert block["counts"] == {"today": 2, "waiting": 1, "overdue": 1, "next_days": 3, "ended_open": 1}
     assert titles(block, "today") == ["Paint the fence", "Dentist"]
     assert titles(block, "waiting") == ["Await the quote"]
@@ -103,6 +103,18 @@ def test_each_row_lands_in_the_first_part_whose_rule_it_meets(vault):
     assert sorted(titles(block, "next_days")) == ["Call the plumber", "Early meeting", "Order tiles"]
     assert block["ended_open"] == ["Survey the roof"]
     assert block["closed_left_out"] == 1
+
+
+def test_a_start_with_no_end_is_on_its_day_and_never_ended(vault):
+    """Ending a start-only item on its start day would ask the owner, every day after, whether it happened."""
+    root, writer = vault
+    plan(writer, 1, "Begin the course", window_start="2026-12-08")
+    plan(writer, 2, "Open the shop", window_start="2026-12-11")
+
+    block = agenda.prepare(root, 40000)
+
+    assert block["counts"]["ended_open"] == 0 and "ended_open" not in block
+    assert titles(block, "today") == ["Open the shop"]
 
 
 def test_a_date_value_is_compared_with_the_local_date_not_the_utc_one(vault, monkeypatch):
@@ -157,11 +169,36 @@ def test_a_small_budget_keeps_the_counts_and_says_how_many_rows_were_cut(vault):
     assert tight["cut"]["rows"] == full["counts"]["next_days"] - len(tight.get("next_days", []))
 
 
+def test_counts_that_overrun_a_tiny_cap_still_ride_rather_than_the_block_vanishing():
+    """At max_chars 500 a busy owner's counts overran the cap, the block was dropped and the day read as empty."""
+    day = agenda._Day(dt.date(2026, 12, 11), dt.UTC, None, "no time zone is set")
+    reading = agenda.Reading(day)
+    reading.counts.update(today=3, waiting=2, overdue=4, next_days=9, ended_open=5)
+    reading.undated = [f"Plan {number}" for number in range(8)]
+    reading.per = {"Plan A": 18}
+
+    block = agenda.block_for(reading, 125)
+
+    assert block["counts"] == {"today": 3, "waiting": 2, "overdue": 4, "next_days": 9, "ended_open": 5}
+    assert block["unchecked"] == {"no_dates": 8} and block["cut"]["rows"] == 18
+
+
 def test_a_caller_who_is_not_the_owner_gets_no_block(vault):
     """The agenda holds the owner's whole schedule; a guest's recall must not carry it."""
     root, _ = vault
     with request_scope(RequestPrincipal(audience_id="principal:guest", surface="mcp")):
         assert agenda.prepare(root, 40000) is None
+
+
+def test_a_vault_whose_plans_live_in_files_is_told_the_agenda_cannot_read_them(tmp_path):
+    """A new install keeps its plans in files, which have no date index: no block at all would read as an empty day."""
+    root = tmp_path / "files"
+    init_vault(root)
+    with request_scope(owner_principal(surface="mcp")):
+        block = agenda.prepare(root, 40000)
+    assert block["available"] is False and "files" in block["reason"]
+    # A setting, not a failure: the reply's one-line summary does not report it on every turn.
+    assert agenda.counts_line(block) == "" and agenda.size(block) <= 125
 
 
 def test_the_utc_date_stands_in_when_no_time_zone_is_set_and_the_block_says_so(vault):
@@ -211,3 +248,42 @@ def test_an_owner_whose_connector_has_a_ceiling_is_told_the_agenda_is_unavailabl
     packet = recall(root, turn="What's on my hands today?", max_chars=6000)
     assert packet["agenda"]["available"] is False and "ceiling" in packet["agenda"]["reason"]
     assert "today" not in packet["agenda"] and "Paint the fence" not in str(packet)
+
+
+def test_the_hook_renders_the_served_agenda_inside_its_own_ceiling(vault):
+    """A hook-fed agent must read the same day the packet states, framed as retrieved data and never past the reserve."""
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+
+    root, writer = vault
+    plan(writer, 1, "Paint the fence", window_start="2026-12-11")
+    plan(writer, 2, "Wait for the permit", status="waiting", window_start="2026-12-24")
+    block = recall(root, turn="What's on my hands today?", max_chars=6000)["agenda"]
+    packet = {"map": {"generation": "map", "ref": "exomem://map", "items": []}, "agenda": block}
+
+    text, *_ = hook._format_map_with_slice(packet, 6000, "")
+
+    assert '- agenda:' in text and "1 today, 1 waiting" in text
+    assert '"Paint the fence" in "Work"' in text and '"Wait for the permit"' in text
+    assert hook._AGENDA_SHARE == agenda.RESERVE_SHARE
+    narrow, *_ = hook._format_map_with_slice(packet, 200, "")
+    assert len(hook._format_agenda_block(block, 50)) <= 50 and "- agenda" in narrow
+
+
+def test_the_hook_says_when_the_agenda_could_not_be_read():
+    """A hook that drops an unavailable agenda tells a hook-fed agent the day is empty."""
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+
+    text = hook._format_agenda_block({"available": False, "reason": "The access boundary could not be read."}, 400)
+    assert "agenda (unavailable)" in text and "access boundary could not be read" in text
+
+
+def test_the_hook_renders_the_agenda_when_the_packet_abstained():
+    """An untopical turn often resolves nothing; rendering the agenda only beside a map would drop the day exactly then."""
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+
+    packet = {"abstained": True, "agenda": {"available": True, "counts": {"today": 1},
+                                            "today": [{"title": "Paint the fence", "in": "Work"}]}}
+
+    text = hook._format_working_set_block(packet, 2000)
+
+    assert "1 today" in text and '"Paint the fence" in "Work"' in text

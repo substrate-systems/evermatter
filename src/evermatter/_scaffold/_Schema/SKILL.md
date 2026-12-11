@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: f9d28c55348d34b0161d0a70ef2635dfbaae756de10dd9d6496efc7981560b29
+  skill_contract: 58e8b7d8f8763b0e9cdfab3f6e0b8371234537107b1ac362657e6744edc11def
   version: "0.32.0"
 ---
 
@@ -356,7 +356,7 @@ Its **disposition** comes from prominence, a fixed rule, or the user's explicit 
 | Action class | Ceiling | What it covers |
 |---|---|---|
 | `hygiene_writes` | silent | index, log and back-reference upkeep riding a governed write |
-| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, and fields added to a Records collection (an automatic one holds at most 12 that no saved import fills) |
+| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, and fields added to a Records collection (an automatic one holds at most 12 that no saved import fills); a plan write that sets `window_start` or `window_end` adds both fields to its plan under the write's own authority, at every disposition |
 | `link_acceptance` | confirm | accepting a relation that the relation queue suggested |
 | `structural_suggestions` | advisory | structural advice on any channel — surface only |
 | `restructure_execution` | confirm-required | restructure application, supersession commit, entity merge, deletion, edge removal, promotion revert, a collection created outside the automatic-creation bounds or in Planning, and any collection schema change other than adding fields, merge or migration |

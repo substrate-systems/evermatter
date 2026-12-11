@@ -23,8 +23,9 @@ The person must get their agenda from Evermatter alone. Host memory may add to i
   references. It holds the family, each date with its kind, and the raw status or state value.
 - **Waiting status.** Planning status values gain an `awaits` attribute. The shipped pack gains `status.waiting`
   (class `open`, `awaits: true`).
-  - A vault that already defines a shipped key keeps working and keeps its own meaning for that key. A
-    warning reports the duplicate, and no warning makes the overlay unavailable.
+  - A vault that already defines a shipped key keeps working. An entry with the shipped class and parents takes
+    the shipped entry, `awaits` included; one that differs keeps its own meaning. A warning reports each
+    duplicate, and no warning makes the overlay unavailable.
 - **Agenda block.** Every recall that is not withheld carries an `agenda` block with five parts:
   - today;
   - waiting, whatever the date;

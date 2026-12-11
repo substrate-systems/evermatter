@@ -459,12 +459,13 @@ def test_a_vault_key_the_pack_later_ships_keeps_its_meaning_and_its_other_values
     assert codes == {"shadowed_planning_value": "warning"}
 
 
-def test_a_vault_key_equal_to_the_shipped_entry_is_redundant_and_the_shipped_one_applies(vault: Path) -> None:
+def test_a_saved_waiting_status_with_the_shipped_class_gains_the_shipped_awaits(vault: Path) -> None:
+    """A vault that saved `waiting` as an open status before the pack shipped it would keep its items off the waiting list."""
     from evermatter import planning_values
     from evermatter.vocabulary import registry
 
     _planning_overlay(vault, {
-        "status.waiting": {"attributes": {"class": "open", "awaits": True}},
+        "status.waiting": {"attributes": {"class": "open"}},
         "status.on-hold": {"attributes": {"class": "open"}},
     })
 

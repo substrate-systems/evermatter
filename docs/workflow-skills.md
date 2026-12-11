@@ -43,6 +43,13 @@ src/evermatter/_scaffold/_Schema/workflow-skills/
 `evermatter init` copies them into new vaults under
 `.exomem/schema/workflow-skills/`, outside the note namespace.
 
+A release that changes this guidance reaches clients in two ways. `read_instructions` serves
+the installed release's text, so a managed service upgrade changes it at once. A vault's
+`.exomem/schema/` copy updates only when `evermatter setup` runs again: on an existing vault it
+rewrites each shipped file whose text differs, leaves the vault's own registries alone, and
+reports how many it refreshed. The installed skill folders update when `evermatter install-skill`
+or `evermatter setup` runs again. A managed upgrade rewrites neither.
+
 `evermatter install-skill` installs the core `evermatter` skill and also installs each
 workflow skill as a sibling Claude Code skill folder, so clients that support
 skills can discover them directly.

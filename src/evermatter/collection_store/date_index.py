@@ -99,8 +99,8 @@ def _entry(manifest, declaration, row_id: int, values: Mapping[str, Any]) -> tup
     starts, starts_kind = role(declaration.starts)
     ends, ends_kind = role(declaration.ends)
     due, due_kind = role(declaration.due)
-    # A window with no end finishes where it starts, so one range read finds what covers a day.
-    finishes, finishes_kind = (ends, ends_kind) if ends is not None else (starts, starts_kind)
+    # A start with no end is dated by its start alone: no finish, so it never reads as a window that ended.
+    finishes, finishes_kind = ends, ends_kind
     state = values.get(declaration.state) if declaration.state is not None else None
     state = state if type(state) is str else None
     kind = family(manifest)

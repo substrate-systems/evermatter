@@ -589,18 +589,18 @@ def test_the_compact_reply_keeps_the_records_blocks():
 
 def test_the_compact_reply_keeps_the_agenda_with_its_unchecked_states():
     """A dropped agenda, or one stripped of its warming collections, would read as an empty day."""
-    block = {"available": True, "day": "2026-12-11 in Europe/Tallinn", "counts": {"today": 0},
+    block = {"available": True, "day": "2026-12-11 in Europe/Athens", "counts": {"today": 0},
              "unchecked": {"warming": ["Visits"]}}
     packet = _packet(agenda=block)
     recall_summary.attach(packet)
     compact = recall_summary.project(packet)
     assert compact["agenda"] == block
-    assert "Agenda for 2026-12-11 in Europe/Tallinn" in compact["user_summary"]
+    assert "Agenda for 2026-12-11 in Europe/Athens" in compact["user_summary"]
     assert "warming Visits" in compact["user_summary"]
 
 
 def test_limits_do_not_call_a_plan_unread_when_the_agenda_read_it():
-    """The agenda lists the plan's items while limits say they were not read: the owner is told both."""
+    """Limits that call a plan unread beside its agenda items, or drop the route to its undated items, mislead the agent."""
     lead = {"kind": "collection", "collection_profile": "planning", "title": "Campsite bookings", "ref": "c1",
             "collection_read_tool": "query_plan_items"}
     unread = {"turn_slice": {"items": [lead]}}
@@ -610,6 +610,14 @@ def test_limits_do_not_call_a_plan_unread_when_the_agenda_read_it():
     covered = {"turn_slice": {"items": [lead]}, "agenda": {"available": True, "counts": {}, "plans": ["Campsite bookings"]}}
     recall_summary.attach(covered)
     assert not any("Planning items were not read" in limit for limit in covered.get("limits", []))
+    # The agenda lists only dated and waiting items, so the route to the plan's other items stays.
+    assert any("only the dated and waiting items of Campsite bookings" in limit and "query_plan_items" in limit
+               for limit in covered["limits"])
+
+    # A tight budget drops the list of names but not the reading: the counts alone still cover every plan.
+    floor = {"turn_slice": {"items": [lead]}, "agenda": {"counts": {"today": 1}}}
+    recall_summary.attach(floor)
+    assert any("only the dated and waiting items" in limit for limit in floor["limits"])
 
 
 def test_expand_round_trips_scalar_and_none_blocks():

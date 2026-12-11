@@ -8,13 +8,16 @@ from pathlib import Path
 from typing import Any, Literal, Never
 
 from . import (
+    automatic_collection,
     capabilities,
     collection_refs,
     operation_entries,
     planning,
+    record_governance,
     records,
     request_budget,
     structured_collections,
+    writer_lease,
 )
 from .cli_ops import OpError, action_argument_contract
 from .query_compat import public_filter_annotation
@@ -136,8 +139,10 @@ def plan_memory(
         if action in {"add", "update", "triage"}:
             from .collection_store import record_inputs
 
+            values, added = _with_window_fields(vault_root, action, values)
             with record_inputs.guards_rebound() if guards else nullcontext():
-                return _write(vault_root, action, values)
+                written = _write(vault_root, action, values)
+            return {**written, "added_fields": list(added)} if added else written
         if action == "inspect" and collection is None:
             from .record_governance import inventory_collections
 
@@ -309,6 +314,67 @@ def _require_plan_guards(action: object, values: Mapping[str, Any]) -> None:
         _invalid_arguments("update and triage need item_id, or plan_id with both guards; missing: " + ", ".join(absent))
 
 
+def _current_manifest(
+    vault_root: Path, collection: Any, action: str
+) -> tuple[structured_collections.CollectionManifest, str]:
+    """The Planning collection `collection` names, with its manifest text, from the store that owns it or from its file."""
+    from .collection_store import preview
+
+    selected, found = preview.dispatch(vault_root, "planning", "manifest_text", {"collection": collection})
+    if selected:
+        return found[0], found[1]
+    manifest = record_governance.resolve_collection_for_mutation(vault_root, collection)
+    planning.require_planning_profile(manifest, action)
+    return manifest, records.manifest_text(vault_root, manifest)
+
+
+def _with_window_fields(
+    vault_root: Path, action: str, values: dict[str, Any]
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """An add or update that sets a window field on a plan lacking one: add the missing of `window_start` and `window_end`, then write.
+
+    The addition is the ordinary guarded `revise`, so its audit event is `plan_revise` and a store collection
+    takes it through its own writer. It carries no check of its own: it runs only for a write that reached this
+    point, the same write that would be refused if it were not valid, at every capture setting. A bad date or
+    another undeclared field is judged first, so that write adds nothing. The fields commit before the row, as
+    `new_fields` does for Records, so a row refused later (a stale guard) leaves the optional pair declared. A manifest that cannot be edited in place refuses the write, naming
+    both fields.
+    """
+    supplied = values.get("item") if action == "add" else values.get("changes") if action == "update" else None
+    if not isinstance(supplied, Mapping) or all(supplied.get(name) is None for name in planning.WINDOW_FIELDS):
+        return values, ()
+    manifest, text = _current_manifest(vault_root, values.get("collection"), action)
+    added = planning.window_fields_to_add(manifest.schema, supplied)
+    if not added or any(name not in manifest.schema.fields and name not in planning.WINDOW_FIELDS for name in supplied):
+        # Another undeclared field refuses the write anyway; adding the pair first would leave it behind.
+        return values, ()
+    planning.require_valid_window(supplied)
+    try:
+        revised_text = automatic_collection.with_added_fields(
+            text, dict.fromkeys(added, planning.WINDOW_FIELD_TYPE)
+        )
+    except CollectionError as unable:
+        raise CollectionError(
+            "INVALID_PLAN",
+            "this plan declares no "
+            + " and no ".join(added)
+            + ", and its fields are not written one per line, so Planning cannot add them; revise the manifest to "
+            + f"add {' and '.join(planning.WINDOW_FIELDS)} as date fields",
+        ) from unable
+    guards = plan_memory(vault_root, "validate", collection=values["collection"], manifest_text=revised_text)[
+        "lifecycle_guards"
+    ]
+    with writer_lease.mutation_step("fields"):
+        revised = plan_memory(
+            vault_root, "revise", collection=values["collection"], manifest_text=revised_text,
+            why=values["why"], **guards,
+        )
+    # The revise moved the container hash: a guard that named the hash it revised from now names the revised one.
+    if values.get("expected_container_hash") == guards["expected_container_hash"]:
+        values = {**values, "expected_container_hash": revised["after_container_hash"]}
+    return values, added
+
+
 def _write(vault_root: Path, action: str, values: Mapping[str, Any], *, _prepare=None, request_id=None, history_binding=None, _validate_inputs=None) -> dict[str, Any]:
     """The shared native Planning write facade; private preparation stays off the public schema."""
     from .collection_store import preview
@@ -430,6 +496,8 @@ def value_refusal(
         if writer is None:
             return None
         planning.require_planning_profile(manifest, action)
+        if planning.window_fields_to_add(manifest.schema, values):
+            return None  # the write adds the window fields itself, so their absence is no refusal
         call = dict(arguments)
         del call["action"]
         call.pop("item_id", None)

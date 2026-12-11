@@ -479,12 +479,12 @@ def test_time_zone_is_saved_for_the_owner_refused_when_unknown_and_removed_by_re
         shown = _invoke(vault)
         assert _setting(shown, "time_zone")["value"] is None
         assert time_zone_setting.current(vault).name is None
-        with pytest.raises(OpError, match="Europe/Tallinn"):
+        with pytest.raises(OpError, match="Europe/Athens"):
             _invoke(vault, change={"time_zone": "Mars/Olympus"})
         assert time_zone_setting.current(vault).name is None
-        reply = _invoke(vault, change={"time_zone": "Europe/Tallinn"})
-        assert _setting(reply, "time_zone")["value"] == "Europe/Tallinn"
-        assert time_zone_setting.current(vault).name == "Europe/Tallinn"
+        reply = _invoke(vault, change={"time_zone": "Europe/Athens"})
+        assert _setting(reply, "time_zone")["value"] == "Europe/Athens"
+        assert time_zone_setting.current(vault).name == "Europe/Athens"
         reply = _invoke(vault, reset=["time_zone"])
         assert _setting(reply, "time_zone")["value"] is None
         assert time_zone_setting.current(vault) == time_zone_setting.Zone(None, "no time zone is set")

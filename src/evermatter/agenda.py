@@ -49,6 +49,8 @@ ENDED = "ended_open"
 _UNAVAILABLE_CEILING = "The connector's access ceiling withholds the owner's plans and records from this connection."
 _UNAVAILABLE_BOUNDARY = "The access boundary could not be read, so the agenda was not read."
 _UNAVAILABLE_STORE = "The collection store could not be read this time."
+#: A setting of the vault, not a failure: it stays out of `counts_line`, so a reply does not report it every turn.
+_UNAVAILABLE_FILES = "Plans and records kept in files are not on the agenda."
 
 
 # --- who may read ---------------------------------------------------------------------------------------------
@@ -130,7 +132,10 @@ def _between(column: str, kind: str, low: str, high: str) -> str:
 # The bounds are days: 0 is today, 1 tomorrow, 8 the day after the seventh day ahead.
 _STARTS_BY_TODAY = f"(starts IS NOT NULL AND {_before('starts', 'starts_kind', '1')})"
 _FINISHES_FROM_TODAY = _from("finishes", "finishes_kind", "0")
-_ON_TODAY = (f"(({_STARTS_BY_TODAY} AND {_FINISHES_FROM_TODAY}) OR {_between('due', 'due_kind', '0', '1')})")
+# A start with no end is on its start day only; it has no finish to cover later days or to have ended.
+_STARTS_TODAY_ONLY = f"(finishes IS NULL AND {_between('starts', 'starts_kind', '0', '1')})"
+_ON_TODAY = (f"(({_STARTS_BY_TODAY} AND {_FINISHES_FROM_TODAY}) OR {_STARTS_TODAY_ONLY} "
+             f"OR {_between('due', 'due_kind', '0', '1')})")
 _IN_NEXT_DAYS = (f"({_between('starts', 'starts_kind', '1', '8')} OR {_between('due', 'due_kind', '1', '8')})")
 _OVERDUE = _before("due", "due_kind", "0")
 _ENDED = f"(finishes IS NOT NULL AND {_before('finishes', 'finishes_kind', '0')})"
@@ -277,7 +282,8 @@ def _read_records(session, collection_id: str, lookup, declaration, reading: Rea
     shared = _bind(reading.day, cid=collection_id, closed=closed)
     # A row ends, or is due, from today on; the leading index range keeps history out of the read.
     base = (f"FROM item_dates WHERE family='records' AND collection_id=:cid AND "
-            f"({_from('finishes', 'finishes_kind', '0')} OR {_from('due', 'due_kind', '0')})")
+            f"({_from('finishes', 'finishes_kind', '0')} OR {_from('starts', 'starts_kind', '0')} "
+            f"OR {_from('due', 'due_kind', '0')})")
     shut = "COALESCE(status IN (SELECT value FROM json_each(:closed)),0)"
     with closing(conn.execute(
             f"SELECT part,closed,COUNT(*) FROM (SELECT {_RECORDS_PART} AS part,{shut} AS closed {base}) "
@@ -346,13 +352,17 @@ def size(block: dict[str, Any]) -> int:
 def counts_line(block: dict[str, Any]) -> str:
     """One plain sentence of the agenda's counts, for `user_summary` and the hook; the unknowns ride with it."""
     if not block.get("available", True):
+        if block.get("reason") == _UNAVAILABLE_FILES:
+            return ""
         return "The agenda could not be read: " + str(block.get("reason") or "it is unavailable")
     counts = block.get("counts") or {}
     moving = [f"{counts.get(part, 0)} {label}" for part, label in (
         ("today", "today"), ("waiting", "waiting on someone"), ("overdue", "overdue"),
         ("next_days", f"in the next {HORIZON_DAYS} days"), (ENDED, "ended but still open")) if counts.get(part)]
-    line = ("Agenda for " + str(block.get("day")) + ": " + ", ".join(moving) + ".") if moving else (
-        "Agenda for " + str(block.get("day")) + ": nothing is dated for today, nothing is waiting or overdue.")
+    # A tiny cap drops the day's label first, so the sentence goes on without it rather than saying "None".
+    heading = "Agenda for " + str(block["day"]) if block.get("day") else "Agenda"
+    line = (heading + ": " + ", ".join(moving) + ".") if moving else (
+        heading + ": nothing is dated for today, nothing is waiting or overdue.")
     unchecked = block.get("unchecked") or {}
     if unchecked:
         line += " Not fully checked: " + "; ".join(
@@ -368,7 +378,7 @@ def _row_body(row: _Row) -> dict[str, Any]:
 
 
 def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
-    """The block, cut to ``cap`` serialized characters; None when not even its counts fit."""
+    """The block, cut to ``cap`` serialized characters; its counts are a floor that rides past the cap."""
     unchecked = {name: sorted(set(found)) for name, found in (
         ("warming", reading.warming), ("busy", reading.busy), ("unavailable", reading.unavailable),
         ("no_dates", reading.undated), ("unchecked_statuses", reading.statuses)) if found}
@@ -392,9 +402,9 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
             block["day"] = reading.day.label()
         block["counts"] = {part: count for part, count in reading.counts.items() if count or shown["zeros"]}
         if reading.plans and shown["names"]:
-            # Dropped first when room is short: `limits` then keeps its own sentence about unread plans.
+            # Dropped first when room is short: `recall_summary` then reads a block with counts as having read them all.
             block["plans"] = sorted(reading.plans)
-        if reading.closed and shown["day"]:
+        if reading.closed:
             block["closed_left_out"] = reading.closed
         for part in PARTS:
             body = [_row_body(row) for row in rows if _PART_NAMES[row.part] == part]
@@ -431,7 +441,8 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         block = build()
         if "cut" in block and size(block) > cap:
             block["cut"] = {"rows": block["cut"]["rows"]}
-    return block if size(block) <= cap else None
+    # The floor: counts and what went unchecked ride even past the cap, since a missing block reads as an empty day.
+    return block
 
 
 def unavailable_block(reason: str) -> dict[str, Any]:
@@ -460,7 +471,11 @@ def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
         root = Path(vault_root)
         store = connection.store_path(root)
         if not store.exists():
-            return None
+            from .collection_store import ownership
+
+            # Said, not left out: a missing block reads as an empty day. Only a vault that the ownership record
+            # keeps in files is told so; a store vault whose store file is missing could not be read.
+            return unavailable_block(_UNAVAILABLE_FILES if ownership.file_only(root) else _UNAVAILABLE_STORE)
         cap = max(requested_chars // RESERVE_SHARE, 0)
         day = _day(root, _now())
         with runtime.read_session(root, store, limits=runtime.QueryLimits(profile="records")) as session:
@@ -470,7 +485,8 @@ def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
         log.debug("agenda: the store could not be read: %s", error)
         return unavailable_block(_UNAVAILABLE_STORE)
     except Exception:  # noqa: BLE001 - an optional block never breaks an activation
-        log.debug("agenda: unavailable for this packet", exc_info=True)
+        # A warning, not debug: the block already tells the reader, and an unexpected failure must reach the operator.
+        log.warning("agenda: unavailable for this packet", exc_info=True)
         return unavailable_block(_UNAVAILABLE_STORE)
 
 

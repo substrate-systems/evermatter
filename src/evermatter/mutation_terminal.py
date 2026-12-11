@@ -127,6 +127,8 @@ _PLAN_RECEIPT_FIELDS = (
     "audit_correlation",
     # Each supplied value that the write stored in its field's type (`records.with_coerced`).
     "coerced",
+    # Only a write that added the plan's window fields carries this: the owner reviews the schema change.
+    "added_fields",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and

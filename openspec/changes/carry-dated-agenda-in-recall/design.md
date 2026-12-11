@@ -11,7 +11,8 @@ recently active work. See proposal.md for the gap.
 Goals:
 - Carry the owner's dated commitments on every recall, bounded and honest about what it could not check.
 - Keep commitment dates as user data: a declaration, never field names or status keys in code.
-- Keep recall cheap: one indexed store read per list, with no projection load and no row scan.
+- Keep recall cheap: a few store statements over the index per recall, with no projection load and no decoding
+  beyond the rows served.
 
 Non-goals:
 - No notification, reminder or scheduling service.
@@ -30,8 +31,9 @@ The collection store keeps `item_dates`. A state row per collection records `rea
 - **Backfill.** Batches advance it, and `ready=0` reads as warming, never as empty.
 
 Each entry holds collection, row id, family (Planning or Records), starts, ends and due, each with its kind
-(`date` or `datetime`), and the raw status or state value. Composite indexes lead with family, then status for
-Planning or collection for Records, then kind and the date, so each list is an indexed range read. The table
+(`date` or `datetime`), and the raw status or state value. Composite indexes lead with family and collection, then
+kind and the date, plus one on status. The Planning read evaluates its list rule over the open entries of the plan
+collections, a set bounded by open items; the Records read is a date range per declaring collection. The table
 stores no titles; the served rows are decoded for their titles.
 
 Rejected options:
@@ -60,8 +62,9 @@ Rejected options:
   counts unless its state is in `closed_states`.
 - **Pack growth.** Shipping `status.waiting` could collide with a vault that already defines it, so the overlay
   parser changes. A vault entry whose key a later pack ships no longer refuses the whole overlay:
-  - an entry equal to the shipped one is redundant, and the shipped one applies;
-  - an entry with other attributes keeps its own meaning in that vault, so no stored item changes class;
+  - an entry with the shipped class and parents, and no editable attribute set to another value, is redundant,
+    and the shipped one applies, so a saved `waiting` gains `awaits`;
+  - any other entry keeps its own meaning in that vault, so no stored item changes class;
   - each case is a warning finding, and only an error finding makes the overlay unavailable;
   - stored items keep their bare value.
 
@@ -81,7 +84,7 @@ UTC.
 | Ended but still open | a count with up to three titles: open items whose window has ended; they are not overdue |
 
 A row appears in the first part, in that order, whose rule it meets, so the counts add up. An open-ended window is
-dated by its start and ends the same day. Records rows never count as overdue. Closed rows are left out of the
+dated by its start day alone and never counts as ended. Records rows never count as overdue. Closed rows are left out of the
 lists, and the block counts them.
 
 ### Budget, place and gate

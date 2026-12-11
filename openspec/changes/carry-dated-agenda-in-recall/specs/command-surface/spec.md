@@ -7,12 +7,12 @@ owner-scoped file under the owner's identity, so every client of the owner reads
 it. Without a value, readers that need a local date SHALL use the UTC date and say so.
 
 #### Scenario: Set the zone
-- **WHEN** an agent calls `memory_settings` with `change` set to `{"time_zone": "Europe/Tallinn"}`
+- **WHEN** an agent calls `memory_settings` with `change` set to `{"time_zone": "Europe/Athens"}`
 - **THEN** the setting is saved, and the next agenda uses that zone's local date
 
 #### Scenario: A wrong zone
 - **WHEN** the change is `{"time_zone": "EET+2"}`
-- **THEN** it is refused, nothing changes, and the message asks for a name such as `Europe/Tallinn`
+- **THEN** it is refused, nothing changes, and the message asks for a name such as `Europe/Athens`
 
 #### Scenario: A reset forgets the zone
 - **WHEN** the owner resets the settings

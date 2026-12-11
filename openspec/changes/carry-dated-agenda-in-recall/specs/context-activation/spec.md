@@ -53,12 +53,14 @@ overdue.
 
 #### Scenario: An open-ended window
 - **WHEN** an open item has `window_start` and no `window_end`
-- **THEN** it is dated by its start, and it ends on that day
+- **THEN** it is dated by its start day alone: it is listed on that day and never counts as ended
 
 ### Requirement: The agenda states what it could not check
 The agenda SHALL state the time zone it used, or that it used the UTC date. It SHALL name each declaring collection
-that is warming, busy or unavailable, and each Planning collection that declares no dates. It SHALL never present
-an unknown as an empty list.
+that is warming, busy or unavailable, and each Planning collection that declares no dates. A vault whose
+collections are kept in files SHALL get an unavailable agenda that says so, and `user_summary` SHALL NOT repeat
+that setting. It SHALL never present an unknown as an
+empty list.
 
 #### Scenario: A day with nothing dated
 - **WHEN** nothing is dated for the day and nothing is waiting or overdue
@@ -68,7 +70,8 @@ an unknown as an empty list.
 The agenda's room SHALL be reserved before the packet body, capped at a quarter of `limit_chars` measured in
 serialized JSON characters, and it SHALL hold at most 12 rows. Rows SHALL be kept in the order today, waiting,
 overdue, next days, so next days is cut first. The block SHALL say how many rows were cut and in which
-collections. When room is short, each list of names SHALL collapse to a count. The block SHALL never exceed its cap.
+collections. When room is short, each list of names SHALL collapse to a count. Only the counts and what went
+unchecked MAY exceed the cap, so the block never vanishes.
 
 #### Scenario: A full map still leaves the agenda its room
 - **WHEN** the turn's map would fill the whole reply
@@ -76,7 +79,7 @@ collections. When room is short, each list of names SHALL collapse to a count. T
 
 #### Scenario: The smallest budget
 - **WHEN** a recall asks for `max_chars` 500
-- **THEN** the agenda keeps its counts, says that rows were cut, and stays within its cap
+- **THEN** the agenda keeps its counts and says that rows were cut; nothing but its counts exceeds the cap
 
 ### Requirement: The agenda is read first
 The agenda block SHALL follow `positions` and precede every other block. `user_summary` SHALL carry one line of
@@ -87,12 +90,13 @@ the agenda's counts. The compact reply SHALL keep the agenda, including its warm
 - **THEN** the agenda follows the positions, precedes the map, and `user_summary` carries its counts
 
 ### Requirement: The limits agree with the agenda
-The `limits` of a recall SHALL NOT say that Planning items were not read for a collection that the agenda read. A
-reply SHALL NOT claim both.
+The `limits` of a recall SHALL NOT say that Planning items were not read for a collection that the agenda read.
+Because the agenda shows only a plan's dated, waiting and ended items, `limits` SHALL say so for that plan and keep
+the route to its other items.
 
 #### Scenario: A plan the agenda read
 - **WHEN** the agenda read a plan collection and the packet body did not
-- **THEN** `limits` does not say that the plan's items were not read
+- **THEN** `limits` says the agenda shows only that plan's dated and waiting items, and names the tool for the rest
 
 ### Requirement: Hook sessions carry the agenda
 A client whose hook gives it recall context, and that skips `recall_context`, SHALL still receive the agenda's

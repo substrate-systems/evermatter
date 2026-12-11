@@ -3062,6 +3062,71 @@ def _format_subject_records_block(block: object, max_chars: int) -> str:
         none_shown=lambda pairs: f"- {pairs} ledger {'tally' if pairs == 1 else 'tallies'} not shown." if pairs else "")
 
 
+#: The agenda's share of the render ceiling, one part in this many; it mirrors the server's reserve
+#: (`agenda.RESERVE_SHARE`, pinned by a test) so the hook shows what the server held room for and no more.
+_AGENDA_SHARE = 4
+
+
+def _agenda_row_text(row: dict) -> str:
+    """One dated item on one line: its quoted title, the collection it sits in, its state and its dates.
+
+    The title is the owner's own text, so it is JSON-quoted and cannot read as part of the hook's own lines.
+    """
+    title = json.dumps(str(row.get("title") or ""), ensure_ascii=False)
+    place = f" in {json.dumps(str(row['in']), ensure_ascii=False)}" if row.get("in") else ""
+    facts = "; ".join(
+        f"{label} {row[key]}" for key, label in (("state", "state"), ("starts", "starts"), ("ends", "ends"), ("due", "due"))
+        if row.get(key))
+    return f"{title}{place}" + (f" ({facts})" if facts else "") + (f" [{row['id']}]" if row.get("id") else "")
+
+
+def _agenda_lines(block: object) -> tuple[list[str], int]:
+    """The owner's dated agenda, counts first and then one whole line per item, and the items no line shows.
+
+    An agenda the server could not read leads with why, so a missing agenda is never read as an empty day. The
+    block's own part names are its closed shape: a part in the order below renders its items, any other key is not
+    an item list.
+    """
+    if not isinstance(block, dict):
+        return [], 0
+    if block.get("available") is False:
+        return [_packet_line("agenda (unavailable)", str(block.get("reason") or "it could not be read"), "")], 0
+    counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
+    parts = ("today", "waiting", "overdue", "next_days", "ended_open")
+    tally = ", ".join(f"{counts[part]} {part.replace('_', ' ')}" for part in parts if counts.get(part))
+    unchecked = block["unchecked"] if isinstance(block.get("unchecked"), dict) else {}
+    checked = "; ".join(
+        f"{name.replace('_', ' ')} {', '.join(map(str, found)) if isinstance(found, list) else found}"
+        for name, found in unchecked.items())
+    day = str(block.get("day") or "")
+    head = (f"{day}: " if day else "") + (tally or "nothing dated, waiting or overdue") + (
+        f". Not fully checked: {checked}" if checked else "")
+    lines = [_packet_line("agenda", head, "")]
+    for part in parts[:-1]:
+        for row in block.get(part) or ():
+            if isinstance(row, dict):
+                lines.append(_packet_line(f"agenda {part.replace('_', ' ')}", _agenda_row_text(row), ""))
+    ended = [str(title) for title in block.get("ended_open") or ()]
+    if ended:
+        lines.append(_packet_line("agenda ended but open", "; ".join(json.dumps(title, ensure_ascii=False) for title in ended), ""))
+    cut = block["cut"] if isinstance(block.get("cut"), dict) else {}
+    return lines, cut["rows"] if type(cut.get("rows")) is int else 0
+
+
+def _format_agenda_block(block: object, max_chars: int) -> str:
+    """`_agenda_lines` cut to whole lines under ``max_chars``, with a last line counting what none shows.
+
+    The server has already cut the block to its reserve; this is the hook's own render ceiling. When no whole line
+    fits, one short line still says the agenda holds items.
+    """
+    if not isinstance(block, dict):
+        return ""  # no agenda in the packet: a caller that is not the owner, or an older service
+    lines, unlisted = _agenda_lines(block)
+    return _cut_whole_lines(
+        lines, unlisted, max_chars, leading=1,
+        none_shown=lambda items: f"- agenda: {items} dated {'item' if items == 1 else 'items'} not shown." if items else "")
+
+
 def _record_row_text(row: dict) -> str:
     """One served row on one line: its key (quoted) or its record ref, then its values, every string quoted.
 
@@ -3620,11 +3685,12 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     positions_text = _format_positions_block(packet.get("positions"))
+    agenda_text = _format_agenda_block(packet.get("agenda"), max_chars // _AGENDA_SHARE)
     # The positions lead, after the fixed protocol reset, as they lead the service's response. Replays of that response
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
     # and in 1 of 8 when it came last. Do not move it back.
     parts = (
-        reset, positions_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
+        reset, positions_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
         current, action,
     )
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
@@ -3769,6 +3835,16 @@ def _format_working_set_block(packet: dict, max_chars: int, last_generation: str
         return ""
     if isinstance(packet.get("map"), dict):
         return _format_map_with_slice(packet, max_chars, last_generation)[0]
+    # A packet with no map still carries the owner's agenda, which leads as it does beside a map.
+    agenda_text = _format_agenda_block(packet.get("agenda"), max_chars // _AGENDA_SHARE)
+    rest = _format_without_map(packet, max_chars - (len(agenda_text) + 1 if agenda_text else 0))
+    return "\n".join(part for part in (agenda_text, rest) if part)
+
+
+def _format_without_map(packet: dict, max_chars: int) -> str:
+    """The abstained and anchors-only renders, which `_format_working_set_block` puts after the agenda."""
+    if max_chars <= 0:
+        return ""
     reason = _abstention_reason(packet)
     if packet.get("abstained"):
         if reason == "ambiguous":

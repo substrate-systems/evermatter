@@ -38,7 +38,7 @@ def validate(value: object) -> str:
     if import_time.zone(value) is None:
         raise OpError(
             "INVALID_SETTINGS_ARGUMENTS",
-            "time_zone is a zone name from the IANA time zone database, such as Europe/Tallinn.",
+            "time_zone is a zone name from the IANA time zone database, such as Europe/Athens.",
         )
     return str(value)
 

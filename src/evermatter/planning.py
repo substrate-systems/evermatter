@@ -93,6 +93,29 @@ def default_dated(schema: collections.ItemSchema) -> collections.DatedDeclaratio
     )
 
 
+#: The one type of both window fields: `_date` reads them as calendar dates, so a plan that lacks them gains this.
+WINDOW_FIELD_TYPE = "date"
+
+
+def window_fields_to_add(schema: collections.ItemSchema, supplied: Mapping[str, Any]) -> tuple[str, ...]:
+    """The window fields a write adds to ``schema``: both, when it sets either and the plan lacks one of them.
+
+    The pair is fixed and optional in Planning, so adding it is purely additive; any other undeclared field stays
+    refused. A value that is None clears a field, so it sets nothing.
+    """
+    if all(supplied.get(name) is None for name in WINDOW_FIELDS):
+        return ()
+    return tuple(name for name in WINDOW_FIELDS if name not in schema.fields)
+
+
+def require_valid_window(supplied: Mapping[str, Any]) -> None:
+    """Refuse a bad window value before a write adds the fields that would carry it."""
+    _validate_optional(
+        {name: supplied[name] for name in WINDOW_FIELDS if supplied.get(name) is not None},
+        validate_motivation=False,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _PlanningEnvelope:
     payload: Mapping[str, Any]

@@ -89,6 +89,24 @@ committed, non-inbox intent. Committed work-items and initiatives also need thei
 collection contract before you choose fields. A Records outcome alone never changes Planning. Never infer a
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
+**Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
+someone, what is overdue, and what comes in the next seven days. It reads three kinds of date field:
+
+- A plan's `window_start` and `window_end` (a single day sets both) and a deadline field that the plan declares as
+  `due` in its manifest. A write that sets either window field on a plan without them adds both to the plan and
+  says so in its reply (`added_fields`); it needs no confirmed `revise`, at any `proactive_capture` setting. A manifest
+  whose `fields` are written in flow style cannot be edited in place, so the write is refused naming `window_start`
+  and `window_end`: add them with `plans.revise`.
+- A Records collection that declares `dated` in its manifest (`starts`, `ends`, `due`, `state`, `closed_states`). A
+  booked event that occupies a day or period goes there when a collection fits, and otherwise is a plan item with a
+  window.
+- A plan item whose `status` the registry marks `awaits` (shipped: `waiting`). Anything awaited from someone else is
+  a plan item in `waiting`, and it shows whatever its date.
+
+Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
+overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the
+person gives the fact: never infer a completion from the clock.
+
 A stale-guard refusal on a plan write means the collection or the item changed. Inspect and query again,
 reconsider the intended change against the current state, and retry with the new returned guards. Never drop
 guards, and never replay an obsolete intent blindly.

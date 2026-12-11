@@ -46,6 +46,7 @@ _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
 _LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
 _LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
+_LIMIT_PLANNING_AGENDA = "The agenda shows only the dated and waiting items of <names>."
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 
@@ -265,11 +266,16 @@ def _collections_listed(packet: Mapping[str, Any]) -> bool:
     return isinstance(names, Mapping) and bool(names.get(_COLLECTION_KIND))
 
 
-def _agenda_plans(packet: Mapping[str, Any]) -> set[str]:
-    """The titles of the plan collections the agenda block read, which `limits` must not call unread."""
+def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
+    """The titles of the plan collections the agenda block read, which `limits` must not call unread.
+
+    None means every plan: a block that read the store but had no room for the list of names still read them all.
+    """
     block = packet.get("agenda")
-    plans = block.get("plans") if isinstance(block, Mapping) else None
-    return {str(name) for name in plans} if isinstance(plans, list) else set()
+    if not isinstance(block, Mapping) or block.get("available", True) is False or "counts" not in block:
+        return set()
+    plans = block.get("plans")
+    return {str(name) for name in plans} if isinstance(plans, list) else None
 
 
 def _limits(packet: Mapping[str, Any]) -> list[str]:
@@ -328,15 +334,24 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         _served_collections(packet),
     )
     planning_items = [item for item in slice_items if item.get("collection_profile") == "planning"]
-    # A plan the agenda block read is not "not read": the two statements must not both stand in one reply.
+    # The agenda reads only a plan's dated, waiting and ended items, so a plan it covered keeps a route to the rest,
+    # in words that do not call the items it listed unread.
     read_by_agenda = _agenda_plans(packet)
-    planning = _collection_names([item for item in planning_items if _title(item) not in read_by_agenda], set())
+
+    def covered(item: Mapping[str, Any]) -> bool:
+        return read_by_agenda is None or _title(item) in read_by_agenda
+
+    planning = _collection_names([item for item in planning_items if not covered(item)], set())
+    agenda_planning = _collection_names([item for item in planning_items if covered(item)], set())
     planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
-    planning_sentence = _LIMIT_PLANNING_REACHED.replace("<names>", _join_names(planning)) if planning else ""
+    planning_sentence = " ".join(
+        sentence.replace("<names>", _join_names(names))
+        for sentence, names in ((_LIMIT_PLANNING_REACHED, planning), (_LIMIT_PLANNING_AGENDA, agenda_planning)) if names
+    )
     if planning_sentence and planning_tool:
         planning_sentence += _LIMIT_PLANNING_ROUTE.replace("<tool>", planning_tool)
     fired["collections_reached"] = bool(reached)
-    fired["planning_reached"] = bool(planning)
+    fired["planning_reached"] = bool(planning_sentence)
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))
         # A records gap means the reply reached collections whose rows it left out.
@@ -411,7 +426,8 @@ def _agenda_line(packet: Mapping[str, Any]) -> str:
     from . import agenda
 
     block = packet.get("agenda")
-    return " " + agenda.counts_line(block) if isinstance(block, Mapping) else ""
+    line = agenda.counts_line(block) if isinstance(block, Mapping) else ""
+    return " " + line if line else ""
 
 
 def _block_unchanged(block: Any) -> bool:

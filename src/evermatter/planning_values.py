@@ -114,10 +114,18 @@ class _Adapter:
             if shipped is not None:
                 # A later pack may ship a key that a vault already defined. Neither case locks the vault's
                 # other values out: a warning finding keeps the overlay available (`PlanningValues._overlay`).
-                # An equal entry is redundant. A different one keeps the vault's own meaning for that key,
-                # because the shipped meaning would change the class of items already stored under it.
-                same = (patched.status, patched.replaced_by, patched.parent, dict(patched.attributes)) == (
-                    shipped.status, shipped.replaced_by, shipped.parent, dict(shipped.attributes)
+                # An entry whose fixed meaning (`SPEC.immutable`) matches is redundant, and the shipped entry
+                # stands, bringing attributes the vault never set, such as `awaits` on a saved `waiting`. Only an
+                # editable attribute the vault sets to another value, or a different fixed meaning, keeps the
+                # vault's own entry, because the shipped class would change items already stored under it.
+                fixed = {name.removeprefix("attributes.") for name in SPEC.immutable}
+                same = (patched.status, patched.replaced_by, patched.parent) == (
+                    shipped.status, shipped.replaced_by, shipped.parent
+                ) and all(
+                    patched.attributes.get(name) == shipped.attributes.get(name) for name in fixed
+                ) and all(
+                    value == shipped.attributes.get(name)
+                    for name, value in patched.attributes.items() if name not in fixed
                 )
                 findings.append({
                     "code": "redundant_planning_value" if same else "shadowed_planning_value",

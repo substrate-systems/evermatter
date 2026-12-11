@@ -58,7 +58,7 @@ def test_a_row_is_indexed_when_written_moved_and_retracted(store):  # noqa: F811
     store.append_record(VISITS, item={"title": "Dentist", "begins": "2026-12-12T23:30:00+02:00",
                                       "pay_by": "2026-12-20", "phase": "booked"}, item_key=KEY, why="book")
     assert entries(store, VISITS) == [("booked", "2026-12-12T21:30:00.000000+00:00", "datetime",
-                                       "2026-12-12T21:30:00.000000+00:00", "2026-12-20", "date")]
+                                       None, "2026-12-20", "date")]
 
     container, version = store.current_guards(VISITS, KEY)
     store.update_record(VISITS, item_key=KEY, changes={"begins": "2026-12-14T09:00:00Z"},
@@ -81,8 +81,8 @@ def test_a_records_row_with_no_date_has_no_entry_and_a_plan_row_always_has_one(s
                         item_key=THIRD, why="plan")
     assert entries(store, VISITS) == []
     assert entries(store, CID) == [("waiting", None, None, None, None, None),
-                                   # An open-ended window ends on the day it starts.
-                                   ("candidate", "2026-12-12", "date", "2026-12-12", None, None)]
+                                   # A start with no end has no finish, so it never reads as a window that ended.
+                                   ("candidate", "2026-12-12", "date", None, None, None)]
 
 
 def test_a_declaration_added_later_warms_the_collection_and_the_backfill_builds_it(store):  # noqa: F811
