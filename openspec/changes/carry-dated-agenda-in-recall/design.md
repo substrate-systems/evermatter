@@ -116,6 +116,8 @@ this one exception.
   allowed or refused as before. The two fields are a closed, purely additive set.
 - **No editable layout.** Where the helper cannot edit the manifest, such as a flow-style `fields` mapping, the
   write is refused as before, and the message names the fields to add.
+- **Curation steps.** A sealed curation step binds the plan's manifest, so it cannot add the fields. The step is
+  refused, and the message names `add_plan_item` and `edit_plan_item`, which add them.
 - **Other fields.** Any other undeclared field is still refused.
 
 ### Time zone
