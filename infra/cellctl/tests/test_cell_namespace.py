@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 from datetime import UTC, datetime
 
@@ -47,9 +46,8 @@ class NamespaceCluster(FakeClusterGateway):
         self.existing |= {m["metadata"]["name"] for m in manifests if m["kind"] == "Namespace"}
 
 
-async def _pass(connection, cluster: FakeClusterGateway, *, new_cell_namespaces: bool = False) -> None:
-    config = dataclasses.replace(
-        _cluster_config(), new_cell_namespaces=new_cell_namespaces, namespace_column=True)
+async def _pass(connection, cluster: FakeClusterGateway) -> None:
+    config = dataclasses.replace(_cluster_config(), namespace_column=True)
     await reconcile.reconcile_once(
         connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config, now=NOW)
 
@@ -63,7 +61,7 @@ async def _row(connection):
     return (await db.select_all_rows(connection, namespace=True))[0]
 
 
-async def test_a_new_cell_takes_the_legacy_name_while_the_setting_is_off(cell_db: CellDatabase) -> None:
+async def test_a_never_applied_cell_takes_the_exo_name(cell_db: CellDatabase) -> None:
     await _seed_cell(cell_db, CELL, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
     cluster = NamespaceCluster()
@@ -71,38 +69,26 @@ async def test_a_new_cell_takes_the_legacy_name_while_the_setting_is_off(cell_db
         await _pass(connection, cluster)
         assert (await _row(connection)).namespace == LEGACY
         assert _applied_namespaces(cluster) == {LEGACY}
-    finally:
-        await connection.close()
-
-
-async def test_a_new_cell_takes_the_new_name_when_the_setting_is_on(cell_db: CellDatabase) -> None:
-    await _seed_cell(cell_db, CELL, "tenant-a")
-    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
-    cluster = NamespaceCluster()
-    try:
-        await _pass(connection, cluster, new_cell_namespaces=True)
-        assert (await _row(connection)).namespace == NEW
-        assert _applied_namespaces(cluster) == {NEW}
         # The next pass reads the stored name back and finds its own namespace, not a twin to refuse.
         cluster.observations[CELL] = _served(CELL)
-        await _pass(connection, cluster, new_cell_namespaces=True)
+        await _pass(connection, cluster)
         row = await _row(connection)
-        assert (row.namespace, row.last_error_code) == (NEW, None)
+        assert (row.namespace, row.last_error_code) == (LEGACY, None)
     finally:
         await connection.close()
 
 
 @pytest.mark.parametrize("live", [LEGACY, NEW])
-async def test_a_live_cell_keeps_the_namespace_the_cluster_holds_whatever_the_setting(
+async def test_a_live_cell_keeps_the_namespace_the_cluster_holds(
     cell_db: CellDatabase, live: str,
 ) -> None:
-    """Catches a cell re-homed by the setting: a pre-0123 row stores nothing, and its live namespace must be recorded."""
+    """Catches a live cell re-homed to the exo name: a pre-0123 row stores nothing, and its live namespace must be recorded."""
     await _seed_cell(cell_db, CELL, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
     cluster = NamespaceCluster(existing=(live,))
     cluster.observations[CELL] = _served(CELL)
     try:
-        await _pass(connection, cluster, new_cell_namespaces=True)
+        await _pass(connection, cluster)
         row = await _row(connection)
         assert (row.namespace, row.last_error_code) == (live, None)
         assert _applied_namespaces(cluster) <= {live}
@@ -124,11 +110,11 @@ async def test_the_namespace_is_stored_before_the_first_apply(cell_db: CellDatab
 
     monkeypatch.setattr(db, "write_observed", recording)
     try:
-        await _pass(connection, cluster, new_cell_namespaces=True)
+        await _pass(connection, cluster)
     finally:
         await connection.close()
-    assert cluster.events[0] == ("write_namespace", NEW)
-    assert ("apply_statefulset", NEW, 1) in cluster.events
+    assert cluster.events[0] == ("write_namespace", LEGACY)
+    assert ("apply_statefulset", LEGACY, 1) in cluster.events
 
 
 async def test_a_refused_namespace_write_stops_the_cell_as_an_identity_conflict(
@@ -138,7 +124,7 @@ async def test_a_refused_namespace_write_stops_the_cell_as_an_identity_conflict(
     await _seed_cell(cell_db, CELL, "tenant-a")
     owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
     try:
-        await owner.execute("UPDATE exomem_cloud_cells SET namespace = $1 WHERE cell_id = $2", LEGACY, CELL)
+        await owner.execute("UPDATE exomem_cloud_cells SET namespace = $1 WHERE cell_id = $2", NEW, CELL)
     finally:
         await owner.close()
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
@@ -150,12 +136,12 @@ async def test_a_refused_namespace_write_stops_the_cell_as_an_identity_conflict(
 
     monkeypatch.setattr(db, "select_all_rows", stale)
     try:
-        await _pass(connection, cluster, new_cell_namespaces=True)
+        await _pass(connection, cluster)
         monkeypatch.setattr(db, "select_all_rows", select_all_rows)
         row = await _row(connection)
     finally:
         await connection.close()
-    assert (row.namespace, row.observed_state, row.last_error_code) == (LEGACY, "failed", IDENTITY_CONFLICT)
+    assert (row.namespace, row.observed_state, row.last_error_code) == (NEW, "failed", IDENTITY_CONFLICT)
     assert cluster.applied == {}
 
 
@@ -178,7 +164,7 @@ async def test_every_lookup_reads_the_stored_name(cell_db: CellDatabase) -> None
 
 
 async def _drop_namespace_column(cell_db: CellDatabase) -> None:
-    """The control database as it is before Substrate applies migration 0123."""
+    """The control database as it is before migration 0123: a rehearsal, or a restored dump."""
     owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
     try:
         await owner.execute("DROP TRIGGER exomem_cloud_cells_namespace_final_trigger ON exomem_cloud_cells; "
@@ -190,7 +176,7 @@ async def _drop_namespace_column(cell_db: CellDatabase) -> None:
 async def test_a_schema_without_the_column_runs_on_legacy_names_and_writes_no_namespace(
     cell_db: CellDatabase, monkeypatch,
 ) -> None:
-    """Catches a cellctl that stops, or writes a column that is not there, before Substrate's manual deploy."""
+    """Catches a cellctl that stops, or writes a column that is not there, against a database that predates 0123."""
     await _drop_namespace_column(cell_db)
     await _seed_cell(cell_db, CELL, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
@@ -204,27 +190,13 @@ async def test_a_schema_without_the_column_runs_on_legacy_names_and_writes_no_na
     monkeypatch.setattr(db, "write_observed", recording)
     cluster = NamespaceCluster()
     try:
-        config = await reconcile._observe_namespace_column(connection, _cluster_config())
-        assert config.namespace_column is False
+        assert await db.has_namespace_column(connection) is False
         await reconcile.reconcile_once(
-            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config, now=NOW)
+            connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), _cluster_config(), now=NOW)
     finally:
         await connection.close()
     assert _applied_namespaces(cluster) == {LEGACY}
     assert written and not any("namespace" in updates for updates in written)
-
-
-async def test_cellctl_stops_at_startup_when_new_cells_are_to_take_new_names_and_the_column_is_absent(
-    cell_db: CellDatabase, tmp_path,
-) -> None:
-    """Catches evm-cell- names minted with nowhere to record them: the one case that refuses the missing column."""
-    await _drop_namespace_column(cell_db)
-    config = dataclasses.replace(_cluster_config(), new_cell_namespaces=True)
-
-    with pytest.raises(reconcile.NamespaceColumnMissing, match="migration 0123_exomem_cloud_cell_namespace"):
-        await asyncio.wait_for(reconcile.run_loop(
-            cell_db.dsn(role="exomem_cellctl"), NamespaceCluster(), FakeHetznerVolumeProvider(),
-            _secrets_config(), config, heartbeat_path=str(tmp_path / "heartbeat")), timeout=20)
 
 
 async def test_the_column_counts_as_present_only_where_cellctl_may_read_and_update_it(cell_db: CellDatabase) -> None:

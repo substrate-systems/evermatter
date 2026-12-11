@@ -303,7 +303,6 @@
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
         "storeMigrationFleetDefault": {"type": "boolean", "const": false, "description": "false until make-vault-store-canonical task 7.5 lifts this: that task stops re-admitting a cell whose last store migration failed. Helm refuses true here, before an upgrade starts a cellctl that would refuse it at startup. List the cells in storeMigrationCellIds instead."},
-        "newCellNamespaces": {"type": "boolean"},
         "storeMigrationRollbackCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}

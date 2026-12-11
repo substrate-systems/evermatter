@@ -738,12 +738,9 @@ class ClusterConfig:
     store_migration_cell_ids: tuple[str, ...] = ()
     store_migration_fleet_default: bool = False
     store_migration_rollback_cell_ids: tuple[str, ...] = ()
-    # rename-stored-identifiers-to-evermatter D7: a cell with no namespace in the cluster gets `evm-cell-<id>` instead
-    # of `exo-cell-<id>`. Off until every namespace reader, the Substrate gateway included, is live. It picks only a
-    # never-applied cell's first name; a stored or observed name always wins, so no setting change moves a live cell.
-    new_cell_namespaces: bool = False
     # Whether the schema has the namespace column (Substrate migration 0123). run_loop observes it on each connect; it
-    # is never configured. Without it cellctl names every cell by the legacy name and records nothing.
+    # is never configured. The column is optional so cellctl runs against a database that predates 0123, such as a
+    # rehearsal or a restored dump. Without it cellctl names every cell by the legacy name and records nothing.
     namespace_column: bool = False
     # add-cloud-media-store D4-D6: the media edge's settings; None leaves every cell as before.
     media_edge: MediaEdgeConfig | None = None
@@ -2159,8 +2156,8 @@ async def _record_observed_namespaces(
     observed: dict[str, ClusterObservation | Exception], now: datetime,
 ) -> list[CellRow]:
     """The backfill: a cell whose row stores no namespace but whose namespace the cluster already holds has that
-    name written to its row, so every live cell fills its own row on the next pass. The observed name wins over the
-    setting, so no pass can re-home a live cell. A cell the database refuses is left out of `observed`, like a cell
+    name written to its row, so every live cell fills its own row on the next pass. The observed name is the one
+    stored, so no pass can re-home a live cell. A cell the database refuses is left out of `observed`, like a cell
     that could not be observed. Returns the rows with their names."""
     recorded: dict[str, CellRow] = {}
     for row in rows:
@@ -2188,15 +2185,13 @@ async def _record_observed_namespaces(
     return [recorded.get(row.cell_id, row) for row in rows]
 
 
-async def _record_first_namespace(
-    connection: asyncpg.Connection, cluster_config: ClusterConfig, row: CellRow, observation: ClusterObservation,
-) -> CellRow:
-    """Before a cell's first apply, the name its row stores: the one the cluster already holds, else the setting's
-    pick for a cell that has never had a namespace. The row is written before anything is applied, and a refusal
-    from the database (`_NAMESPACE_REFUSALS`) reaches the caller, which applies nothing."""
+async def _record_first_namespace(connection: asyncpg.Connection, row: CellRow, observation: ClusterObservation) -> CellRow:
+    """Before a cell's first apply, the name its row stores: the one the cluster already holds, else the legacy
+    `exo-cell-<id>` that a cell that has never had a namespace keeps. The row is written before anything is applied,
+    and a refusal from the database (`_NAMESPACE_REFUSALS`) reaches the caller, which applies nothing."""
     if row.namespace is not None:
         return row
-    name = _observed_namespace(row, observation) or namespace_name(row.cell_id, new=cluster_config.new_cell_namespaces)
+    name = _observed_namespace(row, observation) or namespace_name(row.cell_id)
     return await _store_namespace(connection, row, name)
 
 
@@ -4421,7 +4416,7 @@ async def _reconcile_row(
     if decision.apply_manifests and decision.image:
         if cluster_config.namespace_column:
             try:
-                row = await _record_first_namespace(connection, cluster_config, row, observation)
+                row = await _record_first_namespace(connection, row, observation)
             except _NAMESPACE_REFUSALS as error:
                 return await _stop_on_namespace_refusal(connection, row, error, now)
         edge = cluster_config.media_edge
@@ -5159,21 +5154,6 @@ async def _observe_media_key_columns(connection: asyncpg.Connection, cluster_con
     return dataclass_replace(cluster_config, media_key_columns=present)
 
 
-class NamespaceColumnMissing(RuntimeError):
-    """New cells are to be named `evm-cell-<id>`, but the schema has no column to record the name."""
-
-
-async def _observe_namespace_column(connection: asyncpg.Connection, cluster_config: ClusterConfig) -> ClusterConfig:
-    present = await db.has_namespace_column(connection)
-    # The one fail-closed case: with the setting on, a never-applied cell would get a name that nothing records.
-    if cluster_config.new_cell_namespaces and not present:
-        raise NamespaceColumnMissing(
-            "new cells are set to take evm-cell- namespaces, but exomem_cloud_cells has no readable and writable "
-            f"namespace column: apply Substrate migration {db.NAMESPACE_MIGRATION} and its grants, or turn "
-            "EVERMATTER_CELLCTL_NEW_CELL_NAMESPACES off")
-    return dataclass_replace(cluster_config, namespace_column=present)
-
-
 async def _observe_media_usage_columns(connection: asyncpg.Connection, cluster_config: ClusterConfig) -> ClusterConfig:
     present = await db.has_media_usage_columns(connection)
     if not present:
@@ -5234,11 +5214,11 @@ async def run_loop(
                         raise SchemaGap("cellctl refuses to start; the schema is missing: " + "; ".join(gaps))
                     cluster_config = await _observe_media_key_columns(connection, cluster_config)
                     cluster_config = await _observe_media_usage_columns(connection, cluster_config)
-                    cluster_config = await _observe_namespace_column(connection, cluster_config)
                     cluster_config = dataclass_replace(
-                        cluster_config, deletion_grant_column=await db.has_deletion_grant_column(connection))
+                        cluster_config, namespace_column=await db.has_namespace_column(connection),
+                        deletion_grant_column=await db.has_deletion_grant_column(connection))
                     backoff = RECONNECT_BACKOFF_INITIAL_SECONDS
-                except (MediaKeyColumnsMissing, NamespaceColumnMissing, SchemaGap):
+                except (MediaKeyColumnsMissing, SchemaGap):
                     # A deploy-order fault, not an outage: stop, so the rollout fails where it started.
                     raise
                 except Exception as error:  # noqa: BLE001

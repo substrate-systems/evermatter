@@ -1162,8 +1162,9 @@ re-applies cells one at a time as soon as each is eligible. Set it back to `true
 
 A cell lives in one Kubernetes namespace, `exo-cell-<cell id>` or `evm-cell-<cell id>`.
 cellctl records the name in the cell's row (`exomem_cloud_cells.namespace`) before it first applies the cell.
+For a live cell, cellctl records the name of the namespace the cluster already holds, on its next pass.
 A recorded name never changes. A row that records no name means the legacy name, `exo-cell-<cell id>`.
-While `cellctl.newCellNamespaces` is `false`, which is its default, every new cell gets the `exo-cell-` name.
+A new cell takes the `exo-cell-` name. cellctl and these runbooks still read an `evm-cell-` namespace where one exists.
 A per-cell `kubectl` command in these runbooks takes the namespace from the step below and never builds the name.
 
 ### Find a cell's namespace
@@ -1184,35 +1185,25 @@ A per-cell `kubectl` command in these runbooks takes the namespace from the step
    echo "$NS"
    ```
 
-   An error that names the column `namespace` means that migration 0123 is not applied. The name is then `exo-cell-$CELL_ID`.
+   An error that names the column `namespace` means that the database predates migration 0123, as a rehearsal or a restored dump does. The name is then `exo-cell-$CELL_ID`.
 3. If step 1 lists two names, cellctl reports `IDENTITY_CONFLICT`. Follow "Clear an `IDENTITY_CONFLICT`".
 
 Expected result: one name, `exo-cell-<cell id>` or `evm-cell-<cell id>`, in `$NS`. Keep the shell open: the steps that follow use `$NS`.
 
-### Turn on `evm-cell-` names for new cells
+### Confirm that each cell's namespace is recorded
 
-`cellctl.newCellNamespaces: true` gives a new cell the `evm-cell-` name. A cell that already has a namespace keeps it.
-Turn the setting on only after both checks below pass.
+Do this after the cellctl rollout that first records namespaces.
 
-1. Check that Substrate migration `0123_exomem_cloud_cell_namespace` is applied and that cellctl may read and write the column:
-
-   ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT has_column_privilege(current_user, 'exomem_cloud_cells', 'namespace', 'SELECT') AND has_column_privilege(current_user, 'exomem_cloud_cells', 'namespace', 'UPDATE')"
-   ```
-
-   Expect `t`. An error that names the column means the migration is not applied: stop. A Substrate deploy applies it.
-2. Check that the live gateway reads `cells.namespace`. A gateway that does not read it addresses every cell as `exo-cell-<cell id>` and cannot reach an `evm-cell-` cell. Read its image:
+1. List the live cells whose row records no namespace:
 
    ```bash
-   kubectl -n exomem-cloud get deployment exomem-cloud-gateway --output 'jsonpath={.spec.template.spec.containers[0].image}'
+   psql "$EXOMEM_CELLCTL_DSN" --tuples-only --no-align --command "SELECT cell_id FROM exomem_cloud_cells WHERE namespace IS NULL AND desired_state <> 'deleted'"
    ```
 
-   Expect the digest of a gateway build that reads `cells.namespace`. If you cannot confirm that, stop.
-3. Set `cellctl.newCellNamespaces: true` in the private values file, then upgrade as "Render and upgrade the release" says.
-4. After the next new cell exists, read its namespace as "Find a cell's namespace" says. Expect `evm-cell-<cell id>`, and the same name in the row's `namespace`.
+2. If it lists a cell, wait for cellctl's next pass, then run step 1 again. A cell that cellctl has not yet applied stays listed until its first apply.
+3. If a cell stays listed after a pass, read its row and cellctl's log as "Clear an `IDENTITY_CONFLICT`" says.
 
-If the setting is on and the column is missing, cellctl stops at startup and its log names migration 0123 and its grants. Apply the migration, or set the value back to `false`.
-Setting it back to `false` leaves each existing `evm-cell-` cell in its namespace.
+Expected result: no rows once cellctl has passed every live cell.
 
 ### Clear an `IDENTITY_CONFLICT`
 

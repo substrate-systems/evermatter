@@ -86,9 +86,9 @@ MEDIA_USAGE_COLUMNS = ("vault_used_bytes", "media_used_bytes", "media_allowance_
 # has no column for it, and a new one needs a Substrate migration; the observation is cellctl's to write.
 MEDIA_STORE_RECORD = "media_store"
 # Substrate migration 0123: the namespace cellctl chose for a cell, written once before its first apply.
-# Optional, so outside OBSERVED_COLUMNS: Substrate's manual deploy applies 0123, so cellctl must run without it.
+# Optional, so outside OBSERVED_COLUMNS: cellctl must run against a database that predates 0123, such as a
+# rehearsal or a restored dump.
 NAMESPACE_COLUMN = "namespace"
-NAMESPACE_MIGRATION = "0123_exomem_cloud_cell_namespace"
 
 ROLLOUT_COLUMNS = ("paused", "error_code", "held_cell_id", "last_good_image")
 ROLLOUT_READ_COLUMNS = (*ROLLOUT_COLUMNS, "id")

@@ -526,8 +526,6 @@ spec:
               value: {{ .Values.cellctl.storeMigrationFleetDefault | toJson | quote }}
             - name: CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS
               value: {{ .Values.cellctl.storeMigrationRollbackCellIds | toJson | quote }}
-            - name: EVERMATTER_CELLCTL_NEW_CELL_NAMESPACES
-              value: {{ .Values.cellctl.newCellNamespaces | toJson | quote }}
             - name: CELLCTL_LOG_LEVEL
               value: INFO
             - name: CELLCTL_HEARTBEAT_PATH
