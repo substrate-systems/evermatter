@@ -1,65 +1,75 @@
-## 1. Spike 1: the lexical stage as one native call (D2)
+## 1. Spike 1: attribute the lexical stage, then build natively only what holds its time (D2)
 
 Spike numbers stay in the owner's private evidence. Each task records its verdict per criterion here.
 
-- [ ] 1.1 Extend `scripts/activation_lexical_latency.py` with the contention arms. Three arms run 1, 2 and 4 busy pure-Python threads at the service's switch interval (`runtime_resources.configure_gil_switch_interval`). One arm runs two threads that each upload a generated file through the same process's upload door. Report p50 and p95, thread CPU time, voluntary context switches and the named-page-first rate. Also report the index update cost per page write, the index build time and resident memory.
-  - Proof: a scratch run on today's FTS5 rung reports every metric for each corpus and arm, and reads no path outside its scratch root.
-- [ ] 1.2 On a diagnostic branch that is never merged, build the native lexical index and scorer as one PyO3 call. The call releases the GIL for its whole length. It takes stems, the term budget, the corroboration rule and an admitted-set handle, and returns ranked paths and scores.
-  - Proof: `tests/test_admitted_ranking_equivalence.py` passes unchanged against the native engine, including the withheld-page case.
-- [ ] 1.3 Feed the native index from the code paths that write the lexical rows, keyed by catalogue generation. A query pinned to another generation, a missing module or a native error serves the existing rung.
-  - Proof: a test edits a page between two queries and gets the new page's rank from the native engine. A query pinned to an older generation gets today's answer from the existing rung.
-- [ ] 1.4 Run the spike workload on the Zipf corpus at 4,000 and 20,000 pages and on the unspaced-script variant. Run each corpus alone, beside 1, 2 and 4 busy threads, and beside two uploads, in the order A1, B1, B2, A2.
-  - Proof: one report holds both arms for every corpus and arm, measured on one machine in one session.
-- [ ] 1.5 Judge the four continue criteria of D2 and record the verdict for each one here. Record whether the scores match the reference bit for bit.
+- [ ] 1.1 Add sub-spans inside `lexical.query` for admission, catalogue rows, statistics, postings and scoring.
+  - Proof: a test activates a turn for a restricted caller on a store-mode vault and reads all five sub-spans from its trace.
+- [ ] 1.2 Add a store-mode arm with a restricted caller to `scripts/activation_lexical_latency.py`, so that ranking runs on admission. Add the contention arms to both harness arms: 1, 2 and 4 busy pure-Python threads at the service's switch interval, and two upload threads. Run each comparison as five repeated A/B pairs, and report each metric with its spread.
+  - Proof: a scratch run on today's code reports every metric and sub-span for each corpus and arm, and reads no path outside its scratch root.
+- [ ] 1.3 Run the attribution on today's code in both harness arms, and read the personal service's live sub-spans. Record which sub-spans hold the stage's time. When admission holds it, stop group 1 here and report admission as the target of a Python fix.
+  - Proof: this task records each sub-span's share per arm and whether the file-mode arm shows the store-mode arm's profile, and names the private report.
+- [ ] 1.4 On a diagnostic branch that is never merged, build the native call for the sub-spans that hold the time, as D2 sets out. Feed the index after each lexical-row commit, and build it in bounded batches.
+  - Proof: the exact-ranking and withheld-page assertions pass against the native engine with a native control. A query pinned to an older generation gets the `python` rung's answer, which serves until the build completes.
+- [ ] 1.5 Run the spike workload on both harness arms, with five repeats in the order A1, B1, B2, A2.
+  - Proof: one report holds every corpus, arm and repeat, with its spread.
+- [ ] 1.6 Judge the five continue criteria of D2 and record the verdict for each one here. Record whether the scores match the reference bit for bit.
   - Proof: this task lists each criterion with pass or fail and names the private report that holds its numbers.
-- [ ] 1.6 If the contended p95 does not improve on today's, stop groups 2 and 5. Apply the owner's answer to open question 1, and move the effort to group 6.
-  - Proof: this change's proposal and design state the stop, and its spec deltas drop the native lexical requirements before archive.
+- [ ] 1.7 If criterion 1 fails, stop group 2 and drop the native lexical requirements before archive. Groups 3 to 5 continue.
+  - Proof: this change's proposal and design state the stop, and its spec deltas carry no native lexical requirement at archive.
 
-## 2. The native lexical stage in production (only after 1.5 passes)
+## 2. The native lexical stage in production (only after 1.6 passes)
 
-- [ ] 2.1 Create the Rust workspace and the companion distribution (D8), built with maturin and PyO3 `abi3-py311`. The main distribution depends on it at the same version, with markers for manylinux x86_64, manylinux aarch64, win_amd64 and macOS arm64.
-  - Proof: `uv lock` resolves on every supported platform, and a pure-wheel install on an unmarked platform imports the package and serves the existing rung.
+- [ ] 2.1 Create the Rust workspace and the companion distribution as the `native` extra (D8). Build wheels for manylinux and musllinux on x86_64 and aarch64, win_amd64 and macOS arm64.
+  - Proof: `uv lock` and `uv sync --frozen` without the extra run with no Rust toolchain. A musllinux image installs the extra from its wheel, and a Linux armv7 install serves the `python` rung.
 - [ ] 2.2 Add a build check that fails when a native module for the serving process links SQLite.
   - Proof: the check fails on a test build that links rusqlite, and passes on the lexical module.
-- [ ] 2.3 Add `cargo test`, `clippy` and `cargo-deny` to CI. Build each platform's wheel once per workflow and pass it to every job that imports it. Reuse main's last build when the Rust source hash is unchanged.
-  - Proof: a pull request that changes no Rust source installs main's wheel without a build. One that changes Rust builds on all four platforms.
-- [ ] 2.4 Collect and attest the four platform wheels in release recovery, and qualify them with the Python distributions. Install the release's own wheel in the amd64 and arm64 Cloud images.
-  - Proof: a release rehearsal fails qualification when one platform wheel is missing, and each image reports the qualified wheel hash.
-- [ ] 2.5 Add `native` to `EVERMATTER_LEXICAL_BACKEND`, then make `auto` choose it when the module is installed and its index is current. Name the serving engine in the stage's span.
-  - Proof: the golden test (`tests/test_retrieval_golden.py`) clears its floors with `native`, and a span records the engine that served.
-- [ ] 2.6 Add the contention bar to the latency contract. Beside two busy threads, the native stage's p95 is at most 1.5 times its unloaded p95 on the harness corpora.
-  - Proof: `tests/test_request_latency_contract.py` reads the new bar, and the nightly latency measurements report it.
-- [ ] 2.7 After the release is live, read the personal service's spans for the lexical stage under background load.
-  - Proof: the owner's private evidence shows the stage's p95 beside a running background pass within the bar of 2.6.
+- [ ] 2.3 Add `cargo test`, `clippy` and `cargo-deny` to CI. Build each platform's wheel once per workflow and pass it to every job that installs the extra. Reuse main's last build when the Rust source hash has not changed. Generate the licence notices into the wheel.
+  - Proof: a pull request that changes no Rust source installs main's wheel without a build. The wheel holds a notice for each statically linked crate and for SQLite.
+- [ ] 2.4 Collect and attest the six platform wheels in release recovery, and qualify them with the Python distributions. Install them in every image target through `--find-links`, refusing a source build of the companion.
+  - Proof: a release rehearsal fails qualification when one platform wheel is missing. Each image reports the qualified wheel hash, and `docker build .` without the wheels serves the Python engines.
+- [ ] 2.5 Add `EVERMATTER_NATIVE_LEXICAL` with `off` and `auto`, and make `auto` the default. Name the serving engine in the stage's span.
+  - Proof: with `auto`, the admitted-ranking assertions pass and find's restricted results equal those with `off`. A span records the engine that served.
+- [ ] 2.6 Add the harness's store-mode contended arm to `latency-measurements.yml`, reported against criterion 1's bar.
+  - Proof: a nightly run reports the native stage's contended p95, today's rung's p95 on the same arm, and the bar.
+- [ ] 2.7 After the release is live, read the personal service's sub-spans for the lexical stage under background load.
+  - Proof: the owner's private evidence shows the stage's p95 beside a running background pass within the bar of criterion 1.
 
 ## 3. Typed store commands (D4)
 
 - [ ] 3.1 Write one schema file for every store command and reply. Generate the Python and Rust types from it, and add a test that fails when either side drifts from it.
   - Proof: a test that adds a field to the schema without regenerating the bindings fails.
-- [ ] 3.2 Define the first commands: commit, apply derived rows and checkpoint. Each carries the principal, the policy snapshot, the request budget, the page revisions it read and the policy generation.
-  - Proof: the store refuses a commit whose revision moved after the decision as retryable. Its rows are byte-identical before and after.
-- [ ] 3.3 Serve those commands on the Python engine through one adapter, and route the save path through them. Build on the split of `keep-saves-off-the-store-thread` S2.
-  - Proof: the existing save tests pass, and no closure reaches `StoreServer.call` from the save path.
-- [ ] 3.4 Classify the store test modules into black-box candidates and tests of Python internals. Convert the candidates that drive the store only through commands, and add black-box tests for each command.
-  - Proof: the black-box suite runs through the adapter with an engine parameter, and passes on the Python engine.
-- [ ] 3.5 Move each remaining call site of `StoreServer.call`, `call_store_unit`, `call_record_request` and `read_write_terminal` to a command, one command at a time.
+- [ ] 3.2 Build the first slice on the spike branch: commit, apply derived rows, checkpoint and reserve, served by today's store code behind the transport.
+  - Proof: each command's black-box tests pass through the adapter, and no production call site changes.
+- [ ] 3.3 After 4.5 picks Arm B or Arm C, and after `keep-saves-off-the-store-thread` decides S2, give commands the validity stamp of keep-saves task 3.6.
+  - Proof: the store refuses a commit as retryable when its page revision, registry revision, configuration entry or policy generation moved. The store's rows stay byte-identical.
+- [ ] 3.4 With the same gate, send stampless saves down the whole path under a reservation. Decide a save again once after a stale refusal, then send it down the whole path.
+  - Proof: tests for a restricted caller, unmatched status dependencies and a stale definitions witness each run whole. A contended run keeps stale refusals at or under 1% of saves.
+- [ ] 3.5 With the same gate, classify the store test modules into black-box candidates and tests of Python internals. Meet D4's coverage target.
+  - Proof: every `store-engine` scenario, and every canonical scenario that names the collection store or store mode, has a black-box test that runs on both engines.
+- [ ] 3.6 With the same gate, move each remaining call site of `StoreServer.call`, `call_store_unit`, `call_record_request` and `read_write_terminal` to a command.
   - Proof: a check fails when a new call passes a callable to the store, and each moved call site has its black-box tests.
 
-## 4. Spike 2: the write queue as its own Rust process (D3)
+## 4. Spike 2: three store shapes with the same turn mix (D3)
 
-- [ ] 4.1 On a diagnostic branch, build a Rust store process with a tokio writer task and one rusqlite write connection. It serves commit, apply derived rows and checkpoint for one synthetic vault, and a Python worker drains the derivation intents.
-  - Proof: the black-box suite's commit, derive and checkpoint tests pass against the spike process.
-- [ ] 4.2 Run the same save script on both engines with two parallel synthetic uploads. Use the save rate of the store load target (`make-vault-store-canonical` D13) and the order A1, B1, B2, A2.
-  - Proof: one report holds both arms. It gives the acknowledgement p50 and p95, the queue wait, the derivation lag, the checkpoint time and every refusal by code.
-- [ ] 4.3 Judge the success criterion of D3 and record the verdict here.
-  - Proof: this task states whether the queue wait still dominates the acknowledgement p95 and whether any save was refused, and names the private report.
+- [ ] 4.1 On a diagnostic branch, run today's store code as a Python store process (Arm B). It serves the first slice and runs derivation and view ticks.
+  - Proof: the first slice's black-box tests pass against Arm B.
+- [ ] 4.2 On the same branch, build a Rust store process with a tokio writer task and one rusqlite write connection (Arm C). A Python worker process runs derivation and view ticks.
+  - Proof: the first slice's black-box tests pass against Arm C.
+- [ ] 4.3 Give Arms B and C the coupling replacements of D1. They are commit notices, revision waits for own writes, and a release cache keyed on the commit sequence.
+  - Proof: in each arm, a commit runs `find.on_store_commit` in the serving process, and an own-write read sees its revision. A kept view decision survives a commit that names other collections.
+- [ ] 4.4 Run the three arms with two parallel synthetic uploads at the store load target's save rate. Run five repeats in the order of D2.
+  - Proof: one report holds every metric of D3 for every arm and repeat, and names the disk levers in the build.
+- [ ] 4.5 Judge the verdict of D3 and record it here. When Arm B wins, record that a follow-up change proposes the Python store process, and stop group 5.
+  - Proof: this task states each ratio of D3 against its margin and names the private report.
+- [ ] 4.6 Trim the `store-engine` delta to the verdict before archive. When Arm B wins, drop the requirements for the Rust engine. When Arm A wins, drop the capability, because typed commands stop at the first slice.
+  - Proof: at archive, every `store-engine` requirement has a merged task behind it.
 
-## 5. The Rust store engine (only after 1.5 and 4.3 pass, or per the answer to open question 1)
+## 5. The Rust store engine (only after 4.5 picks Arm C)
 
-- [ ] 5.1 Re-check D7: install the service profile on a free-threaded interpreter, import every module and read `sys._is_gil_enabled()`.
+- [ ] 5.1 Run D7's check again: install the service profile on a free-threaded interpreter, import every module and read `sys._is_gil_enabled()`.
   - Proof: this task records the result, and a GIL that stays off reopens D7 before 5.2 starts.
-- [ ] 5.2 Build the Rust store engine with rusqlite and its bundled SQLite on the existing schema. Add the test that checks the schema against both SQLite versions.
-  - Proof: the black-box suite passes on both engines in CI.
+- [ ] 5.2 Build the Rust store engine with rusqlite and its bundled SQLite on the existing schema. Add the schema check against the bundled and the oldest supported SQLite, and the durability-settings test of D6.
+  - Proof: the black-box suite passes on both engines in CI, and the settings test reads the same values from both engines.
 - [ ] 5.3 Start, supervise and restart the store process from the serving process. Refuse a vault's store requests as retryable while its store is down. Return a vault to the Python engine after repeated exits, once the old process no longer holds the writer.
   - Proof: a test that kills the store process mid-stream loses no acknowledged write, refuses as retryable meanwhile, and falls back after repeated kills.
 - [ ] 5.4 Add the per-vault engine setting and its operator command. Report the engine in use and the reason in status.
@@ -69,22 +79,28 @@ Spike numbers stay in the owner's private evidence. Each task records its verdic
 - [ ] 5.6 Switch the owner's own vault, then each Cloud cell one at a time. Each switch waits until the previous vault has served a release.
   - Proof: the owner's private evidence shows each vault's acknowledgement p95 before and after, and records a rehearsed rollback on each vault.
 
-## 6. Python interim: bulk passes leave the request process (D5)
+## 6. Python interim: background work gives way to requests (D5)
 
 This group starts now and does not wait for the spikes.
 
-- [ ] 6.1 Inventory every in-process bulk pass. Record what each pass reads and produces, where the product lives, and which locks a request can wait on.
-  - Proof: the inventory lists each pass with its move: whole, build only, or stays in process with a reason.
-- [ ] 6.2 Add a supervised low-priority child for background passes, on the `sensor_worker` pattern and `runtime_resources.lower_background_priority`. Give it a progress floor and a setting that returns each pass to the request process.
-  - Proof: a test stops the child mid-pass, and the next child resumes the pass without a duplicate write.
-- [ ] 6.3 Move the freshness reconcile into the child. Its writes reach the store as ordinary store requests.
-  - Proof: the child imports an outside edit made while the service serves requests, and the request process runs no reconcile thread.
-- [ ] 6.4 Move the store corpus warm-up's build into the child. The child publishes the product as rows, and the serving process reads them in bounded steps.
-  - Proof: on the harness corpora, the activation lexical stage's p95 beside a corpus build in the child is at most 1.5 times its p95 alone. No single load of the product holds the GIL past one bounded step.
-- [ ] 6.5 After the release is live, read the personal service's per-thread CPU while a background pass runs.
-  - Proof: the owner's private evidence shows no corpus warm-up or reconcile thread in the request process.
+- [ ] 6.1 Inventory every thread in the serving process other than request threads and the store thread. Record D5's four facts and each thread's treatment: move, yield or wait.
+  - Proof: the inventory lists each thread by name with its facts, its treatment and the reason for that treatment.
+- [ ] 6.2 Give each thread that stays in process its treatment. Add yield points to threads that have none, split long units, start waiting threads after a quiet gap, and bound background native pools. Add a setting that returns each thread.
+  - Proof: for each treated thread, a test starts the thread and an activation together. The thread parks at its next yield point or waits to start until the activation ends.
+- [ ] 6.3 Add a supervised low-priority child for background work, on the `sensor_worker` pattern and `runtime_resources.lower_background_priority`. Connect it over an inherited pipe, and give it a progress floor.
+  - Proof: a test stops the child mid-pass and the next child resumes it. A store write that the child attempts fails.
+- [ ] 6.4 Move the walk of the store-mode freshness reconcile into the child. The serving process imports the paths that the child reports.
+  - Proof: the child detects an outside edit made while the service serves requests, and the serving process imports it. The request process runs no reconcile walk.
+- [ ] 6.5 Move the store corpus warm-up's build into the child. The child writes the product to its own file, and the serving process reads it in bounded steps.
+  - Proof: on the harness's store-mode restricted arm, the stage's p95 beside a build in the child is at most 1.5 times its p95 alone. No single read of the product holds the GIL past one bounded step.
+- [ ] 6.6 Build D5's contention drill on a scratch vault and add it to `latency-measurements.yml`. Run it on today's code and on the interim, with five repeats each.
+  - Proof: the drill on the interim meets both of D5's gate results. This task records the verdict and names the private report that holds the numbers.
+- [ ] 6.7 Run D7's check now: install the service profile on a free-threaded interpreter, import every module and read `sys._is_gil_enabled()`.
+  - Proof: this task records the result and the modules that turned the GIL back on.
+- [ ] 6.8 After the release is live, sample the personal service's per-thread CPU and match each slow call against the background threads that overlapped it.
+  - Proof: the owner's private evidence shows no slow call that overlaps a thread without its treatment.
 
 ## 7. Closure
 
-- [ ] 7.1 Archive this change with `openspec archive` once the tasks that its spike verdicts keep are merged. Run the strict gate before and after.
+- [ ] 7.1 Archive this change with `openspec archive` once the tasks that its spike verdicts keep have merged. Run the strict gate before and after.
   - Proof: the strict gate passes before and after the archive.

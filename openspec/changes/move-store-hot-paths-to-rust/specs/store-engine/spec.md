@@ -2,7 +2,7 @@
 
 ### Requirement: The store takes typed commands
 
-Every request that the serving process sends to a vault's store SHALL be a typed command. A command SHALL name its operation and carry its principal, policy snapshot and request budget. It SHALL also carry the page revisions it read and the policy generation it was decided under. The store SHALL NOT run code that a caller supplies. One schema SHALL define every command and reply, and both engines SHALL bind to that schema.
+Every request that the serving process sends to a vault's store SHALL be a typed command. A command SHALL name its operation and carry its principal, policy snapshot and request budget. The store SHALL NOT run code that a caller supplies. One schema SHALL define every command and reply, and every engine SHALL bind to that schema.
 
 #### Scenario: A callable never reaches the store
 
@@ -14,17 +14,58 @@ Every request that the serving process sends to a vault's store SHALL be a typed
 - **WHEN** a change adds a field to the command schema and does not regenerate one engine's bindings
 - **THEN** the schema drift test fails and names that engine
 
+### Requirement: A command carries the save split's validity stamp
+
+A command decided outside the store SHALL carry the validity stamp that the save split defines. The stamp holds the page revisions read, the registry revisions, the configuration entries and the policy generation. This capability SHALL add no stamp key of its own.
+
+#### Scenario: A command names every key of its stamp
+
+- **WHEN** the serving process decides a save under a registry overlay and a configuration entry
+- **THEN** the save's command carries the page revisions, the registry revisions, the configuration entries and the policy generation under which the serving process decided it
+
 ### Requirement: A command decided on stale state changes nothing
 
-The store SHALL apply a command only when the page revisions and the policy generation that the command carries are still current. Otherwise the store SHALL refuse the command as retryable and change nothing. The serving process SHALL then decide the request again within its request budget.
+The store SHALL apply a command only when every key of its stamp still holds. Otherwise the store SHALL refuse the command as retryable and change nothing.
 
-#### Scenario: The store refuses a save decided on a moved revision
+#### Scenario: The store refuses a save decided on a moved page revision
 
 - **WHEN** the serving process decides a save against a page at one revision
 - **AND** another commit moves that page before the save's command reaches the store
 - **THEN** the store refuses the command as retryable
 - **AND** the store's rows are the same before and after the refusal
-- **AND** the serving process decides the save again within its request budget
+
+#### Scenario: The store refuses a save decided under an old registry revision
+
+- **WHEN** the serving process decides a save under one registry revision
+- **AND** the registry moves before the save's command reaches the store
+- **THEN** the store refuses the command as retryable and changes nothing
+
+### Requirement: A stale refusal is retried once, then the save runs whole
+
+After a stale refusal, the serving process SHALL decide the save again at most once. A second stale refusal SHALL send the save down the whole path. Stale refusals SHALL stay at or under 1% of saves in the contended cell of the store load drill.
+
+#### Scenario: A save refused twice runs whole
+
+- **WHEN** the store refuses a save's command as stale
+- **AND** refuses the save's second decision as stale too
+- **THEN** the serving process sends the save down the whole path
+- **AND** the save does not take a third decision outside the store
+
+### Requirement: A save without a stamp runs whole under a reservation
+
+A save that cannot carry a stamp SHALL run whole. A restricted caller, unmatched status dependencies and a stale definitions witness each make a save stampless. For a whole save, the store SHALL hold its queue for that one save, for at most the save's remaining budget. It SHALL commit no other command in between. A reservation that expires SHALL commit nothing and return a retryable refusal.
+
+#### Scenario: A restricted caller's save runs whole
+
+- **WHEN** a restricted caller saves a page
+- **THEN** the store reserves its queue for that save
+- **AND** no other command commits between the save's decision and its commit
+
+#### Scenario: An expired reservation commits nothing
+
+- **WHEN** a whole save's reservation reaches the save's remaining budget before its commit
+- **THEN** the store commits nothing for that save
+- **AND** the serving process receives a retryable refusal
 
 ### Requirement: Every store engine answers the same commands the same way
 
@@ -36,15 +77,40 @@ Given the same commands in the same order, the Python and Rust engines SHALL pro
 - **THEN** each test runs once on the Python engine and once on the Rust engine
 - **AND** a difference in a reply, a stored row or a refusal fails the test and names the engine
 
+### Requirement: Every store engine opens the store with the same durability settings
+
+Every engine SHALL open the store with the same journal mode, synchronous level, foreign-key enforcement, automatic checkpoint setting and journal size limit. Every engine SHALL checkpoint by the same rule. A test SHALL read these settings from each engine's write connection.
+
+#### Scenario: The engines' durability settings match
+
+- **WHEN** the durability-settings test opens a vault's store on each engine
+- **THEN** each engine's write connection reports the same values for every durability setting
+
+### Requirement: A store process reports every commit to the serving process
+
+A store that runs in its own process SHALL send the serving process a commit notice for every commit. The notice SHALL carry the commit's revision and the paths and collections that it changed. The serving process SHALL run its commit hooks from the notice. It SHALL drop only the kept view decisions of the collections that the notice names.
+
+#### Scenario: A commit in the store process updates the serving process's caches
+
+- **WHEN** a store process commits a save of one page
+- **THEN** the serving process runs its commit hooks for that page
+- **AND** it keeps the view decisions of every collection that the notice does not name
+
 ### Requirement: A read beside the store sees every acknowledged commit
 
-A read beside the store SHALL see every commit that the store acknowledged before the read began. This holds on the reader's own connection, whichever engine serves the vault.
+A read beside the store SHALL see every commit that the store acknowledged before the read began. This holds on the reader's own connection, whichever engine serves the vault. A read that follows its caller's own command SHALL wait for the revision in that command's reply.
 
 #### Scenario: A reader beside the Rust store sees an acknowledged save
 
 - **WHEN** the Rust engine acknowledges a save
 - **AND** a read beside the store begins after the acknowledgement
 - **THEN** the read sees the saved page at the acknowledged revision
+
+#### Scenario: A caller reads its own save
+
+- **WHEN** a caller's save command returns a reply with its commit revision
+- **AND** the caller then reads the saved page
+- **THEN** the read waits for that revision and sees the save
 
 ### Requirement: The store engine is a per-vault setting
 
@@ -58,7 +124,7 @@ Each vault SHALL have a store engine setting, `python` or `rust`, and the defaul
 
 #### Scenario: A host without the native build
 
-- **WHEN** a vault is set to `rust` on a host where the native build is not installed
+- **WHEN** an operator sets a vault to `rust` on a host where the native build is missing
 - **THEN** the Python engine serves the vault
 - **AND** status names the Python engine and says that the native build is missing
 

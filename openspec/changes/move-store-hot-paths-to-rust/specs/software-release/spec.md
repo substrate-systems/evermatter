@@ -1,29 +1,35 @@
 ## ADDED Requirements
 
-### Requirement: A release with native code qualifies every platform wheel
+### Requirement: A release with native code qualifies every companion wheel
 
-A release with the native companion distribution SHALL publish wheels for manylinux x86_64, manylinux aarch64, win_amd64 and macOS arm64. Each wheel SHALL carry the main distribution's version. Python qualification SHALL bind each platform wheel's hash and attestation. A missing or unattested platform wheel SHALL fail Python qualification for that release.
+A release with the native companion distribution SHALL publish its wheels for manylinux and musllinux on x86_64 and aarch64, win_amd64 and macOS arm64. Each wheel SHALL carry the main distribution's version and the licence notices of the code that it links statically. Python qualification SHALL bind each wheel's hash and attestation. A missing or unattested companion wheel SHALL fail Python qualification for that release.
 
-#### Scenario: A missing platform wheel fails qualification
+#### Scenario: A missing companion wheel fails qualification
 
-- **WHEN** release recovery finds the main distribution and three of the four platform wheels
+- **WHEN** release recovery finds the main distribution and five of the six companion wheels
 - **THEN** Python qualification fails and names the missing platform
 
-### Requirement: A platform without a native wheel still installs
+### Requirement: The native companion is an optional extra
 
-The main distribution SHALL stay installable from its pure wheel on a platform without a native wheel. There the service SHALL serve the Python store engine and the existing lexical rung.
+The main distribution SHALL ship a pure wheel and an sdist that need no Rust toolchain. It SHALL name the companion only through its `native` extra, never through an environment marker. The managed install SHALL add the extra only when the platform's tags match a published companion wheel, and SHALL NOT build the companion from source.
 
-#### Scenario: A user installs on a platform with no native wheel
+#### Scenario: A musl Linux host gets the native companion
 
-- **WHEN** a user installs the release on a platform with no native wheel
-- **THEN** the main distribution installs from its pure wheel
-- **AND** the service serves the Python store engine and the existing lexical rung
+- **WHEN** the managed install runs on a musl Linux host with a published musllinux companion wheel
+- **THEN** it installs the main distribution with the `native` extra from that wheel
 
-### Requirement: Cloud images run the qualified platform wheel
+#### Scenario: A platform without a companion wheel installs the Python engines
 
-Each Cloud image SHALL install the release's own platform wheel for its architecture.
+- **WHEN** a user installs the release on a platform with no companion wheel
+- **THEN** the main distribution installs from its pure wheel without a Rust toolchain
+- **AND** the service serves the Python store engine and the `python` lexical rung
+- **AND** status reports that the native companion is missing
+
+### Requirement: Every image runs the qualified companion wheels
+
+Every image target that a release builds SHALL install the companion from that release's qualified wheels for its architecture. An image build SHALL refuse to build the companion from source.
 
 #### Scenario: Each image installs the wheel that qualification bound
 
-- **WHEN** the release builds its amd64 and arm64 Cloud images
-- **THEN** each image installs the platform wheel whose hash qualification bound
+- **WHEN** the release builds its lean, ml, cuda and cloud images for each architecture
+- **THEN** each image installs the companion wheel whose hash qualification bound
