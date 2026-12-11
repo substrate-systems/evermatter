@@ -1314,19 +1314,19 @@ _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decisio
 
 
 class DecideReviewItem(Wire):
-    review_item: str = Field(description="Review ID, advisory or kept-save ref.")
+    review_item: str = Field(description="A list_review_items id, advisory ref or kept-save ref.")
     decision: Decision
     outcome: Literal["landed", "not_landed", "superseded"] | None = Field(
-        default=None,
-        description="For read-first saves, say what the target holds. Supersede only on a new request to retry or drop it.",
-    )
-    until: str | None = Field(default=None, description="Snooze end date.")
+        default=None, description=("For settle, the earlier save's outcome. Use superseded for a read-first save "
+                                   "only when a new message asks for the change again or says to drop it, after you "
+                                   "have told the person what the target holds."))
+    until: str | None = Field(default=None, description="Date the snooze ends.")
     why: str | None = None
     relation: str | None = Field(
-        default=None, description="Choose a relation to accept.")
-    vocabulary_ref: str | None = Field(default=None, description="New relation decision ref.")
+        default=None, description="For accept, choose if several are offered.")
+    vocabulary_ref: str | None = Field(default=None, description="The new relation's decision ref.")
     vocabulary_fingerprint: str | None = Field(
-        default=None, description="Its fingerprint.")
+        default=None, description="Fingerprint of that decision.")
     detail: Detail | None = _DETAIL
 
 
@@ -1549,7 +1549,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("review_memory", reverse=_spell_review_queue)], idempotent=True,
           claims=(("review_memory", "attention"), ("review_memory", "activation"), ("review_memory", "stale"), ("review_memory", "contradiction"), ("review_memory", "unprocessed-sources"), ("review_memory", "relation-debt"), ("review_memory", "relation-queue"), ("review_memory", "adoption"), ("review_memory", "upkeep"), ("review_memory", "plan-progress"), ("review_memory", "vocabulary"), ("review_memory", "procedure_approvals"),)),
     _tool("decide_review_item", "Decide review item",
-          "Record the person's choice.",
+          "Record the person's review decision.",
           DecideReviewItem, "write", _decide_review_item,
           [Route("triage_memory", reverse=_spell_decision),
            Route("connect_memory", when={"operation": "accept-relation"},
