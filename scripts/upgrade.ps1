@@ -97,7 +97,7 @@ trap {
 $resolved = Resolve-EvermatterServiceName -ServiceName $ServiceName
 if (-not $resolved) {
     $lookedFor = if ($ServiceName) { $ServiceName } else { $script:EvermatterServiceNames -join ", " }
-    throw "No exomem service is registered (looked for: $lookedFor). Install one first: pwsh -File scripts/install-service.ps1 -Release"
+    throw "No Evermatter service is registered (looked for: $lookedFor). Install one first: pwsh -File scripts/install-service.ps1 -Release"
 }
 $ServiceName = $resolved
 
