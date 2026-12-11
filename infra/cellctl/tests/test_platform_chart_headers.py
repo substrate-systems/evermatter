@@ -973,8 +973,8 @@ def test_reviewer_opt_in_does_not_enable_a_disabled_cloud_gateway() -> None:
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_cloud_ingress_sets_the_trusted_ingress_source_header_the_gateway_expects() -> None:
-    # Without it the gateway skips its per-IP bucket. Traefik overwrites any
-    # client-sent copy, and only Traefik pods reach the gateway.
+    # The gateway is configured with the header the ingress sets. Traefik
+    # overwrites any client-sent copy, and only Traefik pods reach the gateway.
     documents = _helm_template()
     env = _gateway_env(documents)
     header = env["EVERMATTER_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER"]["value"]

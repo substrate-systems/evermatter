@@ -22,12 +22,16 @@
     "claude.zip": "evermatter-claude.zip",
     "claude-hooks.zip": "evermatter-claude-hooks.zip",
     "openai.zip": "evermatter-openai.zip",
+    "gemini.zip": "linux.evermatter.zip",
     "release.json": "evermatter-release.json"
   },
   "openai_auth": {"type": "oauth", "client": {"mode": "cimd"}, "authorizationUrl": "https://evermatter.ai/api/evermatter/oauth/authorize", "tokenUrl": "https://evermatter.ai/api/evermatter/oauth/token"},
   "claude_code_marketplace": {
     "repository": "substrate-systems/evermatter-plugins",
     "name": "evermatter"
+  },
+  "release_asset_aliases": {
+    "gemini.zip": ["darwin.evermatter.zip", "win32.evermatter.zip"]
   },
   "edition_identities": {
     "claude": {

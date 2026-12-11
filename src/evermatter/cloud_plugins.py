@@ -40,6 +40,14 @@ _EDITIONS = {
 # the marketplace, and it keeps the release placeholder in its skills and manifest so a
 # release cut does not change it; the installed server fills in its own release.
 _PACKAGED_SOURCE = Path("src/evermatter/_plugins")
+# Gemini CLI installs an extension from the GitHub release asset whose name starts with its
+# platform (`linux.`, `darwin.` or `win32.`, `findReleaseAsset` in the CLI), and falls back to the
+# whole source tarball when none does. The release therefore carries one small archive of the
+# `gemini` edition under each platform name (`release_asset_aliases` in the definition). The
+# repository root keeps only the manifest, which Gemini CLI's gallery crawler reads; the root
+# holds none of the folders that Gemini CLI loads from an extension root, so a tarball install
+# adds no instructions, commands or hooks beyond the server.
+GEMINI_MANIFEST = "gemini-extension.json"
 PACKAGED_EDITION_DIR = Path(__file__).parent / "_plugins"
 # Claude's directory policy fixes this closed set of admitted file types; a licence,
 # readme and .gitignore are admitted by name. ICO is omitted: the published checklist
@@ -257,6 +265,37 @@ def _claude_hooks(root: Path, target: Path) -> None:
     )
 
 
+def _write_skills(skills: Path, release: str | None, *, shared_references: bool = False) -> None:
+    for name in (
+        workflow_skills.CORE_SKILL_NAME,
+        *(str(item["name"]) for item in workflow_skills.list_skills()),
+    ):
+        payload = package_skills.skill_payload(name, release=release, shared_references=shared_references)
+        for relative, content in payload.items():
+            path = skills / name / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
+    """Write the Gemini CLI extension archive's contents: the Cloud server and every skill."""
+    target.mkdir()
+    manifest = {
+        "name": definition["name"],
+        "version": version,
+        "description": definition["claude_summary"],
+        # `type: "http"` selects streamable HTTP; Gemini CLI's validator marks the older
+        # `httpUrl` spelling deprecated. Gemini CLI discovers OAuth and registers itself
+        # dynamically on the server's first 401, so the entry names no client or scope.
+        "mcpServers": {definition["server_key"]: {"type": "http", "url": definition["resource"]}},
+    }
+    (target / GEMINI_MANIFEST).write_bytes(_json_bytes(manifest))
+    # Gemini CLI loads every folder under `skills/` and lists its description, so each Cloud skill
+    # ships as in the other editions.
+    _write_skills(target / "skills", None)
+    shutil.copyfile(package_skills.APACHE_LICENSE, target / "LICENSE")
+
+
 def build_packages(
     root: Path, output: Path | None = None, package_output: Path | None = None
 ) -> dict:
@@ -290,20 +329,9 @@ def build_packages(
         if target.exists():
             shutil.rmtree(target)
         target.mkdir()
-        skills = target / "skills"
-        for name in (
-            workflow_skills.CORE_SKILL_NAME,
-            *(str(item["name"]) for item in workflow_skills.list_skills()),
-        ):
-            payload = package_skills.skill_payload(
-                name,
-                release=release,
-                shared_references=bool(identity_override.get("shared_references")),
-            )
-            for relative, content in payload.items():
-                path = skills / name / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content, encoding="utf-8", newline="\n")
+        _write_skills(
+            target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
+        )
         assets = target / "assets"
         assets.mkdir()
         shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")
@@ -519,6 +547,14 @@ def build_packages(
             )
             _validate_openai(root, target)
         _zip_tree(target, (package_output if packaged else destination) / f"{edition}.zip")
+    gemini = destination / "gemini"
+    if gemini.exists():
+        shutil.rmtree(gemini)
+    _build_gemini_edition(definition, identity["version"], gemini)
+    _zip_tree(gemini, destination / "gemini.zip")
+    if output is None:
+        # The gallery crawler reads the root manifest; it is the archive's manifest, byte for byte.
+        shutil.copyfile(gemini / GEMINI_MANIFEST, root / GEMINI_MANIFEST)
     staging.cleanup()
     files = {
         path.relative_to(destination).as_posix(): _sha256(path.read_bytes())
@@ -583,6 +619,12 @@ def check_packages(root: Path, output: Path | None = None) -> dict:
                 issues.append(f"missing: {built.relative_to(root).as_posix()}")
             elif built.read_bytes() != (expected_package / f"{edition}.zip").read_bytes():
                 issues.append(f"drift: {built.relative_to(root).as_posix()}")
+        if actual_package:
+            published = root / GEMINI_MANIFEST
+            if not published.is_file():
+                issues.append(f"missing: {GEMINI_MANIFEST}")
+            elif published.read_bytes() != (expected / "gemini" / GEMINI_MANIFEST).read_bytes():
+                issues.append(f"drift: {GEMINI_MANIFEST}")
         # Release recovery uploads each named archive; a name for a file the build does
         # not make would fail only when a release is cut.
         definition = _definition(root)
