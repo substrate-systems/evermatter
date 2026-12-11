@@ -225,8 +225,8 @@ def test_search_memory_keeps_the_restricted_disclosure(vault, monkeypatch) -> No
 
 
 def test_standalone_hooks_keep_the_public_names_in_step_with_the_registry() -> None:
-    from evermatter._hooks import exomem_capture_nudge as capture
-    from evermatter._hooks import exomem_retrieve_nudge as retrieve
+    from evermatter._hooks import evermatter_capture_nudge as capture
+    from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
     activation = resolve_command("recall_context", commands.PRODUCT_COMMANDS)
     assert retrieve._ANCHOR_TOOL_SUFFIXES == (activation.name, activation.public_name)
