@@ -544,7 +544,8 @@ def test_a_first_row_whose_new_collection_is_still_publishing_is_reported_unsave
         served_ledger(service)
     late[0] = False
 
-    assert unsaved.value.details["committed"] is True
+    # The outcome is known, so the code is no acknowledgement that asks for a retry under the same identity.
+    assert (unsaved.value.code, unsaved.value.details["committed"]) == ("SAVE_INCOMPLETE", True)
     assert unsaved.value.details["unapplied"] == {"count": 1, "positions": [0]}
     retry = unsaved.value.details["retry_call"]
     assert retry["action"] == "append" and retry["item"] == ROW and "new_collection" not in retry
@@ -561,11 +562,13 @@ def test_a_first_row_whose_new_collection_is_still_publishing_is_reported_unsave
     assert [row["title"] for row in rows] == ["first"]
 
 
+@pytest.mark.parametrize("reply_filter", ["fails", "works"])
 def test_a_queued_first_row_whose_new_collection_is_still_publishing_fails_incomplete_with_its_input(
-    service, monkeypatch,
+    service, monkeypatch, reply_filter,
 ):
     """Defect: the intake's replay lost the row the same way, the reply filter failed on the committed error, and the
-    content-free committed reply that replaced it settled the save as applied."""
+    content-free committed reply that replaced it settled the save as applied. With a working filter, the row's known
+    outcome must end the save, not queue it again under its identity as an uncertain acknowledgement does."""
     from evermatter import write_intake
     from evermatter.governance import egress
 
@@ -578,7 +581,7 @@ def test_a_queued_first_row_whose_new_collection_is_still_publishing_fails_incom
         return routed._replace(store_mode_write=True) if write and routed.server is not None else routed
 
     def failing_filter(name, error, root, **kwargs):
-        if name == "record_memory" and getattr(error, "committed", None) is True:
+        if reply_filter == "fails" and name == "record_memory" and getattr(error, "committed", None) is True:
             raise RuntimeError("the reply filter failed")
         return filter_error(name, error, root, **kwargs)
 

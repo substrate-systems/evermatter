@@ -1696,23 +1696,31 @@ def served_create(vault_root, arguments, facade_profile=None):
         if (receipt := result.get("receipt")) and receipt.get("warnings"):
             # The create's own warnings lead, where the tool result shows them.
             result = {**result, "warnings": [*receipt["warnings"], *result.get("warnings", ())]}
-        if result.get("status") == "pending":
+        # A `routed` create already finished: only a later epoch publication is pending, and the store is no
+        # longer the create's, so the rest of the request keeps its checkout.
+        if result.get("status") == "pending" and not result.get("routed"):
             # Committed, but its replica publication did not finish: the store stays the
             # create's until this thread's create tick resumes it, so this request ends
             # without a fresh checkout and says so.
             lend.resume = False
             server.pending_create = [{"collection_id": result["collection_id"], "manifest_path":
                                       collections._reference_key(root, arguments["manifest_path"])}]
+            reason = result.get("reason")
             if result.get("publication") == "held":
                 warning = (
-                    f"collection_publication_held ({result.get('reason')}): the collection is created, but the "
+                    f"collection_publication_held ({reason}): the collection is created, but the "
                     "service can finish its publication only once the owner deletes those leftover staging "
                     f"entries; until then reads go on and collection writes refuse as {replica.HELD_CODE}")
+            elif result.get("publication") == "retry_pending":
+                warning = (
+                    f"collection_publication_pending ({reason}): the collection is created and the service "
+                    f"retries its publication in {server.create_failed():g} s; until then reads go on and "
+                    "collection writes refuse as COLLECTION_STORE_BUSY")
             else:
                 warning = (
-                    f"collection_publication_pending ({result.get('reason')}): the collection is created and "
-                    f"the service retries its publication in {server.create_failed(result.get('reason')):g} s; "
-                    "until then reads go on and collection writes refuse as COLLECTION_STORE_BUSY")
+                    f"collection_publication_pending ({reason}): the collection is created and the service is "
+                    "finishing its publication; until then store requests refuse as COLLECTION_STORE_BUSY, "
+                    "so retry them shortly")
             result = {**result, "warnings": [*result.get("warnings", ()), warning]}
         return result
 
@@ -1740,12 +1748,12 @@ def served(root):
 
 
 def create_retry(root):
-    """``(seconds, why)`` until this process resumes ``root``'s pending create, while its last resume failed, else None."""
+    """The seconds until this process resumes ``root``'s pending create while it backs off (``create_failed``), else None."""
     server = _SERVERS.get(Path(root).resolve())
     retry = None if server is None else server.create_retry
-    if retry is None or (seconds := retry[0] - time.monotonic()) <= 0:
+    if retry is None or (seconds := retry - time.monotonic()) <= 0:
         return None
-    return seconds, retry[1]
+    return seconds
 
 
 def _server(root):
@@ -2122,7 +2130,7 @@ class StoreServer:
         self.pending_create = None  # the marker entries a served create left pending, until it finishes
         self._create_held = False  # whether kept staging entries held that create's last resume
         self._create_failures = 0  # that create's resumes that failed since it last made progress
-        self.create_retry = None  # (monotonic time of its next resume, why the last one failed) while it backs off
+        self.create_retry = None  # the monotonic time of that create's next resume while it backs off
         self.served_import_owner = None  # the run of a served import's job while it finishes its own imports
         self.served_import_job = None  # the job run that last imported, which owns the finish until it ends
         self._requests = deque()
@@ -4173,9 +4181,10 @@ class StoreServer:
         Until it finishes, the create owns the store: collection writes refuse, and while it
         resumes every store request refuses as busy. It resumes through the create's own
         recovery and publication, as the in-process owner, never waiting for an owner step.
-        Each resume holds the vault boundary, so after a failed one it backs off
-        (``create_failed``); meanwhile reads go on and writes refuse as busy. Each resume after a
-        failure may take longer to copy the store, doubling up to the back-off's cap. While kept staging
+        Each resume holds the vault boundary for up to its copy deadline, so after one whose copy
+        gave up it backs off (``create_failed``); meanwhile reads go on and writes refuse as busy.
+        A refusal before any copy retries after the idle interval. Each resume after a copy that
+        gave up may take longer to copy the store, doubling up to the back-off's cap. While kept staging
         entries hold its publication, only the owner's deletion of them lets it finish, so it
         resumes once they are gone; meanwhile writes refuse with that remedy
         (``admission._routed_store``).
@@ -4185,7 +4194,6 @@ class StoreServer:
 
         if self.runtime is None or self.session is None or self._idle_released():
             return IMPORT_IDLE_SECONDS
-        resuming = False
         try:
             # The resume migrates a store an earlier release left with this intent; until then only its head reads.
             with connection.head_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
@@ -4214,9 +4222,8 @@ class StoreServer:
                 # first rechecks each collection's files against the basis it imported. Only the
                 # owner's `evermatter collections export` finishes an export, with the service stopped.
                 return IMPORT_IDLE_SECONDS
-            if self.create_retry is not None and (wait := self.create_retry[0] - time.monotonic()) > 0:
+            if self.create_retry is not None and (wait := self.create_retry - time.monotonic()) > 0:
                 return wait
-            resuming = True
             # Writes already refuse while the create is pending. A longer copy refuses reads for longer during this
             # one attempt, but a copy that a loaded host cannot stage in the request's deadline still finishes.
             seconds = max(admission.PUBLICATION_SECONDS, min(
@@ -4224,14 +4231,9 @@ class StoreServer:
             with principal.library_scope():
                 result = admission.resume_local(self.session, self.manager, fence_client=self.session.fence_client,
                                                 publication_seconds=seconds)
-        except Exception as error:  # noqa: BLE001 - the create stays pending and is retried
-            if not resuming:
-                logger.warning("a pending collection create could not finish; retrying later", exc_info=True)
-                return IMPORT_RETRY_SECONDS
-            wait = self.create_failed(f"{type(error).__name__}: {error}")
-            logger.warning("a pending collection create could not finish; the service retries it in %g s",
-                           wait, exc_info=True)
-            return wait
+        except Exception:  # noqa: BLE001 - the create stays pending and is retried
+            logger.warning("a pending collection create could not finish; retrying later", exc_info=True)
+            return IMPORT_RETRY_SECONDS
         if result["status"] == "marker_admitted":
             self.pending_create, self._create_held = None, False
             self._create_failures, self.create_retry = 0, None
@@ -4244,16 +4246,24 @@ class StoreServer:
                            result.get("reason"))
             return IMPORT_IDLE_SECONDS
         self._create_held = False
-        wait = self.create_failed(result.get("reason"))
+        if result.get("publication") != "retry_pending":
+            # A refusal before any copy, such as one that waits on the owner's repair of a marker conflict, held the
+            # vault boundary only briefly, so it keeps the idle retry and the repair takes effect within a second.
+            logger.warning("a pending collection create is still %s: %s", result["status"], result.get("reason"))
+            return IMPORT_IDLE_SECONDS if result["status"] == "pending" else IMPORT_RETRY_SECONDS
+        wait = self.create_failed()
         logger.warning("a pending collection create is still %s (%s); the service retries it in %g s, and until "
                        "then reads go on and collection writes refuse as busy", result["status"], result.get("reason"), wait)
         return wait
 
-    def create_failed(self, reason):
-        """Back off after a pending create's failed attempt; returns the seconds until its next resume."""
+    def create_failed(self):
+        """Back off after a pending create's attempt whose replica copy gave up; returns the seconds until its next resume.
+
+        Only such an attempt can have held the vault boundary for its whole copy deadline.
+        """
         self._create_failures += 1
         wait = min(IMPORT_RETRY_SECONDS * 2 ** (self._create_failures - 1), CREATE_RETRY_CAP_SECONDS)
-        self.create_retry = (time.monotonic() + wait, reason)
+        self.create_retry = time.monotonic() + wait
         return wait
 
     def _import_tick(self):

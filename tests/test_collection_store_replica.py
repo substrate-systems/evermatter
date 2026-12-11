@@ -174,6 +174,32 @@ def test_folders_whose_only_entry_is_an_empty_stage_do_not_hold_publication(stor
     assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
 
 
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="requires unprivileged POSIX permissions")
+def test_empty_stages_that_cannot_be_removed_stay_without_stopping_publication(store):
+    """Defect: a refused removal of a lone empty stage, as in a read-only folder or while another handle holds it on
+    Windows, escaped the publication, so every attempt failed and the vault's copy stopped following the store.
+    Two of them must not hold it either: they hold no bytes, and a create's check would let it through."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    workspaces = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in workspaces:
+        workspace.mkdir()
+        (workspace / f"{snapshot._PREFIX}{workspace.name[-32:]}.sqlite").write_bytes(b"")
+    expected = _commit(writer)
+    for workspace in workspaces:
+        workspace.chmod(0o555)
+    try:
+        published = _publish(root, writer)
+    finally:
+        for workspace in workspaces:
+            workspace.chmod(0o755)
+
+    assert (published.status, published.commit_seq, published.head_hash) == ("published", *expected)
+    assert all(any(workspace.iterdir()) for workspace in workspaces)
+    assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
+
+
 def test_a_hold_that_an_earlier_release_recorded_for_empty_stages_lifts_at_the_next_attempt(store, monkeypatch):
     """A retry that finds the recorded folders still named skips settlement, so on a store that an earlier
     release held for empty stages, the attempt that would remove them never ran."""
@@ -192,6 +218,10 @@ def test_a_hold_that_an_earlier_release_recorded_for_empty_stages_lifts_at_the_n
 
     # A create asks this before it writes; the next attempt removes these folders, so it must not refuse.
     assert replica.standing_hold(root, writer.connection) is None
+    # Nor may doctor tell the owner to delete them by hand.
+    from evermatter import doctor
+
+    assert "held" not in doctor._check_kept_replica_workspaces(root).details
     resumed = _publish(root, writer)
 
     assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)

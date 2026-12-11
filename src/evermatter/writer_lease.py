@@ -1848,15 +1848,17 @@ def _lost_result_error(result: Any) -> _PostCommitOutcomeUncertain:
 
 
 def parts_unapplied(
-    unapplied: dict[str, Any], *, message: str, remediation: str, fate: str, **details: Any
+    unapplied: dict[str, Any], *, code: str, message: str, remediation: str, fate: str, **details: Any
 ) -> OpError:
     """The failure of a leaf that committed and knows which parts it did not apply, in its own words.
 
-    It is the answer `_PartialResultLost` gives, so no reader takes the call for a saved one; `details` adds the
-    leaf's next call, such as a `retry_call` that sends only the parts left out.
+    It is a `_PartialResultLost`, so no reader takes the call for a saved one and its claim records no saved state.
+    Its own `code` keeps it out of the same-identity retry that the acknowledgement code asks for: the outcome is
+    known, and `details` adds the leaf's next call, such as a `retry_call` that sends only the parts left out.
     """
     error = _PartialResultLost(unapplied)
-    error.message, error.remediation = message, remediation
+    error.code, error.message, error.remediation = code, message, remediation
+    error.args = (f"{code}: {message}",)
     error.details = {**error.details, "fate": fate, **details}
     return error
 

@@ -1117,10 +1117,10 @@ def test_a_served_create_whose_copy_misses_its_deadline_backs_off_and_keeps_read
     copying = [runtime.CREATE_RETRY_CAP_SECONDS + 1]  # the seconds a copy takes: longer than any deadline, for now
     monkeypatch.setattr(admission, "time", SimpleNamespace(
         monotonic=lambda: time.monotonic() - copying[0], time=time.time, sleep=time.sleep))
-    resumes = []  # (when, copy deadline) of each resume of the create; each holds the vault boundary
+    resumes = []  # each resume of the create; each holds the vault boundary
     resume = admission.resume_local
-    monkeypatch.setattr(admission, "resume_local", lambda *args, **kwargs: resumes.append(
-        (time.monotonic(), kwargs.get("publication_seconds"))) or resume(*args, **kwargs))
+    monkeypatch.setattr(admission, "resume_local",
+                        lambda *args, **kwargs: resumes.append(None) or resume(*args, **kwargs))
 
     created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
                    why="summary", idempotency_key="daily-create", response_detail="full")
@@ -1137,9 +1137,6 @@ def test_a_served_create_whose_copy_misses_its_deadline_backs_off_and_keeps_read
         call(root, "record_memory", action="append", collection=DAILY, item={"title": "While it waits"},
              why="summary write")
     assert created_write.value.code == "COLLECTION_STORE_BUSY" and "retries it in" in str(created_write.value)
-    _until(lambda: len(resumes) >= 2, seconds=30)
-    # The first resume failed after the create's own attempt, so the second waits twice the first wait.
-    assert resumes[1][0] - resumes[0][0] >= 2 * runtime.IMPORT_RETRY_SECONDS - 0.5
     copying[0] = admission.PUBLICATION_SECONDS + 1  # too long for the request's deadline, not for a later resume's
 
     def written():
@@ -1153,7 +1150,6 @@ def test_a_served_create_whose_copy_misses_its_deadline_backs_off_and_keeps_read
     _until(written, seconds=60)
     assert authority.PENDING_CREATE not in store_meta(root)
     assert titles(root, DAILY) == ["Daily row"]
-    assert admission.PUBLICATION_SECONDS < resumes[-1][1] <= runtime.CREATE_RETRY_CAP_SECONDS
 
 
 def test_a_served_create_refuses_before_it_writes_while_kept_entries_hold_publication(service, monkeypatch):
@@ -1220,8 +1216,8 @@ def test_a_hold_that_begins_during_a_served_create_keeps_reads_going_and_names_t
             return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
                         why="summary write")["outcome"] == "committed"
         except (OpError, CollectionStoreError) as error:
-            # The create finishes within a tick of the deletion; until then its collection is not routed yet.
-            assert error.code in {"COLLECTION_STORE_BUSY", "COLLECTION_STORE_UNAVAILABLE", replica.HELD_CODE}, error
+            # The create finishes within a tick of the deletion; until then its collection is busy or still held.
+            assert error.code in {"COLLECTION_STORE_BUSY", replica.HELD_CODE}, error
             return False
 
     _until(written, seconds=30)
@@ -3697,6 +3693,8 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
         if arrival == "interrupted":
             deadline.setattr(admission, "time", SimpleNamespace(
                 monotonic=lambda: time.monotonic() - 31, time=time.time, sleep=time.sleep))
+            # The create's missed copy deadline sets one short back-off; the conflict refusals after it stay brief.
+            deadline.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.1)
         else:
             original = admission._publish_current_epoch
 

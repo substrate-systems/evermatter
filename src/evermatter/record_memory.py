@@ -620,10 +620,10 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     Both steps are the ordinary commands: the automatic create, whose bounds all hold, and the append.
     The row is checked against the drafted collection first, so a refused row leaves no empty collection.
     The create takes a derived request identity, because the store keeps one transaction per identity and the
-    append keeps the call's own. A store create that does not serve its collection yet, as when its replica
+    append keeps the call's own. A store create whose collection does not take writes yet, as when its replica
     publication is still pending, gets no append: that append would fail after the create's commit, and no retry
-    of this call could add the row. The call fails committed instead, naming the row as not applied, with the
-    plain append that adds it as `retry_call`.
+    of this call could add the row. The call fails committed instead, as `SAVE_INCOMPLETE` naming the row as not
+    applied, with the plain append that adds it as `retry_call`.
     """
     for name in ("held", "expected_container_hash", "delivery", "item_key"):
         if values[name] is not None:
@@ -675,14 +675,24 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     }
     append = {"collection": draft.manifest_path, "item": item, "why": values["why"], "body": body,
               "hold": values["hold"], "effective_at": values["effective_at"]}
-    # A store create answers its marker status and a file create none; only `marker_admitted` serves the collection.
-    if created.get("status", "marker_admitted") != "marker_admitted":
+    # A store create answers its marker status and a file create none. Its collection takes writes once the marker
+    # routes it: `marker_admitted`, or a `routed` pending that waits only on a later replica publication.
+    status = created.get("status", "marker_admitted")
+    if status != "marker_admitted" and not created.get("routed"):
         from .mutation_terminal import unapplied_parts
+        from .write_intake import INCOMPLETE_SAVE
 
+        if status == "pending":
+            why = "it is still being set up"
+        elif status == "conflict":
+            why = "the vault's collection routing changed before it could take writes"
+        else:
+            why = "the service could not confirm it"
         raise writer_lease.parts_unapplied(
             unapplied_parts([0]),
-            message=f"the collection {title!r} was created, but it is still being set up, so its first row was not added",
-            remediation="Send retry_call as a new call once the collection takes writes: it adds only the row.",
+            code=INCOMPLETE_SAVE,
+            message=f"the collection {title!r} was created, but {why}, so its first row was not added",
+            remediation="Send retry_call as a new call to add the row. If it is refused, follow that refusal.",
             fate="The collection was created; its first row was not saved.",
             created_collection=made,
             retry_call={"action": "append", **{name: value for name, value in append.items() if value is not None}},

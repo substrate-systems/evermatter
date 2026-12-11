@@ -1266,10 +1266,11 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     except (OSError, sqlite3.Error, CollectionStoreError, CollectionStoreUnavailable) as error:
         hold, unknown = None, type(error).__name__
     if hold is not None:
-        held = [parent / name for name in hold["names"]]
-        if all(path.exists() or path.is_symlink() for path in held):
-            entries = [{"path": path.relative_to(vault_root).as_posix(), "bytes": _entry_bytes(path)}
-                       for path in held]
+        # The same test as the create's refusal (`replica.standing_hold`): a folder whose entries the next
+        # attempt removes, such as a lone stage that holds no bytes, no longer holds publication.
+        if (names := replica.still_kept(vault_root, hold)) is not None:
+            entries = [{"path": (parent / name).relative_to(vault_root).as_posix(),
+                        "bytes": _entry_bytes(parent / name)} for name in names]
             return _check(
                 "collection_replica_workspaces", "warn",
                 f"Collection replica publication is held: since {hold['since']}, its attempts find "
@@ -1311,7 +1312,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     notes = []
     if hold is not None:
         details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
-        notes.append("Publication was held by leftover staging entries, and some are gone now, so it "
+        notes.append("Publication was held by leftover staging entries, and too few of them still hold it, so it "
                      "resumes at its next attempt.")
     if unknown is not None:
         details["hold"] = "unknown"

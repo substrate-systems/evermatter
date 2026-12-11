@@ -251,7 +251,9 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                     if runtime._admitted_token != token:
                         published = _publish_current_epoch(session, writer, token)
                         if published.status != "published":
-                            return {**result, "status": "pending", "reason": published.reason or published.status}
+                            # The marker routes the collection: only this epoch's publication is pending.
+                            return {**result, "status": "pending", "reason": published.reason or published.status,
+                                    "routed": True}
                     session.require(token)
                     return result
                 if replay is None and (held := replica.standing_hold(session.root, writer.connection)) is not None:
@@ -1188,9 +1190,12 @@ def _migrate_schema(session, token):
     return None
 
 
-def _create_waits(seconds, why):
-    """What a request hears while the service waits to resume a create whose last attempt failed for ``why``."""
-    return f"a collection create could not publish ({why}); the service retries it in {math.ceil(seconds)} s"
+def create_waits(seconds):
+    """What a request hears while a pending create keeps the store, given ``runtime.create_retry``'s seconds."""
+    if seconds is None:
+        # The serving store thread resumes it now or at its next tick, so the same request succeeds shortly.
+        return "a collection create is still publishing; retry shortly"
+    return f"a new collection is still being set up; the service retries it in {math.ceil(seconds)} s"
 
 
 def _routed_store(session, stack):
@@ -1227,9 +1232,8 @@ def _routed_store(session, stack):
                         return pending(replica.HELD_CODE,
                                        f"a collection create cannot finish while replica {held}")
                     if (waiting := create_retry(session.root)) is not None:
-                        return pending(takeover.BUSY, _create_waits(*waiting))
-                    # The serving store thread resumes it, so the same request succeeds later.
-                    raise connection.busy("a collection create is still publishing; retry shortly")
+                        return pending(takeover.BUSY, create_waits(waiting))
+                    raise connection.busy(create_waits(None))
                 if intent["kind"] == authority.MIGRATE:
                     return pending(takeover.SYNC_PENDING, migration_pending(intent).reason)
                 if intent["kind"] == authority.EXPORT:
@@ -1485,7 +1489,9 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
             if _upgrade_marker(session, writer, token):
                 published = _publish_current_epoch(session, writer, token)
                 if published.status != "published":
-                    return {**result, "status": "pending", "reason": published.reason or published.status}
+                    # The intent ended above and the marker routes the collection: only this publication is pending.
+                    return {**result, "status": "pending", "reason": published.reason or published.status,
+                            "routed": True}
             return result
         except BaseException:
             with manager._report_lock:

@@ -1,4 +1,4 @@
 ---
-title: Interrupted copies no longer block saves
+title: New collections finish after a slow copy
 ---
-Creating a collection no longer blocks other reads and saves when a copy is interrupted or slow, and leftover empty copies now clear on their own.
+When a copy stalls while a collection is created, reading keeps working, saving resumes on its own once the collection is ready, and leftover empty copies clear on their own.
