@@ -330,26 +330,27 @@ The steps:
 0. A destination administrator creates the import permission. A source
    approver creates the export approval for that destination and purpose.
    A member asks the control plane to start the release, naming the
-   approval and its destination workspace. The account service mints a
-   random transfer ID. It refuses a destination that the source workspace
-   may not release to, and a second transfer for one approval; that refusal
-   still holds after the source restores an older backup.
+   approval, its destination workspace and its purpose. The account service
+   mints a random transfer ID. It refuses a destination that the source
+   workspace may not release to, and a second transfer for one approval:
+   starting a transfer spends the approval there, and that refusal still
+   holds after the source restores an older backup.
 1. The control plane asks the destination for a per-transfer age recipient,
    naming the source workspace and the purpose (release-import purpose).
    The destination refuses when no import permission admits that source
-   and purpose, so no approval is spent on a release it would refuse.
+   and purpose, so the transfer ends before anything is sealed.
    Otherwise it creates the key, keeps it on its data volume and answers
    the public recipient.
 2. The control plane delivers the ticket to the source (release-transfer
    purpose): the transfer ID, the approval ID, the destination workspace,
-   the recipient and the expiry. The proof binds the body, so the ticket needs no signature of
+   the purpose, the recipient and the expiry. The proof binds the body, so the ticket needs no signature of
    its own.
 3. The member's release request names the transfer ID and seals. Under the
    writer lease the seal re-reads the current policy and membership. It
    refuses unless all of these hold:
    - the ticket has not expired;
    - the approval it names is present, and no kept transfer record names it;
-   - the approval's destination equals the ticket's;
+   - the approval's destination and purpose equal the ticket's;
    - exports are switched on;
    - the bound source versions are unchanged;
    - the requester is a member at the current revision with authority to
