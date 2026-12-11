@@ -254,6 +254,20 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
         )
         for name in ("icon.png", "icon-small.png")
     ),
+    # The Claude directory reads a plugin's logo from .claude-plugin/icon.png; no build
+    # writes icon-small.png there.
+    *(
+        BinaryProvenance(
+            f"{prefix}.claude-plugin/icon.png",
+            "approved Dot E asset; provenance in plugins/cloud/assets/README.md",
+        )
+        for prefix in (
+            "plugins/cloud/generated/claude/",
+            "plugins/cloud/generated/claude-hooks/",
+            "plugins/cloud/generated/claude-connector-hooks/",
+            "",
+        )
+    ),
     # The session-close replay's invented images, which render_fixtures.py draws from fixed text.
     *(
         BinaryProvenance(

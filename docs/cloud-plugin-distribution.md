@@ -241,7 +241,7 @@ The capture hook's episode door returns before it builds any REST request in MCP
 The continuation hook reads local structural state and uses a restricted environment for its fixed Git probes.
 
 The Cloud-shipped scripts no longer contain the self-hosted credential transport.
-`exomem_local_credentials.py` owns every read of a local credential and every authenticated REST request.
+`evermatter_local_credentials.py` owns every read of a local credential and every authenticated REST request.
 It also opens the connection: a hook calls `Lane.post` and imports no network module.
 The producer excludes that module from the archive. The Cloud hook scripts therefore read no credential, import no network module and open no connection themselves.
 The retrieve and capture hooks load it through the continuation script's optional sibling loader.

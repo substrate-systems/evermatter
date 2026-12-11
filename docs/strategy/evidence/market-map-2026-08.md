@@ -60,7 +60,7 @@ file-canonical ground without abandoning their architecture.
 **Eywa** (eywa.to, arXiv:2605.30771) — prototype/unverified. "Evidence
 before belief" — immutable Evidence, deterministic typed Signals, revisable
 Beliefs validated against evidence; the closest conceptual match to
-Exomem's evidence/claim split. No code release, no pricing, single named
+Evermatter's evidence/claim split. No code release, no pricing, single named
 researcher; claimed LoCoMo 90.19% / LongMemEval-S 88.2%
 retrieval-sufficiency with per-question artifacts on a page that 403s bots
 (VERIFY by hand). Threat: MEDIUM-HIGH conceptually, LOW today.
@@ -71,7 +71,7 @@ classes incl. DECISION/HYPOTHESIS/QUESTION with inverse-decay modeled
 ignorance; 259 docs / 89 queries in BEIR layout — the most directly
 reusable public artifact for the wedge thesis (synthetic, small, authors
 note their own metric circularity). Implementation not released. Prior-art
-consequence: Exomem cannot claim taxonomy novelty; differentiation is
+consequence: Evermatter cannot claim taxonomy novelty; differentiation is
 file-canonical EXECUTION of the taxonomy.
 
 **GEM/MemState** (arXiv:2605.26252) — prototype; state-level operator
@@ -79,13 +79,13 @@ correctness (ingestion/revision/forgetting/retrieval) over KuzuDB; **no
 license file** → not reusable. **TOKI** (arXiv:2606.06240) — theory;
 bitemporal operator algebra typing four contradiction-resolution heuristics
 with isolation preconditions and audit rows; no official code. Defensive
-move: state which heuristic Exomem's supersession implements and what
+move: state which heuristic Evermatter's supersession implements and what
 write-time anomalies it admits before an evaluator asks. **Always-On
 Agents survey** (arXiv:2606.30306, 435 works) — citable third-party
 validation: the field "concentrates more heavily on accumulating and
 retrieving state than on governing, recovering, or relinquishing it";
 watch its AOEP-v0 protocol (scores state-mutation/recovery obligations —
-incl. rollback/relinquishment Exomem hasn't designed for).
+incl. rollback/relinquishment Evermatter hasn't designed for).
 
 ## Blindside findings (not in the original brief)
 

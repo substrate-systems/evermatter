@@ -171,7 +171,7 @@ def test_record_mutation_never_raises_on_write_failure(monkeypatch: pytest.Monke
     )
     snap = metrics.snapshot()
     counters = {(c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]}
-    assert counters[("exomem_log_write_errors_total", (("where", "mutation_journal"),))] == 1
+    assert counters[("evermatter_log_write_errors_total", (("where", "mutation_journal"),))] == 1
 
 
 def test_rotates_at_size_cap(tmp_path: Path, _journal_log_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:

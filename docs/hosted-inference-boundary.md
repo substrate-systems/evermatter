@@ -52,7 +52,7 @@ The admitted local checkpoint is multilingual, but Evermatter's acceptance claim
 
 ## What the Cloud placement must measure before the NLI pin serves cells
 
-Today the Hosted image adds no `nli` extra or verifier weights, carries no verifier capability grant, and passes no `EXOMEM_CLAIM_POLARITY_NLI` gate to a cell. The sizes to plan around:
+Today the Hosted image adds no `nli` extra or verifier weights, carries no verifier capability grant, and passes no `EVERMATTER_CLAIM_POLARITY_NLI` gate to a cell. The sizes to plan around:
 
 - The selected safetensors checkpoint is about 532 MiB before Torch/runtime overhead.
 - The available full ONNX export is about 1,064 MiB.

@@ -125,7 +125,7 @@ def test_posix_name_and_every_mirror_agree(
     monkeypatch.setenv("XDG_CONFIG_HOME", environ["XDG_CONFIG_HOME"])
     monkeypatch.setenv("XDG_DATA_HOME", environ["XDG_DATA_HOME"])
     monkeypatch.delenv("EVERMATTER_SERVICE_ENV", raising=False)
-    credentials = _load_hook("exomem_local_credentials")
+    credentials = _load_hook("evermatter_local_credentials")
     assert credentials.service_env_path(platform=platform) == install.config_root / "service.env"
 
 
@@ -159,7 +159,7 @@ def test_windows_machine_dir_and_hook_mirrors_agree(state: str, expected: str, t
 
     decided = install_names.windows_machine_dir(root)
     assert decided == root / expected
-    for hook in ("exomem_capture_nudge", "exomem_retrieve_nudge"):
+    for hook in ("evermatter_capture_nudge", "evermatter_retrieve_nudge"):
         assert _load_hook(hook)._windows_machine_dir(root) == decided, hook
 
 

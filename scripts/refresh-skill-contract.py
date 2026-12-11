@@ -35,7 +35,7 @@ def main() -> None:
     changes = {}
     for target in targets:
         text = target.read_text(encoding="utf-8")
-        start = text.index("<!-- exomem-semantic-authoring:")
+        start = text.index("<!-- evermatter-semantic-authoring:")
         changes[target] = text[:start] + concise
     doc = REPO_ROOT / "docs" / "semantic-language.md"
     text = doc.read_text(encoding="utf-8")
@@ -44,7 +44,7 @@ def main() -> None:
     before, block = text.split(start, 1)
     _, after = block.split(end, 1)
     changes[doc] = before + start + concise + end + after
-    hook = REPO_ROOT / "src/evermatter/_hooks/exomem_retrieve_nudge.py"
+    hook = REPO_ROOT / "src/evermatter/_hooks/evermatter_retrieve_nudge.py"
     text = hook.read_text(encoding="utf-8")
     start = "# BEGIN GENERATED RECALL COMPATIBILITY\n"
     end = "# END GENERATED RECALL COMPATIBILITY"

@@ -33,7 +33,7 @@ def _assert_contract(text: str) -> None:
     contract = semantic_authoring.AUTHORING_CONTRACT
     concise = semantic_authoring.render_concise()
     assert concise in normalized
-    assert f"exomem-semantic-authoring:v{contract.version}" in normalized
+    assert f"evermatter-semantic-authoring:v{contract.version}" in normalized
     assert contract.content_digest in normalized
 
 
@@ -225,6 +225,26 @@ def test_every_authoring_archive_is_standalone(tmp_path: Path) -> None:
                 archive.read("SKILL.md").decode("utf-8"),
                 archive.read(workflow_skills.AUTHORING_REFERENCE).decode("utf-8"),
             )
+
+
+def test_reference_retargeting_touches_only_markdown_link_targets() -> None:
+    text = (
+        "Read [the contract](references/semantic-authoring.md) and "
+        "[its section](references/writing.md#people-and-the-owners-page); "
+        "the literal path references/notes.md in prose is not a link, "
+        "nor is `[a](references/code.md)` in code. "
+        "An angle form [angle](<references/angle.md>) and an "
+        "[unrelated](guides/other.md) one round it out."
+    )
+
+    retargeted = package_module._retarget_shared_references(text)
+
+    assert "](../evermatter/references/semantic-authoring.md)" in retargeted
+    assert "](../evermatter/references/writing.md#people-and-the-owners-page)" in retargeted
+    assert "](<../evermatter/references/angle.md>)" in retargeted
+    assert "](guides/other.md)" in retargeted
+    assert "path references/notes.md in prose" in retargeted
+    assert "`[a](references/code.md)`" in retargeted
 
 
 def test_packaging_rejects_authoring_workflow_that_only_references_core(
