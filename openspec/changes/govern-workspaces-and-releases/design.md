@@ -163,7 +163,10 @@ serves exactly one vault. A cell holds a second member only when version 2 is sw
 vault's compiled policy is default-closed, which enterprise provisioning
 sets. Otherwise the cell refuses a membership revision that names a second
 member: an unswitched cell treats every request as the owner, and an open
-policy shows a new member every object that carries no private owner. A separately authorised migration can prepare an existing
+policy shows a new member every object that carries no private owner. The
+check also holds while the cell runs: a cell whose current revision lists
+more than one member reports every content request unavailable while
+version 2 is off, and names that setting as the fix. A separately authorised migration can prepare an existing
 vault for members.
 
 **A direct connector stays in one workspace and one matter.** A remote MCP
@@ -217,8 +220,9 @@ scope. An object in it has no private owner and stays shared when its
 author leaves. The private owner is set at capture and changes only
 through an administrator's governed reassignment. A derived unit, relation
 or row records each origin with that origin's private owner. A reader sees
-it when at least one of its origins is admitted to that reader, and every
-figure on it, such as support or a count, comes from admitted origins only.
+it when at least one of its origins is admitted to that reader, and every field on it comes from admitted origins only: its list of
+sources, any text taken from them, and every figure, such as support or a
+count.
 One member's private copy of a shared fact therefore changes nothing that
 another member sees. The attribute covers every canonical object
 kind that the store admits: pages, collection rows, media and sources. The
@@ -240,7 +244,10 @@ two products with equal context IDs therefore never share a binding. A binding l
 another walled matter. Each actor holds a bounded number of live bindings.
 At the bound the cell refuses a new context and never evicts a live one. A
 trusted product can close a context, and the cell then refuses that context
-ID for the rest of the grant. A context that holds one walled matter denies every other
+ID for the rest of the grant. Closed context IDs count toward a second
+bound. When either bound is full, the cell refuses a new context with an
+error that tells the member to reconnect the product, which starts a new
+grant and clears both. A context that holds one walled matter denies every other
 walled matter, also when the member can use each one separately.
 
 **One request input carries the workspace authority.** The cell computes,
@@ -294,7 +301,10 @@ account service creates a random transfer ID. The destination cell creates one
 age recipient key for each transfer, keeps it on its data volume as the
 existing import path does, and signs the public key with its Pod
 registration key. The control plane supplies the signed key with the
-transfer, and the source cell checks the signature before it encrypts. A
+transfer, and the source cell checks the signature before it encrypts. The signature
+binds the transfer ID and stays valid until the transfer expires. The
+source keeps the destination's cell and Pod identifiers out of everything
+its tenant can read. A
 Pod restart therefore cannot lose a sealed release.
 The control plane already routes every request and stays in the trust base;
 the ciphertext keeps the lesson out of its logs and storage. The destination
