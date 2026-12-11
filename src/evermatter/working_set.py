@@ -4188,7 +4188,7 @@ def _resident_vector_paths(
     import numpy as np
 
     from . import embeddings, ranking_config, readiness, recall_space, working_set_runtime
-    from .embedding_index import ChunkProof, ChunkRef
+    from .embedding_index import ChunkProof, ChunkRef, PageScorer
 
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         return [], "off"
@@ -4256,7 +4256,8 @@ def _resident_vector_paths(
             reading.update(
                 threshold=threshold, ranked=best,
                 outside=[] if threshold is None else _outside_rows(resident, scores, threshold, allowed, stale, proof, ChunkRef),
-                best_of=lambda pages: _best_rows(resident, scores, pages, stale),
+                # The matrix is sorted by path, so the scorer finds each page's rows by bisection, never by a walk.
+                best_of=lambda pages: PageScorer(resident, frozenset()).best_scores(query / norm, pages),
             )
         # With no threshold, too few admitted rows calibrate one; with no cleared row, the lane lists nothing.
         return sorted(best, key=lambda page: (-best[page], page))[:limit], state
@@ -4285,16 +4286,6 @@ def _outside_rows(
         (path, score, chunk_ref(proof, path, chunk))
         for path, (score, chunk) in sorted(best.items(), key=lambda row: (-row[1][0], row[0]))
     ]
-
-
-def _best_rows(resident: Any, scores: Any, pages: Collection[str], stale: Collection[str]) -> dict[str, float]:
-    """The best score of each of `pages` among `scores`, from its fresh rows."""
-    wanted = set(pages) - set(stale)
-    best: dict[str, float] = {}
-    for index, (path, _chunk) in enumerate(resident.metadata):
-        if path in wanted:
-            best[path] = max(float(scores[index]), best.get(path, float("-inf")))
-    return best
 
 
 def related_pages(
