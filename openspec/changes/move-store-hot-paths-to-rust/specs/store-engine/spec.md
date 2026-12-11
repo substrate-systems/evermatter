@@ -40,9 +40,9 @@ The store SHALL apply a command only when every key of its stamp still holds. Ot
 - **AND** the registry moves before the save's command reaches the store
 - **THEN** the store refuses the command as retryable and changes nothing
 
-### Requirement: An apply decided on moved state changes nothing
+### Requirement: A derivation apply decided on moved state changes nothing
 
-A derivation apply SHALL carry the queue revision of each page that it derived. A view-tick apply SHALL carry the last recorded commit of each collection that it read. The store SHALL refuse an apply as retryable, and change nothing, when one of these has moved since.
+A derivation apply SHALL carry the queue revision of each page that it derived. The store SHALL refuse the apply as retryable, and change nothing, when one of those revisions has moved since.
 
 #### Scenario: A save after the worker's read makes its derivation apply stale
 
@@ -50,11 +50,19 @@ A derivation apply SHALL carry the queue revision of each page that it derived. 
 - **AND** a save moves that page's revision before the apply reaches the store
 - **THEN** the store refuses the apply as retryable and changes nothing
 
-#### Scenario: A collection commit after a view tick's read makes its apply stale
+### Requirement: A view tick runs as one reserved unit
 
-- **WHEN** a view tick reads one collection
-- **AND** that collection commits before the tick's apply reaches the store
-- **THEN** the store refuses the apply as retryable and changes nothing
+In a store process, a view tick SHALL run under a reservation. Its holder SHALL read beside the store and read the view files. It SHALL stage its publications and recheck every path guard, then commit with the reserved revision. No other commit SHALL fall between the tick's reads and its commit. A view tick whose reservation expires SHALL commit nothing.
+
+#### Scenario: No commit falls between a view tick's reads and its commit
+
+- **WHEN** a save reaches the store while a view tick holds a reservation
+- **THEN** the save commits only after the tick commits or its reservation expires
+
+#### Scenario: An outside edit before the guard recheck stops the publication
+
+- **WHEN** an outside edit changes a view's file after the tick read it and before the tick rechecks its guard
+- **THEN** the tick publishes nothing over that edit
 
 ### Requirement: A stale refusal is retried once, then the save runs whole
 
@@ -135,7 +143,7 @@ A commit that drops kept view decisions SHALL write one drop record in its own t
 
 ### Requirement: Every writer detects an unaccounted commit the same way
 
-A writer SHALL count the changes of each statement that it runs for a command. It SHALL treat a commit as unaccounted when the connection's total changes differ from that count. It SHALL also treat a commit as unaccounted when another connection's commit or a schema change moved the store since its last check. Each command SHALL declare the collections that its statements write.
+A writer SHALL count each statement that it runs for a command as the change in the connection's total changes around it, trigger changes included. It SHALL treat a commit as unaccounted when the connection's total changes differ from that count. It SHALL also treat a commit as unaccounted when another connection's commit or a schema change moved the store since its last check. Each command SHALL declare the collections that its statements write.
 
 #### Scenario: A change outside the writer's count makes the commit unaccounted
 
@@ -173,14 +181,52 @@ A reader SHALL check the drop records in its own snapshot before it reuses a kep
 - **WHEN** a store process exits after a commit that drops a kept decision and before its notice arrives
 - **THEN** a reader whose snapshot holds the commit decides that decision afresh
 
+### Requirement: A row outside its command's declared collections drops every decision
+
+Where a command carries rows for collection tables, the writer SHALL check each row's collection id against the collections that the command declares. A row outside them SHALL make the commit record a drop of every decision. Every engine SHALL read the collection tables and their collection-id columns from one schema source.
+
+#### Scenario: An undeclared collection row drops every decision
+
+- **WHEN** a command declares one collection and carries a row of another collection
+- **THEN** the commit's drop record drops every kept decision
+
+### Requirement: A kept view decision is bound to its store's history
+
+A kept decision SHALL hold the sequence and hash of the newest drop record that its snapshot read. Each record's hash SHALL chain the previous record's hash, its own rows and its writer tenure's random id. A reader SHALL reuse a decision only when its snapshot holds that record with that hash. The serving process SHALL close its kept decisions whenever the store's writer tenure ends.
+
+#### Scenario: A restored store never matches a decision from the replaced history
+
+- **WHEN** an operator restores a store to an older state and its writer reuses drop sequences
+- **THEN** a reader decides afresh every kept decision from before the restore
+
+#### Scenario: A store restart closes the kept decisions
+
+- **WHEN** the store process exits, restarts or falls back to the Python engine
+- **THEN** the serving process reuses no kept decision from the ended tenure
+
+### Requirement: Drop records outlive the kept decisions that read them
+
+The writer SHALL keep every drop record at or after the sequence of the oldest live kept decision that the serving process reports. It SHALL also keep a minimum number of the newest records, which a setting holds. A reader that lacks a pruned record after a decision's SHALL decide that decision afresh.
+
+#### Scenario: Pruning never removes a record that a live decision needs
+
+- **WHEN** the writer prunes drop records
+- **THEN** every record at or after the oldest reported live decision's sequence stays
+
 ### Requirement: A commit notice only speeds up the serving process's caches
 
-A store process SHALL send a notice for each commit, with the revisions before and after it and its changed paths. The serving process SHALL run its commit hooks from the notice. The store process SHALL never wait until the serving process reads a notice. A lost or late notice SHALL never change what a reader may disclose.
+A store process SHALL send a notice for each commit, with the revisions before and after it, its changed paths and its resolver delta. The serving process SHALL run its commit hooks from the notice. The store process SHALL never wait until the serving process reads a notice, and SHALL merge consecutive notices into one when their buffer is full. A lost or late notice SHALL never change what a reader may disclose.
 
 #### Scenario: A commit in the store process runs the serving process's hooks
 
 - **WHEN** a store process commits a save of one page
 - **THEN** the serving process runs its commit hooks for that page
+
+#### Scenario: A full buffer merges notices instead of dropping them
+
+- **WHEN** the notice buffer is full and the store process commits again
+- **THEN** it merges consecutive notices into one notice for their range
+- **AND** the serving process advances its caches across that range from the merged delta
 
 #### Scenario: A gap in the notices runs no hook for the missing commits
 

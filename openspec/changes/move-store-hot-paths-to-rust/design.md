@@ -117,7 +117,7 @@ The spike runs three arms on one synthetic vault that the store load drill gener
 - **Arm B: a Python store process.** Today's store code serves the first typed commands (D4) as the vault's writer, in a process of its own.
 - **Arm C: a Rust store process.** One tokio writer task owns the vault's one rusqlite write connection and takes commands from a bounded queue.
 
-In Arms B and C, one separate Python worker process runs derivation and view ticks and sends their rows as commands. The two arms then differ only in the writer's language. Both keep the couplings of D1 through their replacements. All arms run on one build and one scratch filesystem, so each disk lever applies to every arm alike. The spike does not price the worker split on its own. A follow-up change that proposes Arm B can measure a Python writer that runs derivation itself.
+In Arms B and C, one separate Python worker process runs derivation and view ticks. Derivation sends its rows as applies, and each view tick runs as a reserved unit (D4). The two arms then differ only in the writer's language. Both keep the couplings of D1 through their replacements. All arms run on one build and one scratch filesystem, so each disk lever applies to every arm alike. The spike does not price the worker split on its own. A follow-up change that proposes Arm B can measure a Python writer that runs derivation itself.
 
 **Save mixes.** Each arm runs two save mixes, because the stamp depends on keep-saves' S2 decision (D4).
 - **The stamped mix.** One save in five is stampless: a restricted caller, unmatched status dependencies or a stale definitions witness. The other saves carry a stamp of keep-saves' keys, which the store checks. One in five is a stress choice with no measured source: it makes reservations frequent enough to price. When keep-saves reports the live share of saves that ran whole, the stamped mix uses that share instead.
@@ -125,7 +125,7 @@ In Arms B and C, one separate Python worker process runs derivation and view tic
 
 In Arm A, a stampless or whole save runs on the store thread, as it does today.
 
-**Metrics.** Each arm reports its acknowledgement p50 and p95, queue wait, derivation lag and checkpoint time. It also reports the command round trip, every refusal by code, and stale refusals with their retries. For each reservation it reports how long the reservation holds the queue. It also reports the queue wait of the derivation applies and checkpoints behind reservations. Arms B and C also report stale applies by kind, notice gaps, and the cost and table size of drop records. The arms run as five repeats in the alternating order of D2.
+**Metrics.** Each arm reports its acknowledgement p50 and p95, queue wait, derivation lag and checkpoint time. It also reports the command round trip, every refusal by code, and stale refusals with their retries. For each reservation it reports how long the reservation holds the queue, with view ticks apart from whole saves. It also reports the queue wait of the derivation applies and checkpoints behind reservations. Arms B and C also report stale applies, notice gaps and merges, and the cost and table size of drop records. They also report the share of reuses that D10's case 4 decides afresh. The arms run as five repeats in the alternating order of D2.
 
 **Verdict.** The verdict uses the mix that matches keep-saves' S2 decision. Until keep-saves decides S2, it uses both mixes, and an outcome holds only when both mixes give it. When the mixes give different outcomes, the verdict takes the one that comes later in the list below. Each ratio compares acknowledgement p95 over the median of five repeats. The verdict has three outcomes, checked in this order:
 1. **Arm C wins** when its p95 is at most 0.7 times Arm B's and at most 0.7 times Arm A's. It must also show no more refusals than Arm B, and queue wait must not dominate. Group 5 proceeds.
@@ -143,13 +143,13 @@ Alternatives considered:
 
 A store process cannot run a Python closure, so it takes typed commands. One schema file defines every command and reply. Python and Rust bind to it through generated types, and a test fails when either side drifts from it.
 
-**First slice, for spike 2.** The commands commit, apply derived rows, checkpoint and reserve. Apply derived rows carries both derivation and view-tick writes. The commands serve Arms B and C on the spike branch, and production call sites do not change.
+**First slice, for spike 2.** The commands commit, apply derived rows, checkpoint and reserve. Apply derived rows carries derivation writes. A view tick is a reserve command followed by a commit with the reserved revision. The commands serve Arms B and C on the spike branch, and production call sites do not change.
 
-**Applies from the worker.** In Arms B and C, the worker decides derivation and view-tick rows at its own snapshot, and the store applies them later. Today both run inside the store thread's transaction, so no commit falls between the read and the write. Each apply therefore carries what it read:
-- A derivation apply carries each page's revision in `store_derivation_queue`. A later save of the page moves that revision.
-- A view-tick apply carries each collection's last recorded commit in `txns`, as `connection.collections_moved` compares it.
+**Work from the worker.** In Arms B and C, the worker runs derivation and view ticks outside the store. Today both run inside the store thread's transaction, so no commit falls between their reads and their writes.
+- **Derivation.** The worker derives rows at its own snapshot and sends them as an apply. The apply carries each page's revision in `store_derivation_queue`, which a later save of the page moves. The store refuses the apply as retryable, with nothing changed, when a revision has moved. The worker then derives the newer revision.
+- **View ticks.** A view tick is not a row apply. `reconcile_views` runs inside `Writer._mutation`, where it reads view files, stages publications, runs `_precommit` and rechecks every path guard before its commit. Its decisions also read vault pages that collection-free commits change, which no `txns` key sees.
 
-The store refuses an apply as retryable, with nothing changed, when one of these has moved. The worker then derives or ticks again from a newer snapshot.
+So a view tick runs as a reserved unit. The worker reserves the queue, reads beside the store and reads the view files. It stages its publications and runs `_precommit`. It rechecks every path guard last, then commits with the reserved revision. No other commit falls between, as inside today's transaction. The staged files' intents travel in that commit, so recovery reads them as it does today. A view tick therefore holds the queue for its whole unit, as it holds the store thread today. Its reservation expires after a bound that a setting holds. An expired tick commits nothing, and its views wait for the next tick.
 
 **Second slice, gated.** Production call sites move to commands only after two events. Spike 2 must pick Arm B or Arm C, and `keep-saves-off-the-store-thread` must decide its S2 by its D7 rule. When Arm A wins, typed commands stop at the first slice.
 
@@ -161,7 +161,7 @@ The store refuses an apply as retryable, with nothing changed, when one of these
 
 No wait under a reservation forms a cycle:
 - While it holds a reservation, the store waits only for the reserved commit or the expiry. It asks the serving process nothing.
-- The decision reads beside the store. In WAL mode, a reader never waits for the writer's lock.
+- The holder, a whole save's decision or a view tick, reads beside the store. In WAL mode, a reader never waits for the writer's lock.
 - The store never waits until the serving process reads a commit notice (D10).
 - Reserve commands queue in arrival order, so a second reservation waits at most until the first one expires.
 
@@ -261,10 +261,14 @@ When the Rust store process exits unexpectedly, the serving process refuses that
 The record commits or rolls back with its transaction. A rolled-back command leaves no record and needs none, because no snapshot outside its transaction read its rows. Every engine writes the records, the Python engine included, so the stored rows match across engines (D4). The Python writers write the record where `ReleaseCache.committing` runs today, just before `COMMIT`.
 
 **Unaccounted keeps today's meaning.** A commit is unaccounted when its connection made a change that no writer statement counted, or when the store moved outside the writer. Each writer detects both as `ReleaseCache` does today:
-- The writer counts the changes of each statement that it runs for a command. Before `COMMIT`, it compares that count with the connection's total changes.
+- The writer counts each statement that it runs for a command as the change in the connection's total changes around it. That count includes trigger changes, as `account(conn.total_changes - before)` counts them today. The Rust writer does not use the return of rusqlite's `execute`, which leaves trigger changes out. Before `COMMIT`, the writer compares its count with the connection's total changes.
 - At the start of each transaction, it compares the connection's `data_version` and schema cookie with its last check. A move means another connection's commit or a schema change.
 
-The Python writers already do both through `ReleaseCache.account` and `check`, and the Rust writer counts the same way. Neither writer attributes statements to collections. Each command declares the collections that its statements write, and the writer trusts the declaration, as `wrote_views` trusts its names today. The black-box suite (D4) checks each command's declaration against the collection rows that the command changed. It reads the collection tables from `collection_store/schema.py`, the one source of the schema. Another connection's commit records a drop of every decision at the writer's next transaction, as the store thread notices one today.
+The Python writers already do both through `ReleaseCache.account` and `check`, and the Rust writer counts the same way. Neither writer attributes statements to collections. Each command declares the collections that its statements write, and the writer trusts the declaration, as `wrote_views` trusts its names today. The black-box suite (D4) checks each command's declaration against the collection rows that the command changed. It reads the collection tables from `collection_store/schema.py`, the one source of the schema.
+
+A command can carry rows for collection tables, as apply derived rows and commit do. Then the writer also checks each row's collection id against the declared set at runtime. A row outside the set makes the commit record a drop of every decision. The command schema file takes the collection tables and their collection-id columns from `collection_store/schema.py`, so both languages read one list (D4). This check validates input; it does not attribute statements.
+
+Another connection's commit records a drop of every decision at the writer's next transaction. That keeps today's gap, which this change reports as old debt. A foreign raw write that moves no `txns` head stays shareable until the writer next checks.
 
 **The reader's check.** A kept decision holds the newest drop sequence that its deciding snapshot read. Before a reader reuses it, the reader checks the drop records in its own snapshot. It decides afresh in four cases:
 1. A record after the decision's names the decision's collection or drops every decision.
@@ -272,11 +276,21 @@ The Python writers already do both through `ReleaseCache.account` and `check`, a
 3. The reader's newest record is older than the decision's, so the reader may read the state before a drop.
 4. Pruning removed records after the decision's, so the reader's oldest record is newer than the decision's.
 
-A snapshot that reads a commit also reads its record. Snapshot isolation therefore gives the order that `KeptProjections` gives in process today, and it holds for readers in any process. The check is one indexed probe per decision and snapshot, cached as `KeptView` caches its probe of `txns` today. Today's check of the store's identity and schema cookie stays. With the records, the kept map needs neither its clocks nor its count of commits in flight.
+A snapshot that reads a commit also reads its record. Snapshot isolation therefore gives the order that `KeptProjections` gives in process today, and it holds for readers in any process. The check takes at most two index seeks per decision and snapshot, cached as `KeptView` caches its probe of `txns` today.
 
-**Pruning.** Each dropping commit adds one row, and view ticks commit often. The writer deletes the oldest records in its own transactions and always keeps the newest one. A pruned record costs only a fresh decision (case 4). Spike 2 reports the table's size and each record's cost.
+**Binding and tenure.** Each record holds a chained hash of the previous record's hash, its own rows and the writer's tenure id. The writer draws that id at random when its tenure starts. A kept decision holds the sequence and hash of the newest record that its snapshot read. A reader reuses it only when its own snapshot holds that record with that hash. A store restored to an older state, which then reuses sequences, therefore never matches a decision from the replaced history.
+- Today's checks of the store's identity, schema cookie and file identity stay.
+- The serving process closes the kept map whenever the store's writer tenure ends. A store process exit, a restart, a fallback to the Python engine and a restore each end it.
+- The clocks and the count of commits in flight go only after the release-cache tests pass unchanged on the records path (task 3.6).
 
-**Commit notices are a hint.** The store process still sends a notice for each commit, so that `find.on_store_commit` advances the serving process's caches before their next reader. A notice carries the revisions before and after its commit and its changed paths, as the hook takes them today. The store process never waits until the serving process reads a notice, and it drops notices when their buffer is full.
+**Storage and retention.** A record is one row per drop sequence and named collection, or one row that marks a drop of every decision. An index on collection and sequence makes case 1 one seek for the collection and one for the mark. Records arrive at view-tick rate, because every view tick names its collection.
+- The serving process reports, with its commands, the sequence of its oldest live kept decision.
+- The writer keeps every record at or after that sequence. It also keeps a minimum number of the newest records, which a setting holds.
+- It deletes older records in its own transactions.
+
+A late report costs only fresh decisions (case 4), never a stale one. Spike 2 reports the table's size, each record's cost and the share of reuses that case 4 decides afresh.
+
+**Commit notices are a hint.** The store process still sends a notice for each commit, so that `find.on_store_commit` advances the serving process's caches before their next reader. A notice carries the revisions before and after its commit, its changed paths and its resolver delta (`entries` and `deleted`). The hook takes the same arguments today. The resolver delta comes from the worker's apply. The store process never waits until the serving process reads a notice. When their buffer is full, it merges consecutive notices into one notice for their range. The merged notice keeps the first before revision, the last after revision, every path, and the deltas merged in commit order. A merge that would pass the buffer's bound becomes a gap instead.
 - A notice whose before revision is not the after revision of the last applied notice shows a gap. A store restart is a gap too.
 - On a gap, the serving process runs no hook for the missing commits. Each resident cache catches up from the store's recorded commits, as a reader does today. The corpus context reads the audit log since its point (`semantic_contract.advance_corpus_to_audit_point`), and the recall resolver rebuilds at its next reader.
 - A lost notice therefore costs latency only. It never changes what a reader may disclose, because the drop records decide that.
@@ -348,7 +362,8 @@ Two parts lose their case:
 - **Score parity may fail on the last bit.** The idf floor depends on summation order and the platform's `log`. The spike reports whether scores match exactly. A mismatch fails criterion 3 until a fix lands. Relaxing `tests/test_admitted_ranking_equivalence.py` would be a contract change for the owner.
 - **Memory.** An in-memory index adds resident memory per vault. The spike reports it, and tantivy's on-disk postings are the fallback.
 - **The coupling replacements cost work.** A drop record adds one row to each commit that drops kept decisions, and the reader's check adds one indexed probe per reuse. Revision waits add a round trip to each own-write read. Commit notices cost hook work in the serving process but never hold a commit. Spike 2's process arms carry them, so their cost shows in the verdict.
-- **A command that declares too few collections keeps a stale decision.** The writer trusts each command's declaration, as `wrote_views` does today. The black-box suite checks every command's declaration against the collection rows that it changed.
+- **A command that declares too few collections keeps a stale decision.** The writer trusts each command's declaration, as `wrote_views` does today. It checks the rows that a command carries at runtime, and the black-box suite checks every command's declaration against the collection rows that it changed.
+- **View ticks still hold the store queue.** In Arms B and C, a view tick holds a reservation for its whole unit, as it holds the store thread today. The process arms may therefore cut less queue wait than moving derivation alone suggests. Spike 2 reports view-tick reservation holds apart, so the verdict shows it.
 - **The typed command work is large.** It touches every store call site in about 93,000 lines of store and lease code. Its second slice waits for spike 2 and keep-saves' S2 decision, and each command lands with its black-box tests.
 - **Two engines are two copies of the store's rules.** The black-box suite catches a divergence in what it covers. Every engine change runs it on both engines. The Python engine retires when the owner answers the open question.
 - **Build cost.** Every pull request that touches Rust pays a mostly cold build on six platforms. Pull requests that change no Rust reuse main's build. Rust review goes through the same blind review, and its compile and test loop is slower.
@@ -362,7 +377,7 @@ Two parts lose their case:
 2. Ship the disk code levers as separate work, before spike 2 runs.
 3. Run spike 1's attribution. If statistics, postings or scoring hold the time, build the native call and judge it. On a pass, ship group 2 behind `EVERMATTER_NATIVE_LEXICAL`.
 4. Build the first slice of typed commands, the drop-record migration and the derivation worker on the spike branch. Then run spike 2's three arms on both save mixes.
-5. If Arm C wins, move the remaining call sites after keep-saves decides S2, and ship the drop-record migration with them. Then build the Rust engine. If Arm B wins, a follow-up change proposes the Python store process. If Arm A wins, the store stays in the serving process.
+5. If Arm B or Arm C wins, this change moves the remaining call sites after keep-saves decides S2 (tasks 3.3 to 3.6). It ships the drop-record migration with them. If Arm C won, build the Rust engine next. If Arm B won, a follow-up change proposes running the Python store process in production. If Arm A wins, the store stays in the serving process.
 6. With the Rust engine, run the black-box suite on both engines in CI and meet D4's coverage target.
 7. Switch synthetic vaults in CI and the store load drill, then the owner's own vault, then Cloud cells one cell at a time.
 8. Roll back any vault by setting its engine to `python` and restarting its store. The store files need no conversion.
