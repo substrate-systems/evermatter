@@ -47,6 +47,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+# The sibling module is not on the path when a test or the rehearsal loads this file by its location.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from operator_settings import SettingConflict, operator_setting  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 GATE_FILE = Path(__file__).with_name("cloud_deploy_gate.json")
 BARRIER_FILE = ROOT / "infra/contracts/upgrade-barriers-v1.json"
@@ -159,9 +164,9 @@ class Settings:
             repository=env["GITHUB_REPOSITORY"],
             github_api=env.get("GITHUB_API_URL", "https://api.github.com"),
             github_token=env["GH_TOKEN"],
-            substrate_url=env.get("EXOMEM_SUBSTRATE_URL", "").rstrip("/"),
-            deploy_token=env.get("EXOMEM_DEPLOY_TOKEN", ""),
-            alert_url=env.get("EXOMEM_CLOUD_DEPLOY_ALERT_URL", ""),
+            substrate_url=operator_setting(env, "EVERMATTER_SUBSTRATE_URL").rstrip("/"),
+            deploy_token=operator_setting(env, "EVERMATTER_DEPLOY_TOKEN"),
+            alert_url=operator_setting(env, "EVERMATTER_CLOUD_DEPLOY_ALERT_URL"),
             poll_interval=float(env.get("CLOUD_DEPLOY_POLL_INTERVAL_SECONDS") or 30),
             poll_timeout=float(env.get("CLOUD_DEPLOY_POLL_TIMEOUT_SECONDS") or 3600),
             release_behind_after=timedelta(hours=release_behind_hours(env)),
@@ -643,7 +648,11 @@ def _code(value: object) -> str:
 
 
 def main(env: dict[str, str] | None = None, tools: Tools | None = None) -> int:
-    settings = Settings.from_env(dict(os.environ) if env is None else env)
+    try:
+        settings = Settings.from_env(dict(os.environ) if env is None else env)
+    except SettingConflict as conflict:
+        # The conflict names two variables and no value, so the public log may print it.
+        return finish(Stop("SETTING_CONFLICT", ok=False, detail=str(conflict)))
     tools = tools or Tools()
     try:
         deploy(settings, tools, gate=load_gate(), barriers=json.loads(BARRIER_FILE.read_text(encoding="utf-8")))

@@ -38,7 +38,7 @@ server with encrypted local cell storage), follow
 - Before a removal, confirm that no cell row carries a hold. The playbook sees
   holds on StatefulSets, but not a hold recorded only on a row whose
   StatefulSet is gone:
-  `psql "$EXOMEM_CELLCTL_DSN" -c "select cell_id, hold_kind from exomem_cloud_cells where hold_kind is not null"`.
+  `psql "$EVERMATTER_CELLCTL_DSN" -c "select cell_id, hold_kind from exomem_cloud_cells where hold_kind is not null"`.
 - Do not change an existing entry's `private_ip` in place. Remove the entry and
   add a new key instead.
 
@@ -188,7 +188,7 @@ host, run `kubectl uncordon <node>`, and converge with `site.yml`.
 ```bash
 kubectl get nodes -L exomem.io/node-pool
 kubectl get csinode -o custom-columns=NODE:.metadata.name,LIMIT:.spec.drivers[0].allocatable.count
-psql "$EXOMEM_CELLCTL_DSN" -c 'select node, cell_slots, attachments_used from exomem_cloud_capacity'
+psql "$EVERMATTER_CELLCTL_DSN" -c 'select node, cell_slots, attachments_used from exomem_cloud_capacity'
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"
 mapfile -t fleet_vars <<< "${fleet_vars_text}"
 infra/scripts/verify_ansible_convergence.py --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"

@@ -170,7 +170,7 @@ A fleet default runs an engine in every cell, including a cell created later, so
 
 Warning: a cell that `mediaEngineCellIds` does not name restarts at the deploy and starts the engine's backfill. Several such cells start backfill together. cellctl does not check this, so check every cell first.
 
-1. Record the live cells: `psql "$EXOMEM_CELLCTL_DSN" -At -c "SELECT cell_id FROM exomem_cloud_cells WHERE desired_state <> 'deleted'" | LC_ALL=C sort > /tmp/cells-before.txt`.
+1. Record the live cells: `psql "$EVERMATTER_CELLCTL_DSN" -At -c "SELECT cell_id FROM exomem_cloud_cells WHERE desired_state <> 'deleted'" | LC_ALL=C sort > /tmp/cells-before.txt`.
 2. Name the cells that the per-cell list misses, once for each engine you will add: `for ENGINE in documents ocr; do LC_ALL=C comm -23 /tmp/cells-before.txt <(helm -n exomem-platform get values exomem-platform -o json | jq -r --arg e "$ENGINE" '.cellctl.mediaEngineCellIds[$e][]?' | LC_ALL=C sort) | sed "s/^/$ENGINE: /"; done`. Expect no output.
 3. If a line appears, add that cell to the engine's per-cell list first, one cell at a time, as in "Switch an engine on for a cell". Then repeat steps 1 and 2.
 4. Record each cell pod's start time: `kubectl get pods --all-namespaces --no-headers -o custom-columns=NS:.metadata.namespace,POD:.metadata.name,START:.status.startTime | grep -E '^(exo|evm)-cell-' > /tmp/pods-before.txt`.
