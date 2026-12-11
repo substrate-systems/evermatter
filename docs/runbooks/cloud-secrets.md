@@ -2,7 +2,7 @@
 
 # Secret handoff and rotation
 
-Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
 
 This runbook is the supported path from a bound BWS entry, Terraform, an operator
 prompt, or a pipe into Vercel and the static K3s Secret set. The command validates the
@@ -290,6 +290,7 @@ the wrapper with the selected versions:
 
 ```bash
 export EVERMATTER_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}"
+unset EXOMEM_SECRET_TMPFS_DIR
 export SOPS_AGE_KEY_FILE=/secure/operator/exomem-hosted.agekey
 
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"

@@ -2,7 +2,7 @@
 
 # Evermatter Cloud cell deletion
 
-Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
 
 Each destructive live operation requires explicit operator approval.
 

@@ -17,6 +17,9 @@ if [[ -n "${EVERMATTER_SECRET_TMPFS_DIR:-}" && -n "${EXOMEM_SECRET_TMPFS_DIR:-}"
   exit 2
 fi
 tmpfs_root="${EVERMATTER_SECRET_TMPFS_DIR:-${EXOMEM_SECRET_TMPFS_DIR:-${XDG_RUNTIME_DIR:-}}}"
+# The error names the variable that holds the directory.
+tmpfs_variable=EVERMATTER_SECRET_TMPFS_DIR
+if [[ -z "${EVERMATTER_SECRET_TMPFS_DIR:-}" && -n "${EXOMEM_SECRET_TMPFS_DIR:-}" ]]; then tmpfs_variable=EXOMEM_SECRET_TMPFS_DIR; fi
 inventory=""
 playbook="${repo_root}/infra/ansible/site.yml"
 ansible_config="${repo_root}/infra/ansible/ansible.cfg"
@@ -81,7 +84,7 @@ if [[ -z "${inventory}" || ! -f "${inventory}" || ! -f "${playbook}" || ! -f "${
   exit 2
 fi
 if [[ -z "${tmpfs_root}" || ! -d "${tmpfs_root}" ]]; then
-  echo "EVERMATTER_SECRET_TMPFS_DIR or XDG_RUNTIME_DIR must name an existing tmpfs" >&2
+  echo "${tmpfs_variable} or XDG_RUNTIME_DIR must name an existing tmpfs" >&2
   exit 2
 fi
 

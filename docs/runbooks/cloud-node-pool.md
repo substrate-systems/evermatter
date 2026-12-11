@@ -2,7 +2,7 @@
 
 # K3s agent node pool
 
-Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
 
 Add or remove an Evermatter Cloud K3s agent node (openspec
 `add-cloud-node-provisioning`). One `k3s_agent_nodes` entry is one agent
@@ -70,14 +70,14 @@ terraform -chdir=infra/terraform/foundation output -json > /run/user/$UID/founda
 chmod 0600 /run/user/$UID/foundation.json
 infra/scripts/generate_ansible_inventory.py /run/user/$UID/foundation.json \
   infra/ansible/inventory.yml --user exomem-admin \
-  --admin-addresses "${EXOMEM_ADMIN_ADDRESSES:?private NetBird address map required}" \
-  --dedicated-hosts "${EXOMEM_DEDICATED_HOSTS:?private dedicated host list required}"
+  --admin-addresses "${EVERMATTER_ADMIN_ADDRESSES:?private NetBird address map required}" \
+  --dedicated-hosts "${EVERMATTER_DEDICATED_HOSTS:?private dedicated host list required}"
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"
 mapfile -t fleet_vars <<< "${fleet_vars_text}"
 infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"
 ```
 
-The inventory always carries every node. `EXOMEM_DEDICATED_HOSTS` is the
+The inventory always carries every node. `EVERMATTER_DEDICATED_HOSTS` is the
 private host list from [cloud-dedicated-host.md](cloud-dedicated-host.md), or a file
 holding `{}` when there are none. An inventory without a dedicated host makes
 `site.yml` remove that host's WireGuard link, firewall rules and Tang access

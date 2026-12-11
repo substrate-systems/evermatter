@@ -88,6 +88,12 @@ def test_ansible_secret_runner_still_reads_the_earlier_tmpfs_name(tmp_path: Path
     assert "must be tmpfs or ramfs" in result.stderr
 
 
+def test_ansible_secret_runner_names_the_earlier_variable_when_that_one_holds_a_missing_directory(tmp_path: Path) -> None:
+    result = _runner_result(tmp_path, {"EXOMEM_SECRET_TMPFS_DIR": str(tmp_path / "missing"), "XDG_RUNTIME_DIR": ""})
+
+    assert "EXOMEM_SECRET_TMPFS_DIR or XDG_RUNTIME_DIR must name an existing tmpfs" in result.stderr
+
+
 def test_ansible_secret_runner_refuses_two_different_tmpfs_directories(tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir()
