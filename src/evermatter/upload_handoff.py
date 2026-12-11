@@ -592,10 +592,10 @@ def _expired_pin_status(vault_root: Path, record: dict) -> dict:
 _REDEEMING = "redeeming"
 #: The next step of an `unknown` that can still change: the save may still finish, or the store may read again.
 _READ_AGAIN = "The save's outcome is not readable yet: read this status again shortly."
-#: The next step of an `unknown` that nothing will settle. A new save of the same bytes is safe: when this upload kept
-#: them, that save answers that the file is already saved and keeps no second copy.
+#: The next step of an `unknown` that nothing will settle. A new save of the same bytes is the way out. It says the
+#: file is already saved only when it can read the earlier save, so the text promises no more than that.
 _SAVE_AGAIN = ("This upload's outcome can no longer be read: keep the same file again with a new upload. If this "
-               "upload kept it, the new save answers that it is already saved and keeps no second copy.")
+               "upload kept it, the new save says that the file is already saved when it can tell.")
 
 
 def _replayed(record: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, bool, bool, bool]:

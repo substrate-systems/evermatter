@@ -211,7 +211,8 @@ Once an arrival save has ended without a readable outcome, `uploads.status` SHAL
 
 - **WHEN** the arrival save has ended, its replay cannot tell whether it committed, and nothing holds the file
 - **THEN** `uploads.status` reads `unknown` and names a new save of the same file, never a later read
-- **AND** that save answers "Already saved as <title>" when this upload kept the file
+- **AND** that save answers "Already saved as <title>" when this upload kept the file and the earlier save can be read
+- **AND** when the earlier save cannot be read, the status text SHALL NOT promise that no second copy is kept
 
 ### Requirement: A held file's status follows its redeem
 

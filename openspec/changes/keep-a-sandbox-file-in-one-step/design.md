@@ -104,7 +104,7 @@ Four independent review rounds found defects in the first build. None changed th
 - A busy store refuses a one-file capture with `committed: false`, and keeps the self-retry. Only a refusal among several files reports `committed: null`.
 - A spent save-bound ticket sends the agent back to the save, not to a new handoff.
 - One list, `UPLOAD_EXCLUDED_FIELDS`, names the save fields that an upload cannot carry, and one function refuses them.
-- The runner's denial case proves that the shell did not run when the client refuses it. The admissions record holds the cases measured on a real model. The case of a file that is not there is kept as a regression line and the case of a sandbox that reaches nothing as an open line, because both narrated internal steps on some runs. This change now leads those refusals and the status read with an outcome that the agent can repeat, so both cases are measured again before the merge.
+- The runner's denial case proves that the shell did not run when the client refuses it. The admissions record holds the cases measured on a real model. The case of a file that is not there is kept as a regression line and the case of a sandbox that reaches nothing as an open line, because both narrated internal steps. The failing check on both is the narration judge only: the answers were correct and the file was reported as not kept. The case of a sandbox that reaches nothing stays open in the record, and task 6.2 reports it. Leading those answers with an outcome that names no mechanics, and keeping curl's exit out of the agent-facing text, is the next batch's work.
 
 The shape stays: one save, one served line, the client's own shell policy, and the status as the exit signal.
 
