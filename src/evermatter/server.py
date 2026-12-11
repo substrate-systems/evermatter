@@ -1227,7 +1227,10 @@ def build_server(
     service_standby.register_activation(runtime_activation)
     if cloud:
         from . import cloud_origin
+        from .governance import workspace_members
 
+        # Every cloud cell, whether or not it reads member claims, resolves a request against the vault it serves.
+        workspace_members.register_serving_root(runtime.vault_root)
         credentials = cloud_origin.serving_credentials()
         auth = CloudCellTokenVerifier(
             cell_id=credentials.cell_id,

@@ -60,6 +60,7 @@ def _constructor_map():
         projection_measurement_store,
         projection_store,
         projections,
+        workspace_members,
     )
 
     namespace = projections.ProjectionNamespaceKey(
@@ -104,6 +105,7 @@ def _constructor_map():
         "generated-fragments-index": (generated_fragment_store.cache_path,),
         "maintenance-jobs-store": (maintenance_jobs.store_path,),
         "write-intake-store": (write_intake.store_path,),
+        "membership-revision": (workspace_members.record_path,),
         "media-jobs-store": (media_jobs.job_store_path, media_jobs.worker_lock_path),
         "media-previews": (media_previews.store_path,),
         "governance-store": (index_paths.governance_sidecar_path,),
@@ -176,6 +178,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "lexical-staged",
     "lexical-staged-lock",
     "maintenance-jobs-store",
+    "membership-revision",
     "media-jobs-store",
     "media-previews",
     "ownership-review",
@@ -385,6 +388,7 @@ def test_the_vault_backup_stages_exactly_the_families_declared_not_rebuildable()
         "procedure-approval-key",
         "source-import-intents",
         "write-intake-store",
+        "membership-revision",
         "face-people",
         "face-deletion",
         "writer-lease-coordinator",

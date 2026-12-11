@@ -29,9 +29,11 @@ from evermatter import (
     private_state,
     reserved_paths,
     state_paths,
+    state_record_file,
     vault_backup,
     vault_backup_cli,
 )
+from evermatter.governance import workspace_members
 from evermatter.governance.principal import library_scope
 
 #: Keep rules combine as a union in restic, so "keep only the newest snapshot" must zero the other three.
@@ -234,6 +236,27 @@ def test_state_that_cannot_be_rebuilt_is_staged_consistently_and_rebuildable_sta
     restored = sqlite3.connect(target / "collections.sqlite")
     assert restored.execute("SELECT name FROM decisions").fetchall() == [("kept in the write-ahead log",)]
     restored.close()
+
+
+def test_a_restored_cell_gets_its_membership_revision_back(
+    restic_binary: str, vault: Path, tmp_path: Path, configured
+) -> None:
+    """Catches a backup that drops the revision: the restored cell would serve a shared workspace as its owner."""
+    configured()
+    held = workspace_members.Revision(
+        tenant="6f1c1b7e-2a4b-4c55-9d8e-0a1b2c3d4e5f", cell="cellabcdefgh2345", revision=3,
+        revision_id="1d4f6a2e-5b3c-4e7d-8f9a-0b1c2d3e4f5a",
+        members={"0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d": "owner", "3c2b1a09-8f7e-4d6c-9b5a-4e3d2c1b0a9f": "member"})
+    _state_dir(vault)
+    state_record_file.write_atomic(workspace_members.record_path(vault), held.stored())
+    vault_backup.run_now(vault, init_repository=True)
+    workspace_members.record_path(vault).unlink()  # the cell is rebuilt without its state
+
+    target = tmp_path / "recovered-state"
+    vault_backup.restore(vault, target, state=True)
+    shutil.copy(target / workspace_members.RECORD_NAME, workspace_members.record_path(vault))
+
+    assert workspace_members.applied(vault) == held
 
 
 def test_originals_left_out_by_the_owner_are_counted_and_the_sidecar_stays(

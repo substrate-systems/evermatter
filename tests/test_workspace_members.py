@@ -88,14 +88,14 @@ def _member_claims(actor, revision, body):
     return {**LOGIN, "actor": actor, "context_id": CONTEXT, "membership_revision": revision, "request_sha256": _digest(body)}
 
 
-async def _mcp(client, gateway, actor, revision, name, arguments, *, request_id=1):
+async def _mcp(client, gateway, actor, revision, name, arguments, *, request_id=1, **claims):
     name, arguments = public_call(name, arguments)
     body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                        "params": {"name": name, "arguments": arguments}}).encode()
     return await client.post("/mcp", content=body, headers={
         "accept": "application/json, text/event-stream", "content-type": "application/json",
         "mcp-protocol-version": "2025-11-25",
-        cloud_origin.ORIGIN_HEADER: _proof(gateway, _member_claims(actor, revision, body), version=2),
+        cloud_origin.ORIGIN_HEADER: _proof(gateway, {**_member_claims(actor, revision, body), **claims}, version=2),
     })
 
 
@@ -420,6 +420,28 @@ def test_a_member_whom_the_applied_revision_does_not_list_is_refused(shared, gat
     failed, text = _outcome(_run(shared, scenario))
 
     assert failed and "no longer a member of this workspace" in text
+
+
+def test_a_request_whose_tenant_is_not_the_revisions_tenant_resolves_to_no_audience(shared, gateway, resolved):
+    async def scenario(client):
+        return await _mcp(client, gateway, ALICE, 5, "bootstrap", {"operation": {"kind": "instructions", "profile": "compact"}},
+                          tenant_id=OWNER)
+
+    _run(shared, scenario)
+
+    assert [(who.audience_id, who.resolved) for who in resolved] == [(principal_module.MOST_RESTRICTIVE_AUDIENCE, False)]
+
+
+def test_a_cell_that_has_not_registered_its_vault_serves_no_content(shared, monkeypatch, gateway):
+    # The revision is read from the vault the server registered; without one no record can say who may act.
+    monkeypatch.setattr(workspace_members, "_SERVING_ROOT", None)
+
+    async def scenario(client):
+        return await _mcp(client, gateway, OWNER, 5, "bootstrap", {"operation": {"kind": "instructions", "profile": "compact"}})
+
+    failed, text = _outcome(_run(shared, scenario))
+
+    assert failed and "cannot be read" in text
 
 
 def test_a_member_is_unavailable_on_a_cell_that_has_applied_no_revision(vault, switched, gateway):

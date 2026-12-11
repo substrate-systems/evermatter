@@ -23,13 +23,13 @@ from typing import Any
 
 import jwt
 
-from .. import cloud_cell, cloud_origin, state_paths
+from .. import cloud_cell, cloud_origin, reserved_paths, state_paths
 from ..state_record_file import RecordUnreadable, read_line, write_atomic
 from . import policy
 from .authorization_request import AuthorizationContextUnavailable
 
 AUDIENCE = "evermatter-membership-revision"
-RECORD_NAME = ".membership-revision"
+RECORD_NAME = reserved_paths.MEMBERSHIP_REVISION_NAME
 OWNER_ROLE = "owner"
 # The revision protocol fixes these roles and code implements each one (the owner role keeps the owner audience,
 # every other role is its own audience), so they are not a vocabulary a deployment edits.
@@ -161,10 +161,19 @@ def _verified(body: bytes) -> Revision:
     return _revision(claims)
 
 
+# The server registers the vault it serves, so the membership record is read from the same root that holds the
+# content. A second source (the environment, a flag) could name another vault and serve it as the owner's.
+_SERVING_ROOT: Path | None = None
+
+
+def register_serving_root(vault_root: Path) -> None:
+    global _SERVING_ROOT
+    _SERVING_ROOT = Path(vault_root)
+
+
 def serving_root() -> Path | None:
-    """The one vault this cell serves, or None when no vault is configured."""
-    configured = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
-    return Path(configured) if configured else None
+    """The one vault this cell serves, or None before the server has registered it."""
+    return _SERVING_ROOT
 
 
 def record_path(vault_root: Path) -> Path:
@@ -176,10 +185,8 @@ _PARSED: OrderedDict[Path, tuple[tuple[int, int, int], Revision]] = OrderedDict(
 _PARSED_LOCK = threading.Lock()
 
 
-def applied(vault_root: Path | None) -> Revision | None:
+def applied(vault_root: Path) -> Revision | None:
     """The applied revision, or None when the cell has none; an unreadable record is unavailable, never None."""
-    if vault_root is None:
-        return None
     path = record_path(vault_root)
     try:
         info = os.lstat(path)

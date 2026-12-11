@@ -170,8 +170,9 @@ _RECENT: dict[tuple[str, str, str], list[str]] = {}
 _PROCESS_KEY = f"process:{uuid.uuid4().hex}"
 
 #: `mcp_retry_scope()` tiers stable enough to key a ledger on. `session:` is not
-#: stable under `stateless_http=True`, and `None` is not a scope at all.
-_STABLE_SCOPE_PREFIXES = ("principal:", "bearer:")
+#: stable under `stateless_http=True`, and `None` is not a scope at all. `member:`
+#: names one workspace member's actor and work context, so it is as stable as a verified subject.
+_STABLE_SCOPE_PREFIXES = ("principal:", "bearer:", "member:")
 
 _MAX_REF_CHARS = 256
 
@@ -191,10 +192,12 @@ class _RegistryPage(NamedTuple):
 def ledger_key(vault_root: Path | None = None) -> tuple[str, str, str] | None:
     """`(scope, client, vault)`, or None when this caller must not be keyed.
 
-    Four tiers, and each is a different answer rather than a degraded one:
+    Five tiers, and each is a different answer rather than a degraded one:
 
     - `principal:<hash>` over HTTP is a verified OAuth subject, stable across a
       token refresh. The intended key.
+    - `member:<hash>` over HTTP is a signed workspace member's actor and work
+      context, stable like `principal:`.
     - `bearer:<hash>` over HTTP is a hash of the credential itself, so a refresh
       mints a new key and re-arms the caller once. Accepted, with that cost.
     - `session:<id>` or no scope over HTTP is not stable under

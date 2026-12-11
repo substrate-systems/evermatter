@@ -493,7 +493,12 @@ def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
     request_origin = cloud_origin.current()
     if request_origin is not None and request_origin.origin.cell_id != cell_id:
         return most_restrictive_principal(surface=surface)
-    applied = workspace_members.applied(workspace_members.serving_root())
+    root = workspace_members.serving_root()
+    if root is None:
+        raise workspace_members.unreadable()  # no vault is registered, so no revision can say who may act
+    applied = workspace_members.applied(root)
+    if applied is not None and request_origin is not None and request_origin.origin.tenant_id != applied.tenant:
+        return most_restrictive_principal(surface=surface)
     member = request_origin.member if request_origin is not None else None
     if member is None:
         if applied is not None and len(applied.members) > 1:

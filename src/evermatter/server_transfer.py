@@ -1608,6 +1608,8 @@ class _CloudOriginalDownloadResponse(Response):
                     extensions = {key: value for key, value in scope.get("extensions", {}).items() if key != "http.response.pathsend"}
                     await response({**scope, "extensions": extensions}, receive, checked_send)
         except authorization_request.AuthorizationContextUnavailable as error:
+            if started:
+                raise  # the answer's headers are out; a second response would corrupt the stream
             # The member cannot act in the workspace now: the message says whether to retry or that access ended.
             await JSONResponse({"code": error.code, "reason": str(error)},
                                status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})(scope, receive, send)
