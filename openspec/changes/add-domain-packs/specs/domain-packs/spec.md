@@ -510,6 +510,14 @@ The upgrade run SHALL write a part only when the confirmed plan marks that part 
 - **WHEN** a new version adds a field to an installed skill that the page writer refuses on edit
 - **THEN** the upgrade holds that skill and finishes with the pack installed
 
+### Requirement: Export reads a name however it is joined
+
+Export SHALL read each string and each YAML key with every character that is not a letter, a digit or whitespace as a space, and SHALL match a name of two words or more that nothing separates, so a name inside a folder path, an id slug, a dotted file name, a possessive or an address is found as a name written in prose is. A one-word name of the owner SHALL be matched in the case it is registered in, and the result's `not_covered` SHALL say so.
+
+#### Scenario: A run-together owner name
+- **WHEN** a selected skill's body holds the owner's two-word name with nothing between the words
+- **THEN** export refuses with an `owner_name` finding
+
 ### Requirement: Disable does not depend on the kept source
 
 Disable SHALL NOT depend on the kept source, so a missing or unverifiable kept source never leaves a skill on. When a created skill keeps a status that the owner set by hand, the result SHALL say that the skill stays on.
@@ -562,7 +570,6 @@ Export SHALL list, each with an id: a URL in prose or a YAML string value; a lit
 
 Export SHALL run the existing name-mention matcher over prose and over every string value in frontmatter and manifest YAML, a skill's `description` included. It SHALL select the pages whose names it matches by the `self_identity` entity-type attribute, never by entry keys.
 
-The matcher SHALL also read each string with every character that is not a letter, a digit or whitespace as a space, and SHALL match a name of two words or more that nothing separates, so a name inside a folder path, an id slug, a dotted file name, a possessive or an address is found as a name written in prose is. It SHALL read the YAML keys as well as the values.
 
 #### Scenario: The owner's name in a folder path refuses the export
 - **WHEN** a selected skill sits in a folder named for the owner, or its id is a slug of the owner's name
