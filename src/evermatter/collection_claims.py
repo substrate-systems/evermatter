@@ -21,7 +21,7 @@ import datetime as dt
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .context_refs import parse_ref
@@ -82,8 +82,19 @@ def matched_claims(observed: frozenset[str], claims: frozenset[str]) -> frozense
     term can be a compound that holds the claim. Only there: in a spaced
     script a claim inside a longer word is a fragment, not the word.
     """
+    return _matched_in(observed, _compounds(observed), claims)
+
+
+def _compounds(observed: frozenset[str]) -> tuple[str, ...]:
+    """The observation's unspaced terms, which may hold an unspaced claim inside them."""
+    return tuple(term for term in observed if _unspaced(term))
+
+
+def _matched_in(
+    observed: frozenset[str], compounds: tuple[str, ...], claims: frozenset[str]
+) -> frozenset[str]:
+    """`matched_claims` with the observation's compounds found once for every target."""
     matched = observed & claims
-    compounds = [term for term in observed if _unspaced(term)]
     if not compounds:
         return matched
     return matched | frozenset(
@@ -249,9 +260,38 @@ def _has_subject_signal(
     return bool(_distinctive_matched_terms(matched, frequency, total_targets))
 
 
+@dataclass(frozen=True, slots=True)
+class RoutingCorpus:
+    """Routing targets with each one's claims normalised and their frequency counted once.
+
+    `route` needs both for every observation it routes, and both depend only on
+    the targets. A caller that routes many observations against one set of
+    targets builds this once and passes it to `route` in place of the targets.
+    It iterates as its targets.
+    """
+
+    targets: tuple[RoutingTarget, ...]
+    claims: tuple[frozenset[str], ...]
+    frequency: Counter[str]
+
+    @classmethod
+    def of(cls, targets: Iterable[RoutingTarget]) -> RoutingCorpus:
+        if isinstance(targets, RoutingCorpus):
+            return targets
+        listed = tuple(targets)
+        claims = tuple(normalize_terms(target.claims) for target in listed)
+        return cls(listed, claims, _claim_document_frequency(claims))
+
+    def __iter__(self) -> Iterator[RoutingTarget]:
+        return iter(self.targets)
+
+    def __len__(self) -> int:
+        return len(self.targets)
+
+
 def route(
     terms: Iterable[str],
-    targets: Iterable[RoutingTarget],
+    targets: Iterable[RoutingTarget] | RoutingCorpus,
     *,
     facets: Mapping[str, Iterable[object]] | None = None,
 ) -> dict[str, object] | None:
@@ -268,18 +308,20 @@ def route(
     """
     raw_terms = [str(value) for value in terms]
     normalized = normalize_terms(raw_terms)
-    targets = list(targets)
+    compounds = _compounds(normalized)
+    corpus = RoutingCorpus.of(targets)
+    target_claims = list(zip(corpus.targets, corpus.claims, strict=True))
     observed = normalize_match(facets)
     declared = sorted(
         (
             (
                 len(evidence),
-                len(matched_claims(normalized, normalize_terms(target.claims))),
+                len(_matched_in(normalized, compounds, claims)),
                 target.collection,
                 target,
                 evidence,
             )
-            for target in targets
+            for target, claims in target_claims
             if (evidence := matched_predicates(target, observed)) is not None
         ),
         key=lambda row: (-row[0], -row[1], row[2]),
@@ -298,13 +340,12 @@ def route(
             "natural_key": list(target.natural_key),
             "strength": "strong",
         }
-    target_claims = [(target, normalize_terms(target.claims)) for target in targets]
     # Distinctiveness is judged against every target, contradicted or not, so
     # excluding a collection never makes a shared term look rarer than it is.
-    frequency = _claim_document_frequency([claims for _, claims in target_claims])
+    frequency = corpus.frequency
     total_targets = len(target_claims)
     open_targets = [
-        (target, claims, matched_claims(normalized, claims))
+        (target, claims, _matched_in(normalized, compounds, claims))
         for target, claims in target_claims
         if not contradicts(target, observed)
     ]
