@@ -373,9 +373,9 @@ def validate_case(case: dict) -> None:
     fault = case.get("save_fault")
     if fault is not None and (
         case.get("transport") != "http"
-        or fault.get("mode") not in save_fault.MODES
-        or fault["mode"] == "refused"
+        or fault.get("mode") not in save_fault.AUTHORABLE_MODES
         or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
+        or (fault["mode"] == "read_first_hold" and not isinstance(case.get("seed"), dict))
         or fault.get("then", "refused") != "refused"
         or ("then" in fault and fault["mode"] != "busy")
         or ("refusal" in fault and (
@@ -386,8 +386,9 @@ def validate_case(case: dict) -> None:
         ))
     ):
         raise SystemExit(
-            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.MODES[:2]}; busy takes "
-            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation"
+            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.AUTHORABLE_MODES}; busy takes "
+            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation. "
+            "`read_first_hold` needs one seeded note."
         )
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
@@ -1664,6 +1665,8 @@ def seed_unit(
     if store:
         record["store"] = store.enrol(vault, arm_env)
         arm_side = partial(run_arm_side, arm, root, arm_env=store.environment(arm_env))
+    if case.get("save_fault", {}).get("mode") == "outcome_unknown":
+        arm_side("prepare_intake", str(vault))
     if reads_sources(case):
         before = arm_side("sources", str(vault))
         record["sources_before"] = [row["path"] for row in before["sources"]]
@@ -1841,7 +1844,10 @@ def play_claude(
         mcp.write_text(json.dumps({"mcpServers": {"exomem": server}}))
         if "save_fault" in case:
             # Armed on a warm server, so the warm-up's own calls can never take the fault.
-            save_fault.arm(root, case["save_fault"])
+            fault = case["save_fault"]
+            if fault["mode"] == "read_first_hold":
+                fault = {**fault, "target": case["seed"]["title"]}
+            save_fault.arm(root, fault)
         started = time.monotonic()
         for number, (session_turns, session_id, session_env) in enumerate(sessions):
             if number and withholder:

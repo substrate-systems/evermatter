@@ -134,7 +134,7 @@ def busy_total():
     from evermatter import metrics
 
     return sum(counter["value"] for counter in metrics.snapshot()["counters"]
-               if counter["name"] == "exomem_mutation_busy_total")
+               if counter["name"] == "evermatter_mutation_busy_total")
 
 
 def store_meta(root):

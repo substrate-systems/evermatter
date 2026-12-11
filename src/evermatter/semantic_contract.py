@@ -3128,7 +3128,7 @@ def _observe_census_walk(elapsed_ms: float, outcome: str) -> None:
     """
     try:
         metrics.observe_duration_ms(
-            "exomem_corpus_census_walk_ms",
+            "evermatter_corpus_census_walk_ms",
             elapsed_ms,
             {"caller": current_call_context(), "outcome": outcome},
         )
@@ -5114,7 +5114,7 @@ def _build_and_admit_corpus_context(root: Path, cache_key: tuple[str, str]) -> b
         build_ms = (time.perf_counter() - started) * 1000.0
         # Keep the publisher's full-build cost visible independently of warmup.
         metrics.observe_duration_ms(
-            "exomem_corpus_build_ms",
+            "evermatter_corpus_build_ms",
             build_ms,
             {"caller": current_call_context(), "outcome": "populate"},
         )
@@ -5888,7 +5888,7 @@ def _build_corpus_context_with_census(
                         # No changed page: only the store revision moved, as a commit of no page
                         # that a build reads moves it. The context stands for the new census.
                         if changed_paths:
-                            _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
+                            _record_store_thread_corpus_work(root, "evermatter_store_thread_corpus_reconciles_total")
                         context = entry[1] if not changed_paths else _reconcile_markdown_delta(
                             root,
                             entry[1],
@@ -6036,7 +6036,7 @@ def _build_corpus_context_with_census(
                     join_deadline=join_deadline,
                 )
         started = time.perf_counter()
-        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_builds_total")
+        _record_store_thread_corpus_work(root, "evermatter_store_thread_corpus_builds_total")
         context = _build_corpus_context_uncached(
             root,
             candidate=candidate,
@@ -6045,7 +6045,7 @@ def _build_corpus_context_with_census(
         )
         build_ms = (time.perf_counter() - started) * 1000.0
         metrics.observe_duration_ms(
-            "exomem_corpus_build_ms",
+            "evermatter_corpus_build_ms",
             build_ms,
             {"caller": current_call_context(), "outcome": "rebuild"},
         )
@@ -6073,7 +6073,7 @@ def _build_corpus_context_with_census(
                         stable_census = None
                         break
                     if changed_paths:
-                        _record_store_thread_corpus_work(root, "exomem_store_thread_corpus_reconciles_total")
+                        _record_store_thread_corpus_work(root, "evermatter_store_thread_corpus_reconciles_total")
                         context = _reconcile_markdown_delta(
                             root,
                             context,

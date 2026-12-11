@@ -616,12 +616,12 @@ def test_governance_wire_characterization_runs_every_registered_route() -> None:
     command = job["steps"][-1]["run"]
     assert "--python 3.13" in command
     assert "tests/test_governance_projection_wire_gate.py" in command
-    assert job["steps"][-1]["env"]["EXOMEM_GOVERNANCE_TIMING_ROUTE"] == (
+    assert job["steps"][-1]["env"]["EVERMATTER_GOVERNANCE_TIMING_ROUTE"] == (
         "${{ matrix.route }}"
     )
-    assert job["steps"][-1]["env"]["EXOMEM_DISABLE_EMBEDDINGS"] == "1"
-    assert job["steps"][-1]["env"]["EXOMEM_DISABLE_CLIP"] == "1"
-    assert job["steps"][-1]["env"]["EXOMEM_DISABLE_RANKING"] == "1"
+    assert job["steps"][-1]["env"]["EVERMATTER_DISABLE_EMBEDDINGS"] == "1"
+    assert job["steps"][-1]["env"]["EVERMATTER_DISABLE_CLIP"] == "1"
+    assert job["steps"][-1]["env"]["EVERMATTER_DISABLE_RANKING"] == "1"
 
 
 def test_governance_vector_cpu_wire_characterization_is_exact() -> None:
@@ -650,15 +650,15 @@ def test_governance_vector_cpu_wire_characterization_is_exact() -> None:
     assert "--python 3.13" in command
     assert "tests/test_governance_projection_wire_gate.py" in command
     assert step["env"] == {
-        "EXOMEM_GOVERNANCE_TIMING_PROFILE": "vectors-cpu-torch-v1",
+        "EVERMATTER_GOVERNANCE_TIMING_PROFILE": "vectors-cpu-torch-v1",
         # The profile certifies the English torch model hosted cells serve.
-        "EXOMEM_RECALL_MODEL": "BAAI/bge-base-en-v1.5",
-        "EXOMEM_GOVERNANCE_TIMING_ROUTE": "${{ matrix.route }}",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_DISABLE_CLIP": "1",
-        "EXOMEM_DISABLE_RANKING": "1",
-        "EXOMEM_DEVICE": "cpu",
-        "EXOMEM_EMBED_BACKEND": "torch",
+        "EVERMATTER_RECALL_MODEL": "BAAI/bge-base-en-v1.5",
+        "EVERMATTER_GOVERNANCE_TIMING_ROUTE": "${{ matrix.route }}",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+        "EVERMATTER_DISABLE_CLIP": "1",
+        "EVERMATTER_DISABLE_RANKING": "1",
+        "EVERMATTER_DEVICE": "cpu",
+        "EVERMATTER_EMBED_BACKEND": "torch",
         "OMP_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
         "PYTHONDONTWRITEBYTECODE": "1",

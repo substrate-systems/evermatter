@@ -57,6 +57,7 @@ from epistemic.journeys.f27_replay import (
     refuse_unsafe_out_dir,
 )
 
+from evermatter.env_compat import SETTING_PREFIXES
 from membench.ids import stable_id
 from membench.utility.schema import CONTEXT_ACTIVATION_VARIANTS
 
@@ -352,7 +353,7 @@ def context_activation_turn_argv(
         # no Exomem installed would present. Without this, A5's oracle
         # ceiling could also search memory, contaminating it as an
         # independent ceiling estimate.
-        env = {key: value for key, value in floor.items() if not key.startswith("EVERMATTER_")}
+        env = {key: value for key, value in floor.items() if not key.startswith(SETTING_PREFIXES)}
     else:
         env = arm_environment(floor, arm=arm, workdir=workdir, vault=workdir / "vault")
 

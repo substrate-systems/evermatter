@@ -405,7 +405,7 @@ def require_unreserved(
 def reserved_names(vault_root: Path, folder_rel: str) -> frozenset[str]:
     """The name keys (`reservation_key` plus `.md`) of claimed prior paths in `folder_rel`.
 
-    `unique_path` compares a candidate file name by the same key.
+    `unique_path` folds these keys to NFKC, as it does a candidate's, before it compares them.
     """
     return current(vault_root).names_in(folder_rel)
 

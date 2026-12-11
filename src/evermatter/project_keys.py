@@ -590,13 +590,19 @@ class InvalidProjectFolderError(ValueError):
 def require_portable_folder(folder: object) -> str:
     """`folder` when it is the name the vault's own writer would give it, else refuse.
 
-    The rule is the note writer's (`vault.corrected_title_name`): one segment, NFC, no character
+    The rule is the note writer's (`vault.corrected_title_name`): one segment, NFKC, no character
     a platform or the wikilink grammar refuses, no leading dot, no trailing dot or space, and no
-    reserved device name.
+    reserved device name. A refusal names the spelling the writer would use, when there is one.
     """
-    if not isinstance(folder, str) or not folder or corrected_title_name(folder).name != folder:
+    if not isinstance(folder, str) or not folder:
         raise InvalidProjectFolderError(
             f"INVALID_PROJECT_FOLDER: project folder {folder!r} is not one portable folder name"
+        )
+    portable = corrected_title_name(folder).name
+    if portable != folder:
+        hint = f"; name it {portable!r} instead" if portable else ""
+        raise InvalidProjectFolderError(
+            f"INVALID_PROJECT_FOLDER: project folder {folder!r} is not one portable folder name{hint}"
         )
     return folder
 
@@ -673,7 +679,7 @@ def _closest_existing_key(
 def _bootstrap_registry_text() -> str:
     lines = [
         "# Project keys for research-notes and cross-cutting projects: list.",
-        "# exomem loads this at startup and auto-appends new keys on use.",
+        "# Evermatter loads this at startup and auto-appends new keys on use.",
         "",
         "projects:",
     ]
@@ -773,7 +779,7 @@ def plan_project_keys(
         # A caller may name the folder, so it is written as a quoted scalar.
         folder = yaml.safe_dump(item.folder, default_style='"', allow_unicode=True, width=1 << 16)
         text += (
-            "\n  # auto-registered by exomem\n"
+            "\n  # auto-registered by evermatter\n"
             f"  {item.key}:\n"
             f"    folder: {folder.strip()}\n"
             f"    category: {item.category}\n"

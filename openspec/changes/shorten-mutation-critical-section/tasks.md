@@ -62,7 +62,7 @@
       boundary acquisition in `commit_creation`, guarded by
       `EXOMEM_DISABLE_EMBEDDINGS` + `readiness.should_defer("embeddings")`,
       failures swallowed.
-- [x] 3.4 `exomem_prevalidated_commit_total{outcome=...}` counter + the
+- [x] 3.4 `evermatter_prevalidated_commit_total{outcome=...}` counter + the
       `prevalidated_commit` cataloged log event, emitted from
       `relation_review.commit_prepared_creation_draft`'s in-lock `_attempt`
       call site.
@@ -155,7 +155,7 @@
       box cannot run them).
       Evidence: PR #327 merged with the full suite, product end-to-end and golden gate checks green on Linux CI.
 - [ ] 6.4 Live smoke after merge + deploy: induce a `remember` under a
-      slow/cold validator and confirm `exomem_boundary_hold_ms` and the
+      slow/cold validator and confirm `evermatter_boundary_hold_ms` and the
       mutation journal show a narrowed hold, not the pre-change multi-minute
       one.
 
@@ -234,7 +234,7 @@ authority and can be rolled back independently.
       held boundary all commit once with no `MUTATION_BUSY`; an overdue holder
       and an exhausted wait refuse with a `cause`. `LeaseManager` waits in
       arrival order (`_FairCaptureQueue`) around `idempotency.run`.
-- [ ] 10.3 Live: after deploy, `exomem_mutation_busy_total` stays flat under
+- [ ] 10.3 Live: after deploy, `evermatter_mutation_busy_total` stays flat under
       maximal capture and `contention_absorbed` log rows show the waits.
       Partial evidence, ordinary traffic only: on the installed service, 2026-11-09 07:39 to 15:48 UTC, none of 182 write calls reached its caller with `MUTATION_BUSY`, and one `contention_absorbed` row shows a wait.
       Maximal capture was not exercised, so this stays open.

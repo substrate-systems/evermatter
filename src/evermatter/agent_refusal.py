@@ -346,7 +346,7 @@ def reply(
     producer_message = None
     producer_remediation = None
     wait_seconds = None
-    cloud_unknown = False
+    unknown_outcome = False
     if code in _COMPOSED_REFUSALS:
         producer_message = message
         producer_remediation = fix or None
@@ -364,14 +364,13 @@ def reply(
         if default_after is not None:
             wait_seconds = _after_seconds(refusal) or default_after
     if code == "MUTATION_OUTCOME_UNKNOWN":
-        from . import write_intake_kept
-
-        cloud_unknown = not write_intake_kept.person_parts_on()
-        if cloud_unknown:
-            producer_remediation = None
-            patch, call = None, None
-            if not refusal.get("fate"):
-                fix = write_intake_kept.cloud_unknown_help(listed=False)
+        # One next step on every cell (OpenSpec settle-unknown-save-outcomes, decision 7): the seam's fate carries it
+        # for a save that the intake keeps, and a call that it cannot keep leads with the producer's read. A reply
+        # that runs nothing builds no retry.
+        unknown_outcome = True
+        patch, call = None, None
+        if not refusal.get("fate"):
+            fix = producer_remediation or ""
     if partly_saved:
         # The keeper supplies the remaining files' fate. A full resend includes spent handles.
         patch, call, fix = None, None, ""
@@ -389,8 +388,8 @@ def reply(
             retry = {"tool": tool, "arguments": _without_nulls(spelled)}
         except ValueError:
             retry = None
-    after = None if cloud_unknown or partly_saved else _after_seconds(refusal) or wait_seconds
-    if retry is None and not (cloud_unknown or partly_saved) and (
+    after = None if unknown_outcome or partly_saved else _after_seconds(refusal) or wait_seconds
+    if retry is None and not (unknown_outcome or partly_saved) and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None
     ):
         # A refusal that advises a wait (`retry_after_ms`) is retryable by definition: warming
@@ -419,9 +418,9 @@ def reply(
         message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
-    diagnostics = {}
+    diagnostics = dict(kept_diagnostics)
     if code in _COMPOSED_REFUSALS:
-        diagnostics = _busy_diagnostics(refusal)
+        diagnostics.update(_busy_diagnostics(refusal))
         if producer_message:
             diagnostics["producer_message"] = producer_message
         if producer_remediation:
@@ -430,7 +429,6 @@ def reply(
         if isinstance(kept, Mapping) or kept == "unavailable":
             # A busy answer's reply is the same envelope with no new field: what was kept rides in the diagnostics.
             (diagnostics if busy_answer else body)["kept"] = kept
-        diagnostics.update(kept_diagnostics)
     if diagnostics:
         body["diagnostics"] = diagnostics
     if retry is not None:

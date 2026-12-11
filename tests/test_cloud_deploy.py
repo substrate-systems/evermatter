@@ -40,12 +40,13 @@ ENV = {
     "GITHUB_REPOSITORY": "example-owner/example-repo",
     "GITHUB_API_URL": "https://api.github.test",
     "GH_TOKEN": "github-token-that-must-never-be-printed",
-    "EXOMEM_SUBSTRATE_URL": "https://app.example.test",
-    "EXOMEM_DEPLOY_TOKEN": DEPLOY_TOKEN,
-    "EXOMEM_CLOUD_DEPLOY_ALERT_URL": ALERT_URL,
+    "EVERMATTER_SUBSTRATE_URL": "https://app.example.test",
+    "EVERMATTER_DEPLOY_TOKEN": DEPLOY_TOKEN,
+    "EVERMATTER_CLOUD_DEPLOY_ALERT_URL": ALERT_URL,
     "CLOUD_DEPLOY_POLL_INTERVAL_SECONDS": "15",
     "CLOUD_DEPLOY_POLL_TIMEOUT_SECONDS": "600",
 }
+ENV_WITHOUT_SETTINGS = {name: value for name, value in ENV.items() if "DEPLOY" not in name and "SUBSTRATE" not in name}
 # The run's clock: two hours after the newest recorded release's publish time (2026-11-10T09:00:00Z).
 NOW = datetime(2026, 11, 10, 11, 0, tzinfo=UTC)
 # What a run that finds no lag sends once it has read the view: `cloud-release-behind` and `cloud-cell-pinned`, both resolved.
@@ -520,10 +521,32 @@ def test_a_pin_count_that_substrate_does_not_report_sends_nothing_and_says_so(ca
 def test_without_its_deploy_token_the_workflow_does_nothing(capsys) -> None:
     recorded = Recorded(["substrate_rollout_behind"])
 
-    code, log, _ = _run(recorded, capsys, env={**ENV, "EXOMEM_DEPLOY_TOKEN": ""})
+    code, log, _ = _run(recorded, capsys, env={**ENV, "EVERMATTER_DEPLOY_TOKEN": ""})
 
     assert (code, recorded.calls) == (0, [])
     assert "CLOUD_DEPLOY_NOT_CONFIGURED" in log
+
+
+def test_an_environment_that_still_sets_the_earlier_names_configures_the_run() -> None:
+    """Defect: the rename drops the earlier names, so a shell or job that sets them runs unconfigured and succeeds."""
+    earlier = {"EXOMEM_SUBSTRATE_URL": "https://app.example.test/", "EXOMEM_DEPLOY_TOKEN": DEPLOY_TOKEN,
+               "EXOMEM_CLOUD_DEPLOY_ALERT_URL": ALERT_URL}
+
+    settings = cloud_deploy.Settings.from_env({**ENV_WITHOUT_SETTINGS, **earlier})
+
+    assert (settings.substrate_url, settings.deploy_token, settings.alert_url) == (
+        "https://app.example.test", DEPLOY_TOKEN, ALERT_URL)
+
+
+def test_two_different_values_for_the_deploy_token_stop_the_run_without_printing_either(capsys) -> None:
+    """Defect: one name silently wins, so the run sends the release to the wrong Substrate or with the wrong token."""
+    recorded = Recorded(["substrate_rollout_behind"])
+
+    code, log, _ = _run(recorded, capsys, env={**ENV, "EXOMEM_DEPLOY_TOKEN": "another-token-value"})
+
+    assert (code, recorded.calls) == (1, [])
+    assert "cloud-deploy: SETTING_CONFLICT EVERMATTER_DEPLOY_TOKEN and EXOMEM_DEPLOY_TOKEN" in log
+    assert DEPLOY_TOKEN not in log and "another-token-value" not in log
 
 
 def test_the_gate_globs_select_the_chart_and_controller_build_inputs() -> None:

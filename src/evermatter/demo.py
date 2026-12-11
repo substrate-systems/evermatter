@@ -69,7 +69,7 @@ def _materialize_vault(override: Path | None) -> tuple[Path, bool]:
     packaged sample (never the package dir itself). Returns (vault, is_temp)."""
     if override is not None:
         return override, False
-    tmp = Path(tempfile.mkdtemp(prefix="exomem-demo-"))
+    tmp = Path(tempfile.mkdtemp(prefix="evermatter-demo-"))
     shutil.copytree(SAMPLE_VAULT / SAMPLE_WRAPPER, tmp / SAMPLE_WRAPPER)
     return tmp, True
 

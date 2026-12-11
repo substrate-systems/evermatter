@@ -13,7 +13,7 @@ import json
 import logging
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import access, privacy_log, reserved_paths
@@ -54,19 +54,52 @@ class DirectoryEntry:
 
 
 @dataclass
+class SkippedEntry:
+    """An entry the listing could not open, so it is missing from `entries`."""
+
+    name: str
+    path: str  # vault-relative POSIX
+    code: str
+
+    def as_dict(self) -> dict:
+        return {"name": self.name, "path": self.path, "code": self.code}
+
+
+@dataclass
 class ListDirectoryResult:
     path: str
     entries: list[DirectoryEntry]
     #: More visible entries follow this page; always False for a whole listing.
     truncated: bool = False
+    #: Entries that the caller may see but that could not be opened. A listing with any is partial.
+    skipped: list[SkippedEntry] = field(default_factory=list)
+    #: A read failed for an entry the listing can report without giving its name.
+    unnamed_failure: bool = False
+    unnamed_unsafe_name: bool = False
     #: False when the caller deferred the owner's terminal egress pass (`release_pass=False`) and owes it on `entries`.
     released: bool = True
+    resume_after: tuple[int, str, str] | None = None
 
     def as_dict(self) -> dict:
-        return {
+        payload: dict = {
             "path": self.path,
             "entries": [e.as_dict() for e in self.entries],
         }
+        if self.unnamed_failure or self.skipped:
+            count = len(self.skipped)
+            if self.unnamed_failure:
+                outcome = "This listing is partial. Some entries could not be opened."
+            else:
+                outcome = (
+                    f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} "
+                    f"could not be opened, so {'it is' if count == 1 else 'they are'} missing from it."
+                )
+            if self.unnamed_unsafe_name or any(entry.code == "UNSAFE_NAME" for entry in self.skipped):
+                outcome += " Rename files with unsafe names on disk before opening them."
+            payload = {"outcome": outcome, **payload}
+            if self.skipped:
+                payload["diagnostics"] = {"skipped_entries": [entry.as_dict() for entry in self.skipped]}
+        return payload
 
 
 @dataclass
@@ -83,14 +116,13 @@ def entry_sort_key(entry_type: str, path: str) -> tuple[int, str, str]:
     return (0 if entry_type == "directory" else 1, path.lower(), path)
 
 
-def encode_cursor(listing: str, recursive: bool, last: DirectoryEntry) -> str:
+def encode_cursor(listing: str, recursive: bool, last: tuple[int, str, str]) -> str:
     """An opaque continuation after `last`, bound to one listing.
 
     It carries only a path the caller already received, so it is not signed: a
     forged cursor can only start this listing at another point of the folder.
     """
-    payload = {"v": 1, "path": listing, "recursive": recursive,
-               "after": list(entry_sort_key(last.type, last.path))}
+    payload = {"v": 1, "path": listing, "recursive": recursive, "after": list(last)}
     # ASCII escapes keep a name that is not valid UTF-8 encodable; it round-trips.
     raw = json.dumps(payload, separators=(",", ":")).encode("ascii")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -160,9 +192,10 @@ def _list_directory(
     after: tuple[int, str, str] | None,
     exclude: Callable[[str], bool] | None,
     release_pass: bool,
+    refill: bool = True,
 ) -> ListDirectoryResult:
     """`list_directory`'s listing, read in the snapshot that `list_directory` holds."""
-    from .governance import egress
+    from .governance import egress, lifecycle
 
     # A caller other than the owner lists what it may see: a withheld file is
     # not an entry, and a folder holding only withheld files reads as a folder
@@ -191,9 +224,15 @@ def _list_directory(
     if any(ownership.relevant("" if relative == "." else relative, ancestors=True)
            for relative in (rel_path, resolved_path)):
         ownership.current(vault_root)
-    keep = egress.cut_release_filter(vault_root, egress.restricted_release_filter(vault_root))
+    unavailable_before_release: set[str] = set()
+    keep = egress.cut_release_filter(vault_root, egress.restricted_release_filter(
+        vault_root, on_path_unavailable=unavailable_before_release.add,
+    ))
+    path_concealed = egress.browse_path_concealment(vault_root)
     if rel_path:
-        if keep is not None and _withheld_target(vault_root, rel_path, keep, include_hidden, collapsed):
+        if keep is not None and _withheld_target(
+            vault_root, rel_path, keep, include_hidden, collapsed, path_concealed=path_concealed,
+        ):
             raise ListDirectoryError(
                 code="NOT_FOUND", reason=f"path does not exist: {rel_path}"
             )
@@ -205,7 +244,11 @@ def _list_directory(
     def child_path(relative_path: str) -> str:
         return relative_path if not rel_path else f"{rel_path.rstrip('/')}/{relative_path}"
 
-    def listed(relative_path: str, is_dir: bool) -> bool:
+    omission_visibility = egress.browse_omission_visibility(vault_root)
+    # Keep one sort key for each kind of omission so lookahead does not report it on the wrong page.
+    first_omissions: dict[bool, tuple[int, str, str]] = {}
+
+    def eligible(relative_path: str) -> bool:
         parts = relative_path.split("/")
         if not recursive and len(parts) != 1:
             return False
@@ -216,31 +259,61 @@ def _list_directory(
             return False
         if exclude is not None and exclude(child_rel):
             return False
-        return keep is None or not _withheld_target(
-            vault_root, child_rel, keep, include_hidden, collapsed, is_dir=is_dir
+        return True
+
+    def remember_omission(relative: str, kind: str) -> None:
+        path = child_path(relative)
+        key = entry_sort_key(kind, path)
+        unsafe_name = reserved_paths.classify_logical(path).invalid_code == "UNSAFE_NAME"
+        first = first_omissions.get(unsafe_name)
+        if (first is None or key < first) and omission_visibility(path)[0]:
+            first_omissions[unsafe_name] = key
+
+    def listed(relative_path: str, is_dir: bool) -> bool:
+        if not eligible(relative_path):
+            return False
+        child_rel = child_path(relative_path)
+        if reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME":
+            _report, name_allowed = omission_visibility(child_rel)
+            if not name_allowed:
+                remember_omission(relative_path, "directory" if is_dir else "file")
+            return name_allowed
+        allowed = keep is None or not _withheld_target(
+            vault_root, child_rel, keep, include_hidden, collapsed, is_dir=is_dir,
+            path_concealed=path_concealed,
         )
+        if not allowed and child_rel in unavailable_before_release:
+            remember_omission(relative_path, "directory" if is_dir else "file")
+        return allowed
 
     truncated = False
+    selected: list[tuple[str, str]] = []
 
-    def released(batch: list[str]) -> list[str]:
+    def released(batch: list[tuple[str, str]]) -> list[tuple[str, str]]:
         # The owner's leaf keeps everything (`keep` is None), yet the terminal
         # egress pass still drops tombstoned pages, and every entry while
         # governance fails closed. A cursor names the page's last entry, so the
         # page holds only what that pass releases, decided by the pass itself.
         if keep is not None or not batch or not release_pass:
             return batch
+        unavailable: set[str] = set()
         payload = egress.filter_withheld_entries(
-            vault_root, {"entries": [{"path": child_path(relative)} for relative in batch]}
+            vault_root, {"entries": [{"path": child_path(relative)} for relative, _ in batch]},
+            on_path_unavailable=unavailable.add,
         )
         kept = {entry["path"] for entry in payload.get("entries") or ()}
-        return [relative for relative in batch if child_path(relative) in kept]
+        for relative, kind in batch:
+            path = child_path(relative)
+            if path in unavailable and path not in kept:
+                remember_omission(relative, kind)
+        return [candidate for candidate in batch if child_path(candidate[0]) in kept]
 
     def page(candidates: list[tuple[str, str]]) -> list[str]:
         # One visible entry past the page decides `truncated`, so a page that
         # ends exactly at the last entry reports no further page.
-        nonlocal truncated
-        chosen: list[str] = []
-        batch: list[str] = []
+        nonlocal truncated, selected
+        chosen: list[tuple[str, str]] = []
+        batch: list[tuple[str, str]] = []
         want = limit + 1
         for relative_path, kind in sorted(
             candidates, key=lambda candidate: entry_sort_key(candidate[1], child_path(candidate[0]))
@@ -249,7 +322,7 @@ def _list_directory(
                 continue
             if not listed(relative_path, kind == "directory"):
                 continue
-            batch.append(relative_path)
+            batch.append((relative_path, kind))
             if len(batch) >= want:
                 kept = released(batch)
                 chosen.extend(kept)
@@ -263,12 +336,26 @@ def _list_directory(
                 want = max(limit + 1 - len(chosen), 2 * dropped)
         chosen.extend(released(batch))
         truncated = len(chosen) > limit
-        return chosen[:limit]
+        selected = chosen[:limit]
+        return [relative for relative, _ in selected]
+
+    skipped: list[SkippedEntry] = []
+    skipped_candidates: dict[str, tuple[str, str]] = {}
+
+    def unreadable(relative_path: str, kind: str, code: str) -> None:
+        # A withheld or hidden entry is never named: `listed` hides it from `entries` the same way.
+        # The name is the entry's own path, not its content, so an unreadable page still shows it.
+        if listed(relative_path, kind == "directory"):
+            path = child_path(relative_path)
+            skipped.append(SkippedEntry(relative_path.rsplit("/", 1)[-1], path, code))
+            skipped_candidates[path] = (relative_path, kind)
+        elif code != "UNSAFE_NAME" and eligible(relative_path):
+            remember_omission(relative_path, kind)
 
     try:
         held_entries = reserved_paths.list_generic_tree(
             vault_root, rel_path or ".", recursive=recursive,
-            select=None if limit is None else page,
+            select=None if limit is None else page, entry_failed=unreadable,
         )
     except reserved_paths.ReservedPathLeafError:
         raise ListDirectoryError(
@@ -284,8 +371,50 @@ def _list_directory(
     ]
     entries.sort(key=lambda e: entry_sort_key(e.type, e.path))
 
+    if keep is None and skipped:
+        basis = egress.release_basis(vault_root)
+        if basis.withheld:
+            skipped = []
+        elif egress.policy_empty_without_writer(vault_root, basis.policy):
+            # An unrestricted owner can see the names without reading any content to classify it.
+            skipped = [entry for entry in skipped if not lifecycle.is_tombstoned_in(basis.tombstones, entry.path)]
+        else:
+            # Publish the count only after the terminal check of these paths.
+            payload = egress.filter_withheld_entries(vault_root, {"entries": [{"path": entry.path} for entry in skipped]})
+            allowed = {entry["path"] for entry in payload["entries"]}
+            for entry in skipped:
+                if entry.path not in allowed:
+                    remember_omission(*skipped_candidates[entry.path])
+            skipped = [entry for entry in skipped if entry.path in allowed]
+    # A failure discovered in the lookahead belongs to the page whose cursor reaches it.
+    last_selected = entry_sort_key(selected[-1][1], child_path(selected[-1][0])) if selected else None
+    omissions_here = {unsafe for unsafe, first in first_omissions.items()
+                      if not truncated or (last_selected is not None and first <= last_selected)}
+    skipped.sort(key=lambda entry: entry.path)
+    resume_after = None
+    if truncated:
+        # A page may end at an unreadable entry whose released name is in diagnostics.
+        visible = {entry.path for entry in entries} | {entry.path for entry in skipped}
+        resume_after = next(
+            (entry_sort_key(kind, child_path(relative)) for relative, kind in reversed(selected)
+             if child_path(relative) in visible),
+            None,
+        )
+        if resume_after is None and selected and refill:
+            # The entire cut lost release. Seek past it within this request, without publishing its path.
+            relative, kind = selected[-1]
+            later = _list_directory(
+                vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit,
+                after=entry_sort_key(kind, child_path(relative)), exclude=exclude, release_pass=release_pass,
+                refill=False,
+            )
+            later.unnamed_failure |= bool(omissions_here)
+            later.unnamed_unsafe_name |= True in omissions_here
+            return later
     return ListDirectoryResult(
-        path=rel_path, entries=entries, truncated=truncated, released=release_pass or keep is not None or limit is None,
+        path=rel_path, entries=entries, truncated=truncated, skipped=skipped,
+        unnamed_failure=bool(omissions_here), unnamed_unsafe_name=True in omissions_here,
+        released=release_pass or keep is not None or limit is None, resume_after=resume_after,
     )
 
 
@@ -322,15 +451,16 @@ def _withheld_target(
     include_hidden: bool,
     collapsed: dict[str, bool],
     *,
+    path_concealed: Callable[[str, bool], bool],
     is_dir: bool | None = None,
 ) -> bool:
     """True when the caller may not see this file, or anything in this folder.
 
     A folder is withheld when it holds at least one listable file the caller
     may not see and none it may: in a vault without those files the folder
-    would not exist. An empty folder, or one holding only unlisted files, is
-    listed as it always was. Files are decided lazily, in walk order, and the
-    walk stops at the first visible one.
+    would not exist. A folder with no listable files can still be withheld by
+    a scope that selects the folder itself. Files are decided lazily, in walk
+    order, and the walk stops at the first visible one.
     """
     if is_dir is None:
         from .vault_store import read
@@ -342,26 +472,38 @@ def _withheld_target(
     if cached is not None:
         return cached
     withheld_seen = False
-    result = False
+
+    def listable_file(relative_path: str) -> str | None:
+        if not _listable(relative_path.split("/"), include_hidden):
+            return None
+        child = f"{rel_path.rstrip('/')}/{relative_path}" if rel_path else relative_path
+        return None if access.refuse_if_excluded(vault_root, child) else child
+
+    def observe_unsafe_file(relative_path: str) -> None:
+        nonlocal withheld_seen
+        if not withheld_seen and (child := listable_file(relative_path)) is not None:
+            withheld_seen = path_concealed(child, False)
+
     try:
         # Names and kinds decide this; no file in the subtree is opened.
-        held = reserved_paths.list_generic_names(vault_root, rel_path or ".", recursive=True)
+        held = reserved_paths.list_generic_names(
+            vault_root, rel_path or ".", recursive=True, on_unsafe_file=observe_unsafe_file,
+        )
     except reserved_paths.ReservedPathLeafError:
         held = ()
+        withheld_seen = False
+    result = False
     for relative_path, kind in held:
         if kind == "directory":
             continue
-        parts = relative_path.split("/")
-        if not _listable(parts, include_hidden):
-            continue
-        child_rel = f"{rel_path.rstrip('/')}/{relative_path}" if rel_path else relative_path
-        if access.refuse_if_excluded(vault_root, child_rel):
+        child_rel = listable_file(relative_path)
+        if child_rel is None:
             continue
         if keep(child_rel):
             break
         withheld_seen = True
     else:
-        result = withheld_seen
+        result = withheld_seen or path_concealed(rel_path, True)
     collapsed[rel_path] = result
     return result
 

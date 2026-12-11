@@ -33,7 +33,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter import server as server_module
-from evermatter._hooks import exomem_capture_nudge as capture_hook
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
 SHAPES = ("public", "grouped")
 GROUPED_NAMES = frozenset({"record_memory", "plan_memory"})
@@ -365,7 +365,7 @@ def test_every_call_the_skill_shows_names_an_operation_that_door_carries() -> No
 
 def test_the_hook_stamps_exactly_the_write_selectors_of_the_surface() -> None:
     assert capture_hook._KB_WRITES == public_surface.write_selectors(), (
-        "restamp _KB_WRITES in exomem_capture_nudge.py from public_surface.write_selectors():\n"
+        "restamp _KB_WRITES in evermatter_capture_nudge.py from public_surface.write_selectors():\n"
         + "\n".join(f'    "{selector}",' for selector in public_surface.write_selectors())
     )
 

@@ -119,8 +119,8 @@ structurally impossible, not merely discouraged.
 | Field | Content |
 |---|---|
 | config source | file:line / URL for every competitor-side setting |
-| config authored by | competitor · exomem (disclosed) · shared harness |
-| exomem-authored glue | file list + LOC + endpoints + reviewer disposition |
+| config authored by | competitor · Evermatter (disclosed) · shared harness |
+| evermatter-authored glue | file list + LOC + endpoints + reviewer disposition |
 | asymmetries | enumerated, each with direction (favours whom) |
 | capability declarations | N/A, absent_by_design, unavailable counts |
 | readiness | verification method + evidence path (or readiness-unverifiable) |

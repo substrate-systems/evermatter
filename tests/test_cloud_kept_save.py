@@ -103,12 +103,17 @@ def test_cloud_caps_count_the_login_and_cell_and_do_not_expire_kept_inputs(cell,
 
 
 def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(cell, monkeypatch):
-    """The cell cannot promise a retry, settlement or removal after an uncertain writer outcome."""
+    """The agent can check an uncertain save while the cell still blocks decisions that need the owner."""
     key, app, vault = cell
     setup_ledger_collection(vault)
 
     def unknown(*_args, **_kwargs):
         raise writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001 - inject an uncertain claim result
+
+    def tells_the_agent_to_check(step: str) -> None:
+        assert "Read " in step and " once." in step
+        assert "If it holds this save, settle it as landed" in step
+        assert "If it does not, send the same call again, unchanged." in step
 
     async def scenario(client):
         async def call(tool, arguments):
@@ -121,21 +126,21 @@ def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(ce
         error = refused["error"]
         ref = error["kept"]["ref"]
         assert error["code"] == "MUTATION_OUTCOME_UNKNOWN"
-        assert "Check once" in error["message"] and "Nothing more is needed" in error["message"]
+        tells_the_agent_to_check(error["message"])
         assert "retry" not in error and "redeem" not in error["kept"]
 
         reviewed = await call("review_memory", {"mode": "queued-write", "ref": ref})
         assert reviewed["queued_write"]["committed"] is None
-        assert "Check once" in reviewed["user_summary"] and "Nothing more is needed" in reviewed["user_summary"]
+        tells_the_agent_to_check(reviewed["user_summary"])
         recall = await call("activate_context", {"turn": "Did the earlier record save land?"})
         assert "save_notice" not in recall
         (pending,) = recall["unsettled_writes"]["saves"]
         assert pending["ref"] == ref and pending["committed"] is None
-        assert "Check once" in pending["next_step"] and "stays listed as not confirmed" in pending["next_step"]
+        tells_the_agent_to_check(pending["next_step"])
         assert "redeem" not in pending and "resend" not in pending
         redeem = await call("manage_memory", _redeem(ref, {}))
         assert redeem["error"]["code"] == "KEPT_SAVE_NEEDS_OWNER"
-        assert "Check once" in redeem["error"]["message"]
+        tells_the_agent_to_check(redeem["error"]["message"])
 
         for decision in ({"action": "settle", "outcome": "not_landed"}, {"action": "dismiss"}):
             prepared = await call("triage_memory", {"item_id": ref, "why": "Check the save", **decision})

@@ -259,9 +259,11 @@ def test_a_local_run_rewrites_in_one_call_and_its_rollback_restores_the_notes(va
 
     previewed = commands.op_maintain_memory(vault, mode=REWRITE)
     assert previewed["dry_run"] is True and notes.snapshot() == original
-    # A plan_id applies a reviewed plan with dry_run=false inside a job, as every job mode does.
-    with pytest.raises(ValueError, match="INVALID_ARGUMENTS"):
-        commands.op_maintain_memory(vault, mode=REWRITE, plan_id="a-plan", why="move the key")
+    # A plan_id and why belong to a job. Outside one, each refusal names the one local route, so a caller
+    # that follows it does not get a second refusal that contradicts the first.
+    for arguments in ({"plan_id": "a-plan", "why": "move the key"}, {"why": "move the key"}):
+        with pytest.raises(ValueError, match="dry_run=false alone, so leave out plan_id and why"):
+            commands.op_maintain_memory(vault, mode=REWRITE, dry_run=False, **arguments)
     assert notes.snapshot() == original
 
     commands.op_maintain_memory(vault, mode=REWRITE, dry_run=False)

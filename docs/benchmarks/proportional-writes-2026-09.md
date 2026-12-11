@@ -7,7 +7,7 @@ dependencies. Existing background graph and due-state scans briefly yield while
 a foreground request runs for the same vault. Canonical file durability, source
 admission and publication proofs retain their existing boundaries.
 
-| Fixture notes | Exomem median | Basic Memory median | Time reduction |
+| Fixture notes | Evermatter median | Basic Memory median | Time reduction |
 |---|---:|---:|---:|
 | 3,800 | 8.57 s | 13.73 s | 37.6% |
 | 8,000 | 14.37 s | 18.53 s | 22.4% |
@@ -169,7 +169,7 @@ must not establish large-corpus comparative latency. Basic Memory
 is pinned to wheel version 0.23.2, SHA-256
 `a1679a16319d8a7fb9c0486033551a47dedc0fbae7f5da81444eb3c4bf0ccecb`.
 Its accepted-content storage and deferred file materialization differ from
-Exomem's file-durable commit boundary; the comparison therefore verifies final
+Evermatter's file-durable commit boundary; the comparison therefore verifies final
 exact reads and public search convergence for both products.
 
 ## Incomplete-index setup diagnosis
@@ -183,7 +183,7 @@ However, inspecting the run-owned stores exposed a setup defect:
 | Exomem | 3 | 3,802 in each run |
 | Basic Memory | 2 | 103 in each run |
 
-The two timed creations account for Exomem's additional rows. Basic Memory's
+The two timed creations account for Evermatter's additional rows. Basic Memory's
 sentinel could become searchable during its first indexing batch, allowing the
 workflow to start before most fixture notes entered its resolver and search
 index. The third Basic Memory run was interrupted when this defect was
@@ -226,7 +226,7 @@ runs. No 8,000-page observation began in this cohort.
 
 ## Background contention diagnosis
 
-Stack sampling during Exomem commits found private graph admission scans and
+Stack sampling during Evermatter commits found private graph admission scans and
 the initial due-state audit reading the corpus concurrently. Foreground CPU
 time was substantially below elapsed time. A disposable prototype pausing
 those scans for at most 50 ms per checkpoint during canonical commands took

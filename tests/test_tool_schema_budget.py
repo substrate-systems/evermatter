@@ -142,10 +142,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (rename-stored-identifiers-to-evermatter); the total rounds the merged wire up to 10.
 # save_episode's `about` names the page-ref shape and the refs it refuses, 26 B on 2026-12-09: agents had passed
 # project anchors and map refs there. The total rounds the merged wire up to 10.
+# `decide_review_item` explains that a read-first save needs a new request after the agent reports the target.
+# Its ceiling and the total round the resulting wire size up to 10.
 # `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
 # each identity a text names and to create the Entity of the one it is about, 191 B each (teach-linking-on-public-writes);
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
-TOTAL_BUDGET = 37_630
+TOTAL_BUDGET = 37_790
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -156,7 +158,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "add_record": 1580,
     "cancel_uploads": 600,
     "create_note": 2230,
-    "decide_review_item": 1030,
+    "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
