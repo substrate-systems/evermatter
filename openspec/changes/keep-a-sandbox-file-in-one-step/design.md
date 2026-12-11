@@ -96,6 +96,18 @@ Measured as `len(reply["send"]["shell"])`, rendered with a 64-character base URL
 - Cloud ships before a real model has copied its line. Task 7.1 proves the line on a real Cloud client after release. A miscopied line fails closed: it prints a plain sentence and keeps nothing.
 - An agent shell that is neither `sh` nor `bash` is untested. The run text names `sh` or `bash`.
 
+## What four review rounds settled
+
+Four independent review rounds found defects in the first build. None changed the approach. Each fix is a decision that the code now keeps:
+
+- An arrival save answers from the store's own commit answer. A save whose partial result is lost answers "not known yet", never "saved" or "failed". The send page shows a committed save as saved.
+- A busy store refuses a one-file capture with `committed: false`, and keeps the self-retry. Only a refusal among several files reports `committed: null`.
+- A spent save-bound ticket sends the agent back to the save, not to a new handoff.
+- One list, `UPLOAD_EXCLUDED_FIELDS`, names the save fields that an upload cannot carry, and one function refuses them.
+- The runner's denial case proves that the shell did not run when the client refuses it. The admissions record holds the cases measured on a real model. Some cases still narrate internal steps on some runs. They stay admitted as measured, and a later change leads their refusals with an outcome that the agent can repeat.
+
+The shape stays: one save, one served line, the client's own shell policy, and the status as the exit signal.
+
 ## Release gate
 
 The real-model run (task 6.2) gates the merge. The real Cloud client proof (task 7.1) gates any claim that one-step uploads work for Cloud users.
