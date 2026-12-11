@@ -512,12 +512,11 @@ def test_an_overlength_request_names_the_limit_and_the_unused_ticket(upload_env,
 
 
 @needs_shell
+@pytest.mark.usefixtures("duplicate_index")
 def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upload_env, monkeypatch, tmp_path):  # noqa: F811
     """Defect: a second `save_source` of bytes that an earlier Source keeps reuses that Source's page and writes
     nothing, yet its line printed "Saved" with the second title, which no page carries. The line names the kept page
     by its own title and says that the second save's title and details were not added."""
-    from evermatter import lexstore
-
     payload = b"board pack bytes \x00\xff\n"
     file = tmp_path / "board-pack.bin"
     file.write_bytes(payload)
@@ -527,8 +526,6 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         first = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack", **upload})
         first_rc, first_output = _run_line(first["send"]["shell"], tmp_path)
-        # The digest catalogue catches up off the request path; a rebuild stands for that wait.
-        lexstore.get_store(upload_env[0]).rebuild_atomic()
         second = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack draft", **upload})
         rc, output = _run_line(second["send"]["shell"], tmp_path)
         third = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack draft", **upload})

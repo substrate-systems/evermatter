@@ -5,6 +5,7 @@ OpenSpec keep-every-write-attempt, design decision 13 (task 7.2).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -365,20 +366,17 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
 
 
 @pytest.mark.parametrize(("form", "pins_available"), [("leaf", True), ("wire", True), ("leaf", False)])
-@pytest.mark.usefixtures("ready_intake")
+@pytest.mark.usefixtures("duplicate_index", "ready_intake")
 def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     vault: Path, managers, monkeypatch, form, pins_available
 ) -> None:
     """Defect: a busy capture that stored some files kept nothing, and a resend of their spent
     handles failed; the reply also omitted the saved and reused files."""
-    from evermatter import lexstore
-
     found = evidence_reuse.reuse
-    looked = []
+    third = hashlib.sha256(_PHOTO + bytes([2])).hexdigest()
 
     def store_busy_at_the_third_file(*args, **kwargs):
-        looked.append(kwargs["sha256"])
-        if len(looked) == 3:
+        if kwargs["sha256"] == third:
             raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
                           details={"status": "retryable", "committed": False})
         return found(*args, **kwargs)
@@ -396,7 +394,6 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
             "scope": "Clinic", "category": "Appointments", "files": [existing],
         }, principal=_OWNER)["files"][0]
         assert first["state"] == "stored", first
-        lexstore.get_store(vault).rebuild_atomic()
         monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
         for number in range(3):
             files.append(held_uploads.hold(
