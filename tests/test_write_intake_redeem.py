@@ -415,6 +415,17 @@ def test_a_redeem_refused_again_returns_the_same_entry_to_kept_with_the_new_refu
     assert _rows(vault) == [("kept", 2, 1)]
 
 
+def test_a_refused_redeem_offers_itself_again_with_the_overrides_it_sent(vault: Path, monkeypatch) -> None:
+    """Defect: a refused redeem offered a redeem of its ref alone, as the row keeps only the original input, so an
+    agent that sent that redeem lost every override it had sent, such as a project added to the save."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    overrides = {"options": {"shade": "blue"}, "why": "record the corrected entry"}
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["kept"]["redeem"]["arguments"] == _redeem(ref, overrides)
+
+
 def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
     vault: Path, managers, drainer, monkeypatch
 ) -> None:

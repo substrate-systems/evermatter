@@ -11740,7 +11740,9 @@ def invoke_command(
                         snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(
                             injected[0], detached.path, detached.connection,
                         ))
-                    else:
+                    elif not invocation_writes_outside_writer(command, kwargs):
+                        # A write counted read-only (a redeemed save) reads as a write: a pinned revision refuses
+                        # its save's reads on the store thread once anything commits, its own commit included.
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.

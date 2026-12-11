@@ -201,7 +201,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
         _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
-        raise _kept(error, intake_id, taken) from None
+        raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
     if not same_row:
@@ -243,7 +243,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
             _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
-            raise _kept(error, intake_id, taken) from None
+            raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
@@ -744,13 +744,14 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
         )
 
 
-def _kept(error: Exception, intake_id: str, row: _Taken) -> Exception:
-    """The refusal, marked as kept on the same row, with the redeem that sends it again."""
+def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exception:
+    """The refusal, marked as kept on the same row, with the redeem that sends it again, its overrides included."""
     from . import write_intake, write_intake_kept
 
     if not write_intake.refuses_login(error):
         write_intake_kept.mark(
-            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill
+            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
+            overrides=overrides,
         )
     return error
 
