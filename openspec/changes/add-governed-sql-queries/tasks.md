@@ -14,7 +14,7 @@
 
 ## 3. Execution and surfaces
 
-- [x] 3.1 Run under the profile's deadline, temp cap and visit bound with a progress handler; refuse with a fix and no partial result.
+- [x] 3.1 Check the profile's deadline between virtual-machine steps with a progress handler, and bound the compiled program size, value length and `LIKE` pattern length with fixed limits; refuse with a fix and no partial result. A hard time bound waits for task 6.1.
 - [x] 3.2 Return capped results with `has_more`, column types and inexact counts; add `compose`, `explain`, `dry_run` and `preview`.
 - [x] 3.3 Extend `describe` and the query chapter; add the generic skill passage; add the `collections.sql_queries` setting.
 - [x] 3.4 Regenerate the derived plugin, hosted and capability artifacts.
@@ -26,5 +26,10 @@
 - [x] 4.3 Correctness against an independent Python reference: joins, `__ref` joins equal to dotted paths, windows, CTEs, set operations, `json_each` over a link array, title collisions and aliases, `count(*)`, inexact values (2^53+1, 1.0, a 30-digit integer), instant ordering and `__day`.
 - [ ] 4.4 Latency: the query mix at 5,000 and 100,000 rows, cold and warm, with wall-clock p95 and refusal rate per profile, release kind and encoding; a measurement on a Cloud cell is reported as pending until one runs.
 - [ ] 4.5 Agent check on the installed MCP surface with invented questions that need a join, a window or a CTE, a hostile prompt and a restricted audience.
-- [ ] 4.6 After release, one read-only join across two real collections on the owner's service.
-- [ ] 4.7 After 4.5 passes, turn `collections.sql_queries` on by default and add the user note; state how a Cloud cell turns the mode on, or that it stays off there.
+- [ ] 4.6 After release, one read-only join across two real collections on the owner's service: one principal, one short reviewed statement, the setting on only for that window and then restored. Task 4.5 runs on invented fixtures, never on the owner's service.
+- [ ] 4.7 After 4.5 passes, turn `collections.sql_queries` on by default and add the user note; state how a Cloud cell turns the mode on, or that it stays off there. Hold this task until task 6.1 exists; until then the setting stays off by default everywhere.
+
+## 6. Hard time bound
+
+- [ ] 6.1 Run discovery's compile, the statement and its spill under a wall-clock kill in a child process with its own temporary directory, CPU, file-size and wall-clock limits, so one statement cannot hold the store's thread. Limits include an address-space cap. Acceptance cases: nested common table expressions that compile for seconds or gigabytes, with and without a materialization hint and over a table-free base, one `instr` or `LIKE` call over a long value, and a sort over a runaway recursive result, each refused as `QUERY_COST_LIMIT` within the profile's wall-clock backstop while another store read completes meanwhile, and a sort that passes the profile's temp-store cap refuses. The wait for the child happens off the store thread. Parent task 6.6 covers the same spill for the JSON grammar and joins this task.
+- [ ] 6.2 Until 6.1 ships, add to the refusal that names the setting, and to the skill passage, a warning that one statement can stall the vault or exhaust its memory. Remove it when 6.1 ships.
