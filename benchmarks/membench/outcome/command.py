@@ -12,6 +12,8 @@ import asyncio
 import json
 import math
 import os
+import socket
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -603,6 +605,33 @@ def summary(report: dict) -> list[str]:
     return lines
 
 
+def record_draft(run_id: str, run_dir: Path, stored: dict, report: dict, report_path: Path) -> dict:
+    """The eval-runs record this report supports, with every field the run itself knows.
+
+    The eval-loop skill asks for one record per paid run. ``question`` and ``intent`` are the asker's, so they
+    stay empty for the agent to fill; the agent writes the record with the Records tools, because this
+    process holds no Evermatter client and the store accepts writes only through its running service.
+    """
+    judge = report.get("judge")
+    return {
+        "run_on": time.strftime("%Y-%m-%d", time.gmtime(report_path.stat().st_mtime)),
+        "run_key": run_id,
+        "question": None,
+        "intent": None,
+        "cases": f"{stored.get('suite', report.get('suite'))} {stored.get('split')} split, "
+        f"arms {', '.join(stored.get('arms') or [])}",
+        "draws": len(stored.get("seeds") or []) or 1,
+        "model": stored.get("model"),
+        "judge": json.dumps(judge, sort_keys=True) if isinstance(judge, dict) else judge,
+        "cost_usd": stored.get("estimated_cost_usd"),
+        "cost_basis": "the run owner's estimate" if stored.get("estimated_cost_usd") is not None else None,
+        "result": "; ".join(summary(report)),
+        # The record outlives the folder, so it says that the files it names are temporary.
+        "run_files": f"{socket.gethostname()}:{run_dir} ({report_path.name}, outcome.json and the arm folders; "
+        "temporary: the folder goes once the run is closed, or once the storage reaper finds it idle)",
+    }
+
+
 # --------------------------------------------------------------------------
 # The command line.
 # --------------------------------------------------------------------------
@@ -734,6 +763,12 @@ def _cmd_report(args: argparse.Namespace) -> int:
     print(f"{stamped['label']} ({stamped['evidence']} evidence, {stamped['split']} split)")
     print("\n".join(summary(stamped)))
     print(f"report: {target}")
+    draft = run_dir / "eval-record.json"
+    draft.write_text(json.dumps(record_draft(args.run_id, run_dir, stored, stamped, target), indent=2))
+    print(
+        f"record draft: {draft}. Fill question and intent, add it to the eval-runs collection with the "
+        "Records tools, and retire this run's folder once the run is closed (eval-loop step 8)."
+    )
     return 0
 
 

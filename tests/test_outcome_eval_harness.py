@@ -664,6 +664,41 @@ def test_a_rejudge_sample_keeps_its_own_files_and_leaves_the_decision_alone(tmp_
         command._cmd_report(own)
 
 
+def test_a_report_leaves_an_eval_runs_record_draft_beside_it(tmp_path, monkeypatch, capsys):
+    """A report writes the draft of its run's eval-runs record from the run's own figures, so a wrong or
+    missing figure would reach the record. The agent adds only the question and the intent."""
+    monkeypatch.setattr(command, "RUN_ROOT", tmp_path)
+    run = tmp_path / "runs" / "r1"
+    cases = planted_cases(10)
+    stored_cases = tmp_path / "cases" / "planted" / f"{command.data_split('dev')}.jsonl"
+    stored_cases.parent.mkdir(parents=True)
+    stored_cases.write_text("".join(json.dumps(c) + "\n" for c in cases))
+    planted_answers(run, [c["case_id"] for c in cases], unanswered={})
+    judge_run = run / "judge-claude"
+    planted_judge.items(cases, run, judge_run, ["E", "P"])
+    ids = [json.loads(line)["id"] for line in (judge_run / "judge" / "items.jsonl").read_text().splitlines()]
+    (judge_run / "judge" / "verdicts.jsonl").write_text(
+        "".join(json.dumps({"id": i, "verdict": VERDICT}) + "\n" for i in ids)
+    )
+    (judge_run / "judge" / "judge.json").write_text(json.dumps(JudgeSpec.of("claude").record()))
+    (run / "outcome.json").write_text(json.dumps(
+        {"suite": "planted", "split": "dev", "limit": None, "arms": ["E", "P"], "seeds": None, "model": "sonnet",
+         "estimated_cost_usd": 1.5}
+    ))
+    args = SimpleNamespace(suite="planted", run_id="r1", rejudge_sample=None, judge="claude", judge_model=None,
+                           judge_effort=None, judge_exe=None, jobs=1, earlier=None)
+
+    assert command._cmd_report(args) == 0
+
+    draft = json.loads((run / "eval-record.json").read_text())
+    report = json.loads((run / "report-claude.json").read_text())
+    assert draft["run_key"] == "r1" and draft["model"] == "sonnet" and draft["cost_usd"] == 1.5
+    assert draft["question"] is None and draft["intent"] is None
+    assert draft["result"] == "; ".join(command.summary(report))
+    assert str(run) in draft["run_files"]
+    assert "record draft:" in capsys.readouterr().out
+
+
 def write_arm(run: Path, arm: str, body: str, *, status: str = "active") -> None:
     page = "Knowledge Base/Notes/Insights/rule.md"
     path = run / arm / "built" / "vault" / page
