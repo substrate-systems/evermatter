@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_vault_store_default_migration as default_migration_tests
+import yaml
 from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
 from evermatter import (
@@ -26,6 +27,7 @@ from evermatter import (
     init,
     knowledge_packs,
     layout,
+    personalize,
     prominence,
     setup_wizard,
     workflow_contracts,
@@ -323,7 +325,8 @@ def test_setup_keeps_a_committed_pack_choice_when_publication_is_held_at_handbac
             learning_instruction=False, skip_claude_register=True,
         )
 
-    assert "[done] technical. Writer lease hand-back is unconfirmed (COLLECTION_STORE_FLUSH_PENDING)" in output, code
+    assert ("[done] technical. The change is saved, and the service publishes it when it next starts "
+            "(COLLECTION_STORE_FLUSH_PENDING)") in output, code
     assert "Could not save the selected packs" not in output
     saved = (vault_root / PACK_MANIFEST).read_bytes()
     assert json.loads(saved)["selected_pack_ids"] == ["technical"]
@@ -363,6 +366,7 @@ def test_personalize_cli_reports_the_committed_store_policy_when_handback_is_los
 
 
 def test_personalize_writes_the_policy_while_a_service_holds_the_writer_lease(vault_root, capsys, monkeypatch):
+    """It writes the file as an editor does, so it must not overwrite an edit that lands after its read."""
     init.init_vault(vault_root)
     (vault_root / "Manuals").mkdir()
     (vault_root / "Manuals/Guide.md").write_text("# A guide\n", encoding="utf-8")
@@ -375,18 +379,31 @@ def test_personalize_writes_the_policy_while_a_service_holds_the_writer_lease(va
     service = writer_lease.LeaseCoordinatorClient(
         replace(writer_lease.LeaseConfig.from_env(), replica_id="another-host", ttl_seconds=600.0))
     held = service.acquire(collection_store_capability=writer_lease.COLLECTION_STORE_CAPABILITY)
-    capsys.readouterr()
+    arguments = ["personalize", "--vault", str(vault_root), "--yes", "--json"]
+    merge = personalize.merge_access_yaml
 
+    def edited_after_the_read(*args):
+        (vault_root / policy).write_text("excluded:\n  - Private\n", encoding="utf-8")
+        return merge(*args)
+
+    capsys.readouterr()
     try:
-        code = Context().run(main, ["personalize", "--vault", str(vault_root), "--yes", "--json"])
+        with monkeypatch.context() as run:
+            run.setattr(personalize, "merge_access_yaml", edited_after_the_read)
+            refused = Context().run(main, arguments)
+        refusal = capsys.readouterr()
+        code = Context().run(main, arguments)
     finally:
         service.release(held.fencing_token)
 
+    assert refused == 1 and "ACCESS_POLICY_WRITE_FAILED" in refusal.err, refusal
     output = capsys.readouterr()
     assert code == 0, output.err
     receipt = json.loads(output.out)
     assert receipt["wrote"] and receipt["add_readonly"] == ["Manuals"]
-    assert "Manuals" in (vault_root / policy).read_text(encoding="utf-8")
+    # The rerun reads the edit and keeps it.
+    assert yaml.safe_load((vault_root / policy).read_text(encoding="utf-8")) == {
+        "readonly": ["Manuals"], "excluded": ["Private"]}
     # Only the lease holder commits: the file waits on disk for its import, with no temporary left beside it.
     with read.snapshot(vault_root) as view:
         assert view.binary(policy) == recorded

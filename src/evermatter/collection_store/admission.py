@@ -913,6 +913,16 @@ def store_mode_write(vault_root, operation, work, *, operator=False):
     return store_mode_route(root, operation, step, operator=operator, report_held_publication=True)
 
 
+def pending_publication_note(lease_reason):
+    """The sentence a command shows when ``store_mode_write`` committed its change but the hand-back is unconfirmed.
+
+    ``lease_reason`` is the result's ``lease_reason``; without one, there is nothing to say and this returns None.
+    """
+    if not lease_reason:
+        return None
+    return f"The change is saved, and the service publishes it when it next starts ({lease_reason})."
+
+
 def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, abandon=False):
     """The owner's route behind `evermatter collections export` and its maintain_memory mode (P1b.4).
 

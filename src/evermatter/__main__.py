@@ -3935,6 +3935,7 @@ def _init_main(argv: list[str]) -> int:
 
     from . import init as init_module
     from .cli_ops import OpError
+    from .collection_store import admission
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
     from .vault_store import cli_fence
@@ -3957,8 +3958,8 @@ def _init_main(argv: list[str]) -> int:
     label = "vault" if report["layout"] == Layout.ROOT else managed_root_rel()
     print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
-    if report.get("lease") == "expires":
-        print(f"evermatter init: writer lease hand-back is unconfirmed ({report['lease_reason']}); the change is saved, and the service publishes it when it next starts.", file=sys.stderr)
+    if note := admission.pending_publication_note(report.get("lease_reason")):
+        print(f"evermatter init: {note}", file=sys.stderr)
     if (storage := report.get("original_storage")) is not None:
         if storage["layout"] == "shared":
             print("  Originals are stored once, however many filings share their bytes.")

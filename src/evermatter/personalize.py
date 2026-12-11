@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -238,7 +237,7 @@ def write_access_yaml(report: PersonalizeReport) -> PersonalizeReport:
     """
     if not report.needs_write:
         return report
-    from . import vault
+    from . import durable_write, vault
     from .cli_ops import OpError
     from .collection_store import admission
     from .collection_store.connection import CollectionStoreError
@@ -270,33 +269,15 @@ def write_access_yaml(report: PersonalizeReport) -> PersonalizeReport:
             except CollectionStoreError as error:
                 if error.code != "COLLECTION_STORE_SERVICE_ACTIVE":
                     raise
-                _write_beside_lease_holder(root, path, *merged())
+                # Only the lease holder commits to the store, so this writes the file as an editor does: it stays
+                # canonical on disk and the importer records it as it records a person's edit. The guard refuses
+                # a file that changed after the read, and the store never owns the dot-named temporary.
+                text, guard = merged()
+                durable_write.replace_text(
+                    path, text, newline="", recheck=lambda: vault.recheck_path_guards(root, (guard,)))
     except (CollectionStoreError, OpError, OSError, UnicodeError, vault.PathGuardError) as error:
         raise PersonalizeError("ACCESS_POLICY_WRITE_FAILED", str(error)) from error
     return replace(report, wrote=True, lease_reason=receipt.get("lease_reason"))
-
-
-def _write_beside_lease_holder(root: Path, path: Path, text: str, guard) -> None:
-    """Replace the policy file as an editor does, while another holder, such as a service, holds the store's writer.
-
-    The file stays canonical on disk, so the importer records the change as an outside edit, as it records a
-    person's. Only the lease holder commits to the store, so this write does not. The guard refuses a file that
-    changed after it was read, and the store never owns a dot-named temporary.
-    """
-    from . import vault
-
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        with open(temporary, "x", encoding="utf-8", newline="") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        vault.recheck_path_guards(root, (guard,))
-        vault.replace_tolerating_transient_sharing(
-            lambda: os.replace(temporary, path), recheck=lambda: vault.recheck_path_guards(root, (guard,)),
-        )
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def personalize(vault: str | Path, *, apply: bool = True, overview_fn=overview_module.overview) -> PersonalizeReport:
@@ -361,8 +342,10 @@ def run_personalize(
         f"personalize: wrote {len(done.add_readonly)} readonly + {len(done.add_excluded)} "
         f"excluded to {done.access_path}"
     )
-    if done.lease_reason:
-        print_fn(f"personalize: writer lease hand-back is unconfirmed ({done.lease_reason}); the change is saved, and the service publishes it when it next starts.")
+    from .collection_store import admission
+
+    if note := admission.pending_publication_note(done.lease_reason):
+        print_fn(f"personalize: {note}")
     return 0
 
 
