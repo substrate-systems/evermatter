@@ -29,9 +29,10 @@ The collection store keeps `item_dates`. A state row per collection records `rea
 - **Declaration change.** `revise` resets the collection to warming.
 - **Backfill.** Batches advance it, and `ready=0` reads as warming, never as empty.
 
-Each entry holds collection, row id, starts, ends, due and the raw status or state value. Composite indexes on
-(status, due), (status, ends) and (status, starts) keep each list one range scan. The table stores no titles;
-the served rows are decoded for their titles.
+Each entry holds collection, row id, family (Planning or Records), starts, ends and due, each with its kind
+(`date` or `datetime`), and the raw status or state value. Composite indexes lead with family, then status for
+Planning or collection for Records, then kind and the date, so each list is an indexed range read. The table
+stores no titles; the served rows are decoded for their titles.
 
 Rejected options:
 - **A due-state family.** Its entries are review items that can be dismissed, and its serve path skips future
@@ -41,47 +42,56 @@ Rejected options:
 - **A query per recall across collections.** It decodes rows on every call and grows with history.
 
 ### What decides which dates count
-- A manifest declares `dated`. `starts`, `ends` and `due` must name date or datetime fields, checked like the
-  `subject` declaration.
-- `state` names the field whose value a Records row shows. `closed_states` lists the values that close a row,
-  and `awaiting_states` lists the values that wait on someone else, such as a leave request pending approval.
-  A row in an awaiting state joins the waiting list whatever its date. All three are user data, and no value may
-  sit in both lists.
-- Planning collections whose schema has `window_start` and `window_end` get `{starts: window_start, ends:
-  window_end}` unless their manifest declares otherwise. A manifest may add `due`.
+- A manifest declares `dated`. It needs at least `starts` or `due`, so a deadline-only collection such as bills
+  is allowed. `starts`, `ends` and `due` must name date or datetime fields, checked like the `subject`
+  declaration. A derived collection cannot declare it, as it cannot declare a `subject`.
+- `state` names the field whose value a Records row shows, and `closed_states` lists the values that close a row.
+  Both are user data. The values are checked against the field's declared choices only when the field has some.
+- Planning collections whose schema has `window_start` get `{starts: window_start}`, plus `ends: window_end`
+  when the schema has it, unless their manifest declares otherwise. A manifest may add `due`.
 - Every Planning row is indexed, dated or not, so undated awaited items still reach the waiting list.
+- There is one waiting mechanism: a Planning status with `awaits: true`. A pending approval is a plan item in
+  `waiting`, not a Records state.
 
 ### What decides "waiting" and "open"
 - Code reads the registry. The open-class status values and the values with `awaits: true` go into the queries
-  as `IN` lists. A status class is fixed once saved, and `awaits` is a separate boolean attribute.
+  as `IN` lists. A status class is fixed once saved, and `awaits` is a separate boolean attribute. Every Planning
+  list needs an open class; a status with no readable class is left out and named as unchecked. A Records row
+  counts unless its state is in `closed_states`.
 - **Pack growth.** Shipping `status.waiting` could collide with a vault that already defines it, so the overlay
   parser changes. A vault entry whose key a later pack ships no longer refuses the whole overlay:
-  - the shipped entry wins;
-  - the duplicate is reported as a finding;
+  - an entry equal to the shipped one is redundant, and the shipped one applies;
+  - an entry with other attributes keeps its own meaning in that vault, so no stored item changes class;
+  - each case is a warning finding, and only an error finding makes the overlay unavailable;
   - stored items keep their bare value.
 
 ### The lists
-"Today" is the owner's local date in `time_zone`. Without a zone it is the UTC date, and the block says so. Date
-fields compare as dates. Datetime fields compare as UTC instants against the local day's bounds.
+"Today" is the owner's local date in `time_zone`. Without a zone it is the UTC date, and the block says so. Date-kind
+values compare with the local date strings. Datetime-kind values compare as UTC instants against the bounds of
+the local day, and a datetime without an offset reads as UTC. The index stores each value's kind, so the
+comparison needs no field lookup. A date-only row dated the 12th is therefore not on the 11th for a zone behind
+UTC.
 
 | List | Rows |
 |---|---|
 | Today | open items whose window covers today, open items due today, items and rows starting today |
-| Waiting | open items whose status has `awaits`, and rows whose state is in `awaiting_states`, whatever their dates |
+| Waiting | open items whose status has `awaits`, whatever their dates |
 | Overdue | open items whose `due` date has passed |
 | Next 7 days | items and rows starting or due in the next seven days |
 | Ended but still open | a count with up to three titles: open items whose window has ended; they are not overdue |
 
-An open-ended window is dated by its start only. Records rows never count as overdue. Closed rows are left out of
-the lists, and the block counts them.
+A row appears in the first part, in that order, whose rule it meets, so the counts add up. An open-ended window is
+dated by its start and ends the same day. Records rows never count as overdue. Closed rows are left out of the
+lists, and the block counts them.
 
 ### Budget, place and gate
 - The lists are read in a store read slot before the packet body is built. Their size is reserved before the
   body, as the later-turns and ledger reserves are, so a full map cannot starve them.
-- The reserve is capped at a quarter of `limit_chars`, so 12 rows is the most it holds.
+- The reserve is capped at a quarter of `limit_chars`, measured in serialized JSON characters of the block. A
+  separate cap holds at most 12 rows.
   - Each list's count is always exact.
-  - Rows are cut in this order: today, waiting, overdue, next seven days. The block says how many rows were cut
-    and in which collections.
+  - Rows are kept in the order today, waiting, overdue, next seven days, so the next seven days is cut first.
+    The block says how many rows were cut and in which collections.
   - When room is short, every list of names collapses to a count.
 - The block follows `positions` and precedes every other block. Placed mid-packet, `positions` was passed over;
   placed first, it was read. `user_summary` gains one line of counts.
@@ -91,23 +101,35 @@ the lists, and the block counts them.
 - The block rides every recall that is not withheld. It is state, not a notice: a once-per-session delivery
   would lose it when a client compacts its context.
 
-### Missing Planning fields
-Some writes set one of Planning's own optional fields on a plan whose schema lacks it. The writer adds that field,
-with its fixed Planning definition, through the existing manifest revision helper. It does this in the same
-transaction, and the reply says so.
+### Missing window fields
+Some writes set `window_start` or `window_end` on a plan whose schema lacks either. The Planning write adds both
+fields, with their fixed Planning definitions, through the existing manifest revision helper, and the reply says
+so. The `plan_revise` audit event records the revision, and the canonical "guarded revision" requirement states
+this one exception.
 - **Authority.** The addition rides the authority of the write it serves. At every capture level the write is
-  allowed or refused as before. The fields form a closed, purely additive set.
+  allowed or refused as before. The two fields are a closed, purely additive set.
+- **No editable layout.** Where the helper cannot edit the manifest, such as a flow-style `fields` mapping, the
+  write is refused as before, and the message names the fields to add.
 - **Other fields.** Any other undeclared field is still refused.
 
 ### Time zone
-`memory_settings` gains `time_zone`. Valid values are the zone names in the pinned tzdata. The value is stored
-with the owner's preferences, which every owner client shares.
+`memory_settings` gains `time_zone`. Valid values are the zone names in the pinned tzdata. The value lives in its
+own small file in the vault state directory, scoped to the owner's identity, so every owner client shares it.
+`reset` removes the file, and readers then use the UTC date and say so. It is not a prominence preference.
 
 ### Lifecycle
-Booked events go to Records and intended actions to Planning, so each has one place. The guidance closes the loop:
-the agent updates an item when the person reports doing, dropping or moving it. When the agenda shows overdue or
-ended items, the agent asks once whether they happened. The agenda gives the agent the prompt, and the person
+A booked event that occupies a day or period goes in a dated Records collection when one fits, and otherwise is a
+plan item with a window. Intended actions are plan items, and anything awaited from someone else is a plan item in
+`waiting`. The guidance closes the loop: the agent updates an item or row when the person reports doing, dropping
+or moving it. When the agenda shows overdue or ended items, the agent asks once per conversation whether they
+happened. The agenda gives the agent the prompt, and the person
 gives the fact; nothing infers completion from time.
+
+### Limits and hook sessions
+- The `limits` sentence "Planning items were not read for <names>" must agree with the agenda: it never names a
+  plan that the agenda read. A rule of that kind holds for other blocks that serve rows in recall.
+- The retrieve hook renders only the blocks it names, and hook sessions skip `recall_context`. The hook renders
+  the agenda's counts line and its rows within its own ceiling.
 
 ## Risks / Trade-offs
 

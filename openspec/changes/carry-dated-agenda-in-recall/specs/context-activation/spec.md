@@ -2,31 +2,42 @@
 
 ### Requirement: Recall carries the owner's dated agenda
 Every recall that is not withheld SHALL carry an `agenda` block for the owner, whatever the turn resolves. Its
-parts SHALL be `today` (dated on the owner's local date), `waiting` (open items whose status declares `awaits`
-and rows whose state is in `awaiting_states`, any date), `overdue` (open items past `due`), `next_days` (the next seven days) and `ended_open`.
+parts SHALL be `today`, `waiting` (open items whose status declares `awaits`, any date), `overdue` (open items
+past `due`), `next_days` (the next seven days) and `ended_open`. A row SHALL appear in the first part, in that
+order, whose rule it meets.
 
 #### Scenario: An untopical question gets the agenda
 - **WHEN** the owner asks "What's on my hands today?" and recent activity is all engineering work
 - **THEN** the reply carries the agenda with that day's windows, awaited items, overdue items and the next seven
   days, each with its state and id
 
-#### Scenario: A leave request pending approval
-- **WHEN** a declared leave row dated ten days ahead has a state listed in `awaiting_states`
-- **THEN** it appears under `waiting`
-
 #### Scenario: An approval awaited beyond the horizon
 - **WHEN** an open item in an `awaits` status is dated ten days ahead
 - **THEN** it appears under `waiting`
 
-#### Scenario: The local day, not UTC
+#### Scenario: An item retracted from its plan
+- **WHEN** a dated item or row is retracted
+- **THEN** the next agenda does not list it
+
+### Requirement: The agenda reads the owner's local day
+`today` and the day bounds SHALL be the owner's local date in their `time_zone`. A `date` value SHALL be compared
+with the local date. A `datetime` value SHALL be compared as a UTC instant against the bounds of the local day,
+and one without an offset SHALL be read as UTC.
+
+#### Scenario: Ahead of UTC
 - **WHEN** the owner's zone is three hours ahead of UTC and an appointment starts at 23:30 local time
 - **THEN** it appears under the local date on which it starts
 
+#### Scenario: Behind UTC
+- **WHEN** the owner's zone is America/New_York and an item's window is the date 12 December
+- **THEN** the item is not listed as today on 11 December, whatever the UTC clock reads
+
 ### Requirement: Agenda rows are exact
 Each agenda part SHALL carry an exact count. A row SHALL carry its title or label, its status or state value, its
-dates and an id that the read and edit tools accept. An item SHALL count as open only while its status class is
-`open`. An ended window SHALL NOT count as overdue. Records rows SHALL never count as overdue. A row whose `state`
-is in `closed_states` SHALL be left out and counted. An open-ended window SHALL be dated by its start.
+dates and an id that the read and edit tools accept. A Planning item SHALL count only while its status class is
+`open`; a status with no readable class SHALL be left out and named as unchecked. A Records row SHALL count unless
+its `state` is in `closed_states`; such rows SHALL be counted as left out. Records rows SHALL never count as
+overdue.
 
 #### Scenario: An ended window is not overdue
 - **WHEN** an open item's window ended yesterday and it has no `due`
@@ -36,9 +47,17 @@ is in `closed_states` SHALL be left out and counted. An open-ended window SHALL 
 - **WHEN** a declared appointment's `state` is in its collection's `closed_states`
 - **THEN** no list shows it, and the block counts it as left out
 
+#### Scenario: A status with no readable class
+- **WHEN** an item's status is not in the Planning values the caller can read
+- **THEN** the item is in no list, and the block names that status as unchecked
+
+#### Scenario: An open-ended window
+- **WHEN** an open item has `window_start` and no `window_end`
+- **THEN** it is dated by its start, and it ends on that day
+
 ### Requirement: The agenda states what it could not check
 The agenda SHALL state the time zone it used, or that it used the UTC date. It SHALL name each declaring collection
-that is warming, busy or unavailable, and the Planning collections that declare no dates. It SHALL never present
+that is warming, busy or unavailable, and each Planning collection that declares no dates. It SHALL never present
 an unknown as an empty list.
 
 #### Scenario: A day with nothing dated
@@ -46,10 +65,10 @@ an unknown as an empty list.
 - **THEN** the agenda says so plainly, still names what it could not check, and invents nothing
 
 ### Requirement: The agenda takes reserved, bounded room
-The agenda's room SHALL be reserved before the packet body is built, capped at one quarter of `limit_chars`, with
-at most 12 rows. Rows SHALL be cut in the order today, waiting, overdue, next days, and the block SHALL say how
-many were cut and in which collections. When room is short, every list of names SHALL collapse to a count. The
-block SHALL never exceed its cap.
+The agenda's room SHALL be reserved before the packet body, capped at a quarter of `limit_chars` measured in
+serialized JSON characters, and it SHALL hold at most 12 rows. Rows SHALL be kept in the order today, waiting,
+overdue, next days, so next days is cut first. The block SHALL say how many rows were cut and in which
+collections. When room is short, each list of names SHALL collapse to a count. The block SHALL never exceed its cap.
 
 #### Scenario: A full map still leaves the agenda its room
 - **WHEN** the turn's map would fill the whole reply
@@ -67,6 +86,22 @@ the agenda's counts. The compact reply SHALL keep the agenda, including its warm
 - **WHEN** a recall carries positions, an agenda and a map
 - **THEN** the agenda follows the positions, precedes the map, and `user_summary` carries its counts
 
+### Requirement: The limits agree with the agenda
+The `limits` of a recall SHALL NOT say that Planning items were not read for a collection that the agenda read. A
+reply SHALL NOT claim both.
+
+#### Scenario: A plan the agenda read
+- **WHEN** the agenda read a plan collection and the packet body did not
+- **THEN** `limits` does not say that the plan's items were not read
+
+### Requirement: Hook sessions carry the agenda
+A client whose hook gives it recall context, and that skips `recall_context`, SHALL still receive the agenda's
+counts line and its rows, within the hook's own size ceiling.
+
+#### Scenario: A hook session asks what is on today
+- **WHEN** a hook-driven session receives its session context
+- **THEN** the context carries the agenda's counts and rows
+
 ### Requirement: Only the owner receives the agenda
 The agenda SHALL reach only the owner audience.
 - When the owner's connector has a ceiling, or the boundary read fails, the block SHALL say `available: false`
@@ -77,3 +112,7 @@ The agenda SHALL reach only the owner audience.
 #### Scenario: A shared reader
 - **WHEN** a caller who is not the owner recalls
 - **THEN** the reply carries no `agenda`
+
+#### Scenario: An owner with a ceiling
+- **WHEN** the owner's connector has a ceiling
+- **THEN** the agenda says `available: false` with the reason

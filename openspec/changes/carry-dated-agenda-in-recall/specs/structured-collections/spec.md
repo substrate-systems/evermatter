@@ -1,40 +1,57 @@
 ## ADDED Requirements
 
 ### Requirement: A collection declares which dates bind the person
-A collection manifest MAY declare `dated`. Its `starts` role SHALL be present, and its `starts`, `ends` and `due`
-roles SHALL each name a field of type `date` or `datetime`. A manifest that breaks this SHALL be refused, and
-nothing SHALL be saved.
+A collection manifest MAY declare `dated`. It SHALL name at least one of `starts` and `due`. Each of `starts`,
+`ends` and `due` SHALL name a field of type `date` or `datetime`. A derived collection SHALL NOT declare it. A
+manifest that breaks this SHALL be refused, and nothing SHALL be saved.
 
 #### Scenario: A declaration names a text field
 - **WHEN** a manifest declares `dated: {starts: notes}` and `notes` is a string field
 - **THEN** the manifest is refused with a message that names `notes` and the allowed types
 
+#### Scenario: A deadline-only collection
+- **WHEN** a manifest declares `dated: {due: pay_by}` and `pay_by` is a date field
+- **THEN** the manifest is accepted
+
+#### Scenario: A declaration with no date role
+- **WHEN** a manifest declares `dated: {ends: finish}` and no `starts` or `due`
+- **THEN** the manifest is refused with a message that asks for `starts` or `due`
+
+#### Scenario: A derived collection
+- **WHEN** a derived collection declares `dated`
+- **THEN** the manifest is refused, as a derived collection's `subject` is
+
 ### Requirement: A dated declaration names states as data
-A `dated` declaration MAY name a `state` field and a `label` field. Its `closed_states` and `awaiting_states` SHALL
-list values of the `state` field. No value SHALL be in both lists.
+A `dated` declaration MAY name a `state` field and a `label` field. Its `closed_states` SHALL list values of the
+`state` field and SHALL require `state`. When the `state` field declares its choices, each listed value SHALL be
+one of them.
 
-#### Scenario: A state value both closes and awaits
-- **WHEN** a manifest lists `pending` in both `closed_states` and `awaiting_states`
-- **THEN** the manifest is refused with a message that names `pending`
-
+#### Scenario: A closed state that is not a choice
+- **WHEN** the `state` field declares the choices `booked` and `cancelled` and `closed_states` lists `called-off`
+- **THEN** the manifest is refused with a message that names `called-off` and the choices
 
 ### Requirement: Plans have a date default and Records opt in
-A Planning collection whose schema has `window_start` and `window_end`, and whose manifest declares no `dated`,
-SHALL be read as declaring `{starts: window_start, ends: window_end}`. A Records collection without `dated` SHALL
-contribute no dated rows.
+A Planning collection whose schema has `window_start`, and whose manifest declares no `dated`, SHALL be read as
+declaring `starts: window_start`, and `ends: window_end` when the schema has it. A Records collection without
+`dated` SHALL contribute no dated rows.
 
 #### Scenario: A plan gets the window default
 - **WHEN** a Planning collection's schema has `window_start` and `window_end` and its manifest declares no `dated`
 - **THEN** its items are indexed with those fields as start and end
+
+#### Scenario: A plan with a start only
+- **WHEN** a Planning collection's schema has `window_start` and no `window_end`
+- **THEN** its items are indexed with the start alone
 
 #### Scenario: A reading date does not join
 - **WHEN** a Records collection has a `measured_on` date field and declares no `dated`
 - **THEN** none of its rows reaches the agenda
 
 ### Requirement: The store keeps a date index in the write transaction
-The collection store SHALL keep `item_dates`. Each entry SHALL hold the collection, the row, the declared start,
-end and due values, and the raw status value (Planning) or `state` value (Records). The index SHALL hold no
-titles. The write that saves, changes or retracts a row SHALL update the index in the same transaction.
+The collection store SHALL keep `item_dates`. Each entry SHALL hold the collection, the row, its family (Planning
+or Records), the declared start, end and due values each with its kind (`date` or `datetime`), and the raw status
+(Planning) or `state` (Records) value. It SHALL hold no titles. The write that saves, changes or retracts a row
+SHALL update it in the same transaction.
 
 #### Scenario: A retracted appointment leaves the index
 - **WHEN** a dated appointment row is retracted
@@ -48,3 +65,7 @@ bounded batches. A reader SHALL report a warming collection as warming, with its
 #### Scenario: A declaration added later
 - **WHEN** an owner adds `dated` to a collection that already holds rows
 - **THEN** that collection reads as warming until its backfill completes, and then its rows are listed
+
+#### Scenario: The backfill does not wait on another capability
+- **WHEN** the records-summary capability is off
+- **THEN** the date index still builds and warms
