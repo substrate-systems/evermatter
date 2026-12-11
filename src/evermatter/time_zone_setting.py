@@ -8,18 +8,14 @@ shares one value. A reader that finds no usable value falls back to the UTC date
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import stat
-import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
-from . import state_paths
+from . import owner_state_files
 from .cli_ops import OpError
 from .collection_store import import_time
-from .governance import principal as principal_module
 
 _DIRECTORY = "time-zone"
 _MAX_BYTES = 1024
@@ -44,18 +40,10 @@ def validate(value: object) -> str:
 
 
 def _path(vault_root: Path, *, create: bool = False) -> Path:
-    current = principal_module.effective_principal()
-    audience = str(current.audience_id or "").strip()
-    if not current.resolved or not audience or audience.startswith("\x00"):
-        raise OpError("PREFERENCE_IDENTITY_REQUIRED", "a verified principal is required")
-    root = state_paths.ensure_vault_state_dir(vault_root) if create else state_paths.vault_state_dir(vault_root)
-    directory = root / _DIRECTORY
-    if os.path.lexists(directory) and (directory.is_symlink() or not directory.is_dir()):
-        raise OpError("PREFERENCE_STATE_UNAVAILABLE", "time zone state is unavailable")
-    if create:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(directory, stat.S_IRWXU)
-    return directory / f"{hashlib.sha256(audience.encode('utf-8')).hexdigest()}.json"
+    return owner_state_files.path(
+        vault_root, _DIRECTORY, owner_state_files.identity(), unavailable="time zone state is unavailable",
+        create=create,
+    )
 
 
 def current(vault_root: Path) -> Zone:
@@ -80,20 +68,7 @@ def set_zone(vault_root: Path, value: object) -> str:
     """Save the zone for the caller's identity, after checking it; returns the saved name."""
     name = validate(value)
     path = _path(Path(vault_root), create=True)
-    payload = json.dumps({"schema": 1, SETTING: name}, separators=(",", ":"))
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except Exception:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
+    owner_state_files.write(path, json.dumps({"schema": 1, SETTING: name}, separators=(",", ":")))
     return name
 
 
