@@ -27,6 +27,7 @@ from .context_refs import parse_ref
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
+from .semantic_authoring import LINK_NAMED_IDENTITIES_GUIDANCE
 from .speech_tracks import MAX_TRACKS
 
 
@@ -448,7 +449,10 @@ def _vocabulary(wire: Mapping[str, Any]) -> dict[str, Any]:
 
 class CreateNote(Wire):
     title: str
-    content: str = Field(description="Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]].")
+    content: str = Field(
+        description="Markdown body with a `## Observations` section of `- [category] text` lines. "
+        f"Link a page with [[Title]]. {LINK_NAMED_IDENTITIES_GUIDANCE}"
+    )
     type: str | None = None
     project: str | None = Field(default=None, description="The note's project key; a new one registers itself.")
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
@@ -487,7 +491,7 @@ def _create_note(wire: dict[str, Any], ctx: Context) -> Translated:
 class AddObservation(Wire):
     note: Page
     category: str = Field(description="Observation category, such as decision or finding.")
-    text: str = Field(description="The observation, on one line.")
+    text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
     tags: list[str] | None = None
     context: str | None = None
     links: list[Link] | None = Field(
