@@ -47,7 +47,7 @@ whether or not the gate passed.
 substitute `--pilot 25`, which is a different, non-comparative selection.
 
 ```
-EXOMEM_DISABLE_EMBEDDINGS=0 PYTHONPATH=src python -m benchmarks.lme.cli run --dataset "$LME_S" --reader stub --provider exomem-source-only --canonical-selection --top-k 10 --out "$RUNS/direct"
+EVERMATTER_DISABLE_EMBEDDINGS=0 PYTHONPATH=src python -m benchmarks.lme.cli run --dataset "$LME_S" --reader stub --provider exomem-source-only --canonical-selection --top-k 10 --out "$RUNS/direct"
 ```
 
 Then confirm the run is publishable before comparing anything to it:

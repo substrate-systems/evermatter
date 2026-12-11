@@ -264,7 +264,7 @@ def _file_kept_by_rules(root: Path, rel: str, include_hidden: bool) -> bool:
     return access.access_tier(root, rel) != access.TIER_EXCLUDED
 
 
-def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
+def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, omission_visibility, path_concealed):
     """Prune one directory at a time using the same rules for counts and root presence."""
     for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
         dirnames.sort()
@@ -277,6 +277,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
         # subtree.
         root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
 
+        unsafe_name = False
         kept: list[str] = []
         for d in dirnames:
             if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
@@ -285,8 +286,16 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
                     skipped_dirs.add(d)
                 continue
             child_rel = f"{root_rp}/{d}" if root_rp else d
-            if _directory_kept(root, child_rel, include_hidden, None if d in stored_entries else Path(dirpath) / d):
+            disk = None if d in stored_entries else Path(dirpath) / d
+            if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)
+            elif (not unsafe_name
+                  and reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME"
+                  and not access.refuse_if_excluded(root, child_rel)
+                  and omission_visibility(child_rel)[0]
+                  and (disk is None or not (disk.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(disk)))):
+                # The owner sees that the overview skipped a folder, without opening it under another path.
+                unsafe_name = True
         dirnames[:] = kept
 
         kept_files = []
@@ -294,6 +303,14 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
             if not _file_kept_by_rules(root, child_rel, include_hidden):
+                if ((include_hidden or not fn.startswith("."))
+                        and reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME"
+                        and not access.refuse_if_excluded(root, child_rel)):
+                    withheld = release_keep is not None and path_concealed(child_rel, False)
+                    report = not withheld and not unsafe_name and omission_visibility(child_rel)[0]
+                    if (withheld or report) and _file_measurement(Path(dirpath) / fn, stored_entries.get(fn)) is not None:
+                        pruned += int(withheld)
+                        unsafe_name |= report
                 continue
             # … and neither do withheld pages, so they cannot reach a count, a
             # sample, a size ranking or a junk list. Pruned silently: a
@@ -303,7 +320,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs):
                 continue
             kept_files.append(fn)
 
-        yield dirpath, rp, root_rp, dirnames, filenames, kept_files, stored_entries, source, pruned
+        yield dirpath, rp, root_rp, dirnames, filenames, kept_files, stored_entries, source, pruned, unsafe_name
 
 
 def _file_measurement(path: Path, entry: store_directory.Entry | None) -> tuple[int, float] | None:
@@ -451,7 +468,16 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     # and a count is a sharper oracle than the row it replaced.
     from .governance import egress as _egress
 
-    release_keep = _egress.cut_release_filter(root, _egress.release_walk_filter(root))
+    omission_visibility = _egress.browse_omission_visibility(root)
+    path_concealed = _egress.browse_path_concealment(root)
+    unreadable_release = False
+
+    def note_unavailable(path: str) -> None:
+        nonlocal unreadable_release
+        if not unreadable_release and omission_visibility(path)[0]:
+            unreadable_release = True
+
+    release_keep = _egress.cut_release_filter(root, _egress.release_walk_filter(root, on_path_unavailable=note_unavailable))
     restricted_store_read = (
         store_mode.store_mode_for_reads(root) and _egress.caller_restricted(root)
     )
@@ -464,11 +490,13 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     sizes: list[tuple[int, str]] = []
     mtimes: list[tuple[float, str]] = []
     total_bytes = 0
+    unreadable_files = 0
+    skipped_unsafe_names = False
     max_depth_seen = 0
 
     skipped = None if restricted_store_read else skipped_dirs
-    for dirpath, rp, root_rp, dirnames, filenames, kept_files, stored_entries, source, pruned in _overview_walk(
-        root, scan, rel, include_hidden, release_keep, skipped,
+    for dirpath, rp, root_rp, dirnames, filenames, kept_files, stored_entries, source, pruned, unsafe_name in _overview_walk(
+        root, scan, rel, include_hidden, release_keep, skipped, omission_visibility, path_concealed,
     ):
         depth = 0 if not rp else rp.count("/") + 1
         max_depth_seen = max(max_depth_seen, depth)
@@ -476,6 +504,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
         st.children = [f"{rp}/{d}" if rp else d for d in dirnames]
 
         st.pruned_direct += pruned
+        skipped_unsafe_names |= unsafe_name
         if source is not None:
             source.prefetch(
                 [stored_entries[fn] for fn in kept_files
@@ -499,9 +528,11 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
                     if meta is not None:
                         raw = source.body(entry, max_files=CONTENT_BATCH_FILES, max_bytes=CONTENT_BATCH_BYTES)
                     else:
-                        snapshot = reserved_paths.read_generic_bytes(root, child_rel)
+                        # The walk already found this entry's physical name.
+                        snapshot = reserved_paths.read_generic_bytes(root, child_rel, physical=True)
                         raw, fst_mtime = snapshot.data, snapshot.mtime
                 except reserved_paths.ReservedPathLeafError:
+                    unreadable_files += 1
                     continue
                 fst_size = len(raw)
                 if fst_size <= CONTENT_READ_CAP:
@@ -559,6 +590,16 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             pst.ml_rec += st.ml_rec
             pst.pruned_rec += st.pruned_rec
 
+    # The walk visits parents first. An empty child of a withheld folder must also disappear from totals.
+    absent: set[str] = set()
+    if release_keep is not None or restricted_store_read:
+        for rp, st in dirstats.items():
+            if not rp or st.files_rec:
+                continue
+            if (restricted_store_read or st.pruned_rec or rp.rpartition("/")[0] in absent
+                    or path_concealed(f"{rel}/{rp}" if rel else rp, True)):
+                absent.add(rp)
+
     # select shown folders: depth cap rolls deeper folders into ancestors,
     # breadth cap keeps the busiest children with an explicit omitted count
     shown: dict[str, int] = {}
@@ -570,7 +611,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             # Use the same visible children for the tree and its omitted count.
             children = [child for child in children if dirstats[child].files_rec > 0]
         if st.depth >= max_depth:
-            shown[rp] = len(children)
+            shown[rp] = sum(child not in absent for child in children) if absent else len(children)
             return
         ranked = sorted(children, key=lambda c: (-dirstats[c].files_rec, c))
         keep = ranked[:BREADTH_CAP]
@@ -581,11 +622,10 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     _select("")
 
     # Scoped-probe refusal, the same shape PR #321 used for excluded subtrees:
-    # asking specifically about a subtree that governance empties reads as
-    # NOT_FOUND — byte-identical to a path that does not exist — rather than
-    # returning a valid report full of zeroes, which would confirm both that
-    # the folder exists and that it is being withheld.
-    if release_keep is not None and rel and dirstats[""].files_rec == 0:
+    # A withheld subtree answers like a missing one. An owner who can learn of
+    # an omission gets a partial report even if the walk could read nothing.
+    if (release_keep is not None and rel and dirstats[""].files_rec == 0
+            and not (unreadable_release or skipped_unsafe_names)):
         raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
 
     tree: list[dict] = []
@@ -643,10 +683,6 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
     # withheld files is not a folder the caller can see, so it is neither
     # counted nor measured for depth. (Nothing is pruned for a caller who may
     # see everything, so these are the unfiltered totals for them.)
-    absent = {
-        rp for rp, st in dirstats.items()
-        if rp and st.files_rec == 0 and (restricted_store_read or st.pruned_rec > 0)
-    }
     if absent:
         max_depth_seen = max(
             (st.depth for rp, st in dirstats.items() if rp not in absent), default=0
@@ -687,5 +723,8 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             "dirs": sorted(skipped_dirs),
             "oversized_files": oversized,
         },
-        "warnings": [],
+        "warnings": (["Some files could not be read. The overview is partial."]
+                     if unreadable_files or unreadable_release else [])
+        + (["Some names must be renamed before Evermatter can read them. The overview is partial."]
+           if skipped_unsafe_names else []),
     }

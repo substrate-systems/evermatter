@@ -10,7 +10,7 @@ presence. Its machine review runs to completion before anything changes:
    objects, so the operator can stop a diff that surprises;
 4. run a server-side dry run;
 5. run the release's `cellctl` schema check against the control database,
-   locally with `EXOMEM_CELLCTL_DSN` or in the running cellctl pod without it;
+   locally with `EVERMATTER_CELLCTL_DSN` or in the running cellctl pod without it;
 6. compare the secret contracts of the live release and the tag — a change
    with no barrier entry stops the command;
 7. list the open barriers: those after the live release and at or below the
@@ -33,8 +33,11 @@ writes on every upgrade (`platform-v<tag>`); an older platform needs
 `--from <tag>` once. The platform Deployment record is never the source,
 so a wrong record cannot mislead the command.
 
-Every step's files and renders stay in `$EXOMEM_UPGRADE_DIR`, a private
+Every step's files and renders stay in `$EVERMATTER_UPGRADE_DIR`, a private
 directory outside the repository, because a render holds the private values.
+
+Each `EVERMATTER_` input also reads under its earlier `EXOMEM_` name; two different values
+for one input stop the command (operator_settings.py).
 """
 
 from __future__ import annotations
@@ -56,6 +59,11 @@ from pathlib import Path
 
 import yaml
 
+# The sibling module is not on the path when a test loads this file by its location.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from operator_settings import SettingConflict, operator_setting, operator_setting_name  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = "exomem-platform"
 PLATFORM_NAMESPACE = "exomem-platform"
@@ -75,7 +83,11 @@ SECRET_CONTRACT_RE = re.compile(
 # kubectl wait's bound for cellctl and the gateway after a successful upgrade.
 VERIFY_TIMEOUT = "180s"
 CSI_NODE = f"daemonset/{RELEASE}-hcloud-csi-node"
-SCHEMA_DSN_ENV = "EXOMEM_CELLCTL_DSN"
+SCHEMA_DSN_ENV = "EVERMATTER_CELLCTL_DSN"
+PLATFORM_VALUES_ENV = "EVERMATTER_PLATFORM_VALUES"
+UPGRADE_DIR_ENV = "EVERMATTER_UPGRADE_DIR"
+REPOSITORY_ENV = "EVERMATTER_REPOSITORY"
+KEY_RETENTION_VALUES_ENV = "EVERMATTER_KEY_RETENTION_VALUES"
 # The scheduler CronJobs the verify step proves unsuspended, and the
 # StorageClass the platform's volumes need.
 SCHEDULER_CRONJOBS = (
@@ -129,15 +141,22 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: dict[str, str], timeout: str) -> Settings:
-        missing = [name for name in ("EXOMEM_PLATFORM_VALUES", "EXOMEM_UPGRADE_DIR") if not env.get(name)]
+        try:
+            values, upgrade_dir = (operator_setting(env, name) for name in (PLATFORM_VALUES_ENV, UPGRADE_DIR_ENV))
+            repository = operator_setting(env, REPOSITORY_ENV)
+            retention_values = operator_setting(env, KEY_RETENTION_VALUES_ENV)
+            operator_setting(env, SCHEMA_DSN_ENV)  # refuse a conflicting DSN before the review starts
+        except SettingConflict as conflict:
+            raise Stop("settings", str(conflict)) from conflict
+        missing = [name for name, value in ((PLATFORM_VALUES_ENV, values), (UPGRADE_DIR_ENV, upgrade_dir)) if not value]
         if missing:
             raise Stop("settings", f"set {', '.join(missing)} (see docs/runbooks/cloud-platform-deploy.md)")
         return cls(
-            values=Path(env["EXOMEM_PLATFORM_VALUES"]),
-            upgrade_dir=Path(env["EXOMEM_UPGRADE_DIR"]),
-            repository=env.get("EXOMEM_REPOSITORY", DEFAULT_REPOSITORY),
+            values=Path(values),
+            upgrade_dir=Path(upgrade_dir),
+            repository=repository or DEFAULT_REPOSITORY,
             timeout=timeout,
-            retention_values=Path(env["EXOMEM_KEY_RETENTION_VALUES"]) if env.get("EXOMEM_KEY_RETENTION_VALUES") else None,
+            retention_values=Path(retention_values) if retention_values else None,
         )
 
 
@@ -577,11 +596,16 @@ def schema_check(runner: Runner, env: dict[str, str], checkout: Path) -> str:
     package = checkout / "infra/cellctl/src/cellctl"
     if not (package / "schema_check.py").exists():
         return "skipped: the release predates cellctl's schema check"
-    if env.get(SCHEMA_DSN_ENV):
+    try:
+        dsn_variable = operator_setting_name(env, SCHEMA_DSN_ENV)
+    except SettingConflict as conflict:
+        raise Stop("settings", str(conflict)) from conflict
+    if dsn_variable:
+        # The check reads the DSN from the variable that holds it, whichever of the two names that is.
         run(runner, "schema-check",
-            ["uv", "run", "--frozen", "python", "-m", "cellctl.schema_check", "--dsn-env", SCHEMA_DSN_ENV],
+            ["uv", "run", "--frozen", "python", "-m", "cellctl.schema_check", "--dsn-env", dsn_variable],
             cwd=checkout / "infra/cellctl")
-        return f"the release's schema check passed against {SCHEMA_DSN_ENV}"
+        return f"the release's schema check passed against {dsn_variable}"
     else:
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w:gz") as source:
@@ -710,10 +734,11 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     settings = Settings.from_env(env, args.timeout)
     if settings.retention_values is None:
         # Optional: an upgrade never waits on the render, but the operator learns what skipping it costs.
-        print("warning: EXOMEM_KEY_RETENTION_VALUES is unset, so a cell deleted before the next upgrade with the "
+        print(f"warning: {KEY_RETENTION_VALUES_ENV} is unset, so a cell deleted before the next upgrade with the "
               "rendered key retention sources gets no key-expiry date", file=sys.stderr)
     if settings.upgrade_dir.resolve().is_relative_to(ROOT):
-        raise Stop("settings", "EXOMEM_UPGRADE_DIR must be outside the repository: "
+        # Name the variable that holds the path, which is the earlier name when the operator still uses it.
+        raise Stop("settings", f"{operator_setting_name(env, UPGRADE_DIR_ENV)} must be outside the repository: "
                                "the renders it holds carry the private values")
     settings.upgrade_dir.mkdir(parents=True, exist_ok=True)
     checkout = settings.upgrade_dir / "checkout"

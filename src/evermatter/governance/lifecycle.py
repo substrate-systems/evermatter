@@ -309,7 +309,7 @@ def _stored_tree(vault_root: Path, rel: str) -> dict[str, bytes] | None:
         raise reserved_paths.ReservedPathLeafError("UNSAFE_PATH")
     if on_disk.is_file():
         if ownership.classify(rel) is not ownership.Ownership.PAGE:
-            files[rel] = reserved_paths.read_generic_bytes(root, rel).data
+            files[rel] = reserved_paths.read_generic_bytes(root, rel, physical=True).data
         return files
     for directory, folders, names in os.walk(on_disk):
         for name in [*folders, *names]:
@@ -353,7 +353,7 @@ def _capture_manifest(
         )
     try:
         if source.is_file():
-            snapshots = (("", reserved_paths.read_generic_bytes(vault_root, source_rel)),)
+            snapshots = (("", reserved_paths.read_generic_bytes(vault_root, source_rel, physical=True)),)
             source_is_directory = False
         elif source.is_dir():
             snapshots = tuple(
@@ -885,7 +885,7 @@ def _manifest_matches_source(
                 rel: (hashlib.sha256(raw).hexdigest(), len(raw)) for rel, raw in stored.items()
             } == expected
         if source_root.is_file():
-            snapshot = reserved_paths.read_generic_bytes(vault_root, source_rel)
+            snapshot = reserved_paths.read_generic_bytes(vault_root, source_rel, physical=True)
             actual = {
                 source_rel: (
                     hashlib.sha256(snapshot.data).hexdigest(),
@@ -966,6 +966,8 @@ def atomic_rename(
             source.relative_to(operation.vault_root).as_posix(),
             destination.relative_to(operation.vault_root).as_posix(),
             source_kind=source_kind,
+            # A file manifest binds exact paths, including the inverse of a move into Trash.
+            physical=source_kind == "file",
             rollback=rollback,
         )
     except OpError as error:

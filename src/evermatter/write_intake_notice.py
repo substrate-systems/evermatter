@@ -106,6 +106,9 @@ class Named:
     queued: bool = False
     #: A later save of its target answered this failure: the resend step no longer applies to it.
     later: bool = False
+    #: An unknown save whose target may have changed after it, read from the stored mark: its line asks the person.
+    #: A row that an earlier release left is unmarked and counts as read-first until the sweep classifies it.
+    read_first: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,14 +131,12 @@ def _named_line(save: Named) -> str:
     The agent-facing part may name a tool. No error code or raw refusal text appears. When a later
     save wrote the target, the line carries the read-and-check step instead of "correct it and send it again".
     """
-    from .write_intake_settle import DISMISSAL_OFFER, UNCONFIRMED_NEXT_STEP
+    from .write_intake_settle import DISMISSAL_OFFER, unknown_step
 
     what = f'"{save.label}"' if save.label else "a save with no title"
-    if save.outcome == NOT_CONFIRMED and save.queued:
-        return f"Not confirmed: {what}. It may have landed. {UNCONFIRMED_NEXT_STEP}"
     if save.outcome == NOT_CONFIRMED:
-        return (f"Not confirmed: {what}. It may have landed. Read its target to check whether it did before you "
-                "send anything again, then tell the person; they settle it in review.")
+        # Queued and kept alike: the agent settles it, or sends it again, or asks the person (decision 7).
+        return f"Not confirmed: {what}. It may have landed. {unknown_step(save.label, read_first=save.read_first)}"
     if save.outcome == SAVED_FOLLOW_UP_FAILED:
         return f"Saved, but its follow-up failed: {what}. {DISMISSAL_OFFER}"
     # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
@@ -593,7 +594,8 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
                "intake.kept_custody AS holds_input, "
                + ("intake.later_save_at IS NOT NULL AS later, " if marked else "0 AS later, ")
                + f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
-               f"{'title_row.title' if titled else 'NULL'} AS title{reason}")
+               + write_intake_kept.unknown_columns(conn)
+               + f"{'title_row.title' if titled else 'NULL'} AS title{reason}")
     rows = []
     if failed:
         rows += conn.execute(
@@ -615,7 +617,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
         held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
         # A kept row with no recorded telling is past its grace, as the counts read it.
         told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
-        queued=not row["holds_input"], later=bool(row["later"]),
+        queued=not row["holds_input"], later=bool(row["later"]), read_first=bool(row["read_first"]),
     ) for row in rows]
 
 

@@ -2,7 +2,7 @@
 name: evermatter-continue
 description: 'Resume earlier work from Evermatter: what was being done, what was decided and what comes next. Use when the user says continue, pick this back up, where were we, or asks what they were doing on a project or topic.'
 metadata:
-  skill_contract: bfb5da23cedf0e78134b010f69d267d447074203134ea363755f934fee9c0dc3
+  skill_contract: bf93c7c06eb5f3b58b1fabada0b3419b08b67335315a4702bfdc40f161892310
   version: "0.2.0"
 ---
 
@@ -11,7 +11,7 @@ metadata:
 This workflow builds on the `evermatter` skill. Its rules apply here and are not
 repeated. If that skill is not loaded, load it; a client that cannot load it calls
 `read_instructions(profile="compact")` for the portable rules. Before the first
-compiled-note write of the session, read [the authoring contract](references/semantic-authoring.md);
+compiled-note write of the session, read [the authoring contract](../evermatter/references/semantic-authoring.md);
 the same file sits in the `evermatter` skill's folder, and `read_instructions(section="authoring")` serves it too.
 Each call's fields are in the tool's description and in `read_instructions(topic=<tool or operation>)`.
 

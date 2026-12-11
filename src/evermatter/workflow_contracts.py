@@ -23,6 +23,7 @@ from .vault import (
     PathGuardError,
     PlannedWrite,
     batch_atomic_write,
+    free_name_key,
     plan_log_writes,
     read_bounded_guarded_bytes,
     read_guarded_text,
@@ -687,7 +688,7 @@ def prepare_contract_save(
         path = root / f"{filename}.md"
         stored = _stored_listing(vault_root, root)
         names = stored[0] if stored is not None else [item.name for item in root.glob("*.md")]
-        if any(name.casefold() == path.name.casefold() for name in names):
+        if any(free_name_key(name) == free_name_key(path.name) for name in names):
             raise WorkflowContractError("WORKFLOW_CONTRACT_PATH_CONFLICT", "title path exists")
         try:
             guard = _absent_guard(vault_root, path)

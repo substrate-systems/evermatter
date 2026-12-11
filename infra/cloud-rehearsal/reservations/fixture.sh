@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ $EUID == 0 && ${EXOMEM_RESERVATION_RUNNER:-} == disposable-github-runner ]]
+[[ $EUID == 0 && ${EVERMATTER_RESERVATION_RUNNER:-} == disposable-github-runner ]]
 
 # Each invocation owns one fixture. Cleanup never enumerates or removes other VGs.
 binary=$1

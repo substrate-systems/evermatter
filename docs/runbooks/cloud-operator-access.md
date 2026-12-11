@@ -2,6 +2,8 @@
 
 # Cloud operator access
 
+Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 **Status:** the identity and audit procedures are rehearsed on the disposable
 K3s cluster of the cellctl live suite (`infra/cellctl/tests/test_k3s_integration.py`),
 which runs their marked blocks as written. The log-canary blocks carry the same
@@ -778,7 +780,7 @@ kept.
 
 ## Cloud compute policy and capacity
 
-The `cloud` image selects `EXOMEM_CLOUD_RESOURCE_POLICY=service-v1`; local and
+The `cloud` image selects `EVERMATTER_CLOUD_RESOURCE_POLICY=service-v1`; local and
 Hosted images retain their existing policy. This profile governs CPU residency,
 thread and recovery budgets. A vault's stored mode and engagement preference
 remain user settings and must match their pre-roll values after deployment.
@@ -792,18 +794,18 @@ recovery owner is running and whether a small or bulk parent is active. Unknown
 counts or ages remain unknown. A resource refusal retains canonical bytes and
 exact queued custody; unchanged refused input is not repeatedly prepared.
 
-Service overrides accept `EXOMEM_EMBED_BATCH` from 1 to 8, `EXOMEM_CPU_THREADS`
-from 1 to 2 and `EXOMEM_SYNC_WORKERS` from 4 to 8. Device overrides require CPU.
+Service overrides accept `EVERMATTER_EMBED_BATCH` from 1 to 8, `EVERMATTER_CPU_THREADS`
+from 1 to 2 and `EVERMATTER_SYNC_WORKERS` from 4 to 8. Device overrides require CPU.
 The core recall encoder stays resident; optional models and large caches retain
 idle reclamation. Whole-model preload and unsafe native-thread overrides are
 rejected. A Cloud cell cannot set these overrides: `cellctl.modelEnvironment`
 accepts only the closed set in `cellctl.manifests.MODEL_ENV_KEYS` and their alias
 names. The chart refuses any other name when it renders, from its copy of the set
 in `files/cell-model-environment-v1.json`, and `cellctl` refuses it at startup. So
-that map cannot select `EXOMEM_CLOUD_*` policy or change state placement. Offline jobs
-using the Cloud image retain `EXOMEM_CLOUD_CELL=1`, as the existing init job does.
+that map cannot select `EVERMATTER_CLOUD_*` policy or change state placement. Offline jobs
+using the Cloud image retain `EVERMATTER_CLOUD_CELL=1`, as the existing init job does.
 
-The `cloud` image sets `EXOMEM_DISABLE_CLIP=1` because it carries no CLIP stack.
+The `cloud` image sets `EVERMATTER_DISABLE_CLIP=1` because it carries no CLIP stack.
 Recall then reports no image-search degradation, and the media worker does not
 attempt CLIP, also for jobs queued before the switch. During an initial
 embedding build, recall answers from the pages built so far and adds

@@ -897,8 +897,8 @@ def verify_image_bundle(bundle: Path, tag: str, commit: str, repository: str, na
         run_id = _run_number(parts[0], label="signed producer run")
         attempt = _run_number(parts[2], label="signed producer attempt")
         expected = {
-            f"{prefix}{name}-{commit}-{digest.removeprefix('sha256:')}-{run_id}-{attempt}.sigstore.json"
-            for prefix in IMAGE_RECEIPT_PREFIXES
+            f"{receipt_prefix}{name}-{commit}-{digest.removeprefix('sha256:')}-{run_id}-{attempt}.sigstore.json"
+            for receipt_prefix in IMAGE_RECEIPT_PREFIXES
         }
         if bundle.name not in expected:
             raise ValueError("receipt locator differs from the signed producer invocation")

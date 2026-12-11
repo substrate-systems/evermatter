@@ -22,13 +22,23 @@
     "claude.zip": "evermatter-claude.zip",
     "claude-hooks.zip": "evermatter-claude-hooks.zip",
     "openai.zip": "evermatter-openai.zip",
+    "gemini.zip": "linux.evermatter.zip",
     "release.json": "evermatter-release.json"
   },
+  "openai_auth": {"type": "oauth", "client": {"mode": "cimd"}, "authorizationUrl": "https://evermatter.ai/api/evermatter/oauth/authorize", "tokenUrl": "https://evermatter.ai/api/evermatter/oauth/token"},
   "claude_code_marketplace": {
     "repository": "substrate-systems/evermatter-plugins",
     "name": "evermatter"
   },
+  "release_asset_aliases": {
+    "gemini.zip": ["darwin.evermatter.zip", "win32.evermatter.zip"]
+  },
   "edition_identities": {
+    "claude": {
+      "shared_references": true,
+      "max_text_bytes": 512000,
+      "max_text_bytes_reason": "The Claude directory refuses a new plugin from an unverified organization with more than 500 KiB of non-image text, so this edition ships one copy of the references, in the core skill."
+    },
     "claude-hooks": {
       "listed": false,
       "display_name": "Evermatter",
@@ -52,7 +62,7 @@
   },
   "author": {
     "name": "Substrate Systems OÜ",
-    "url": "https://substratesystems.io"
+    "url": "https://evermatter.ai"
   },
   "homepage": "https://evermatter.ai",
   "repository": "https://github.com/substrate-systems/evermatter",

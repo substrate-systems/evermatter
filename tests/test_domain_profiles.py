@@ -50,7 +50,7 @@ from evermatter import (
     working_set_index,
     working_set_runtime,
 )
-from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import ownership
 from evermatter.governance import egress, principal

@@ -1,4 +1,4 @@
-"""init: bootstrap a fresh Exomem scaffold into a vault.
+"""init: bootstrap a fresh Evermatter scaffold into a vault.
 
 A new user (no existing KB) needs the three load-bearing files — `index.md`,
 `log.md`, `_Schema/SKILL.md` — plus the typed folder tree, before the writers
@@ -407,7 +407,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
             raise OpError(error.code, str(error), "Restore safe scaffold destinations and retry.") from error
         return {"created": [dest.relative_to(vault_root).as_posix() for dest in written]}
 
-    report = admission.store_mode_route(vault_root, "exomem init --force", overlay)
+    report = admission.store_mode_route(vault_root, "evermatter init --force", overlay)
     return {"vault": str(vault_root), "kb": str(kb), "layout": vault_layout.value, **report}
 
 
@@ -744,14 +744,14 @@ def _reclaim_in_store(vault_root: Path, *, apply: bool) -> dict:
         )
         return write.StoreChange(
             write.Origin.GOVERNED,
-            "exomem reclaim-schema --apply",
+            "evermatter reclaim-schema --apply",
             deletes=tuple(write.PageDelete(rel) for rel in expect),
             expect=expect,
             vacated_folders=folders,
         )
 
     if apply:
-        _commit_offline(vault_root, "exomem reclaim-schema --apply", judge)
+        _commit_offline(vault_root, "evermatter reclaim-schema --apply", judge)
     else:
         with read.snapshot(vault_root) as view:
             judge(view)
