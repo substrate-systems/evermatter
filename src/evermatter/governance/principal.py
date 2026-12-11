@@ -281,6 +281,23 @@ def local_owner_principal(*, surface: str) -> RequestPrincipal:
     )
 
 
+def release_import_principal(*, permission_id: str) -> RequestPrincipal:
+    """The principal under which a directed release's import writes its one page: an audience of its own for one permission.
+
+    It is never the owner and never a workspace member. The write boundary fences only connector clients, whose writable
+    scopes come from the host's configuration, so a restricted import principal could create no page. The import
+    therefore marks itself ingress and enforces the limit itself: it writes only a page that it has checked to lie in
+    the permission's scope alone, and binds this principal for that one write.
+    """
+    return RequestPrincipal(
+        audience_id=normalize_audience(subject=permission_id, issuer="release-import"),
+        surface="release-import",
+        resolved=True,
+        issuer_family="release-import",
+        administrative_ingress=True,
+    )
+
+
 def most_restrictive_principal(*, surface: str) -> RequestPrincipal:
     """Identity was expected and did not resolve — deny, do not open."""
     return RequestPrincipal(

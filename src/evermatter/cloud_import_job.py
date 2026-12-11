@@ -153,7 +153,11 @@ def _hold_import_identity(data_root: Path, import_id: str) -> Iterator[int]:
 
 
 def _recipient_of_identity(identity: int) -> str:
-    private_key = os.pread(identity, _IMPORT_IDENTITY_BYTES + 1, 0)
+    return recipient_of_identity(os.pread(identity, _IMPORT_IDENTITY_BYTES + 1, 0))
+
+
+def recipient_of_identity(private_key: bytes) -> str:
+    """The public age recipient of one identity's bytes; a release's per-transfer key reads its recipient the same way."""
     if len(private_key) > _IMPORT_IDENTITY_BYTES:
         raise ValueError("the import identity exceeds its size limit")
     try:

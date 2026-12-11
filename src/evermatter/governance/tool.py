@@ -6772,9 +6772,12 @@ def _release(vault_root: Path, *, operation: str, **kwargs: Any) -> dict[str, An
 
 
 def _release_status(vault_root: Path, *, operation: str, **kwargs: Any) -> dict[str, Any]:
-    from . import release_transfer
+    from . import release_import, release_transfer
 
-    return release_transfer.status(vault_root, _transfer_id(kwargs), effective_principal())
+    transfer_id, who = _transfer_id(kwargs), effective_principal()
+    # A transfer is either one this cell sealed or one it received; each family answers only a workspace owner or administrator.
+    received = release_import.status(vault_root, transfer_id, who)
+    return received if received is not None else release_transfer.status(vault_root, transfer_id, who)
 
 
 _HANDLER_STRATEGIES: Mapping[str, Any] = MappingProxyType(

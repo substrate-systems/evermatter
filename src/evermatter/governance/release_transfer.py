@@ -63,7 +63,7 @@ def state_dir(vault_root: Path) -> Path:
     return private_state.store(Path(vault_root), reserved_paths.RELEASE_TRANSFER_DIRNAME)
 
 
-def _unreadable() -> ReleaseRefused:
+def state_unreadable() -> ReleaseRefused:
     return ReleaseRefused(
         "RELEASE_STATE_UNREADABLE", "This workspace cannot read its release state right now.",
         "Ask the workspace operator to check the release state on the cell.", status=503)
@@ -81,23 +81,23 @@ def _ciphertext_path(store: Path, transfer_id: str) -> Path:
     return store / f"ciphertext-{transfer_id}.age"
 
 
-def _read(path: Path) -> dict[str, Any] | None:
+def read_json(path: Path) -> dict[str, Any] | None:
     try:
         data = path.read_bytes()
     except FileNotFoundError:
         return None
     except OSError:
-        raise _unreadable() from None
+        raise state_unreadable() from None
     try:
         parsed = json.loads(data)
     except ValueError:
-        raise _unreadable() from None
+        raise state_unreadable() from None
     if not isinstance(parsed, dict):
-        raise _unreadable()
+        raise state_unreadable()
     return parsed
 
 
-def _checked_transfer_id(value: object) -> str:
+def checked_transfer_id(value: object) -> str:
     transfer_id = cloud_cell.canonical_app_id(value)
     if transfer_id is None:
         raise ReleaseRefused(
@@ -116,7 +116,7 @@ class Ticket:
     expires_at: int
 
 
-def _text(value: object) -> bool:
+def is_bounded_text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= _TEXT_LIMIT and value.isprintable()
 
 
@@ -139,7 +139,7 @@ def parse_ticket(body: bytes, transfer_id: str) -> Ticket:
     # An age X25519 recipient is 62 bech32 characters that start `age1`, the shape `cloud_import_job` also accepts.
     if (
         not policy_module.is_valid_document_id(data["approval_id"])
-        or not all(_text(data[name]) for name in ("destination", "purpose"))
+        or not all(is_bounded_text(data[name]) for name in ("destination", "purpose"))
         or not isinstance(recipient, str)
         or len(recipient) != 62 or not recipient.startswith("age1") or not recipient.isalnum()
         or isinstance(expires_at, bool) or not isinstance(expires_at, int) or expires_at <= 0
@@ -151,18 +151,18 @@ def parse_ticket(body: bytes, transfer_id: str) -> Ticket:
 
 
 def _ticket(store: Path, transfer_id: str) -> Ticket | None:
-    data = _read(_ticket_path(store, transfer_id))
+    data = read_json(_ticket_path(store, transfer_id))
     if data is None:
         return None
     try:
         return parse_ticket(json.dumps(data).encode(), transfer_id)
     except ReleaseRefused:
-        raise _unreadable() from None
+        raise state_unreadable() from None
 
 
 def accept_ticket(vault_root: Path, transfer_id: str, body: bytes) -> dict[str, str]:
     """Keep the delivered ticket; the same ticket delivered again changes nothing, and a different one for it is refused."""
-    transfer_id = _checked_transfer_id(transfer_id)
+    transfer_id = checked_transfer_id(transfer_id)
     ticket = parse_ticket(body, transfer_id)
     store = state_dir(vault_root)
     held = _ticket(store, transfer_id)
@@ -183,7 +183,7 @@ def accept_ticket(vault_root: Path, transfer_id: str, body: bytes) -> dict[str, 
     except FileExistsError:
         pass  # a concurrent delivery of the same transfer won the link; the next read sees its ticket
     except OSError:
-        raise _unreadable() from None
+        raise state_unreadable() from None
     return {"transfer_id": transfer_id, "ticket": "held"}
 
 
@@ -216,11 +216,11 @@ def _encrypt(recipient: str, plaintext: bytes) -> bytes:
     return result.stdout
 
 
-def _now() -> str:
+def now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
-def _authority(root: Path, who: RequestPrincipal) -> bool:
+def is_approver(root: Path, who: RequestPrincipal) -> bool:
     """Whether this requester may release and read transfers, by the membership revision the cell holds now."""
     member = who.workspace_member
     if member is None:
@@ -245,14 +245,14 @@ def _source_workspace(root: Path) -> str:
     return applied.tenant
 
 
-def _refuse_unauthorised() -> ReleaseRefused:
+def refuse_unauthorised() -> ReleaseRefused:
     return ReleaseRefused(
         "RELEASE_NOT_AUTHORISED", "You cannot release or read releases in this workspace.",
         "Ask a workspace owner or administrator to do it.", status=403)
 
 
 def _record(store: Path, ticket: Ticket) -> dict[str, Any] | None:
-    return _read(_record_path(store, ticket.approval_id))
+    return read_json(_record_path(store, ticket.approval_id))
 
 
 def seal(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[str, Any]:
@@ -260,7 +260,7 @@ def seal(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[str,
     from ..writer_lease import get_manager
 
     root = Path(vault_root)
-    transfer_id = _checked_transfer_id(transfer_id)
+    transfer_id = checked_transfer_id(transfer_id)
     with get_manager().absorbing_mutation_guard(root, operation="release_seal"):
         store = state_dir(root)
         ticket = _ticket(store, transfer_id)
@@ -270,8 +270,8 @@ def seal(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[str,
                 "Ask again in a few seconds with the same transfer ID.", status=503, retry_after=5)
         kept = _record(store, ticket)
         if kept is not None and kept.get("transfer_id") == transfer_id:
-            if not _authority(root, who):
-                raise _refuse_unauthorised()
+            if not is_approver(root, who):
+                raise refuse_unauthorised()
             return _status_view(kept, "This release is already sealed.")
         if ticket.expires_at <= int(time.time()):
             raise ReleaseRefused(
@@ -298,8 +298,8 @@ def seal(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[str,
                 "RELEASE_EXPORTS_OFF", "This release was not sealed because exports are switched off in this workspace.",
                 "Ask an administrator to switch exports on in policy.")
         content = _approved_content(root, approval, current)
-        if not _authority(root, who):
-            raise _refuse_unauthorised()
+        if not is_approver(root, who):
+            raise refuse_unauthorised()
         if len(content) > MAX_PAYLOAD_BYTES:
             raise ReleaseRefused(
                 "RELEASE_TOO_LARGE",
@@ -321,7 +321,7 @@ def seal(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[str,
             _write_ciphertext(_ciphertext_path(store, transfer_id), ciphertext)
             record = {
                 "transfer_id": transfer_id, "approval_id": approval.id, "state": SEALED, "purpose": ticket.purpose,
-                "content_sha256": content_sha256, "sealed_at": _now(),
+                "content_sha256": content_sha256, "sealed_at": now_iso(),
             }
             # The record links in without replacing, so the approval cannot seal twice even if the lease were lost.
             private_state.write_record(
@@ -333,7 +333,7 @@ def seal(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[str,
                 "RELEASE_APPROVAL_SPENT", "This release was not sealed because its export approval already sealed another transfer.",
                 "Ask an administrator for a new export approval; an approval seals one transfer.") from None
         except OSError:
-            raise _unreadable() from None
+            raise state_unreadable() from None
     return _status_view(record, "The release is sealed and waiting for the destination.")
 
 
@@ -382,9 +382,9 @@ def _status_view(record: dict[str, Any], sentence: str | None = None) -> dict[st
 def status(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[str, Any]:
     """The state of one sealed transfer, readable only by a workspace owner or administrator."""
     root = Path(vault_root)
-    transfer_id = _checked_transfer_id(transfer_id)
-    if not _authority(root, who):
-        raise _refuse_unauthorised()
+    transfer_id = checked_transfer_id(transfer_id)
+    if not is_approver(root, who):
+        raise refuse_unauthorised()
     store = state_dir(root)
     ticket = _ticket(store, transfer_id)
     record = None if ticket is None else _record(store, ticket)
@@ -398,7 +398,7 @@ def status(vault_root: Path, transfer_id: str, who: RequestPrincipal) -> dict[st
 def collect(vault_root: Path, transfer_id: str) -> bytes:
     """The ciphertext of a sealed transfer that has no outcome yet."""
     root = Path(vault_root)
-    transfer_id = _checked_transfer_id(transfer_id)
+    transfer_id = checked_transfer_id(transfer_id)
     store = state_dir(root)
     ticket = _ticket(store, transfer_id)
     record = None if ticket is None else _record(store, ticket)
@@ -413,7 +413,7 @@ def collect(vault_root: Path, transfer_id: str) -> bytes:
     try:
         return _ciphertext_path(store, transfer_id).read_bytes()
     except OSError:
-        raise _unreadable() from None
+        raise state_unreadable() from None
 
 
 def report_outcome(vault_root: Path, transfer_id: str, body: bytes) -> dict[str, str]:
@@ -421,7 +421,7 @@ def report_outcome(vault_root: Path, transfer_id: str, body: bytes) -> dict[str,
     from ..writer_lease import get_manager
 
     root = Path(vault_root)
-    transfer_id = _checked_transfer_id(transfer_id)
+    transfer_id = checked_transfer_id(transfer_id)
     invalid = ReleaseRefused(
         "RELEASE_OUTCOME_INVALID", "The outcome is not valid.", 'Report {"outcome": "imported"} or {"outcome": "failed"}.',
         status=400)
@@ -453,7 +453,7 @@ def report_outcome(vault_root: Path, transfer_id: str, body: bytes) -> dict[str,
                     durable=True)
                 private_state.sync_directory(store)
             except OSError:
-                raise _unreadable() from None
+                raise state_unreadable() from None
         # The record is the commit; a crash before this unlink leaves bytes that `collect` no longer serves, and a repeat report removes them.
         _ciphertext_path(store, transfer_id).unlink(missing_ok=True)
     return {"transfer_id": transfer_id, "state": outcome}
