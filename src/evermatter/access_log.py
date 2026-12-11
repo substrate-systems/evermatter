@@ -204,7 +204,7 @@ class AccessLogMiddleware:
                 from . import metrics
 
                 metrics.inc_counter(
-                    "exomem_http_requests_total",
+                    "evermatter_http_requests_total",
                     {"status": str(response_status.get("status") or 0)},
                 )
             except Exception:  # noqa: BLE001 - observability must never break a request

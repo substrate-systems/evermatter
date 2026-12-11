@@ -158,10 +158,14 @@ The cell entry also checks the Jobs that carry the release label; its Job target
 {{- $match := printf "image.startsWith(%s)" (printf "%s@sha256:" $source.repository | toJson) }}
 {{- $inRepository = append $inRepository $match }}
 {{- /* One attestation per accepted predicate type. The payload checks of the last validation repeat the signature
-check on the same attestation: with two attestations, a signed one of another family could otherwise vouch
-for the payload of an unsigned one. CEL's || and && ignore an error in a branch that cannot change the result,
-so the branch of a type that the image does not carry never denies on its own. */}}
-{{- range $type := until (len $profile.acceptedFamilyPredicateTypes) }}
+check on the same attestation as defence in depth: Kyverno's extractPayload already errors on an unverified
+attestation, but the policy does not rely on that. A type that the image does not carry verifies 0 signatures, so
+its branch is false and never denies on its own. The branches run last type first: the signer's current type sits
+last in the list, and Kyverno caches only a successful verification, so a missing type checked first would cost an
+uncached verification on every admission. */}}
+{{- $types := len $profile.acceptedFamilyPredicateTypes }}
+{{- range $step := until $types }}
+{{- $type := sub (sub $types 1) $step }}
 {{- $attestation := printf "attestations.family%d" $type }}
 {{- $verified := printf "verifyAttestationSignatures(image, %s, [attestors.release%d]) > 0" $attestation $index }}
 {{- $payload := printf "extractPayload(image,%s).predicate" $attestation }}

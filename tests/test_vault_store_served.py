@@ -234,7 +234,7 @@ def test_store_occupancy_times_served_work_from_the_take(stored, service, caplog
                for fields in occupancy)
     assert 0 <= entry["cpu_ms"] <= entry["elapsed_ms"] + 1
     assert entry["elapsed_ms"] < (releasing["taken"] - queued_at) * 1000
-    assert any(histogram["name"] == "exomem_store_thread_occupancy_ms"
+    assert any(histogram["name"] == "evermatter_store_thread_occupancy_ms"
                and histogram["labels"] == {"execution": entry["execution"], "site": entry["site"]}
                for histogram in metrics.snapshot()["histograms"])
 
@@ -5546,3 +5546,19 @@ def test_restricted_record_delta_keeps_a_withheld_projection_join(
     assert due_state.load(stored)["categories"][family] == {
         ALPHA: {"open": [visible]}, BETA: {"open": [withheld]},
     }
+
+
+def test_a_stored_note_named_with_fullwidth_brackets_takes_an_observation(stored: Path) -> None:
+    rel = f"{NOTES}/Insights/検索の気づき（RRF）.md"
+    body = (
+        "---\ntitle: 検索の気づき（RRF）\ntype: insight\nstatus: active\n---\n# 検索の気づき（RRF）\n\n"
+        "## Observations\n\n- [finding] The fused rank held.\n"
+    ).encode()
+    with store_thread(stored):
+        commit(stored, puts=(write.PagePut(rel, body),))
+        assert call(stored, "read_memory", path=rel)
+        preview = call(
+            stored, "observe_memory", path=rel, operation="validate", category="finding",
+            content="The fused rank held on a second corpus.",
+        )
+    assert preview

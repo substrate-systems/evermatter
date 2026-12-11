@@ -188,7 +188,7 @@ from . import working_set_heat as working_set_heat_module
 from . import working_set_index as working_set_index_module
 from . import working_set_learning as working_set_learning_module
 from . import working_set_runtime as working_set_runtime_module
-from ._hooks.exomem_continuation_checkpoint import MEMORY_CITATION_GUIDANCE
+from ._hooks.evermatter_continuation_checkpoint import MEMORY_CITATION_GUIDANCE
 from .command_surface import (
     DESTRUCTIVE_OPS,  # noqa: F401 - re-exported for server.py
     GUARDED_WRITE_FIELDS,  # noqa: F401 - re-exported for server.py
@@ -6688,9 +6688,11 @@ def _list_directory_payload(
     if limit is not None:
         payload["truncated"] = result.truncated
         payload["next_cursor"] = (
-            list_directory_module.encode_cursor(listing, recursive, result.entries[-1])
-            if result.truncated and result.entries else None
+            list_directory_module.encode_cursor(listing, recursive, result.resume_after)
+            if result.resume_after is not None else None
         )
+        if result.truncated and result.resume_after is None:
+            payload["outcome"] = "This listing is partial. Evermatter could not continue it. Ask for the page again."
     return payload
 
 
@@ -6901,7 +6903,8 @@ def op_delete(
 
         keep = egress_module.restricted_release_filter(vault_root)
         if not list_directory_module._withheld_target(
-            vault_root, rel, keep, True, {}, is_dir=True
+            vault_root, rel, keep, True, {}, is_dir=True,
+            path_concealed=egress_module.browse_path_concealment(vault_root),
         ):
             raise ValueError(_FOLDER_DELETE_REFUSAL)
         if confirm:
@@ -7700,7 +7703,7 @@ def op_activate_context(
     # middleware: `request_budget.current()` is always None on the REST and
     # CLI doors, which makes every stage-boundary check below dead code
     # there — and those are the doors the shipped auto-activation hook uses
-    # (`_hooks/exomem_retrieve_nudge.py`: REST rung 4.0s, CLI rung 5.0s).
+    # (`_hooks/evermatter_retrieve_nudge.py`: REST rung 4.0s, CLI rung 5.0s).
     # Rather than binding a general REST/CLI budget (which would change
     # `find`/pack behaviour for every other operation), activation binds its
     # OWN short-lived budget here, only when none is already bound, for the
@@ -12505,14 +12508,18 @@ def _require_job_plan_arguments(mode: str, dry_run: bool | None, plan_id: str | 
     """
     from . import maintenance_jobs
 
+    # Outside a job, name the local route first: a `why` alone must not get the job's message, which asks
+    # for the plan_id that the next refusal then rejects.
+    if not maintenance_jobs.active():
+        if plan_id is not None or why is not None:
+            raise ValueError(
+                "INVALID_ARGUMENTS: plan_id and why belong to a remote maintenance job; "
+                f"the local command applies {mode} with dry_run=false alone, so leave out plan_id and why"
+            )
+        return
     if (plan_id is None) != (why is None) or (plan_id is not None and dry_run is not False):
         raise ValueError(
             f"INVALID_ARGUMENTS: {mode} applies a reviewed plan with dry_run=false, plan_id and why together"
-        )
-    if plan_id is not None and not maintenance_jobs.active():
-        raise ValueError(
-            "INVALID_ARGUMENTS: plan_id names the plan of a remote maintenance job; "
-            "the local command applies with dry_run=false alone"
         )
 
 
@@ -12955,7 +12962,7 @@ def op_triage_memory(
     decision: _VocabularyDecisionArgument = None,
     item_id: str | None = None,
     overrides: dict[str, Any] | None = None,
-    outcome: Literal["landed", "not_landed"] | None = None,
+    outcome: Literal["landed", "not_landed", "superseded"] | None = None,
 ) -> dict:
     """Save review decisions or attention settings; use returned refs and fingerprints.
 
@@ -12974,7 +12981,9 @@ def op_triage_memory(
         item_id: The id a review reply gives one item, or a write advisory's review ref; replaces
             `ref`, `expected_fingerprint` and `source_path`. A stale id refuses with the current one.
         overrides: For redeem-save: the fields to change in the kept save; null removes one.
-        outcome: For settle: whether the person found the save there (landed) or not.
+        outcome: For settle: landed (the save is there), not_landed (the person found it missing),
+            or superseded (the person no longer wants a save whose target changed). landed and
+            superseded complete at once.
     """
     from . import write_intake, write_intake_redeem, write_intake_settle
 
@@ -12989,7 +12998,7 @@ def op_triage_memory(
     if str(action or "").strip().lower() in get_args(write_intake_settle.Decision) and (
         context_refs.parse_ref(named, write_intake.NAMESPACE) if isinstance(named, str) else None
     ):
-        # A kept save's settlement or dismissal: prepared here, completed only by the person.
+        # Landed and superseded settle here. The person confirms dismissal and not-landed separately.
         others = (until, expected_fingerprint, source_path, decision)
         if (item_id is not None and ref is not None) or any(value is not None for value in others):
             raise ValueError(

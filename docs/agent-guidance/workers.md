@@ -31,7 +31,7 @@ two Claude sessions, two Codex sessions, or one of each — and it is why this
 repo's own AGENTS.md opens with the shared-checkout rule.
 
 Codex CLI is a peer, not a lesser tool. It has its own MCP servers configured,
-including exomem itself, and it drives merges and releases perfectly well. An
+including Evermatter itself, and it drives merges and releases perfectly well. An
 earlier version of this table read "Claude only — never Codex", which encoded a
 capability claim that was never true and is not what the constraint is.
 
@@ -42,7 +42,7 @@ a scope allowlist, and exact acceptance commands. `codex exec` runs
 `danger-full-access`, scoped to the worktree by `-C` and by
 `require_linked_worktree` — never on the primary checkout (the runner enforces
 this). Full access is deliberate, not laziness: on Windows, Codex's
-`sandbox = "unelevated"` restricted token cannot touch the private DACL exomem
+`sandbox = "unelevated"` restricted token cannot touch the private DACL Evermatter
 puts on its own state directories, so pytest dies clearing its tmpdir and the
 worker cannot run a single test. Widening `writable_roots` moves the path but
 not the ACL. A lane under `workspace-write` once burned an hour and 18M tokens

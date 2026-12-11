@@ -84,6 +84,9 @@ class _Locations:
         self.inline_view: _InlineView | None = None
         self.inline_views: deque[_InlineView | None] = deque()
         self.images: list[tuple[str, int, _InlineView | None]] = []
+        # Whole `[...](...)` spans of inline links and images: destination surgery works
+        # inside these, so an `](` in prose or code can never be taken for one.
+        self.links: list[Span] = []
 
     def content_offsets(self, content: str, lines: list[int]) -> tuple[Span | None, ...]:
         """Align positions that have a unique match on their original physical line."""
@@ -134,21 +137,23 @@ class _Locations:
         return first[0], last[1]
 
 
-def _recorded(rule, token_types: frozenset[str], sink: str):
-    """`rule`, noting the original span of what it parsed in `Locations.<sink>` when it made one of `token_types`."""
+def _recorded(rule, token_types: frozenset[str], sinks: tuple[str, ...]):
+    """`rule`, noting the original span of what it parsed in each `Locations.<sink>` when it made one of `token_types`."""
 
     def wrapped(state, silent):
         start, count = state.pos, len(state.tokens)
         matched = rule(state, silent)
         if matched and not silent and any(token.type in token_types for token in state.tokens[count:]):
             locations = state.env["locations"]
-            getattr(locations, sink).append(locations.span(start, state.pos))
+            span = locations.span(start, state.pos)
+            for sink in sinks:
+                getattr(locations, sink).append(span)
         return matched
 
     return wrapped
 
 
-_record_code = partial(_recorded, token_types=frozenset({"code_inline"}), sink="code")
+_record_code = partial(_recorded, token_types=frozenset({"code_inline"}), sinks=("code",))
 
 
 def _record_image(state, silent):
@@ -160,7 +165,9 @@ def _record_image(state, silent):
     finally:
         locations.images.pop()
     if matched and not silent and locations.every_inline:
-        locations.inert.append(locations.span(start, state.pos))
+        span = locations.span(start, state.pos)
+        locations.inert.append(span)
+        locations.links.append(span)
     return matched
 
 
@@ -250,13 +257,13 @@ def _parser(*, links: bool = False) -> MarkdownIt:
     parser.inline.ruler.at("backticks", _record_code(backtick))
     parser.inline.ruler.at("image", _record_image)
     if links:
-        for name, rule, kinds in (
-            ("link", link, {"link_open"}),
-            ("autolink", autolink, {"link_open"}),
+        for name, rule, kinds, sinks in (
+            ("link", link, {"link_open"}, ("inert", "links")),
+            ("autolink", autolink, {"link_open"}, ("inert",)),
         ):
-            parser.inline.ruler.at(name, _recorded(rule, frozenset(kinds), "inert"))
+            parser.inline.ruler.at(name, _recorded(rule, frozenset(kinds), sinks))
         parser.inline.ruler.at(
-            "html_inline", _recorded(html_inline, frozenset({"html_inline"}), "html_tags")
+            "html_inline", _recorded(html_inline, frozenset({"html_inline"}), ("html_tags",))
         )
     parser.core.ruler.before("inline", "regions", _prepare_regions)
     parser.core.ruler.disable("text_join")
@@ -656,6 +663,44 @@ def external_links(text: str) -> tuple[ExternalLink, ...]:
 
     visit(_LINK_PARSER.parse(text))
     return tuple(ExternalLink(url, label) for url, label in found.items())
+
+
+def inline_destination_spans(text: str) -> tuple[Span, ...]:
+    """Exact original offsets of every inline link or image destination, in source order.
+
+    markdown-it owns what is a link, so code spans and escapes follow CommonMark. An
+    angle-wrapped `](<...>)` destination reports its inside without the brackets. A
+    reference-style `[label]:` target is a block definition, not an inline destination,
+    and is left out.
+    """
+    if "](" not in text:
+        return ()
+    locations = _Locations(text, every_inline=True)
+    _SPAN_PARSER.parse(text, {"locations": locations})
+    spans: dict[int, Span] = {}
+    for start, end in locations.links:
+        cursor = start
+        while (opening := text.find("](", cursor, end)) >= 0:
+            begin = cursor = opening + 2
+            if text[begin] == "<":
+                begin += 1
+                close = text.find(">", begin, end)
+                stop = close if close >= 0 else end
+            else:
+                depth = 0
+                stop = begin
+                while stop < end:
+                    char = text[stop]
+                    if char in " \t\r\n" or (char == ")" and depth == 0):
+                        break
+                    if char == "(":
+                        depth += 1
+                    elif char == ")":
+                        depth -= 1
+                    stop += 1
+            if begin not in spans:
+                spans[begin] = (begin, stop)
+    return tuple(spans.values())
 
 
 # Obsidian's inline tag token: `#` opened at a line start or after whitespace, then

@@ -38,8 +38,8 @@ loading before the boundary; the boundary covers only the commit.
 - **Model pre-warm**: best-effort embedding-model load moves before the
   boundary in both commit paths, so a cold load can no longer hold the
   boundary for the multi-minute duration observed in the 2026-07-25 incident.
-- **Telemetry**: `exomem_prevalidated_commit_total{outcome="reused"|"revalidated"|"unavailable"}`
-  plus a log event; `exomem_boundary_hold_ms` and the mutation journal's hold
+- **Telemetry**: `evermatter_prevalidated_commit_total{outcome="reused"|"revalidated"|"unavailable"}`
+  plus a log event; `evermatter_boundary_hold_ms` and the mutation journal's hold
   fields (from `eliminate-mutation-busy-failure-modes` R1) are the acceptance
   measurement for the narrowed hold.
 

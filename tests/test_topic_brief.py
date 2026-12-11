@@ -877,7 +877,7 @@ def test_a_cut_source_list_counts_what_it_left_out(tmp_path, monkeypatch) -> Non
 
 
 def test_brief_reads_and_refusals_are_counted_in_series_of_their_own(tmp_path, monkeypatch) -> None:
-    """A brief read is also a `read_page` call, so its series must stay off `exomem_tool_*`, where a sum would count it twice."""
+    """A brief read is also a `read_page` call, so its series must stay off `evermatter_tool_*`, where a sum would count it twice."""
     from evermatter import metrics
 
     vault = _vault(tmp_path, monkeypatch)
@@ -896,7 +896,7 @@ def test_brief_reads_and_refusals_are_counted_in_series_of_their_own(tmp_path, m
     assert counters[(topic_brief.READS, (("outcome", "failure"),))] == 1
     assert any(name == topic_brief.FAILURES for name, _labels in counters)
     assert any(histogram["name"] == topic_brief.DURATION for histogram in snapshot["histograms"])
-    assert not any(name.startswith("exomem_tool_") for name, _labels in counters)
+    assert not any(name.startswith("evermatter_tool_") for name, _labels in counters)
     metrics.reset()
 
 

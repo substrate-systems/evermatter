@@ -13,9 +13,9 @@ import pytest
 from benchmark_capabilities import require_posix_file_modes
 
 from evermatter import install_hook as installer
-from evermatter._hooks import exomem_capture_nudge as capture
-from evermatter._hooks import exomem_continuation_checkpoint as continuation
-from evermatter._hooks import exomem_retrieve_nudge as retrieve
+from evermatter._hooks import evermatter_capture_nudge as capture
+from evermatter._hooks import evermatter_continuation_checkpoint as continuation
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
 
 @pytest.fixture(autouse=True)
@@ -198,14 +198,14 @@ def test_installed_mcp_commands_bind_shared_scripts_to_each_profile(tmp_path, cl
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
         assert "Evermatter" in context
         assert continuation.MEMORY_CITATION_GUIDANCE in context
-        assert (home / "exomem-retrieve-nudge.log").is_file()
+        assert (home / "evermatter-retrieve-nudge.log").is_file()
         health = installer.check_hooks(
             clients=(client,), hook_dir=shared, settings_path=settings, activation_mode="mcp"
         )
         assert health["success"]
         row = health["clients"][0]
         assert row["activation_mode"] == "mcp" and row["runtime_activation"] == "unverified"
-        assert row["logs"]["retrieve"]["path"] == str(home / "exomem-retrieve-nudge.log")
+        assert row["logs"]["retrieve"]["path"] == str(home / "evermatter-retrieve-nudge.log")
     assert not (tmp_path / "wrong").exists()
 
 
@@ -261,7 +261,7 @@ def test_mode_cli_names_the_bound_profile_log_path(tmp_path, capsys):
         )
         == 0
     )
-    assert f"{home}/exomem-retrieve-nudge.log" in capsys.readouterr().out
+    assert f"{home}/evermatter-retrieve-nudge.log" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
@@ -473,13 +473,13 @@ def test_mcp_respects_explicit_silence(monkeypatch, capsys, name, value):
 
 def test_windows_command_quotes_shell_metacharacters_without_spaces(tmp_path):
     command = installer._command_windows_for(
-        "exomem_retrieve_nudge.py",
+        "evermatter_retrieve_nudge.py",
         tmp_path / "scripts&more",
         client="codex",
         hook_home=tmp_path / "profile&more",
         activation_mode="mcp",
     )
-    assert f'"{tmp_path / "scripts&more" / "exomem_retrieve_nudge.py"}"' in command
+    assert f'"{tmp_path / "scripts&more" / "evermatter_retrieve_nudge.py"}"' in command
     assert f'--hook-home "{tmp_path / "profile&more"}"' in command
 
 
@@ -487,7 +487,7 @@ def test_windows_command_quotes_shell_metacharacters_without_spaces(tmp_path):
 @pytest.mark.skipif(os.name == "nt", reason="native Windows refuses instead of omitting")
 def test_unrepresentable_windows_override_is_omitted_on_unix(tmp_path, unsafe):
     command = installer._command_windows_for(
-        "exomem_retrieve_nudge.py",
+        "evermatter_retrieve_nudge.py",
         tmp_path / unsafe,
         client="codex",
         hook_home=tmp_path,
@@ -592,6 +592,41 @@ def test_managed_refresh_refuses_binding_to_another_profile(tmp_path):
     assert not (tmp_path / "other-profile").exists()
 
 
+def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(tmp_path):
+    # A profile installed before the rename holds the refresh argv under the old
+    # script names; `_is_refresh_entry` matches the whole argv, so the prune list
+    # must be rendered under each name the entries were wired with.
+    profile = tmp_path / "profile"
+    settings = profile / "settings.json"
+    installer.install_hook(
+        hook_dir=profile / "hooks",
+        settings_path=settings,
+        activation_mode="mcp",
+        refresh_bindings=("evermatter",),
+    )
+    settings.write_text(
+        settings.read_text()
+        .replace("evermatter_retrieve_nudge", "exomem_retrieve_nudge")
+        .replace("evermatter-retrieve-nudge", "exomem-retrieve-nudge")
+        .replace("evermatter_continuation_checkpoint", "exomem_continuation_checkpoint")
+        .replace("evermatter-continuation-checkpoint", "exomem-continuation-checkpoint")
+    )
+    installer.install_hook(
+        hook_dir=profile / "hooks",
+        settings_path=settings,
+        activation_mode="working-set",
+    )
+    config = json.loads(settings.read_text())
+    commands = [
+        hook.get("command", "")
+        for groups in config["hooks"].values()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+    assert not any("--refresh-event" in command for command in commands)
+    assert not (profile / "hooks" / retrieve.REFRESH_METADATA_NAME).exists()
+
+
 def test_repeated_installs_keep_two_named_codex_homes_bound(tmp_path):
     hooks = tmp_path / "shared"
     homes = [tmp_path / "codex-one", tmp_path / "codex-two"]
@@ -668,7 +703,7 @@ def test_hook_logs_do_not_persist_turn_content(monkeypatch, tmp_path, module, ki
         module._log(private)
     finally:
         os.umask(old)
-    log = home / f"exomem-{kind}-nudge.log"
+    log = home / f"evermatter-{kind}-nudge.log"
     assert private not in log.read_text()
     assert "synthetic-hook-secret" not in log.read_text()
     if os.name != "nt":
@@ -727,8 +762,8 @@ def test_nudge_writers_refuse_redirected_state(monkeypatch, tmp_path, writer, li
     target = tmp_path / "target"
     target.write_text("synthetic-target-unchanged")
     paths = {
-        "retrieve-log": home / "exomem-retrieve-nudge.log",
-        "capture-log": home / "exomem-capture-nudge.log",
+        "retrieve-log": home / "evermatter-retrieve-nudge.log",
+        "capture-log": home / "evermatter-capture-nudge.log",
         "retrieve-stamp": state / "retrieve_s",
         "capture-stamp": state / "s",
         "episode": state / "episode_s",
@@ -898,7 +933,7 @@ def test_runtime_writers_refuse_unsafe_state_chain(monkeypatch, tmp_path, module
 def test_log_metadata_does_not_accept_arbitrary_lane_content(monkeypatch, tmp_path):
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     retrieve._log("private turn", "synthetic-secret-lane\n", 2)
-    row = (tmp_path / "exomem-retrieve-nudge.log").read_text()
+    row = (tmp_path / "evermatter-retrieve-nudge.log").read_text()
     assert "synthetic-secret" not in row and "private turn" not in row
     assert "lane=unknown hits=2" in row
 

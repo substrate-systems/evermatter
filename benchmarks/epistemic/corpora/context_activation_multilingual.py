@@ -82,6 +82,7 @@ from epistemic.corpora.context_activation import (
     find_normalized_leaks,
     find_verbatim_leaks,
 )
+from evermatter.env_compat import SETTING_PREFIXES
 
 FIXTURE_SET_ID = "context-activation-multilingual-v1"
 CORPUS_ID = "context-activation-multilingual-corpus-v1"
@@ -916,7 +917,7 @@ def build_corpus(root: Path, *, timeout: float = 900.0) -> MultilingualCorpusMan
             directory.mkdir(parents=True, exist_ok=True)
         request, result = runtime / "request.json", runtime / "result.json"
         request.write_text(json.dumps({"root": str(root)}), encoding="utf-8")
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_")}
+        environment = {key: value for key, value in os.environ.items() if not key.startswith(SETTING_PREFIXES)}
         environment.update(
             {
                 "PYTHONPATH": os.pathsep.join(

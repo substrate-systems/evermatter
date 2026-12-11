@@ -187,7 +187,7 @@ def test_absorbed_retries_do_not_count_as_client_visible_busy(
     monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.05")
     with pytest.raises(OpError):
         _run(manager, lambda: (_ for _ in ()).throw(_busy()))
-    assert bumps.count("exomem_mutation_busy_total") == 1
+    assert bumps.count("evermatter_mutation_busy_total") == 1
 
 
 def test_preparation_admission_retains_its_allowance_and_slot_across_physical_contention(
@@ -225,7 +225,7 @@ def test_preparation_admission_rechecks_the_deadline_after_an_immediate_head_tur
 
     monkeypatch.setattr(manager._capture_queue, "wait_turn", expires_at_turn)
     assert _run(manager, lambda: writer_lease._active_capture_preparation_retry().admit()) is False
-    assert "exomem_mutation_busy_total" not in bumps
+    assert "evermatter_mutation_busy_total" not in bumps
 
 
 @pytest.mark.parametrize("ineligible", ["unkeyed", "disabled"])

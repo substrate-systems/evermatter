@@ -96,7 +96,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 async def main():
     phrase, write = sys.argv[1:]
-    async with httpx.AsyncClient(headers={"Authorization": "Bearer " + os.environ["EXOMEM_CLOUD_CELL_TOKEN"]}, timeout=120) as http:
+    async with httpx.AsyncClient(headers={"Authorization": "Bearer " + (os.environ.get("EVERMATTER_CLOUD_CELL_TOKEN") or os.environ["EXOMEM_CLOUD_CELL_TOKEN"])}, timeout=120) as http:
         async with streamable_http_client("http://127.0.0.1:8765/mcp", http_client=http) as streams:
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()

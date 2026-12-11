@@ -355,10 +355,11 @@
         "outcome": {
           "enum": [
             "landed",
-            "not_landed"
+            "not_landed",
+            "superseded"
           ],
           "type": "string",
-          "description": "For settle, whether the person found the save."
+          "description": "For settle, the earlier save's outcome. Use superseded for a read-first save only when a new message asks for the change again or says to drop it, after you have told the person what the target holds."
         },
         "until": {
           "type": "string",

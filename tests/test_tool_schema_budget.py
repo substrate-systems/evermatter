@@ -149,7 +149,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The critic round found agents still hashing the file, so the `upload` field says that Evermatter measures and
 # hashes it: +100 B. With main's one-call fetch sentence beside it, the merged wire measures 38,432 B; the total
 # rounds it up to 10.
-TOTAL_BUDGET = 38_440
+# `decide_review_item` explains that a read-first save needs a new request after the agent reports the target.
+# Its ceiling and the total round the resulting wire size up to 10.
+# With the read-first wording of `decide_review_item` merged beside `upload`, the total rounds the merged wire up to 10.
+TOTAL_BUDGET = 38_610
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -160,7 +163,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "add_record": 1580,
     "cancel_uploads": 600,
     "create_note": 2060,
-    "decide_review_item": 1030,
+    "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).

@@ -178,6 +178,8 @@ async def control_database(stack: Stack, source: Path) -> str:
 
 def _app_environment(stack: Stack, substrate_secrets: SubstrateSecrets, cell_image_repository: str,
                      *, exports_enabled: bool = False) -> dict[str, str]:
+    # The control plane is the web app (`next start`). At the pinned ref only the gateway's entry points rename
+    # EVERMATTER_ settings (env-aliases.ts), so the app reads these names as EXOMEM_ only; keep them until it adopts both.
     env = {
         "NODE_ENV": "production",
         "NEXT_TELEMETRY_DISABLED": "1",

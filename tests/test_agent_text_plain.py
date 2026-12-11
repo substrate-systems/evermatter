@@ -8,7 +8,7 @@ against the published surface.
 
 Covered text: every tool's description and field descriptions (typed wire models, the
 passthrough commands' docstrings, the door schemas), `SERVER_INSTRUCTIONS` and the hook
-nudge texts in `_hooks/exomem_retrieve_nudge.py`. Server instructions and hook texts
+nudge texts in `_hooks/evermatter_retrieve_nudge.py`. Server instructions and hook texts
 resolve against every tool; a tool's own text resolves against its own schema, its leaf
 parameters (`options`/`fields` rare knobs), all tool names, the reply keys
 `REPLY_CONTRACT_KEYS` below holds, and — for `read_instructions` and the two
@@ -20,14 +20,15 @@ from __future__ import annotations
 import inspect
 import re
 import typing
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from test_agent_upload_handoff import upload_env  # noqa: F401 - `upload_env` is the fixture
 
 from evermatter import commands as commands_module
 from evermatter import public_surface, public_tools, read_next_action
 from evermatter import server as server_module
-from evermatter._hooks import exomem_retrieve_nudge as nudge
+from evermatter._hooks import evermatter_retrieve_nudge as nudge
 from evermatter.governance import principal
 
 #: The reply keys every tool reply may carry, so a description can name them. `limits` is the recall

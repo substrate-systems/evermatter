@@ -139,7 +139,7 @@ do not persist a server preference.
 A level saved through `memory_settings` or `configure_memory` is stored on the **server**, per
 identity. The capture and retrieve nudge hooks are standalone copies installed
 into a hook directory on your **client** machine, and they resolve from
-`EVERMATTER_PROMINENCE` and that machine's exomem configuration file only. They
+`EVERMATTER_PROMINENCE` and that machine's Evermatter configuration file only. They
 cannot ask the service: they do not import the package, and a client talking to
 a service on another box has no credential to ask with.
 
@@ -174,7 +174,7 @@ Replace the connector name if you named yours something other than Evermatter. O
 paste the block as it stands rather than writing your own shorter version of it.
 These blocks set how much Evermatter speaks up; what it may DO on its own is the
 delegation envelope, with its own block in
-[What Evermatter does on its own](#what-exomem-does-on-its-own) below.
+[What Evermatter does on its own](#what-evermatter-does-on-its-own) below.
 
 **Each item in the capture list is a separate switch, not an example of a general
 idea.** An assistant treats that list as the definition of what is worth saving, so

@@ -421,6 +421,9 @@ class Projector:
 
         report = PassReport()
         with self._pass_lock:
+            twins = self._pending_projection_twins()
+            if twins is None:
+                return report
             acquired = held_fs.acquire(anchor(self._root))
             if not acquired.ok:
                 raise Deferred(f"the held filesystem route is unavailable ({acquired.error.code})")
@@ -430,7 +433,7 @@ class Projector:
                     try:
                         if cursor == ("", ""):
                             # Before the first listing, so that a move whose hold goes is in it.
-                            self._release_twin_holds(filesystem)
+                            self._release_twin_holds(filesystem, twins)
                         batch = self._list(cursor)
                         if not batch:
                             break
@@ -955,17 +958,11 @@ class Projector:
 
     # -- holds ------------------------------------------------------------------------------------
 
-    def _release_twin_holds(self, filesystem: held_fs.HeldFilesystem) -> None:
-        """Drop each held edit at a queued move's source whose file is a stored case twin's projection.
-
-        Where a volume folds case, two stored spellings open one file, and the projector held the second
-        spelling for the first one's bytes (D4). Once a governed move takes the held page away, the file
-        holds the twin's projected bytes and none of a person's, so the hold keeps nothing. It goes, and
-        the move, which ``mode.UNHELD_INTENT`` kept from the listing, is projected in this pass: its
-        removal half leaves the file, which has no manifest row at the old path. The shared file is the
-        test, not the volume's case rule, so a person's hard link counts the same. Any other hold stays.
-        """
+    def _pending_projection_twins(self) -> dict[str, str] | None:
+        """Find possible case-twin holds, or return None when there is no queued projection."""
         with read.snapshot(self._root) as view:
+            if view.connection.execute("SELECT 1 FROM store_projection_queue LIMIT 1").fetchone() is None:
+                return None  # An idle pass needs no filesystem handle or second snapshot.
             # Driven from the holds, which are a person's open decisions: the queue has no index on
             # `from_path`, so it is read only for a held edit whose page has gone, and the page bounds the work.
             sources = [path for (path,) in view.connection.execute(
@@ -975,7 +972,18 @@ class Projector:
                 "ORDER BY h.path LIMIT ?",
                 (HELD_EDIT, LISTING_PAGE),
             )]
-            twins = view.file_twins(sources)
+            return view.file_twins(sources)
+
+    def _release_twin_holds(self, filesystem: held_fs.HeldFilesystem, twins: dict[str, str]) -> None:
+        """Drop each held edit at a queued move's source whose file is a stored case twin's projection.
+
+        Where a volume folds case, two stored spellings open one file, and the projector held the second
+        spelling for the first one's bytes (D4). Once a governed move takes the held page away, the file
+        holds the twin's projected bytes and none of a person's, so the hold keeps nothing. It goes, and
+        the move, which ``mode.UNHELD_INTENT`` kept from the listing, is projected in this pass: its
+        removal half leaves the file, which has no manifest row at the old path. The shared file is the
+        test, not the volume's case rule, so a person's hard link counts the same. Any other hold stays.
+        """
         for source, twin in twins.items():
             try:
                 old, other = self._facts(source), self._facts(twin)

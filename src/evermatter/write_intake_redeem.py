@@ -389,7 +389,7 @@ def access(vault_root: Path, principal: Any) -> Access:
     )
 
 
-def reaches(conn: Any, intake_id: str, caller: Access) -> bool:
+def reaches(conn: Any, intake_id: str, caller: Access, *, include_registration: bool = True) -> bool:
     """Whether the row `intake_id` is the caller's own or one that the notice names to it, read in its transaction.
 
     A caller redeems or prepares the same set it reads, so the notice never offers an act that the product refuses.
@@ -398,7 +398,7 @@ def reaches(conn: Any, intake_id: str, caller: Access) -> bool:
 
     binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
     return (write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
-            or write_intake_access.in_range(binding, caller.reach))
+            or (include_registration and write_intake_access.in_range(binding, caller.reach)))
 
 
 def _take(
@@ -425,8 +425,9 @@ def _take(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
                     "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
                     "target_item, resolved_target, "
-                    f"scope, file_states, resolved_guard, {title} AS title, "
-                    f"{unresolved} AS unresolved "
+                    f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
+                    # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
+                    f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
                     "FROM intake WHERE id = ?",
                     (intake_id,),
                 ).fetchone()
@@ -449,11 +450,10 @@ def _take(
             if row["state"] == write_intake.APPLIED:
                 return _applied(ref, row, claim)
             if row["unresolved"]:
-                help_text = (
-                    "Check whether the save is there. The owner settles this entry in review; "
-                    "do not send the save again until then."
-                    if write_intake_kept.person_parts_on() else write_intake_kept.cloud_unknown_help(listed=True)
-                )
+                from .write_intake_settle import unknown_step
+
+                help_text = (unknown_step(row["title"], read_first=bool(row["read_first"])) if row["state"] == write_intake.FAILED
+                             else "It was settled as superseded. If the person still wants the change, send it again.")
                 raise OpError(
                     "KEPT_SAVE_NEEDS_OWNER",
                     "Not sent: nobody knows whether this save landed, so it is not sent again.",
@@ -944,12 +944,16 @@ def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
     return ended
 
 
-def _claim_stands(vault_root: Path, manager: Any, claim: str | None) -> tuple[str, Any]:
+def _claim_stands(
+    vault_root: Path, manager: Any, claim: str | None, *, read_timeout: float | None = None,
+) -> tuple[str, Any]:
     if claim is None:
         return "missing", None
     key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
     evidence = partial(manager.exact_commit_evidence, vault_root, key_digest)
-    return manager.idempotency.dead_redeem_claim(claim, evidence)
+    if read_timeout is None:
+        return manager.idempotency.dead_redeem_claim(claim, evidence)
+    return manager.idempotency.dead_redeem_claim(claim, evidence, read_timeout=read_timeout)
 
 
 def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Ending | None:

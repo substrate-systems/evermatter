@@ -10,7 +10,7 @@ Subcommands:
 - `personalize` — scan a vault and generate a starter `_access.yaml` (readonly/excluded siblings)
 - `install-hook` — wire the KB capture + retrieval hooks into Claude Code or Codex
 - `demo` — the packaged 30-second proof: doctor → find → get → audit against a
-  bundled sample vault, no clone/config/vault needed (`uvx exomem demo`)
+  bundled sample vault, no clone/config/vault needed (`uvx evermatter demo`)
 - `studio` — print the local Review Studio URL; `--open` launches it explicitly
 - `tui` — launch the interactive terminal UI over the same product commands
   (requires the optional `tui` extra; needs an interactive terminal)
@@ -208,7 +208,7 @@ def _unsupported_platform_refusal(raw: list[str]) -> str | None:
     support = held_fs.platform_support()
     if support.supported:
         return None
-    command = raw[0] if raw else "exomem"
+    command = raw[0] if raw else "evermatter"
     return (
         f"evermatter: {command} cannot run here. {support.reason}. "
         "Run `evermatter doctor` for the full report."
@@ -430,7 +430,7 @@ def _write_private_token(path: Path, bearer: str) -> None:
 
 
 def _issue_local_main(args: argparse.Namespace) -> int:
-    """`exomem auth issue-local`: mint a local client session into a 0600 file.
+    """`evermatter auth issue-local`: mint a local client session into a 0600 file.
 
     The token is never printed or logged. A file that cannot be written leaves
     no usable session behind: the new session is revoked before returning.
@@ -702,7 +702,7 @@ def _save_main(argv: list[str], *, client_factory=None, upload_transport=None) -
 
 
 def _attach_main(argv: list[str], *, transport=None) -> int:
-    """`exomem attach <file>`: send a file's bytes to the local `/upload`.
+    """`evermatter attach <file>`: send a file's bytes to the local `/upload`.
 
     Bytes, never a path: the service never reads the caller's filesystem.
     The request goes only to literal loopback, with a local client token, and
@@ -1653,7 +1653,7 @@ def _index_main(argv: list[str]) -> int:
             f"for this vault (operation={owner.get('operation')!r}, "
             f"held {owner.get('age_seconds')}s). Two processes contending for the "
             "graph claim soft-deadlock rather than sharing it.\n"
-            "index: take a stop window — stop the exomem service, run this drain "
+            "index: take a stop window — stop the Evermatter service, run this drain "
             "to completion, then restart the service.",
             file=sys.stderr,
         )
@@ -1714,9 +1714,9 @@ def _index_main(argv: list[str]) -> int:
 
 
 def _prominence_main(argv: list[str]) -> int:
-    """`exomem prominence [off|light|balanced|maximal]` — how much Evermatter speaks up.
+    """`evermatter prominence [off|light|balanced|maximal]` — how much Evermatter speaks up.
 
-    Orthogonal to `exomem mode`, which governs machine footprint. Shares the same
+    Orthogonal to `evermatter mode`, which governs machine footprint. Shares the same
     config file so one write can never drop the other's setting. Torch-free, so it
     stays instant.
     """
@@ -1790,7 +1790,7 @@ def mode_config_path():
 
 
 def _mode_main(argv: list[str]) -> int:
-    """`exomem mode [quiet|normal|performance]` — show or set the per-machine compute mode.
+    """`evermatter mode [quiet|normal|performance]` — show or set the per-machine compute mode.
 
     Torch-free (no vault, no model import) so it stays instant. Writing persists to
     the per-machine config file (`mode.config_path()`), which the running server picks up live within ~10s
@@ -2306,7 +2306,7 @@ def _warm_ocr_second_reader() -> bool:
 
 
 def _warm_main(argv: list[str]) -> int:
-    """`exomem warm` — pre-download/load the search models on the user's terms.
+    """`evermatter warm` — pre-download/load the search models on the user's terms.
 
     The server warms these in the background by default; this command exists
     so a user (or a deploy/provisioning script) can pay the GB-scale first
@@ -4346,8 +4346,8 @@ def _install_hook_main(argv: list[str]) -> int:
         home = report["hook_home"] if args.activation_mode else (
             "~/.codex" if report["client"] == "codex" else "~/.claude"
         )
-        print(f"  {home}/exomem-capture-nudge.log   (write / capture)")
-        print(f"  {home}/exomem-retrieve-nudge.log  (read / retrieval)")
+        print(f"  {home}/evermatter-capture-nudge.log   (write / capture)")
+        print(f"  {home}/evermatter-retrieve-nudge.log  (read / retrieval)")
     else:
         print("Add this to your hook config (merge into hooks):")
         print(hook_module.snippet(report["installed"]))
@@ -4358,7 +4358,7 @@ def _install_hook_main(argv: list[str]) -> int:
 # Simple product actions (friendly CLI aliases over canonical registry commands)
 # --------------------------------------------------------------------------- #
 def _faces_main(argv: list[str]) -> int:
-    """`exomem faces on|off|status|set|name|delete ...`: `on` here; the rest through the registry command `manage_faces`."""
+    """`evermatter faces on|off|status|set|name|delete ...`: `on` here; the rest through the registry command `manage_faces`."""
     # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
     if not argv or argv[0] in {"-h", "--help"}:
         print(
@@ -5060,7 +5060,7 @@ def _run_offline_state_migration(
 
     vault_root = _offline_vault_root(vault)
     authority = state_migration.assert_offline_migration_authority(
-        source="exomem maintain --migrate-state --offline",
+        source="evermatter maintain --migrate-state --offline",
     )
     if arm_connector_boundary:
         return state_migration.arm_connector_boundary_offline(vault_root, authority=authority)
@@ -5212,7 +5212,7 @@ def _simple_maintain_main(argv: list[str]) -> int:
 
             try:
                 authority = state_migration.assert_offline_migration_authority(
-                    source="exomem maintain --cleanup-held-upload-cancellations --offline",
+                    source="evermatter maintain --cleanup-held-upload-cancellations --offline",
                 )
                 # The launcher passes its own deadline; an operator's run gets a bounded default budget.
                 deadline = args.deadline_monotonic if args.deadline_monotonic is not None else time.monotonic() + 600
@@ -5927,7 +5927,7 @@ def _project_main(argv: list[str]) -> int:
         ),
     )
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--vault", help="Vault root (default: $EXOMEM_VAULT_PATH). The command runs in the repository.")
+    common.add_argument("--vault", help="Vault root (default: $EVERMATTER_VAULT_PATH). The command runs in the repository.")
     common.add_argument("--dry-run", action="store_true", help="Report the change and write nothing.")
     actions = parser.add_subparsers(dest="action", required=True)
     bind = actions.add_parser("bind", parents=[common], help="list this repository's origin remote, or this folder, on a project")
@@ -5939,10 +5939,10 @@ def _project_main(argv: list[str]) -> int:
     from .vault import PathGuardError
     from .vault_store import cli_fence
 
-    vault_path = args.vault or os.environ.get("EXOMEM_VAULT_PATH")
+    vault_path = args.vault or os.environ.get("EVERMATTER_VAULT_PATH")
     if not vault_path:
         # The current directory is the repository, never the vault, so there is no default to fall back on.
-        print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EXOMEM_VAULT_PATH to your vault.", file=sys.stderr)
+        print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EVERMATTER_VAULT_PATH to your vault.", file=sys.stderr)
         return 1
     vault = Path(vault_path).expanduser()
     cli_fence.require(f"project {args.action}", vault)

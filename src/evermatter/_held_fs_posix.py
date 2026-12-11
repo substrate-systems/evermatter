@@ -866,8 +866,8 @@ class PosixHeldFilesystem(HeldFilesystem):
                 observed = _identity(info)
                 if observed.kind not in {"file", "directory"}:
                     continue
-                flags = _DIRECTORY_FLAGS if observed.kind == "directory" else _IDENTITY_FLAGS
-                child = _open_relative(checked.descriptor, name, flags)
+                # Taking a child's identity does not require opening its directory for reading.
+                child = _open_relative(checked.descriptor, name, _IDENTITY_FLAGS)
                 try:
                     retained = _identity(_fstat(child))
                     if retained != observed:
