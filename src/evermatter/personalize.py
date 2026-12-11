@@ -78,6 +78,7 @@ class PersonalizeReport:
     add_excluded: tuple[str, ...]
     wrote: bool
     cap_omitted: int
+    lease_reason: str | None = None
 
     @property
     def needs_write(self) -> bool:
@@ -229,14 +230,39 @@ def write_access_yaml(report: PersonalizeReport) -> PersonalizeReport:
     the report unchanged) when there is nothing to add."""
     if not report.needs_write:
         return report
+    from . import vault
+    from .cli_ops import OpError
+    from .collection_store import admission
+    from .collection_store.connection import CollectionStoreError
+    from .vault_store import batch, mode
+
+    root = Path(report.vault)
     path = Path(report.access_path)
-    existing_text = path.read_text(encoding="utf-8") if path.exists() else None
-    new_text = merge_access_yaml(existing_text, list(report.add_readonly), list(report.add_excluded))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(new_text, encoding="utf-8")
-    os.replace(tmp, path)
-    return replace(report, wrote=True)
+
+    def persist(writer=None) -> None:
+        try:
+            existing, guard = vault.read_guarded_text(root, path)
+        except FileNotFoundError:
+            existing = None
+            guard = vault.PathGuard.capture(root, path.relative_to(root).as_posix(), leaf_policy="absent")
+        text = merge_access_yaml(existing, list(report.add_readonly), list(report.add_excluded))
+        writes = [vault.PlannedWrite(path, text, guard=guard)]
+        if writer is None:
+            vault.batch_atomic_write(writes, vault_root=root, post_commit_fanout=False)
+        else:
+            batch.commit_batch(writer, writes, vault_root=root, post_commit_fanout=False)
+
+    try:
+        if mode.store_mode_active(root):
+            receipt = admission.store_mode_route(
+                root, "personalize access policy", lambda _session, _token, writer: persist(writer), operator=False,
+            )
+        else:
+            persist()
+            receipt = {}
+    except (CollectionStoreError, OpError, OSError, UnicodeError, vault.PathGuardError) as error:
+        raise PersonalizeError("ACCESS_POLICY_WRITE_FAILED", str(error)) from error
+    return replace(report, wrote=True, lease_reason=receipt.get("lease_reason"))
 
 
 def personalize(vault: str | Path, *, apply: bool = True, overview_fn=overview_module.overview) -> PersonalizeReport:
@@ -292,11 +318,17 @@ def run_personalize(
     if not yes and not _ask_yn(input_fn, "Write these entries to _access.yaml?", True):
         print_fn("personalize: declined, nothing written.")
         return 0
-    done = write_access_yaml(report)
+    try:
+        done = write_access_yaml(report)
+    except PersonalizeError as error:
+        print_fn(f"personalize: {error}")
+        return 1
     print_fn(
         f"personalize: wrote {len(done.add_readonly)} readonly + {len(done.add_excluded)} "
         f"excluded to {done.access_path}"
     )
+    if done.lease_reason:
+        print_fn(f"personalize: writer lease hand-back is unconfirmed ({done.lease_reason}).")
     return 0
 
 

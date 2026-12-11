@@ -538,11 +538,18 @@ def selected_pack_state(root: Path | str) -> dict:
     if manifest_present:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise PackSelectionError("INVALID_PACK_SELECTION", "expected a JSON object")
+            stored_ids = raw.get("selected_pack_ids")
+            if stored_ids is not None and (
+                not isinstance(stored_ids, list) or any(not isinstance(item, str) for item in stored_ids)
+            ):
+                raise PackSelectionError("INVALID_PACK_SELECTION", "expected a list of pack IDs")
             source = str(raw.get("source") or "unknown")
             updated_raw = raw.get("updated")
             updated = str(updated_raw) if updated_raw else None
-            pack_ids = normalize_pack_ids(raw.get("selected_pack_ids"))
-        except (OSError, json.JSONDecodeError, PackSelectionError) as e:
+            pack_ids = normalize_pack_ids(stored_ids)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, PackSelectionError) as e:
             warnings.append(f"selected-pack manifest ignored: {e}")
             pack_ids = (DEFAULT_PACK_ID,)
             source = "default"

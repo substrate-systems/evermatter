@@ -911,6 +911,21 @@ def test_init_force_keeps_the_store_when_a_shipped_destination_cannot_be_held(st
     assert revision(stored) == before
 
 
+def test_init_force_refuses_a_migrated_store_with_multi_host_authority(stored, capsys, monkeypatch):
+    guidance = init_module.shipped_schema_target(stored) / "SKILL.md"
+    guidance.parent.mkdir(parents=True, exist_ok=True)
+    guidance.write_text("# Existing guidance\n", encoding="utf-8")
+    before = revision(stored)
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "multi-host")
+
+    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored), "--force"]) == 1
+
+    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in capsys.readouterr().err
+    assert guidance.read_text(encoding="utf-8") == "# Existing guidance\n"
+    assert revision(stored) == before
+
+
 @pytest.mark.parametrize("handback_fails", [False, True])
 def test_init_force_requires_the_offline_owner_and_commits_missing_store_markers(stored, capsys, handback_fails):
     """The public command must admit the offline owner before writing and commit missing markers to the store."""

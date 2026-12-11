@@ -23,7 +23,7 @@ from evermatter import client_config, init, knowledge_packs, layout, prominence,
 from evermatter.__main__ import main
 from evermatter.collection_store import capability
 from evermatter.vault import read_guarded_text
-from evermatter.vault_store import default_migration, mode as store_mode
+from evermatter.vault_store import default_migration, mode as store_mode, read
 
 vault_root = default_migration_tests.vault_root
 
@@ -90,14 +90,23 @@ def _setup(vault: Path, home: Path, recorder: Recorder, **overrides):
     return code, "\n".join(lines)
 
 
-@pytest.mark.parametrize("opening_state", ["fresh", "existing", "legacy", "unprojected"])
+@pytest.mark.parametrize(
+    "opening_state", ["fresh", "existing", "legacy", "unprojected", "invalid-packs", "yaml-only"]
+)
 def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, opening_state):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     if opening_state == "fresh":
         monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+        sibling = vault_root / "Manuals"
+        sibling.mkdir(parents=True)
+        (sibling / "Guide.md").write_text("# A guide\n", encoding="utf-8")
     else:
         init.init_vault(vault_root)
         marker = workflow_contracts.migration_marker_path(vault_root)
+        if opening_state == "invalid-packs":
+            pack_path = vault_root / "Knowledge Base/_Packs/selected-packs.json"
+            pack_path.parent.mkdir(exist_ok=True)
+            pack_path.write_bytes(b"[]\n")
         if opening_state == "legacy":
             marker.unlink()
         default_migration.migrate_new_vault(vault_root, why="setup fixture")
@@ -105,7 +114,8 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
         if opening_state == "legacy":
             # A stale projection must not stand in for the missing canonical marker.
             marker.write_text("Old projection.\n", encoding="utf-8")
-        schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
+        relative = "workflow-skills/index.yaml" if opening_state == "yaml-only" else "SKILL.md"
+        schema_doc = init.shipped_schema_target(vault_root) / relative
         shipped = schema_doc.read_bytes()
         schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
         if opening_state == "unprojected":
@@ -147,10 +157,21 @@ def test_setup_saves_packs_in_store_mode(vault_root, tmp_path, monkeypatch, open
         assert store_mode.store_mode_active(vault_root)
         assert schema_doc.read_text(encoding="utf-8") == "Older shipped guidance.\n"
         return
+    if opening_state == "invalid-packs":
+        assert Context().run(setup_wizard.setup_main, arguments) == 1
+        assert any("Repair Knowledge Base/_Packs/selected-packs.json" in line for line in lines)
+        assert pack_path.read_bytes() == b"[]\n"
+        assert schema_doc.read_bytes() == shipped
+        return
     assert Context().run(setup_wizard.setup_main, arguments) == 0, "\n".join(lines)
     assert store_mode.store_mode_active(vault_root)
     layout.bind(vault_root)
     assert knowledge_packs.selected_pack_state(vault_root)["source"] == "setup"
+    if opening_state == "fresh":
+        policy = "Knowledge Base/_access.yaml"
+        assert "Manuals" in (vault_root / policy).read_text(encoding="utf-8")
+        with read.snapshot(vault_root) as view:
+            assert view.binary(policy) is not None
     if opening_state != "fresh":
         assert schema_doc.read_bytes() == shipped
         assert any("refreshed 1 shipped schema file" in line for line in lines)

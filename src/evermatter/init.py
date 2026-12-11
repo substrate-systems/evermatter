@@ -223,9 +223,17 @@ def refresh_shipped_schema(vault_root: Path, *, writer: CollectionWriter | None 
             if writer is None:
                 batch_atomic_write(writes, vault_root=vault_root)
             else:
-                from .vault_store.batch import commit_batch
+                from . import vault
+                from .vault_store.batch import NoStoreChange, commit_batch
 
-                commit_batch(writer, writes, vault_root=vault_root)
+                try:
+                    commit_batch(writer, writes, vault_root=vault_root)
+                except NoStoreChange:
+                    # The whole batch holds loose assets only. Use the same guarded file writer.
+                    with vault._BATCH_COMMIT_LOCK:
+                        vault._batch_atomic_write_locked(
+                            writes, vault_root=vault_root, post_commit_fanout=False, _graph_epoch=False,
+                        )
         except PathGuardError as error:
             raise workflow_contracts.WorkflowContractError(
                 "WORKFLOW_CONTRACT_MIGRATION_INDETERMINATE"

@@ -753,13 +753,15 @@ def run_setup(
     # A store already has a managed layout. Setup refreshes it without an inventory of its pages.
     existing_store = store_mode.store_mode_active(vault_path)
     scan = None
+    saved_packs = None
     available_packs = knowledge_packs_module.list_builtin_packs()
     try:
         target_layout, is_vault = init_module.layout_for(vault_path)
     except LayoutError:
         target_layout = None
     if existing_store:
-        packs = knowledge_packs_module.selected_pack_state(vault_path)["packs"]
+        saved_packs = knowledge_packs_module.selected_pack_state(vault_path)
+        packs = saved_packs["packs"] if not saved_packs["warnings"] else []
         report("scan", "[skipped: existing store]")
     else:
         try:
@@ -849,6 +851,9 @@ def run_setup(
         report("init", f"[failed: {error.message} {error.remediation}]")
 
     # 3b. packs — product guidance for fresh vaults and suggested routes for existing vaults
+    if saved_packs and saved_packs["warnings"]:
+        report("packs", f"[failed: {saved_packs['warnings'][0]}. Repair {saved_packs['path']} and rerun setup.]")
+        return finish()
     try:
         selected_ids = _choose_pack_ids(
             input_fn,
@@ -902,11 +907,15 @@ def run_setup(
                 if p.already_configured is None and p.classification != personalize_module.CLASS_UNMANAGED:
                     print_fn(f"    {p.folder}/  -> {p.classification}  ({p.reason})")
             if yes or _ask_yn(input_fn, "Write these entries to _access.yaml?", True):
-                done = personalize_module.write_access_yaml(prep)
-                report(
-                    "personalize",
-                    f"[done] +{len(done.add_readonly)} readonly, +{len(done.add_excluded)} excluded",
-                )
+                try:
+                    done = personalize_module.write_access_yaml(prep)
+                except personalize_module.PersonalizeError as error:
+                    report("personalize", f"[failed: {error}]")
+                    return finish()
+                status = f"[done] +{len(done.add_readonly)} readonly, +{len(done.add_excluded)} excluded"
+                if done.lease_reason:
+                    status += f". Writer lease hand-back is unconfirmed ({done.lease_reason})."
+                report("personalize", status)
             else:
                 report("personalize", "[skipped: declined]")
 

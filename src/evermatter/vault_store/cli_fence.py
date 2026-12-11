@@ -93,7 +93,7 @@ ACCESS: dict[str, Declaration] = {
     # Scans the vault and refreshes its schema and pack selection through the offline store writer.
     "setup": _STORE_WITH_LEASE,
     # Creates a vault or overlays its scaffold through the store as the offline owner.
-    "init": _STORE,
+    "init": _STORE_WITH_LEASE,
     # Deletes the superseded schema copy from the vault's note namespace; a store-mode vault commits the deletion
     # to the store as the offline owner (`init._reclaim_in_store`).
     "reclaim-schema": _STORE,
