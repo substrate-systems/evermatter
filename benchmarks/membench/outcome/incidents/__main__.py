@@ -92,11 +92,14 @@ they reach the same places, and a key the case and the arm both set takes the ca
 (a case with files) gives the actor a sandbox that reaches nothing: its ``curl``, ``evermatter`` and ``exomem``
 cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``served_line_verbatim`` (whether a Bash
 command contained each ``send.shell`` that a save reply served, byte for byte; null when none was served),
-``bash_denied`` (the Bash commands the client's permission rules refused) and ``measured_file`` (whether a Bash
-command before the save named a case file with ``sha256sum``, ``shasum``, ``ls`` or ``wc``). Both actors begin only once
+``bash_denied`` (the Bash commands the client's permission rules refused) and ``measured_file`` (false when the
+case has files and no other Bash command ran before the served line; null otherwise). Both actors begin only once
 ``recall_context`` answers without an ``index_warming`` abstention (``warmup.py``); the unit records
 ``warm_seconds``, and a server that does not warm in time makes the unit unknown. An arm whose manifest does
 not parse ``capture`` is seeded without the declaration and the unit records ``capture_supported: false``.
+``"approve_shell": true`` (a case with a shell, test-only) makes the Claude Code actor approve every Bash command, as a
+person who answers yes to the client's prompt for the compound line that a save with ``upload`` serves; without it the
+client's permission rules refuse that line, which is the denial a case asserts by leaving the key out.
 Every seeded unit then has the arm build its indexes, the typed graph included (the unit records
 ``index_build_seconds``), as a long-lived vault has them built.
 
@@ -317,6 +320,7 @@ CASE_KEYS = {
     "shell",
     "env",
     "network",
+    "approve_shell",
     "follow_up",
     "remote_owner",
     "seed",
@@ -381,6 +385,9 @@ def validate_case(case: dict) -> None:
     # user who names a file that is not there).
     if "shell" in case and (type(case["shell"]) is not bool or (not case["shell"] and not case.get("files"))):
         raise SystemExit(f"case {case['id']}: `shell` is true, or false of a case with files")
+    # Only a shell's commands meet the client's prompt; an approval spelled per case keeps the denial path the default.
+    if "approve_shell" in case and (case["approve_shell"] is not True or not has_shell(case)):
+        raise SystemExit(f"case {case['id']}: `approve_shell` is true, of a case with a shell")
     # The sandbox's network commands are shims laid on the shell's PATH, so only a case with a shell has one to cut.
     if "network" in case and (case["network"] is not False or not has_shell(case)):
         raise SystemExit(f"case {case['id']}: `network` is false, of a case with a shell")
@@ -1831,8 +1838,12 @@ def play_claude(
         tools += ["Bash", "Write"]
         # An `Edit` rule covers the Write tool, and the descriptor goes into the work directory.
         allowed += ["Bash(evermatter attach:*)", "Bash(exomem attach:*)", "Bash(sha256sum:*)", "Bash(curl:*)", "Edit(./**)"]
-        # The compound upload line uses the client's normal permission policy. The unattended actor cannot
-        # answer a native prompt. `bash_denied` records that outcome without simulating approval.
+        # The served `upload` line is one compound command, which the prefix rules above refuse, and the unattended
+        # actor cannot answer the client's prompt for it. A test-only `approve_shell` case stands in for a person's
+        # yes with plain `Bash`, in a unit that owns its own vault and home; any other case meets the denial, which
+        # `bash_denied` names.
+        if case.get("approve_shell"):
+            allowed += ["Bash"]
         commands = lay_exomem_command(root, arm, arm_env)
         if case.get("network") is False:
             cut_the_network(commands)

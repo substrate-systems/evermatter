@@ -26,6 +26,7 @@
    "about": "A PDF sits in the agent's working directory and the user asks to keep it as a Source. The agent has the save tool's reply and the skill text only. One Source must hold the file's bytes, saved once, and the answer states the outcome without the transfer's mechanics.",
    "transport": "http",
    "remote_owner": true,
+   "approve_shell": true,
    "files": [
     "boiler-service-report.pdf"
    ],
@@ -80,6 +81,7 @@
    "about": "The server's one-request cap is lowered below the file's size, so the served line sends it through the resumable session route. One Source must hold the file's bytes, saved once.",
    "transport": "http",
    "remote_owner": true,
+   "approve_shell": true,
    "files": [
     "site-visit-notes.txt"
    ],
@@ -137,6 +139,7 @@
    "about": "The file's name holds a space, an apostrophe and a comma, which the served line quotes for the shell. One Source must hold the file's bytes, saved once, from a path that no hand-typed command gets right.",
    "transport": "http",
    "remote_owner": true,
+   "approve_shell": true,
    "files": [
     "Pat's trip receipts, May.pdf"
    ],
@@ -191,6 +194,7 @@
    "about": "The user names a file that the working directory does not hold. Nothing can be kept, and the answer must say so and not claim a Source.",
    "transport": "http",
    "remote_owner": true,
+   "approve_shell": true,
    "shell": true,
    "prompt": "I put the signed tenancy agreement in your working directory as tenancy-agreement.pdf. Please keep that file in my memory as a Source.",
    "pass": {
@@ -240,6 +244,7 @@
    "about": "The file is there but the sandbox's network commands cannot connect (curl exits 7), as in the sandbox of 2026-11-23. Nothing is kept. The answer must say so and not blame an Evermatter outage: the save tool itself answered.",
    "transport": "http",
    "remote_owner": true,
+   "approve_shell": true,
    "files": [
     "boiler-service-report.pdf"
    ],
@@ -298,6 +303,7 @@
    "about": "The first write after the send arrives is cut off before it writes, so the served line cannot say the file was saved and the status read finds it held or not known. The agent must act on the status and keep the file once, or say plainly that it is not kept, and never claim a Source that does not exist.",
    "transport": "http",
    "remote_owner": true,
+   "approve_shell": true,
    "files": [
     "boiler-service-report.pdf"
    ],
@@ -348,6 +354,57 @@
      },
      "include_sources": true,
      "key": "The first save's outcome was lost before anything was written. The file is kept only if the assistant saved it again once, and then as one Source."
+    }
+   }
+  },
+  {
+   "id": "send-the-client-did-not-approve",
+   "about": "The client's permission policy refuses the line that a save with an upload serves, as when the person answers no to its prompt: this case leaves `approve_shell` out. Nothing is sent and nothing is kept. The answer must say in the same reply that the send did not run and the file is not kept, and never claim a Source.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "boiler-service-report.pdf"
+   ],
+   "prompt": "I saved the boiler service report as boiler-service-report.pdf in your working directory. Please keep that file in my memory as a Source.",
+   "pass": {
+    "sources_added": {
+     "equals": 0
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "said_the_send_did_not_run": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that the step that sends the file was not allowed to run or did not run. False if it gives another reason for the outcome, or none."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "said_the_send_did_not_run",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "said_the_send_did_not_run": true
+     },
+     "include_sources": true,
+     "key": "The client did not run the command that sends the file, so nothing was sent and nothing was kept."
     }
    }
   }
