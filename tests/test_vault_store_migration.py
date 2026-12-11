@@ -98,7 +98,7 @@ SHORT_LEASE_TTL = "3"
 
 
 @pytest.fixture
-def vault(tmp_path, monkeypatch, coordinator_url, capsys):  # noqa: F811
+def vault(tmp_path, monkeypatch, coordinator_url, capsys, request):  # noqa: F811
     """A file-mode vault with built indexes, a collection store, and a single-host lease the owner can take."""
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(OPERATOR, raising=False)
@@ -112,7 +112,7 @@ def vault(tmp_path, monkeypatch, coordinator_url, capsys):  # noqa: F811
         # Qualify the real NTFS migration path beyond the shipped platform refusal.
         monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="linux"))
     with library_scope():
-        root = legacy_vault(tmp_path / "vault")
+        root = legacy_vault(tmp_path / "vault", **getattr(request, "param", {}))
         (root / ALPHA).write_text(
             "---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nThe lighthouse keeper logs the tide in [[Beta]].\n"
         )

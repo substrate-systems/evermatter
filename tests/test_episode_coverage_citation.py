@@ -12,9 +12,11 @@ from pathlib import Path
 
 import pytest
 from test_episode_memory_command import _audience, _episodes, _record, _withhold_notes_from
+from test_governance_egress import write_rule, write_scope
 
 from evermatter import audit as audit_module
 from evermatter import commands, episode_coverage, find
+from evermatter import vault as vault_module
 from evermatter.governance.principal import owner_principal, request_scope
 
 
@@ -119,6 +121,34 @@ def test_a_citing_page_the_caller_cannot_see_reads_as_no_citation(vault: Path) -
         (seen,) = _due(vault)
 
     assert (seen.detail, seen.proposed_fix, seen.meta) == (uncited.detail, uncited.proposed_fix, uncited.meta)
+
+
+def test_a_withheld_title_namesake_does_not_reopen_a_cited_recap(vault: Path) -> None:
+    recap = _record(vault)["source"]["path"]
+    title = "Garden / floor plan"
+    original = vault / recap
+    original.write_text(
+        vault_module.append_frontmatter_list_item(
+            original.read_text(encoding="utf-8"), "ingested_into", f"[[{title}]]",
+        ),
+        encoding="utf-8",
+    )
+    visible = "Knowledge Base/Notes/visible-plan.md"
+    withheld = "Knowledge Base/Notes/withheld-plan.md"
+    (vault / visible).write_text(
+        f'---\ntitle: {title}\ntype: insight\nstatus: active\nsources: ["[[{recap}]]"]\n---\n\n# Plan\n',
+        encoding="utf-8",
+    )
+    write_scope(vault, paths=withheld, name="Private copy")
+    write_rule(vault, ceiling=0, audience="client-a")
+    with request_scope(_audience("client-a")):
+        assert _due(vault) == []
+
+    (vault / withheld).write_text(f"---\ntitle: {title}\ntype: insight\nstatus: active\n---\n\n# Private plan\n")
+    with request_scope(_audience("client-a")):
+        admitted = vault_module.writer_link_visibility(vault)
+        assert admitted is not None and admitted(visible) and not admitted(withheld)
+        assert _due(vault) == []
 
 
 def test_a_body_that_is_not_a_recap_as_recorded_holds_no_lines() -> None:

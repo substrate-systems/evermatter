@@ -1115,3 +1115,33 @@ def test_pending_evidence_does_not_supply_spread_but_abandoned_evidence_does(
         status="planned",
     )
     assert _findings(tmp_path) == []
+
+
+def test_a_sweep_decides_each_first_folder_once_from_the_pages_it_holds(tmp_path: Path) -> None:
+    """Telling a path from a slashed title reads the page list once and decides each first
+    folder once, not once per link: a sweep reads thousands of links over a handful of folders."""
+    from evermatter import entity_recurrence, vault
+
+    pages = ["Knowledge Base/Projects/plan.md", "Knowledge Base/Archive/old.md"]
+    reads: list[None] = []
+    decided: list[str] = []
+
+    def folders() -> dict[str, tuple[str, ...]]:
+        reads.append(None)
+        return vault.kb_folder_pages(pages)
+
+    def visible(rel: str) -> bool:
+        decided.append(rel)
+        return not rel.startswith("Knowledge Base/Archive/")
+
+    is_path = vault.slashed_path_check(tmp_path, folders, visible)
+
+    names = [entity_recurrence.parse_link(f"Projects/plan-{i}", is_path).name for i in range(200)]
+    names += [entity_recurrence.parse_link(f"Archive/old-{i}", is_path).name for i in range(200)]
+    names += [entity_recurrence.parse_link(f"Tidal / Ledger {i}", is_path).name for i in range(200)]
+
+    assert names[0] == "plan-0"
+    assert names[200] == "Archive/old-0", "a folder of withheld pages reads as absent"
+    assert names[-1] == "Tidal / Ledger 199"
+    assert len(reads) == 1
+    assert len(decided) == 2

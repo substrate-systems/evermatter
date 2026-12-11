@@ -1268,8 +1268,8 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
 
     A selector the vault's marker routes to the store, a NEW summary collection's create (or an append that
     starts one from its row, ``automatic_collection.creates_from_row``),
-    Records discovery, a Planning progress review, and a curation or episode command that runs a Records step or
-    structured-files maintenance on a store collection run on the store thread of the service serving this vault;
+    Records discovery, governed SQL, a Planning progress review, and a curation or episode command that runs
+    a Records step or structured-files maintenance on a store collection all use the service's store thread;
     a caller that bound its own writer keeps it. Without that service a routed selector
     refuses (C never falls back to its views), a summary create on a vault with no store
     refuses as the owner's enrolment step, and the inventory names C as unreadable.
@@ -1303,6 +1303,13 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     from . import ownership
 
     selector = arguments.get("collection", arguments.get("manifest_path"))
+    sql_query = selector is None and command == "record_memory" and arguments.get("action") == "query"
+    if sql_query:
+        from ..query_engine import governed_sql, validation
+
+        # The facade can refuse unavailable SQL without consulting the coordinator or waiting for the store.
+        if not validation.sql_requested(arguments.get("query")) or governed_sql.availability_error() is not None:
+            return Routed(None)
     proof = ownership.current(root)
     summary = arguments.get("action") == "create" and summary_create(root, arguments)
     # A call that may create its collection keeps its title (`titled_arguments`), so a vault with a store runs it
@@ -1318,6 +1325,8 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     if summary:
         if proof.marker is None:
             refuse_unserved_create(root, None)
+    elif sql_query:
+        return Routed(_server(root), proof) if proof.marker is not None else Routed(None)
     elif progress_review or selector is None and (
         arguments.get("action") == "inspect"
         or (command == "record_memory" and arguments.get("action") in {"describe", "import"})

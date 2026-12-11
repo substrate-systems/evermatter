@@ -80,7 +80,7 @@ def _append_log(root, lines):
     log.write_text(log.read_text() + "".join(line + "\n" for line in lines))
 
 
-def legacy_vault(root, *, relationships=False):
+def legacy_vault(root, *, relationships=False, work_item_name="Original.md"):
     """A file-mode vault as P1b.1 generates them: every shape the migration must carry."""
     init_vault(root)
     ledger(root)  # Records items, filename recipe, real writer history: an `ok` chain
@@ -102,7 +102,7 @@ def legacy_vault(root, *, relationships=False):
     work.write_text(text)
     manifest = collections.load_manifest(root, work)
     (work.parent / "Items").mkdir()
-    (work.parent / "Items/Original.md").write_text(
+    (work.parent / "Items" / work_item_name).write_text(
         record_formats.render_markdown_item(manifest, values, KEY, "Authored body\n",
             resolve_relationship=record_formats.presentation_relationship_resolver(root, manifest, None)))
     _held(work, 1, {"action": "append", "item": {"title": "Held"}})
