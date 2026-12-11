@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.235.0](https://github.com/substrate-systems/evermatter/compare/v0.234.2...v0.235.0) (2026-12-11)
+
+
+### Features
+
+* install Evermatter Cloud from Gemini CLI and add it to Antigravity ([#3797](https://github.com/substrate-systems/evermatter/issues/3797)) ([725ab5f](https://github.com/substrate-systems/evermatter/commit/725ab5f40d2bbef4c2df9c48022ad98a616ea0e9))
+* **metrics:** serve product and executor metrics under evermatter_ names ([#3922](https://github.com/substrate-systems/evermatter/issues/3922)) ([dce8c80](https://github.com/substrate-systems/evermatter/commit/dce8c802770761abc3d61d4108d0704bd807e6aa))
+* **query:** answer read-only SQL across the collections an agent may read ([#3938](https://github.com/substrate-systems/evermatter/issues/3938)) ([e695972](https://github.com/substrate-systems/evermatter/commit/e695972035c1c430ebcb7aaf6e1a26c9c3626934))
+
+
+### Bug Fixes
+
+* **capture:** resolve slashed titles and teach linking a new contact ([#3740](https://github.com/substrate-systems/evermatter/issues/3740)) ([fa57332](https://github.com/substrate-systems/evermatter/commit/fa573322515f32fc1f4a80080e7f690503a7592e))
+* keep store-mode indexing incremental ([#3985](https://github.com/substrate-systems/evermatter/issues/3985)) ([f823774](https://github.com/substrate-systems/evermatter/commit/f823774ae8ad83cbd818a2cbacaa91ca6de91c5b))
+* **merge-queue:** read every page of a head's checks so the queue sees its own status ([#3999](https://github.com/substrate-systems/evermatter/issues/3999)) ([263cbc5](https://github.com/substrate-systems/evermatter/commit/263cbc56d3b78fe0d438ba28e5989edc98f85577))
+* **names:** edit and list notes with full-width or macOS-spelled names ([#3743](https://github.com/substrate-systems/evermatter/issues/3743)) ([faa5e64](https://github.com/substrate-systems/evermatter/commit/faa5e64ff8de74d5c992e9b12ddcad5ed3fddd4d))
+* **plugins:** show Evermatter everywhere in the directory packages and fit the directory limits ([#3829](https://github.com/substrate-systems/evermatter/issues/3829)) ([155ddb8](https://github.com/substrate-systems/evermatter/commit/155ddb8f4c7ff1d13affb79ae038dbf154a8fdc9))
+* **query:** bound the compiled size of a caller's SQL statement ([#4009](https://github.com/substrate-systems/evermatter/issues/4009)) ([f457d85](https://github.com/substrate-systems/evermatter/commit/f457d855451c2e66d7bb9d384d1dfb409e06f0ac))
+* **saves:** settle unconfirmed saves after checking what landed ([#3993](https://github.com/substrate-systems/evermatter/issues/3993)) ([984297a](https://github.com/substrate-systems/evermatter/commit/984297a5a25634a73aedd3e044629554243735ed))
+* **settings:** emit EVERMATTER_ setting names everywhere and let project bind find the vault ([#4001](https://github.com/substrate-systems/evermatter/issues/4001)) ([0fb56dc](https://github.com/substrate-systems/evermatter/commit/0fb56dc7ba0c70a2c27f9b5b147b7c0eeeae3649))
+* **store:** measure backup growth before pruning and cut idle work ([#3997](https://github.com/substrate-systems/evermatter/issues/3997)) ([42a5212](https://github.com/substrate-systems/evermatter/commit/42a521254b1fbce0e1ee9e99a70ec0656a3b6447))
+
 ## [0.234.2](https://github.com/substrate-systems/evermatter/compare/v0.234.1...v0.234.2) (2026-12-10)
 
 
