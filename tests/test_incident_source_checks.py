@@ -336,7 +336,7 @@ def test_sources_reports_a_stored_originals_digest_in_either_storage(
 def test_an_http_unit_sends_a_files_bytes_and_the_stored_original_has_its_digest(
     tmp_path: Path,
 ) -> None:
-    """upload_files, `exomem attach --handoff-file`, then save_source with the held handle, on the unit's own server.
+    """upload_files, `evermatter attach --handoff-file`, then save_source with the held handle, on the unit's own server.
 
     A product change to sign-in or the handoff would otherwise leave every http case unknown, after the sessions are paid for.
     """

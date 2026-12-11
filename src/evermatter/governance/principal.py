@@ -392,9 +392,9 @@ def _is_bound_remote_owner(token: object, binding: RemoteOwnerBinding | None) ->
     """
     if binding is None or token is None:
         return False
-    from ..session_oauth import ExomemSessionAccessToken
+    from ..session_oauth import EvermatterSessionAccessToken
 
-    if not isinstance(token, ExomemSessionAccessToken):
+    if not isinstance(token, EvermatterSessionAccessToken):
         return False
     claims = getattr(token, "claims", None)
     if not isinstance(claims, Mapping):
@@ -465,12 +465,12 @@ def resolve_mcp_principal() -> RequestPrincipal:
         if audience != MOST_RESTRICTIVE_AUDIENCE:
             issuer = str(claims.get("iss") or "verified-principal").strip()
             issuer_digest = hashlib.sha256(issuer.encode()).hexdigest()
-            from ..session_oauth import ExomemSessionAccessToken
+            from ..session_oauth import EvermatterSessionAccessToken
 
             token = _verified_access_token()
             client_binding = None
             origin_session = None
-            if isinstance(token, ExomemSessionAccessToken) and token.client_id:
+            if isinstance(token, EvermatterSessionAccessToken) and token.client_id:
                 client_binding = ClientBinding(issuer, token.client_id)
                 origin_session = token.origin_session
             binding = remote_owner_binding()

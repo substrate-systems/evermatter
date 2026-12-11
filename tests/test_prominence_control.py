@@ -833,7 +833,7 @@ def test_bootstrap_carries_the_cadence_to_a_hook_capable_client(vault, monkeypat
 def test_a_surface_without_the_preference_control_is_taught_a_route_it_can_take(vault):
     """The hookless surface is exactly the one that cannot run the CLI either.
 
-    Serving `exomem prominence <level>` to a claude.ai or ChatGPT connector names
+    Serving `evermatter prominence <level>` to a claude.ai or ChatGPT connector names
     a command that user has no machine to type it on, so the only honest route
     left is the custom-instructions block.
     """

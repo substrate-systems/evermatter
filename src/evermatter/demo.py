@@ -1,9 +1,9 @@
-"""`exomem demo` — the packaged 30-second proof (OpenSpec: add-one-command-onboarding).
+"""`evermatter demo` — the packaged 30-second proof (OpenSpec: add-one-command-onboarding).
 
-Runs exomem's core loop (doctor → find → get → audit) against a sample vault
-that ships INSIDE the wheel, so `uvx exomem demo` works on a machine with no
+Runs Evermatter's core loop (doctor → find → get → audit) against a sample vault
+that ships INSIDE the wheel, so `evermatter demo` works on a machine with no
 clone, no config, and no vault. This is the pre-commitment step of onboarding:
-show a working `find` before asking the user to point exomem at their notes.
+show a working `find` before asking the user to point Evermatter at their notes.
 
 The bundled vault is copied to a temp directory first — site-packages may be
 read-only, and no demo step may ever mutate the installed package. Lean env

@@ -1,4 +1,4 @@
-"""exomem — local knowledge substrate for owned markdown/Obsidian vaults.
+"""Evermatter — local knowledge substrate for owned markdown/Obsidian vaults.
 
 Formerly published under the working name kb-mcp; ``import kb_mcp`` remains a
 supported alias (see the kb_mcp shim package) and legacy ``KB_MCP_*`` env vars

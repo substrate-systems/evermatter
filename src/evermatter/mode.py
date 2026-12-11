@@ -1,6 +1,6 @@
 """Compute mode — one per-machine knob that governs device + footprint policy.
 
-The mode answers "how much of this machine may exomem use?" and is the single
+The mode answers "how much of this machine may Evermatter use?" and is the single
 setting ~90% of users ever touch. It resolves to concrete policy the rest of the
 code reads: which torch device steady-state models load on (via `accel`), whether
 boot preloads models, and whether idle models are released.
@@ -114,7 +114,7 @@ def normalize(value: str | None) -> str | None:
 
 
 def windows_machine_wide_root() -> Path:
-    r"""The Windows machine-wide base every shared exomem path hangs off.
+    r"""The Windows machine-wide base every shared Evermatter path hangs off.
 
     Exported so callers import the fallback chain instead of re-deriving it,
     because the chain carries a constraint that is invisible once copied. The
@@ -149,7 +149,7 @@ def config_path() -> Path:
 
     On Windows the default is machine-wide (`%PROGRAMDATA%/evermatter/config.json`, or
     `%PROGRAMDATA%/exomem/config.json` on an install that has not moved, decided by
-    `install_names.windows_machine_dir`), NOT the user home: a service commonly runs as LocalSystem while the `exomem` CLI runs as
+    `install_names.windows_machine_dir`), NOT the user home: a service commonly runs as LocalSystem while the `evermatter` CLI runs as
     the logged-in user, and `~` resolves to two different profiles — so a home-relative
     file would let the CLI write one config the service never reads, silently breaking the
     live mode switch. ProgramData is shared (the CLI user creates+writes it; the service
@@ -319,14 +319,14 @@ def bulk_gpu_opted() -> bool:
 
     Only in performance mode, where the server already holds a CUDA context — so
     an in-server GPU rebuild adds no new idle-context floor. Normal/quiet keep
-    in-server rebuilds on CPU; the separate `exomem index` CLI process is where
+    in-server rebuilds on CPU; the separate `evermatter index` CLI process is where
     normal-mode onboarding gets the GPU (it frees the context on exit).
     """
     return not service_profile_enabled() and resolve_mode() == "performance"
 
 
 def resolved() -> dict:
-    """Diagnostic snapshot of the effective policy (for `exomem mode` / logs)."""
+    """Diagnostic snapshot of the effective policy (for `evermatter mode` / logs)."""
     from . import cloud_cell
 
     profile = cloud_cell.resource_policy()
@@ -452,7 +452,7 @@ def start_config_watch(interval: float = 10.0) -> threading.Thread | None:
     """Daemon that applies a config-file mode change live (idempotent).
 
     Polls `resolve_mode()` every `interval`s and calls `apply_live()` when it changes,
-    so `exomem mode <name>` takes effect on the running server within one interval — no
+    so `evermatter mode <name>` takes effect on the running server within one interval — no
     restart. Off via `EVERMATTER_DISABLE_MODE_WATCH`. Returns None when disabled/already up.
     """
     global _watch_thread, _applied_mode

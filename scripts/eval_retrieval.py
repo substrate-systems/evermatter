@@ -1,4 +1,4 @@
-"""Offline retrieval-quality eval harness for exomem.
+"""Offline retrieval-quality eval harness for Evermatter.
 
 Runs `find()` against the REAL vault (embeddings ENABLED) over a golden query
 set and reports NDCG@5/@10, MRR, recall@10 — so every ranking change becomes a
@@ -11,7 +11,7 @@ Usage:
     uv run python scripts/eval_retrieval.py --sweep          # rrf_k x compiled_boost grid
     uv run python scripts/eval_retrieval.py --sweep --include-rerank --markdown
 
-This is a dev/eval tool: it imports exomem directly and needs the bge model
+This is a dev/eval tool: it imports Evermatter directly and needs the bge model
 (it force-enables embeddings). It writes nothing to the vault.
 """
 

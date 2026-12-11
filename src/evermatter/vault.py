@@ -317,8 +317,8 @@ def governed_frontmatter_reason(
 #:
 #: A dot-directory, so it inherits the treatment every other non-note directory
 #: in the vault already gets -- from Obsidian, and from any other indexer the
-#: user runs -- instead of exomem having to ask each of them separately.
-#: `VAULT_SCAN_SKIP_DIRS` already excludes `_Schema` from exomem's own index, but
+#: user runs -- instead of Evermatter having to ask each of them separately.
+#: `VAULT_SCAN_SKIP_DIRS` already excludes `_Schema` from Evermatter's own index, but
 #: nothing else honours that, so 265 KB of shipped documentation sat in the note
 #: namespace and ranked above real notes in a second tool's search (#488).
 #:
@@ -365,7 +365,7 @@ VAULT_SCAN_SKIP_DIRS = CORPUS_EXCLUDED_DIR_NAMES | {
     # The shipped contract's new home (#488). It has to be skipped here for
     # the same reason `_Schema` is: `find(scope="vault")` reaches through
     # this walk, and moving 265 KB of product-owned markdown out of the note
-    # namespace would only relocate the pollution if exomem's own vault-wide
+    # namespace would only relocate the pollution if Evermatter's own vault-wide
     # search started indexing it at the new path.
     SHIPPED_SCHEMA_DIRNAME,
     # Holds only JSON receipts, which the Markdown-only corpus walk never yields.
@@ -641,7 +641,7 @@ def shipped_schema_root(vault_root: Path) -> Path:
 
 
 def _is_vault(path: Path) -> bool:
-    """Whether this directory is an exomem vault.
+    """Whether this directory is an Evermatter vault.
 
     Either sentinel counts. This function decides whether `resolve_vault`,
     `product_invoke`, `doctor` and the hosted runtime will speak to a directory
@@ -4464,7 +4464,7 @@ def _recheck_rollback_directory_guards(
 #: ERROR_ACCESS_DENIED (5) for a target already marked delete-pending. Both are
 #: *transient by nature*: the holder is a reader that closes microseconds later.
 #:
-#: exomem's own derived-index readers no longer pin canonical pages -- see
+#: Evermatter's own derived-index readers no longer pin canonical pages -- see
 #: `read_bytes_without_pinning` -- but this writer cannot assume it is the only
 #: process on a user's vault. Obsidian, OneDrive, a backup agent and an
 #: antivirus scanner all open Markdown files, and on Windows any one of them
@@ -8539,7 +8539,7 @@ def resolve_under_vault(
     `must_be_under_kb` additionally refuses any target that resolves OUTSIDE
     the managed root (checked on the resolved path, so `<managed root>/../x`
     can't sneak a write to a vault-root sibling of KB). Governed content writers
-    (`create`/`append`) set it — exomem only ever authors under the managed root.
+    (`create`/`append`) set it — Evermatter only ever authors under the managed root.
 
     `refuse_withheld` is for write doors. A restricted writer's target is decided
     first, from scope sets alone, so a withheld, an absent and a read-only target
@@ -10745,11 +10745,11 @@ _MACHINERY_FOLDER_NAMES = tuple(
 #: The basename index of the machinery folders' loose Markdown files, by vault root. A walk of a trash or archive
 #: folder grows with use, so a writer reads it once and keeps it. Managed-page patches never change it, because a
 #: patch adds or drops a page of the corpus, which skips these folders. It is dropped when a resolver is built from
-#: disk, when an Exomem writer places or removes a file below such a folder (`machinery_changed`, called by
+#: disk, when an Evermatter writer places or removes a file below such a folder (`machinery_changed`, called by
 #: the lifecycle move and the generic file writer in `reserved_paths` and by `find.on_resolver_files_changed`), and
-#: on an event gap. An edit made outside Exomem below such a folder is seen at the next such drop only: the
+#: on an event gap. An edit made outside Evermatter below such a folder is seen at the next such drop only: the
 #: file watcher passes the resolver no event for these folders. The cost of the delay is a short link that Obsidian
-#: may resolve to the trashed file, while Exomem resolves the same link to the managed page.
+#: may resolve to the trashed file, while Evermatter resolves the same link to the managed page.
 _MACHINERY_ON_DISK: dict[Path, dict[str, list[str]]] = {}
 
 
@@ -12324,7 +12324,7 @@ def append_frontmatter_list_item(text: str, key: str, value: str) -> str:
 def _find_log_separator(log_text: str) -> tuple[int, str]:
     """Locate the log's header separator whatever line endings the file carries.
 
-    exomem emits `log.md` with LF, but any Windows editor that rewrites the
+    Evermatter emits `log.md` with LF, but any Windows editor that rewrites the
     file leaves CRLF behind, and the separator then carries a CR before each
     LF. Both callers degrade silently when the lookup misses: `prepend_log_entry`
     appends the entry at the bottom instead of below the header, and

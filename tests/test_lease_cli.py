@@ -1,4 +1,4 @@
-"""`exomem lease status|schema-admission|release` — ops-only CLI (R6). Not an MCP/REST product
+"""`evermatter lease status|schema-admission|release` — ops-only CLI (R6). Not an MCP/REST product
 command. Exercises the CLI's own argument handling, --yes gate, --json
 output, and exit codes against a FakeClient (fast, deterministic); the
 coordinator's own release-on-behalf-of contract is proven separately in

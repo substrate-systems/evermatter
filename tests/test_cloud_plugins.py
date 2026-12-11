@@ -413,7 +413,7 @@ def test_openai_package_pins_every_install_line_to_the_release(tmp_path: Path) -
     offenders = [
         path.relative_to(package).as_posix()
         for path in package.rglob("*.md")
-        if cloud_plugins._MUTABLE_EXOMEM_INSTALL.search(path.read_text(encoding="utf-8"))
+        if cloud_plugins._MUTABLE_EVERMATTER_INSTALL.search(path.read_text(encoding="utf-8"))
         or package_skills.RELEASE_PLACEHOLDER in path.read_text(encoding="utf-8")
     ]
     assert not offenders
@@ -546,7 +546,7 @@ def test_gemini_archive_carries_the_cloud_address_release_and_every_skill(
     }
     # The archive's runnable commands name the release, never the fill-in placeholder.
     assert package_skills.RELEASE_PLACEHOLDER not in "".join(pages.values())
-    assert all(not cloud_plugins._MUTABLE_EXOMEM_INSTALL.search(text) for text in pages.values())
+    assert all(not cloud_plugins._MUTABLE_EVERMATTER_INSTALL.search(text) for text in pages.values())
     # Release recovery uploads the one built archive under every platform name Gemini CLI picks by.
     uploads = [definition["release_assets"]["gemini.zip"]]
     uploads += definition["release_asset_aliases"]["gemini.zip"]

@@ -238,7 +238,7 @@ burst-tolerant under load. Prereq:
 
 ```powershell
 cloudflared tunnel login
-pwsh -File scripts/setup-cloudflared.ps1 -Hostname kb.example.com -TunnelName exomem-host
+pwsh -File scripts/setup-cloudflared.ps1 -Hostname kb.example.com -TunnelName evermatter-host
 #   -> https://kb.example.com (script makes the tunnel + DNS + auto-start service).
 ```
 
@@ -1963,7 +1963,7 @@ Pick the strongest option that fits the situation:
 | Suspect the GitHub OAuth App secret leaked | Rotate the secret at <https://github.com/settings/developers> → your OAuth App (`Evermatter` by default; `exomem` if you created it earlier) → "Generate a new client secret". Update `GITHUB_CLIENT_SECRET` in `.env`, restart the service. |
 | Want to disconnect just claude.ai | Delete the connector in claude.ai → Settings → Connectors. |
 | Want to take the endpoint offline entirely | `tailscale funnel --https=443 off` (or stop the Cloudflare tunnel). The endpoint becomes unreachable from the public internet. |
-| Want to stop the service but leave the public URL configured | Stop the service (e.g. elevated `Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','exomem'`). The tunnel stays up but proxies to nothing. |
+| Want to stop the service but leave the public URL configured | Stop the service (e.g. elevated `Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','evermatter'`; `exomem` on an install that has not moved). The tunnel stays up but proxies to nothing. |
 | Want a clean uninstall | Stop + remove service, turn off the tunnel/Funnel, delete the connector in claude.ai, delete the GitHub OAuth App. |
 
 ### The remote owner binding
@@ -2027,7 +2027,7 @@ token are all refused there, and a local token is refused on the public path.
 Issue one token per client, into a new file that only you can read:
 
 ```bash
-evermatter auth issue-local --client home --output ~/.config/exomem/home.token
+evermatter auth issue-local --client home --output ~/.config/evermatter/home.token
 ```
 
 The command needs the same environment as `evermatter auth sessions`
@@ -2650,13 +2650,14 @@ resolved log directory instead — see § Logs below).
 the service, so day-to-day restarts don't need UAC:
 
 ```powershell
-sc.exe stop exomem
-sc.exe start exomem
+sc.exe stop evermatter
+sc.exe start evermatter
 $logDir = ((evermatter doctor --json | ConvertFrom-Json).checks | Where-Object { $_.id -eq 'observability' }).details.log_dir
 Get-Content "$logDir\exomem.log" -Tail 6
 ```
 
-(`install-service.ps1` pins `EVERMATTER_LOG_DIR` — `%ProgramData%\exomem\logs` by
+(On an install that has not moved, the service is named `exomem`: use that name in the `sc.exe` commands here.
+`install-service.ps1` pins `EVERMATTER_LOG_DIR` — `%ProgramData%\exomem\logs` by
 default — into the service's environment for a `-Release` install, so its
 `exomem.log` is NOT under the repo checkout's `logs\` folder. `evermatter doctor`
 reports the resolved path directly, which the command above reads rather than
@@ -2675,9 +2676,9 @@ to migrate it to `evermatter`.
 For a stuck restart (orphan python processes holding port 8765), force-clean:
 
 ```powershell
-sc.exe stop exomem
+sc.exe stop evermatter
 Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
-sc.exe start exomem
+sc.exe start evermatter
 ```
 
 ## Logs

@@ -24,7 +24,7 @@ archive members. Its independent reference includes both occurrences of the autu
 fold. Restart and restore must reproduce the exact rows; a missing member blocks row
 reads during rebuild while complete daily rollups remain available.
 
-The last step (OpenSpec P3.6, the GA gate) runs `exomem collections migrate` on the adopted copy,
+The last step (OpenSpec P3.6, the GA gate) runs `evermatter collections migrate` on the adopted copy,
 which holds the live summary store beside file Records and Planning collections with items. It
 compares file-mode and store-mode answers, writes in store mode, edits an item view while the
 service is stopped, and restarts. The main vault stays in file mode for the rollback step.
@@ -1035,7 +1035,7 @@ class Journey:
                 token_file.unlink(missing_ok=True)
 
     def owner_cli(self, *arguments: str, operator: bool = True) -> subprocess.CompletedProcess[str]:
-        """The owner's offline `exomem collections ...`, with the operator credential in its shell."""
+        """The owner's offline `evermatter collections ...`, with the operator credential in its shell."""
         env = self.lease_env()
         if operator:
             env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = OPERATOR_TOKEN

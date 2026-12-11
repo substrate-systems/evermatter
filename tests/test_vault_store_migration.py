@@ -138,7 +138,7 @@ def build_indexes(root):
 
 
 def store_mode(root, *arguments, operator=True):
-    """`exomem store-mode ...`, the operator credential set only for the command that applies."""
+    """`evermatter store-mode ...`, the operator credential set only for the command that applies."""
     with pytest.MonkeyPatch.context() as shell:
         if operator:
             shell.setenv(OPERATOR, OPERATOR_SECRET)

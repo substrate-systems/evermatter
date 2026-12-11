@@ -290,7 +290,7 @@ def _fingerprint(root: Path) -> tuple | None:
 
     The record is a stored page (its revision and hash) or a file (its stat signature and inode),
     and each schema folder counts as present or absent. A record that an editor rewrites in place
-    within a single clock tick and at its old size is not seen; every Exomem writer replaces the file.
+    within a single clock tick and at its old size is not seen; every Evermatter writer replaces the file.
     """
     from .vault_store import mode, read
 

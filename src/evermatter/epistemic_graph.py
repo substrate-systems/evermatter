@@ -20102,7 +20102,7 @@ def _question_units(
 
 
 def _page_identity(conn: sqlite3.Connection, path: str) -> tuple[bool, Any, int]:
-    """Whether the page has a file node, and its exomem id and id multiplicity."""
+    """Whether the page has a file node, and its Evermatter id and id multiplicity."""
     nodes = trusted_source(conn, "graph_nodes")
     row = conn.execute(
         "SELECT n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "

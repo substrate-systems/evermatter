@@ -21,10 +21,10 @@ def fake_backend() -> FakeBackend:
 
 @pytest.fixture
 def make_app(fake_backend: FakeBackend):
-    from evermatter.tui.app import ExomemTuiApp
+    from evermatter.tui.app import EvermatterTuiApp
     from evermatter.tui.theme import GLYPHS_UNICODE
 
-    def factory(backend: FakeBackend | None = None) -> ExomemTuiApp:
-        return ExomemTuiApp(backend if backend is not None else fake_backend, glyphs=GLYPHS_UNICODE)
+    def factory(backend: FakeBackend | None = None) -> EvermatterTuiApp:
+        return EvermatterTuiApp(backend if backend is not None else fake_backend, glyphs=GLYPHS_UNICODE)
 
     return factory
