@@ -7228,11 +7228,61 @@ def _transcript_match(
 
 
 def _cites_source(vault_root: Path, page: ParsedPage, source_path: str) -> bool:
-    from . import epistemic_graph, transcript_passages
+    from . import transcript_passages
 
-    targets = epistemic_graph._frontmatter_links(page.frontmatter.get("sources"))
+    targets = _listed_sources(page)
     targets.extend(find_results.wikilink_targets(page.search_body))
     return transcript_passages.cites_path(targets, source_path)
+
+
+def _listed_sources(page: ParsedPage) -> list[str]:
+    """The links that `page` lists in its `sources` field, as written."""
+    from . import epistemic_graph
+
+    return epistemic_graph._frontmatter_links(page.frontmatter.get("sources"))
+
+
+#: The step that places a note's cited recording after it; `budget.skipped` names it on a deadline skip.
+_CITED_RECORDING_STAGE = "cited_recording"
+
+
+def _place_cited_recording(
+    hits: list[Hit],
+    recordings: Mapping[str, Hit],
+    *,
+    limit: int,
+    listed: Callable[[Hit], list[str] | None],
+) -> tuple[list[Hit], str, tuple[str, str] | None]:
+    """`hits` with one cited recording placed after its note, the step's outcome, and `(note, recording)`.
+
+    `recordings` are the qualifying recordings, best vector-lane rank first. `listed` gives a compiled
+    hit's `sources` links and None for any other hit. The notes are the first three compiled hits
+    before the last returned hit: after the last of `limit` hits a recording is cut, and with fewer
+    hits every ranked recording is already among them.
+    """
+    from . import transcript_passages
+
+    returned = min(limit, len(hits))
+    notes = [(at, links) for at, hit in enumerate(hits[: returned - 1]) if (links := listed(hit)) is not None][:3]
+    shown = False
+    for at, links in notes:
+        for path, recording in recordings.items():
+            if not links or not transcript_passages.cites_path(links, path):
+                continue
+            current = next((index for index, hit in enumerate(hits) if hit.path == path), None)
+            if current is not None and current <= at + 1:
+                shown = True
+                continue
+            # After its note, unlike the lift that puts a Source above its summary: the note stays the
+            # answer and the recording is its evidence, so the note's own rank is never taken.
+            order = [hit for hit in hits if hit.path != path]
+            order.insert(at + 1, recording)
+            return order, "inserted", (hits[at].path, path)
+    if shown:
+        return hits, "already_shown", None
+    if any(links for _at, links in notes):
+        return hits, "cited_not_retrieved", None
+    return hits, "none_listed", None
 
 
 def _part_match(
@@ -7285,7 +7335,9 @@ def _keyword_hit(
         hit.passage = transcript.passage()
         hit.matched_part = 1
         hit.excerpt = _collapse(transcript.text)[:EXCERPT_MAX_LEN]
-    hit.transcript_ts = transcript.timestamp if transcript else _transcript_ts_for_hit(page, None, query_norm)
+    hit.transcript_ts = transcript.timestamp if transcript else _transcript_ts_for_hit(
+        page, None, query_norm, passage_ts=(part_match or {}).get("transcript_ts"),
+    )
     # The persisted video handler defines this media family and its frame fallback.
     if (hit.scene_frame is None and page.media_type == "video"
             and page.media_file and hit.transcript_ts is not None):
@@ -7650,7 +7702,15 @@ def _find_semantic(
     """
     with _span(timings, "semantic.preflight"):
         # Lazy imports — keep keyword-mode users out of the torch import path.
-        from . import access, embeddings, lexstore, readiness, scene_frames, transcript_passages
+        from . import (
+            access,
+            embeddings,
+            lexstore,
+            media_engines,
+            readiness,
+            scene_frames,
+            transcript_passages,
+        )
 
         status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
         type_basis = type_basis or note_types.Basis(vault_root)
@@ -7942,16 +8002,19 @@ def _find_semantic(
             and path not in clip_set and path not in frame_attribution
         )
 
+    def admissible(path: str) -> bool:
+        return (
+            path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES
+            and recall_policy.is_recall_candidate(vault_root, vault_root / path)
+            and access.is_indexable(vault_root, path)
+        )
+
     def ranked_paths() -> Iterable[str]:
         for path, _score in bundle.in_order():
             if path in seen:
                 continue
             seen.add(path)
-            if path.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES:
-                continue
-            if not recall_policy.is_recall_candidate(vault_root, vault_root / path):
-                continue
-            if not access.is_indexable(vault_root, path):
+            if not admissible(path):
                 continue
             if path in bundle.ranking_pages:
                 ranking_page = bundle.ranking_pages[path]
@@ -7969,6 +8032,8 @@ def _find_semantic(
     paths = ranked_paths()
     extra_paths: set[str] = set()
     verified_transcripts: set[str] = set()
+    timed_passages: set[str] = set()
+    cited_recording_skipped = False
     # Collect and rank with the original limit. Only an entirely proved page
     # prefix can join units before hydration; rerank passages retain their path.
     if (
@@ -8074,6 +8139,31 @@ def _find_semantic(
                 selected.append(row)
                 extra_paths.add(rel_path)
 
+        if prefer_source_passages:
+            # A recording that a compiled page here lists, and that the vector lane ranks within `limit`,
+            # is built beside the ranked rows; finish() decides whether it shows. Nothing else is read.
+            listed = [
+                link for _path, page, _excerpt in selected
+                if type_basis.selects(page.page_type, note_types.ranks_as_compiled)
+                for link in _listed_sources(page)
+            ]
+            cited = [
+                path for path in vector_ranking[:limit]
+                if path not in selected_paths and path not in extra_paths
+                and transcript_passages.cites_path(listed, path)
+            ]
+            if cited and request_budget.skipped_at_deadline(_CITED_RECORDING_STAGE):
+                cited_recording_skipped = True
+                cited = []
+            for rel_path in cited:
+                if (
+                    admissible(rel_path)
+                    and (row := selected_page(rel_path))
+                    and row[1].media_type in media_engines.SPEECH_KINDS
+                ):
+                    selected.append(row)
+                    extra_paths.add(rel_path)
+
         # Freeze the eligible prefix before proof checks. Missing selected text
         # reduces coverage; it must not pull lower fused rows into the answer.
         selected_refs = {}
@@ -8138,6 +8228,8 @@ def _find_semantic(
                 verified_transcripts.add(page.rel_path)
                 part_match = {"matched_part": 1, "passage": transcript.passage()}
                 excerpt = _collapse(transcript.text)[:EXCERPT_MAX_LEN]
+            elif part_match is not None and "transcript_ts" in part_match:
+                timed_passages.add(page.rel_path)
             hit = Hit(
                 path=page.rel_path,
                 type=page.page_type,
@@ -8169,7 +8261,9 @@ def _find_semantic(
                 **(part_match or {}),
             )
             hit.transcript_ts = (
-                transcript.timestamp if transcript else _transcript_ts_for_hit(page, chunk, query_norm)
+                transcript.timestamp if transcript else _transcript_ts_for_hit(
+                    page, chunk, query_norm, passage_ts=(part_match or {}).get("transcript_ts"),
+                )
             )
             if hit.scene_frame is None and page.media_type == "video" and page.media_file:
                 # A localized match on a video — CLIP keyframe first (existing), else a
@@ -8399,13 +8493,14 @@ def _find_semantic(
             reason=rerank_outcome["reason"],
         )
 
+        built = {hit.path: hit for hit in hits}
+        hits = [hit for hit in hits if hit.path not in extra_paths]
         passage_preference = None
         if bundle.neutral_prefix:
             passages = {
-                hit.path: hit for hit in hits
-                if hit.path in verified_transcripts and hit.passage is not None and hit.transcript_ts is not None
+                path: hit for path, hit in built.items()
+                if path in verified_transcripts and hit.passage is not None and hit.transcript_ts is not None
             }
-            hits = [hit for hit in hits if hit.path not in extra_paths]
             for path in bundle.neutral_prefix:
                 candidate = passages.get(path)
                 if candidate is None or not transcript_passages.is_source(path):
@@ -8424,6 +8519,24 @@ def _find_semantic(
                     hits.insert(position, candidate)
                     passage_preference = path
                 break
+        cited_outcome = placement = None
+        if cited_recording_skipped:
+            cited_outcome = "skipped_deadline"
+        elif prefer_source_passages:
+            recordings = {
+                path: built[path] for path in vector_ranking[:limit]
+                if path in timed_passages and path in built and built[path].media_type in media_engines.SPEECH_KINDS
+            }
+
+            def listed_by(hit: Hit) -> list[str] | None:
+                note = _page_of(hit.path)
+                if note is None or not type_basis.selects(note.page_type, note_types.ranks_as_compiled):
+                    return None
+                return _listed_sources(note)
+
+            hits, cited_outcome, placement = _place_cited_recording(
+                hits, recordings, limit=limit, listed=listed_by,
+            )
         final_hits = hits[:limit]
         if retrieval_trace is not None:
             retrieval_trace.record_page_candidates(
@@ -8438,6 +8551,13 @@ def _find_semantic(
             if passage_preference in retrieval_trace.evidence_by_id:
                 retrieval_trace.evidence_by_id[passage_preference]["ordering_path"].append(
                     {"stage": "source_passage_preference"},
+                )
+            if cited_outcome is not None:
+                retrieval_trace.cited_recording_outcome = cited_outcome
+            if placement is not None:
+                note, recording = placement
+                retrieval_trace.evidence_by_id[recording]["ordering_path"].append(
+                    {"stage": _CITED_RECORDING_STAGE, "after": note},
                 )
         return final_hits
 
