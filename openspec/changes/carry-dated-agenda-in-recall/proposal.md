@@ -45,7 +45,8 @@ The person must get their agenda from Evermatter alone. Host memory may add to i
 - **Capture guidance.** Guidance and two tool descriptions give agents these rules:
   - A booked event that occupies a day or period goes in a Records collection that declares `dated`, when one
     fits. Otherwise it is a plan item with a window.
-  - An intended action is a plan item with a window; a deadline alone sets `window_end`.
+  - An intended action is a plan item with a window. A deadline goes in the plan's `due` field when it declares
+    one, otherwise in `window_end` alone, and is overdue after it.
   - Anything awaited from someone else, such as an approval, is a plan item in `waiting`. A step that leaves
     something open gets a follow-on item.
   - The item's lifecycle is completed: when the person reports doing, dropping or moving something, the agent

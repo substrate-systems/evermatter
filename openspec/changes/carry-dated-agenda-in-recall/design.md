@@ -50,7 +50,8 @@ Rejected options:
 - `state` names the field whose value a Records row shows, and `closed_states` lists the values that close a row.
   Both are user data. The values are checked against the field's declared choices only when the field has some.
 - Planning collections whose schema has `window_start` get `{starts: window_start}`, plus `ends: window_end`
-  when the schema has it, unless their manifest declares otherwise. A manifest may add `due`.
+  when the schema has it, unless their manifest declares otherwise. A manifest may add `due`. A deadline goes in `due` when the plan
+  declares it, otherwise in `window_end` alone.
 - Every Planning row is indexed, dated or not, so undated awaited items still reach the waiting list.
 - There is one waiting mechanism: a Planning status with `awaits: true`. A pending approval is a plan item in
   `waiting`, not a Records state.
@@ -79,13 +80,13 @@ UTC.
 |---|---|
 | Today | open items whose window covers today, open items due today, items and rows starting today |
 | Waiting | open items whose status has `awaits`, whatever their dates |
-| Overdue | open items whose `due` date has passed |
+| Overdue | open items whose `due` date, or the end of a window with no start, has passed |
 | Next 7 days | items and rows starting or due in the next seven days |
-| Ended but still open | a count with up to three titles: open items whose window has ended; they are not overdue |
+| Ended but still open | a count with up to three titles: open items whose window, with a start, has ended; they are not overdue |
 
 A row appears in the first part, in that order, whose rule it meets, so the counts add up. An open-ended window is
-dated by its start day alone and never counts as ended. A window with only an end is a deadline: it is
-listed before and on its end day, and counts as ended after it. Records rows never count as overdue. Closed rows are left out of the
+dated by its start day alone and never counts as ended. A window with only an end is a due date: it is
+listed in the seven days before and on its end day, and is overdue after it, with its id. Records rows never count as overdue. Closed rows are left out of the
 lists, and the block counts them.
 
 ### Budget, place and gate

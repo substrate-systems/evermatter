@@ -3,9 +3,9 @@
 ### Requirement: Recall carries the owner's dated agenda
 Every recall that is not withheld SHALL carry an `agenda` block for the owner, whatever the turn resolves, except
 as "The agenda states what it could not check" says for a vault that keeps its collections in files. Its
-parts SHALL be `today`, `waiting` (open items whose status declares `awaits`, any date), `overdue` (open items
-past `due`), `next_days` (the next seven days) and `ended_open`. A row SHALL appear in the first part, in that
-order, whose rule it meets.
+parts SHALL be `today`, `waiting` (status declares `awaits`, any date), `overdue` (past `due`, or past the end
+of a window with no start), `next_days` (the next seven days) and `ended_open`. A row SHALL appear in the first
+part, in that order, whose rule it meets.
 
 #### Scenario: An untopical question gets the agenda
 - **WHEN** the owner asks "What do I have on today?" and recent activity is all engineering work
@@ -41,7 +41,7 @@ its `state` is in `closed_states`; such rows SHALL be counted as left out. Recor
 overdue.
 
 #### Scenario: An ended window is not overdue
-- **WHEN** an open item's window ended yesterday and it has no `due`
+- **WHEN** an open item's window, which has a start, ended yesterday and it has no `due`
 - **THEN** it is counted under `ended_open` and not under `overdue`
 
 #### Scenario: A cancelled appointment
@@ -58,7 +58,8 @@ overdue.
 
 #### Scenario: A window with only an end
 - **WHEN** an open item has `window_end` and no `window_start`
-- **THEN** it is listed in the next days before its end day and today on that day, and counts as ended after it
+- **THEN** it is a due date: listed in next days within the seven days before its end day, in today on that day,
+  and in overdue after it
 
 ### Requirement: The agenda states what it could not check
 The agenda SHALL state the time zone it used, or that it used the UTC date. It SHALL name each declaring collection
