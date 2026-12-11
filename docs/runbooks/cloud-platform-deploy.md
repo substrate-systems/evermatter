@@ -1077,9 +1077,10 @@ Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for 
    : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
    ```
 
-5. Remove the admin token from the shell with `unset EVERMATTER_ADMIN_TOKEN`.
+5. Run step 1 again and check that it shows `"paused": false`.
+6. Remove the admin token from the shell with `unset EVERMATTER_ADMIN_TOKEN`.
 
-Expected result: step 4 prints `true`, step 1 then shows `"paused": false`, and `cloud-rollout-paused` resolves on
+Expected result: step 4 prints `true`, step 5 shows `"paused": false`, and `cloud-rollout-paused` resolves on
 cellctl's next pass.
 
 ### End a forward-only hold
@@ -1176,9 +1177,9 @@ Load `EVERMATTER_ADMIN_TOKEN`, `EVERMATTER_SUBSTRATE_URL` and `EVERMATTER_CELLCT
    psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, desired_image FROM exomem_cloud_cells WHERE desired_state IN ('running','read_only') AND desired_image IS NOT NULL AND desired_image <> '${FLEET_IMAGE:?set FLEET_IMAGE with step 1}' ORDER BY cell_id"
    ```
 
-3. If `FLEET_IMAGE` is empty, stop and repeat step 1: step 2 then lists the wrong cells. For each cell, set `CELL_ID` and clear its own image with step 4 of "End a forward-only hold". A cell whose own image stays set keeps the alert active.
+3. For each cell, set `CELL_ID` and clear its own image with step 4 of "End a forward-only hold". A cell whose own image stays set keeps the alert active.
 
-4. Remove the admin token from the shell with `unset EVERMATTER_ADMIN_TOKEN`.
+4. Remove the admin token and the image from the shell with `unset EVERMATTER_ADMIN_TOKEN FLEET_IMAGE`, so a later pass cannot reuse a stale image.
 
 Expected result: step 2 lists no rows, and `cloud-cell-pinned` resolves on the next `cloud-deploy` run.
 
