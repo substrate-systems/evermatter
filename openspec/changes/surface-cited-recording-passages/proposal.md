@@ -42,6 +42,7 @@ None.
 - `src/evermatter/find.py` builds and places the cited recording. `src/evermatter/find_results.py` takes a recording's time from its passage. `src/evermatter/retrieval_explain.py` records the outcome.
 - Tests go in a new module beside `tests/test_find_transcript_match.py`. The real-model incident replay case `rainwater-recollection-reports-the-recordings-passage-with-time-and-label` covers the incident end to end.
 - `src/evermatter/chance_band.py` exposes the threshold that its band applies. `src/evermatter/working_set.py` keeps the dense reading's scores and threshold for the request, and runs the recall step after fusion. `src/evermatter/epistemic_graph.py` gets a reverse lookup of the pages that name a page in a front-matter field, beside `named_in_field`.
+- `src/evermatter/recall_recording.py` is new. It chooses the recording and the page that carries its passage, and seats the passage in the reply's room. `src/evermatter/served_context.py` records the recording. `src/evermatter/governance/egress.py` counts a passage as a task connection, so only a caller with full source access gets one.
 - `src/evermatter/context_task.py` cuts the recall passage, seats it in the reply's room and rechecks the recording at the final guard. `src/evermatter/recall_summary.py` keeps the lead's `recording_passage` in the compact reply. This change adds only that one key to the file.
 - The `recall_context` reply gains one lead field and one diagnostics field. No stored data, index or governed catalog changes.
 - One user note covers search and recall.

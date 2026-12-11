@@ -14,6 +14,11 @@ When the dense reading scores the turn, recall SHALL test the rows of pages outs
 - **WHEN** as many admitted catalogue pages as the lead limit score above a recording's best row
 - **THEN** the recording does not qualify
 
+#### Scenario: A recording behind the read cap
+
+- **WHEN** more admitted outside pages than the lexical lane's candidate depth clear the threshold above a recording's best row
+- **THEN** the step reads no further, and the recording does not qualify
+
 #### Scenario: A recording that the caller may not read
 
 - **WHEN** a recording's best row clears the threshold, and the caller's view hides the recording
@@ -39,6 +44,11 @@ Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible
 - **THEN** the best-scoring citing page takes the last place and carries `recording_passage`
 - **AND** the outcome is `brought_in`, `cited_recording.displaced` names the displaced lead, and the block reports `lane_truncated`
 
+#### Scenario: A brought-in page loses its passage
+
+- **WHEN** a citing page joined the leads, and its passage is then left out for room, time or a failed read
+- **THEN** the page keeps its place, the outcome is `left_out`, and `cited_recording.displaced` still names the displaced lead
+
 #### Scenario: No page cites the recording
 
 - **WHEN** a recording qualifies, and no catalogue-eligible compiled page lists it by path
@@ -51,7 +61,7 @@ Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible
 
 ### Requirement: The recall passage keeps whole timed lines within the reply's room
 
-Recall SHALL cut the passage once from the projected recording, from the matched timed line on. It SHALL keep whole timed lines with their times and speaker labels, and leave out withheld spans. The passage SHALL count against the task-context allowance. Its matched line SHALL be seated after the selected methods, cut to the size of its carrying item when longer and marked incomplete. Later lines SHALL take only room that the leads leave.
+Recall SHALL cut the passage once from the projected recording, from the matched timed line on. It SHALL keep whole timed lines with their times and speaker labels, and leave out withheld spans. The passage SHALL count against the task-context allowance. Its matched line SHALL be seated after the selected methods and their contracts, cut to the size of its carrying item when longer and marked incomplete. Later lines SHALL take only room that the leads leave.
 
 #### Scenario: The passage opens on the matched line
 
