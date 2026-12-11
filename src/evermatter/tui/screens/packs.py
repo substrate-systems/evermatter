@@ -19,16 +19,16 @@ from ...domain_packs.pack_list import domain_state_label
 from ..backend import BackendError
 from ..format import wrap
 from ..widgets import AppFooter, AppHeader, RecoveryPanel, receipt
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 
-class PacksScreen(ExomemScreen):
+class PacksScreen(EvermatterScreen):
     SCREEN_TITLE = "Packs"
 
     FOOTER_KEYS = (("space", "toggle"), ("a", "apply"), ("u", "refresh"))
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         Binding("a", "apply", "apply selection"),
     ]
 

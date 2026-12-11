@@ -140,7 +140,7 @@ def _normalize_ask(result: Any) -> AskOutcome:
     return AskOutcome(raw=result)
 
 
-class ExomemBackend:
+class EvermatterBackend:
     """The real backend: one instance per TUI session."""
 
     def __init__(self, vault_override: str | None = None):

@@ -27,7 +27,7 @@ from .cli_progress import Progress, human_bytes
 from .cloud_import import ARCHIVE_TOO_LARGE, DEFAULT_MAX_MEMBERS, DEFAULT_RESERVE_BYTES
 from .cloud_import_job import _private_json
 
-# The production Cloud endpoints for `exomem cloud import` and `exomem cloud export`. The Cloud owner
+# The production Cloud endpoints for `evermatter cloud import` and `evermatter cloud export`. The Cloud owner
 # confirmed both. The MCP URL is defined in `cloud_address`, and it is the resource of the Cloud plugin
 # definition, which a test compares. The API base is Substrate's public origin, where the Cloud routes
 # under /api/evermatter are served.
@@ -121,7 +121,7 @@ def server_code(response: httpx2.Response) -> str:
 
 
 def cloud_oauth(config: CloudImportClientConfig) -> OAuth:
-    """The one OAuth setup for every `exomem cloud` command; share it so that a run signs in once."""
+    """The one OAuth setup for every `evermatter cloud` command; share it so that a run signs in once."""
     return OAuth(mcp_url=config.mcp_url, client_id=config.oauth_client_id,
                  client_name="Evermatter CLI", scopes=["evermatter.read", "evermatter.write", "offline_access"],
                  callback_host="127.0.0.1", callback_port=None)
@@ -133,7 +133,7 @@ def authorized_api_client(config: CloudImportClientConfig, oauth: OAuth | None =
 
 
 def add_endpoint_arguments(command: argparse.ArgumentParser) -> list[argparse.Action]:
-    """The Cloud endpoint options that every `exomem cloud` command shares."""
+    """The Cloud endpoint options that every `evermatter cloud` command shares."""
     return [
         command.add_argument("--mcp-url", default=os.environ.get("EVERMATTER_CLOUD_MCP_URL") or PRODUCTION_MCP_URL,
                              help="Cloud MCP URL (default: Evermatter Cloud, or EVERMATTER_CLOUD_MCP_URL)"),

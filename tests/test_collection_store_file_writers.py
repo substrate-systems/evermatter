@@ -41,7 +41,7 @@ EPISODE = "ep-" + "5e" * 16
 
 
 def migrated(root, capsys):
-    """The legacy vault after `exomem collections migrate --apply`, served by the service."""
+    """The legacy vault after `evermatter collections migrate --apply`, served by the service."""
     assert migrate(root, "apply") == 0 and printed(capsys)["status"] == "marker_admitted"
     return start_service(root)
 

@@ -19,7 +19,7 @@ from ..backend import BackendError
 from ..format import fit
 from ..theme import Skin
 from ..widgets import AppFooter, AppHeader, RecoveryPanel, continuation, receipt
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 _OK_WORDS = ("ok", "pass", "passed", "valid", "ready", "true")
 _WARN_WORDS = ("warn", "warning", "degraded", "stale")
@@ -85,7 +85,7 @@ def render_mapping(data: dict[str, Any], skin: Skin, budget: int) -> Text:
     return text
 
 
-class StatusScreen(ExomemScreen):
+class StatusScreen(EvermatterScreen):
     SCREEN_TITLE = "Status"
 
     FOOTER_KEYS = (("u", "refresh"), ("esc", "back"))

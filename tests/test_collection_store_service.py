@@ -2,7 +2,7 @@
 
 OpenSpec add-collection-query-engine S1.8 and the structured-collections scenarios for
 coexisting A/B/C, restart and slice rollback. Each case drives what production runs:
-the owner enrols C offline with ``exomem collections create`` and the operator
+the owner enrols C offline with ``evermatter collections create`` and the operator
 credential, ``start_server_lifecycle`` starts the service without that credential, and
 ``invoke_command`` is the dispatcher MCP, REST and the CLI share. No case binds a writer
 or sets the preview flag, and records-summary-v1 is turned on only in this temporary
@@ -235,7 +235,7 @@ class Service:
 
 
 def offline_create(root, manifest_file, path, *, why):
-    """The owner's `exomem collections create`, with the operator credential in its own shell."""
+    """The owner's `evermatter collections create`, with the operator credential in its own shell."""
     with pytest.MonkeyPatch.context() as shell:
         shell.setenv(OPERATOR, "operator")
         return cli._collections_main(["create", "--vault", str(root), "--manifest-path", path,

@@ -13,7 +13,7 @@ from fastmcp.server import dependencies
 
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import egress, policy, principal
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example.test"
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -79,7 +79,7 @@ def configured_boundary(vault, tmp_path, monkeypatch):
         async def load():
             bearer, _ = await authority.issue(client_id=client, scopes=["exomem:read", "exomem:write"],
                 identity=SessionIdentity(github_user_id=4242, github_login="fixture-owner"))
-            return await ExomemSessionOAuthProxy.load_access_token(
+            return await EvermatterSessionOAuthProxy.load_access_token(
                 SimpleNamespace(_session_authority=authority), bearer)
         token = asyncio.run(load())
         monkeypatch.setattr(dependencies, "get_access_token", lambda: token)

@@ -3077,7 +3077,7 @@ def index_incremental(
     """Incrementally (re)embed the markdown the index scope covers — idempotent, no wipe.
 
     Unlike `EmbeddingIndex.rebuild_all` (wipe-then-rebuild), this is the reconcile-
-    style path the `exomem index` CLI drives: it SKIPS files whose sidecar rows are
+    style path the `evermatter index` CLI drives: it SKIPS files whose sidecar rows are
     already current (stored `file_mtime` >= on-disk mtime, 1s slack for FS jitter),
     embeds only the new/changed ones in batches of ~`batch_size` chunks (progress
     logged between batches), and prunes rows for files that are gone or no longer

@@ -930,7 +930,7 @@ def status(vault_root: Path | None = None) -> dict[str, Any]:
 
     In the serving process this is the live in-memory state. Given a vault, it
     also reports the sidecar's last recorded health, which is what a separate
-    process (the `exomem dreamer status` CLI) can see; it never creates the
+    process (the `evermatter dreamer status` CLI) can see; it never creates the
     sidecar.
     """
     current = setting()

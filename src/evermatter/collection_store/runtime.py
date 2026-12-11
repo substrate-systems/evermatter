@@ -4195,9 +4195,9 @@ class StoreServer:
             if not capability.records_summary_enabled(self.root):
                 return IMPORT_IDLE_SECONDS
             if intent["kind"] != authority.CREATE:
-                # Only the owner's `exomem collections migrate --apply` finishes a migration: it
+                # Only the owner's `evermatter collections migrate --apply` finishes a migration: it
                 # first rechecks each collection's files against the basis it imported. Only the
-                # owner's `exomem collections export` finishes an export, with the service stopped.
+                # owner's `evermatter collections export` finishes an export, with the service stopped.
                 return IMPORT_IDLE_SECONDS
             with principal.library_scope():
                 result = admission.resume_local(self.session, self.manager, fence_client=self.session.fence_client)

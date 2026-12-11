@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.234.2" # x-release-please-version
+version = "0.235.1" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -64,7 +64,7 @@ dependencies = [
     "SQLAlchemy>=2.1.4,<3",
     "alembic>=1.20,<2",
     "tzdata>=2026.2",           # import time zones: the same IANA rules on every platform, versioned per job
-    "pathspec>=1.1.1,<2",       # gitignore rules of a folder selected for import (exomem import, exomem cloud import)
+    "pathspec>=1.1.1,<2",       # gitignore rules of a folder selected for import (evermatter import, evermatter cloud import)
     "charset-normalizer>=3.4,<4", # encoding of a text artifact that is not UTF-8 (extract.decode_plain_text)
     "protego>=0.7,<0.8",          # RFC 9309 robots.txt (BSD): urllib.robotparser ignores `*` and `$` on 3.11/3.12
     "webvtt-py>=0.8,<0.9",        # SubRip and WebVTT subtitle files (MIT)
@@ -165,7 +165,7 @@ nli = [
     "sentence-transformers>=3.0",
     "torch>=2.12",
 ]
-# The CPU-only document and OCR engines: what the Exomem Cloud image ships, with no
+# The CPU-only document and OCR engines: what the Evermatter Cloud image ships, with no
 # CUDA wheel. System dep NOT pip-installable: the Tesseract binary and its models.
 media-cpu = [
     "evermatter[frame-codecs]",  # shared image/video codecs, without a model
@@ -242,7 +242,7 @@ diarization = [
 vision = [
     "transformers>=4.40",
 ]
-# Interactive terminal UI (`exomem tui`). Optional so lean/server installs never
+# Interactive terminal UI (`evermatter tui`). Optional so lean/server installs never
 # carry a UI stack; the subcommand degrades to a clear install hint when the
 # extra is absent. Textual builds on rich (already an indirect dependency),
 # stays pure-Python, and renders on Windows Terminal, WSL, macOS, and Linux.

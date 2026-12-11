@@ -31,10 +31,10 @@ from ..widgets import (
     AppHeader,
     BarOptionList,
     BarRow,
-    ExomemModal,
+    EvermatterModal,
     RecoveryPanel,
 )
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 STATE_VIEWS = ("open", "snoozed", "dismissed", "all")
 
@@ -198,7 +198,7 @@ def context_lines(item: dict, context: dict, skin: Skin, budget: int) -> Text:
     return text
 
 
-class SnoozeModal(ExomemModal):
+class SnoozeModal(EvermatterModal):
     """Dated presets plus a free date; every option maps to a real write.
 
     "After the next sweep" appears in no option list here: the triage contract
@@ -258,7 +258,7 @@ class SnoozeModal(ExomemModal):
         self.dismiss(value)
 
 
-class ReviewScreen(ExomemScreen):
+class ReviewScreen(EvermatterScreen):
     SCREEN_TITLE = "Review"
 
     FOOTER_KEYS = (
@@ -270,7 +270,7 @@ class ReviewScreen(ExomemScreen):
     )
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         Binding("d", "triage('dismiss')", "dismiss"),
         Binding("s", "triage('snooze')", "snooze"),
         Binding("o", "triage('reopen')", "reopen"),

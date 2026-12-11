@@ -368,12 +368,12 @@ def register_health_routes(
         answer is. A not-ready proof, or one reporting a catalogue lag, is never
         reused."""
         traffic = _record_health_probe()
-        digest = getattr(mcp_app, "_exomem_tool_surface_sha256", None)
+        digest = getattr(mcp_app, "_evermatter_tool_surface_sha256", None)
         if digest is None:
             try:
                 live = await tool_surface_module.live_contract(mcp_app)
                 digest = live["sha256"]
-                mcp_app._exomem_tool_surface_sha256 = digest
+                mcp_app._evermatter_tool_surface_sha256 = digest
             except Exception:  # noqa: BLE001 - readiness must stay structured
                 digest = None
         cached = _cached_ready(digest)

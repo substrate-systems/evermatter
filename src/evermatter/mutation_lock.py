@@ -2106,7 +2106,7 @@ class _LocalLockState:
     # acquire path reads them, so no fairness or timeout behaviour depends on
     # them. They share ``metadata_guard`` with the holder fields so a published
     # view has a coherent snapshot and a bounded deque cannot mutate mid-view.
-    # They are also strictly PROCESS-LOCAL: a second exomem process holding the
+    # They are also strictly PROCESS-LOCAL: a second Evermatter process holding the
     # same OS boundary contributes nothing here, which is why the published
     # block carries `scope: "process_local"`.
     acquire_attempts: int = 0

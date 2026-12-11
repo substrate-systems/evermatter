@@ -1124,7 +1124,7 @@ def _published(vault: Path, category: str) -> dict:
 def test_a_bare_due_ref_is_the_item_the_review_surface_lists(vault: Path) -> None:
     """A ref with no fingerprint resolves the item the review surface lists.
 
-    `exomem review dismiss <ref>` and the TUI send no fingerprint. A bare ref must give
+    `evermatter review dismiss <ref>` and the TUI send no fingerprint. A bare ref must give
     the same item the surface lists, so that a dismissal by it leaves that item settled.
     """
     from evermatter import attention as attention_module

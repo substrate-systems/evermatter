@@ -1,6 +1,6 @@
 """package-skills: build uploadable skill archives for clients with no filesystem.
 
-Claude Code and Codex load skills from disk, so `exomem install-skill` just writes
+Claude Code and Codex load skills from disk, so `evermatter install-skill` just writes
 them there. claude.ai and ChatGPT have no filesystem and no install API — a human
 uploads an archive through a settings page. That upload is the only path those
 clients offer, so the least we can do is generate exactly the right archives in
@@ -100,7 +100,7 @@ def _nearest_existing_directory(path: Path) -> Path | None:
     return candidate if candidate.is_dir() else candidate.parent
 
 
-def _exomem_checkout_containing(path: Path) -> Path | None:
+def _evermatter_checkout_containing(path: Path) -> Path | None:
     existing = _nearest_existing_directory(path)
     if existing is None:
         return None
@@ -137,8 +137,8 @@ def ensure_personalized_output(path: Path, *, vault: Path) -> Path:
 
     target = Path(path).expanduser().resolve()
     explicit_vault = Path(vault).expanduser().resolve()
-    containing_checkout = _exomem_checkout_containing(target)
-    active_checkout = _exomem_checkout_containing(Path.cwd().resolve())
+    containing_checkout = _evermatter_checkout_containing(target)
+    active_checkout = _evermatter_checkout_containing(Path.cwd().resolve())
     if containing_checkout is not None:
         relative = target.relative_to(containing_checkout)
         first = relative.parts[0] if relative.parts else ""
@@ -312,7 +312,7 @@ def _write_zip(path: Path, payload: dict[str, str]) -> int:
 # The plugin installs skills and hooks in one action. Its MCP declaration is an
 # optional shared HTTP endpoint: a blank URL is inert on current Claude Code, so
 # enabling the plugin never launches another full Evermatter core per chat session.
-# Local-only users can opt into stdio explicitly with `exomem setup --stdio`.
+# Local-only users can opt into stdio explicitly with `evermatter setup --stdio`.
 # The skills/ and hooks/ trees are GENERATED from the same package sources and
 # guarded by a sync test rather than hand-maintained.
 

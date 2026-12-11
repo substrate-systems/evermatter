@@ -31,7 +31,7 @@ from ..widgets import (
     continuation,
     receipt,
 )
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 DESTINATIONS: tuple[tuple[str, str, str, str], ...] = (
     ("continue", "1", "Continue", "pick up recent work and checkpoints"),
@@ -201,13 +201,13 @@ def status_lines(sections: dict[str, Any], skin: Skin, budget: int) -> list[Text
     return lines
 
 
-class HomeScreen(ExomemScreen):
+class HomeScreen(EvermatterScreen):
     SCREEN_TITLE = "Home"
 
     FOOTER_KEYS = (("1-8", "open"), ("enter", "open"), ("u", "refresh"), ("q", "quit"))
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         *[
             Binding(key, f"open('{name}')", title, show=False)
             for name, key, title, _ in (*DESTINATIONS, *ACTIONS)

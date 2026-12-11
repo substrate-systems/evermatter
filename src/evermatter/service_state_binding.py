@@ -2,7 +2,7 @@
 
 A managed install pins the service's state root in the unit's environment: the systemd unit's
 `EnvironmentFile`, or the launchd plist's `EnvironmentVariables`. `scripts/_service-common.sh`
-feeds this file to the service's interpreter as its stdin program (`exomem_bind_service_state_root`),
+feeds this file to the service's interpreter as its stdin program (`evermatter_bind_service_state_root`),
 so it imports nothing outside the standard library. `evermatter move-state` imports it to read the
 pin before it moves anything and to rewrite it afterwards.
 
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 # The binding may be named under any of the state root's names. The rule is
-# exomem_resolve_setting's (read EVERMATTER_, else EXOMEM_, else KB_MCP_; refuse
+# evermatter_resolve_setting's (read EVERMATTER_, else EXOMEM_, else KB_MCP_; refuse
 # EVERMATTER_ against EXOMEM_ with different values), kept in step by
 # tests/test_setting_names_in_step.py. The writer below persists the binding as EVERMATTER_STATE_ROOT.
 NAMES = ("EVERMATTER_STATE_ROOT", "EXOMEM_STATE_ROOT", "KB_MCP_STATE_ROOT")
@@ -96,7 +96,7 @@ def read(unit: Path, platform: str) -> Binding:
         return Binding(platform, unit, existing, payload=payload, original=data)
     if platform == "Windows":
         # `unit` is the managed service's dotenv itself: the pin is a line in the NSSM app
-        # directory's `.env` (scripts/_service-common.ps1's Get-ExomemDotenvStateRootBinding).
+        # directory's `.env` (scripts/_service-common.ps1's Get-EvermatterDotenvStateRootBinding).
         if not unit.is_file():
             raise BindingError("the managed service dotenv is missing")
         text = unit.read_text(encoding="utf-8")
@@ -129,7 +129,7 @@ def read_env_file(env_path: Path, platform: str) -> Binding:
 def _windows_env_lines(lines: list[str], value: str) -> list[str]:
     """The service dotenv's lines with the binding written `EVERMATTER_STATE_ROOT=value`, unquoted.
 
-    Mirrors `Ensure-ExomemDotenvStateRootBinding` in scripts/_service-common.ps1: the new binding
+    Mirrors `Ensure-EvermatterDotenvStateRootBinding` in scripts/_service-common.ps1: the new binding
     takes the first state-root line's place (and its indentation), the other names for it go, and a
     dotenv without one gains it at the end, so the file never holds two names for the state root.
     """

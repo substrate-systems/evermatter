@@ -1692,7 +1692,7 @@ def readiness(vault: Path | None) -> dict[str, object]:
 
 
 def status(vault: Path | None) -> dict[str, object]:
-    """The `originals` block of `exomem status`: counts by state, or `unknown` before the first pass.
+    """The `originals` block of `evermatter status`: counts by state, or `unknown` before the first pass.
 
     A pass that started and has not finished marks the counts partial; a stale last pass reads `unknown`
     with its time. The last pass's unreadable and rescheduled originals are shown beside the counts,

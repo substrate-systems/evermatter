@@ -204,7 +204,7 @@ def test_build_oauth_constructs_durable_proxy_and_cache_disabled_verifier(
         def __init__(self, **kwargs: Any) -> None:
             captured.update(kwargs)
 
-    monkeypatch.setattr(server_auth, "ExomemSessionOAuthProxy", RecordingProxy)
+    monkeypatch.setattr(server_auth, "EvermatterSessionOAuthProxy", RecordingProxy)
 
     result = server_auth.build_oauth(
         require_auth=True,
@@ -281,7 +281,7 @@ def test_build_oauth_logs_the_remote_owner_binding_state_without_identity(
     from fastmcp import settings
 
     monkeypatch.setattr(settings, "home", tmp_path)
-    monkeypatch.setattr(server_auth, "ExomemSessionOAuthProxy", lambda **_: object())
+    monkeypatch.setattr(server_auth, "EvermatterSessionOAuthProxy", lambda **_: object())
 
     with caplog.at_level("INFO", logger=server_auth.log.name):
         assert (

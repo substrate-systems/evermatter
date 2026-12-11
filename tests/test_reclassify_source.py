@@ -88,7 +88,7 @@ def test_served_preview_after_move_waits_for_one_quiet_watcher_build(
     (vault / note).write_text(f"# Measurements\n\n[[{captured.path}]]\n", encoding="utf-8")
     copy_dataset_fixture(vault)
     mcp = server.build_server(require_auth=False)
-    mcp._exomem_local_runtime_activation.fallback_seconds = 60
+    mcp._evermatter_local_runtime_activation.fallback_seconds = 60
     watcher = file_watcher.FileWatcher(vault, debounce_seconds=0.02)
     assert watcher.start()
     started, release = threading.Event(), threading.Event()
@@ -252,7 +252,7 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
     mcp = server.build_server(require_auth=False)
     # This fixture supplies its own observer and catalogue. Runtime activation
     # would withdraw them because the test suite disables the real watcher.
-    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
     started, resume = threading.Event(), threading.Event()
     build = reclassification_preview._build
 
@@ -571,7 +571,7 @@ def _served_preview(vault, source_schema, monkeypatch, *, pause_at_referrer):
 
     monkeypatch.setattr(rc, "_witnessed_read", pausing_read)
     mcp = server.build_server(require_auth=False)
-    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
     return mcp, source
 
 
@@ -727,7 +727,7 @@ def test_governed_paging_survives_long_receipt_history_and_concurrent_appends(
     )
     mcp = server.build_server(require_auth=False)
     # The registry above is hand-seeded; a background activation would re-baseline it mid-paging.
-    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
+    monkeypatch.setattr(mcp._evermatter_local_runtime_activation, "start", lambda: None)
 
     # A long rotated history: at least 8 closed numbered parts of disclosure receipts.
     fat = {"outcomes": [{"ref": f"Notes/pad-{index}", "size": index} for index in range(16)]}

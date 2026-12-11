@@ -233,6 +233,19 @@ def test_unresolved_slashed_name_under_a_real_folder_still_promotes(vault: Path)
     assert canonical == "Knowledge Base/Projects/new-plan"
 
 
+def test_a_forward_link_into_a_type_folder_keeps_its_spelling_until_the_entity_exists(vault: Path) -> None:
+    """`Entities/People/` is no path under the managed root, so promoting `People/Noor Hale` to
+    `Knowledge Base/People/Noor Hale` would leave a link that the new person's page can never satisfy."""
+    canonical, warning = normalize_wikilink("People/Noor Hale", vault)
+    assert warning is not None
+    assert canonical == "People/Noor Hale"
+
+    _write_page(vault, "Knowledge Base/Entities/People/Noor Hale.md", "Noor Hale")
+    canonical, warning = normalize_wikilink(canonical, vault)
+    assert warning is None
+    assert canonical == "Knowledge Base/Entities/People/Noor Hale"
+
+
 def test_a_batch_of_unresolved_slashed_links_decides_each_folder_once(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

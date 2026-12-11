@@ -378,6 +378,26 @@ def test_the_store_migration_probe_gets_a_vault_scale_budget(tmp_path):
     asyncio.run(scenario())
 
 
+def test_a_slow_release_probe_reports_a_timeout_not_a_refusal(tmp_path):
+    # A slow probe on a busy machine must read as a timeout, not as a placement the replacement refused.
+    module = _manager()
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        with pytest.raises(module.TargetProbeTimeout, match="did not answer a check within 0 s"):
+            await runtime._interpreter_probe(sys.executable, "import time; time.sleep(30)", timeout=0.2)
+
+        async def probe(interpreter, code, *, env=None, timeout=module.COLD_RELEASE_PROBE_SECONDS):
+            raise module.TargetProbeTimeout(timeout)
+
+        runtime._interpreter_probe = probe
+        target = {"python": sys.executable, "version": "1.2.3", "stop_reservation_protocol": 1}
+        with pytest.raises(module.StopRepairTargetError, match="did not answer a check within 60 s"):
+            await runtime.prove_transition_environment(target, None)
+
+    asyncio.run(scenario())
+
+
 def test_a_failed_store_migrator_still_proves_its_process_tree_stopped(tmp_path):
     module = _manager()
 

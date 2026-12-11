@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Offline tool-surface analysis for exomem — evidence for consolidation decisions.
+"""Offline tool-surface analysis for Evermatter — evidence for consolidation decisions.
 
 Read-only, desk-side. Quantifies the LLM cost of the MCP tool surface so the
 "28 tools is too many" question is answered with numbers, not vibes. Adds NO

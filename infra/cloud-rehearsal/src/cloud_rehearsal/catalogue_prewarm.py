@@ -145,7 +145,7 @@ DEVIATIONS = (
 SEED = r"""
 import json, os, random, sys
 from pathlib import Path
-from exomem.vault import kb_root
+from evermatter.vault import kb_root
 count, folder, sentinel, sections = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
 root = kb_root(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))) / 'Notes' / folder
 root.mkdir(parents=True, exist_ok=True)
@@ -172,7 +172,7 @@ print(json.dumps({'notes': count, 'bytes': size}))
 FACTS = """
 import json, os
 from pathlib import Path
-from exomem import catalogue_prewarm, lexstore
+from evermatter import catalogue_prewarm, lexstore
 vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 store = lexstore.LexicalStore(vault)
 identity = lexstore.catalog_semantic_identity(vault)
@@ -186,7 +186,7 @@ print(json.dumps({'identity': identity,
 CATALOGUED = """
 import json, os, sqlite3, sys
 from pathlib import Path
-from exomem import lexstore
+from evermatter import lexstore
 store = lexstore.LexicalStore(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH'])))
 conn = sqlite3.connect(store.path.as_uri() + '?mode=ro', uri=True)
 print(json.dumps({path: conn.execute('SELECT 1 FROM pages WHERE path = ?', (path,)).fetchone() is not None

@@ -1,4 +1,4 @@
-# exomem — CPU hybrid container override.
+# Evermatter — CPU hybrid container override.
 #
 # Usage:
 #   docker compose -f compose.yaml -f compose.ml.yaml up -d
