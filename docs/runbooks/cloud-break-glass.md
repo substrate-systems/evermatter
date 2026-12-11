@@ -2,6 +2,8 @@
 
 # Break-glass recovery
 
+Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 ## Preconditions
 
 Routine operations are exhausted, two maintainers record approval, and a

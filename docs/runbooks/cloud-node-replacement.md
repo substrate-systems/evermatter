@@ -2,6 +2,8 @@
 
 # Node resize or replacement
 
+Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 ## Preconditions
 
 Review a saved replacement plan and record the current external control rows, CSI volume IDs, static SOPS selection and verified backups privately.

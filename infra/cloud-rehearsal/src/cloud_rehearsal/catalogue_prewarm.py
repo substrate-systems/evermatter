@@ -214,7 +214,7 @@ print(json.dumps(files, separators=(',', ':')))
 # backups as exomem.log.1 (newest) to exomem.log.N (oldest), so those come first and the live file last.
 LOG = """
 import json, os, sys
-directory = os.environ.get('EXOMEM_LOG_DIR', '/tmp/exomem-logs')
+directory = os.environ.get('EVERMATTER_LOG_DIR') or os.environ.get('EXOMEM_LOG_DIR') or '/tmp/exomem-logs'
 backups = [name for name in os.listdir(directory) if name.startswith('exomem.log.') and name[11:].isdigit()]
 wanted, found = set(sys.argv[1:]), []
 for name in [*sorted(backups, key=lambda name: -int(name[11:])), 'exomem.log']:

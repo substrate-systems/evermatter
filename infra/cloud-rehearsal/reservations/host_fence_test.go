@@ -21,7 +21,7 @@ import (
 // This test belongs in the assembled command package, never the upstream checkout.
 // The prefix is the closed process contract that this proof must exercise unchanged.
 func TestReservationHostLVMParentDeath(t *testing.T) {
-	if os.Geteuid() != 0 || os.Getenv("EXOMEM_RESERVATION_RUNNER") != "disposable-github-runner" {
+	if os.Geteuid() != 0 || os.Getenv("EVERMATTER_RESERVATION_RUNNER") != "disposable-github-runner" {
 		t.Fatal("this proof requires its disposable GitHub runner fixture")
 	}
 	vg, pool := os.Getenv("PROOF_VG"), os.Getenv("PROOF_POOL")

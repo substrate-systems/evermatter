@@ -2,6 +2,8 @@
 
 # Evermatter Cloud key custody
 
+Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 Each cell reads and writes its backups with one object-store key. The key custodian creates
 that key. `cellctl` holds no credential that creates or deletes keys. In the founder account it holds no credential that
 reads, writes or deletes files; its one key there can only list the media bucket.

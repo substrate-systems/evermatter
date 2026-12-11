@@ -5922,7 +5922,7 @@ def _project_main(argv: list[str]) -> int:
         ),
     )
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--vault", help="Vault root (default: $EXOMEM_VAULT_PATH). The command runs in the repository.")
+    common.add_argument("--vault", help="Vault root (default: $EVERMATTER_VAULT_PATH). The command runs in the repository.")
     common.add_argument("--dry-run", action="store_true", help="Report the change and write nothing.")
     actions = parser.add_subparsers(dest="action", required=True)
     bind = actions.add_parser("bind", parents=[common], help="list this repository's origin remote, or this folder, on a project")
@@ -5934,10 +5934,10 @@ def _project_main(argv: list[str]) -> int:
     from .vault import PathGuardError
     from .vault_store import cli_fence
 
-    vault_path = args.vault or os.environ.get("EXOMEM_VAULT_PATH")
+    vault_path = args.vault or os.environ.get("EVERMATTER_VAULT_PATH")
     if not vault_path:
         # The current directory is the repository, never the vault, so there is no default to fall back on.
-        print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EXOMEM_VAULT_PATH to your vault.", file=sys.stderr)
+        print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EVERMATTER_VAULT_PATH to your vault.", file=sys.stderr)
         return 1
     vault = Path(vault_path).expanduser()
     cli_fence.require(f"project {args.action}", vault)

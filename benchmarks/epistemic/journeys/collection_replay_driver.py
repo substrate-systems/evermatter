@@ -157,7 +157,7 @@ def run_development(
             {
                 "EVERMATTER_STATE_ROOT": str(workdir / "state"),
                 "XDG_STATE_HOME": str(workdir / "xdg-state"),
-                "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
+                "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "PYTHONPATH": os.pathsep.join(
                     str(client.REPO_ROOT / part) for part in ("src", "benchmarks")

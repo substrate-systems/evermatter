@@ -68,6 +68,7 @@ from evermatter import (
     prominence,
     source_closure,
 )
+from evermatter.env_compat import SETTING_PREFIXES
 
 from . import checks
 from .recording import Arm, checkout_sha, worker_env
@@ -595,7 +596,7 @@ def agent_env(work: Path, case: Case, inject: str = DEFAULT_HOOK_INJECT, pinned:
     them the CLI finds no vault, the rung fails and the hook injects nothing. A hook service adds the run's own REST
     key and port, so the hook's REST lane reaches that server and no other."""
     floor, _removed = environment_floor(os.environ)
-    floor = {k: v for k, v in floor.items() if not k.startswith("EVERMATTER_")}
+    floor = {k: v for k, v in floor.items() if not k.startswith(SETTING_PREFIXES)}
     cli = {k: v for k, v in (pinned or {}).items() if k.startswith("EVERMATTER_") or k == "PYTHONPATH"} if inject == "working_set" else {}
     return floor | cli | hook_env(work, case.engagement, inject) | (service.hook_env() if service else {})
 

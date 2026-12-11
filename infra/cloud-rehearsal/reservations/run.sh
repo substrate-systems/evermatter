@@ -5,7 +5,7 @@ proof_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 build_root=${1:?provide the completed build directory}
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
 [[ $EUID == 0 && -d "$RUNNER_TEMP" && -x "$build_root/bin/host-fence" ]]
-export EXOMEM_RESERVATION_RUNNER=disposable-github-runner
+export EVERMATTER_RESERVATION_RUNNER=disposable-github-runner
 export PROOF_EVIDENCE="$build_root/evidence"
 mkdir -p "$PROOF_EVIDENCE"
 exec > >(tee "$PROOF_EVIDENCE/runner.log") 2>&1

@@ -198,7 +198,7 @@ Select `owner-export` in the existing `Cloud rehearsal` workflow. This runs step
 1 and 2 before the C6 stage. It does not qualify a production node or enable a
 production export flag. The default twelve-step rehearsal stays unchanged.
 
-The stage enables `EXOMEM_CLOUD_EXPORTS_ENABLED` only in its isolated app.
+The stage enables `EXOMEM_CLOUD_EXPORTS_ENABLED` only in its isolated app. The Substrate control-plane app reads only the `EXOMEM_` spelling of its settings.
 It uses the existing sealed network, synthetic sessions, migrations and grants.
 The report retains source and image identities, archive digests, states and
 cleanup observations. It records failures without provider URLs or credentials.

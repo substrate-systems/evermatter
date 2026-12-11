@@ -60,6 +60,8 @@ from typing import Protocol
 from membench.trackc.natural_prompt_driver import write_mcp_config
 from membench.trackc.witness_join import Transcript, parse_stream_json_transcript
 
+from evermatter.env_compat import SETTING_PREFIXES
+
 from ..amendments import withheld_family_ids
 from ..corpora.lifecycle_replay import CORPUS_ID, ReplayCorpus, replay_corpus, seed_replay_vault
 from ..projectors.exomem_vault import VaultProjector
@@ -348,8 +350,8 @@ def arm_environment(
 ) -> dict[str, str]:
     """The floor with every product variable pinned under the arm's own workdir.
 
-    Inherited ``EVERMATTER_*`` variables are dropped wholesale rather than
-    overridden one by one: the hooked arm's hooks are child processes of the CLI
+    Inherited ``EVERMATTER_*`` variables, and the ``EXOMEM_*`` and ``KB_MCP_*`` names the
+    product still reads, are dropped wholesale rather than overridden one by one: the hooked arm's hooks are child processes of the CLI
     and read this environment, so a stray inherited variable would point them at
     a real vault.
 
@@ -365,7 +367,7 @@ def arm_environment(
     transcript directory for the benchmark cwd.
     """
 
-    env = {key: value for key, value in floor.items() if not key.startswith("EVERMATTER_")}
+    env = {key: value for key, value in floor.items() if not key.startswith(SETTING_PREFIXES)}
     env.update(
         {
             "EVERMATTER_VAULT_PATH": str(vault),

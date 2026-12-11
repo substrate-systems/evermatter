@@ -2,6 +2,8 @@
 
 # Cloud media: documents, OCR, speech and on-demand frames
 
+Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 **Status:** the Cloud image ships documents, OCR and speech behind the existing engine switches.
 It also carries the aligned multilingual image query artifact.
 The document and OCR measurements below used a local container with 2 CPUs and 3 GiB.
@@ -136,7 +138,7 @@ Removing a retained restore copy is a separate operator action under the restore
 
 Every engine is off in a Cloud cell unless the platform values switch it on, for one cell or for the fleet. A switched-off engine queues no job: the file stays searchable by its name and metadata, and its sidecar stays pending. Runtime status (`evermatter status --resources`) and `evermatter doctor` show each engine as `enabled`, `disabled` or `unavailable`. A tenant sees no message about a disabled engine.
 
-cellctl renders `EXOMEM_MEDIA_ENGINES` into the cells that `cellctl.mediaEngineCellIds` names, and into every cell for an engine in `cellctl.mediaEngineFleetDefault`. A change restarts only the cells whose engine set changed.
+cellctl renders `EVERMATTER_MEDIA_ENGINES` into the cells that `cellctl.mediaEngineCellIds` names, and into every cell for an engine in `cellctl.mediaEngineFleetDefault`. A change restarts only the cells whose engine set changed.
 
 1. Choose a time outside 02:00-05:00 UTC. Expect no overlap with the nightly backup window.
 2. Set the chosen engines under `cellctl.mediaEngineCellIds`, including `speech` for transcripts. Expect the intended per-cell selection.
@@ -196,18 +198,18 @@ The brakes stop media from taking the serving process down. They run only in Clo
 
 The brakes fail closed. When the cgroup does not read as a Cloud cell's (cgroup v1, a missing file, no `anon` entry, an unreadable `memory.max`, or no memory limit), no media child starts. Runtime status shows `media_brakes` as `unavailable` with the reason, and `evermatter doctor` warns "media brakes unavailable: <reason>". Media waits until the cgroup reads correctly again. Personal installs have no brakes, and runtime status shows them as `off`.
 
-Each value is deployment configuration. Set it in the cell's environment. On a cell that selects `images`, the pod raise keeps ingestion headroom unchanged only at the default admission fraction.
+Each value is deployment configuration. Set it in the cell's environment, under the `EVERMATTER_` prefix. A cell still accepts the earlier `EXOMEM_` prefix. On a cell that selects `images`, the pod raise keeps ingestion headroom unchanged only at the default admission fraction.
 
 | Variable | Default | Reason for the default |
 |---|---|---|
-| `EXOMEM_MEDIA_BUDGETS` | Fallback: 640 MiB anon, 1024 MiB VmData. Cloud overrides: speech 1024 MiB anon, 5120 MiB VmData; `clip` 256 MiB anon, 1792 MiB VmData. | Documents and OCR retain the earlier small-sample margin. Speech uses a provisional budget for its file-backed model; cell qualification remains open. The `clip` entry covers the image tower measured alone. |
-| `EXOMEM_MEDIA_VMDATA_MARGIN_MIB` | 128 | Covers the allocator's own arenas above the engine's budget. |
-| `EXOMEM_MEDIA_ADMISSION_FRACTION` | 0.80 | The service-v1 profile's 80% cgroup peak gate. |
-| `EXOMEM_MEDIA_PRESSURE_AVG10` | 10.0 | Sustained reclaim, well above an idle cell and below the stalls that come before an OOM kill. |
-| `EXOMEM_MEDIA_STOP_LIMIT` | 3 | One limit for three counts, each kept apart: consecutive memory stops before a job leaves the stop cycle, watchdog stops, and job crashes. Job crashes count on every install. |
-| `EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS` | 900 | Far above the samples' sub-second times, with room for a long scanned PDF. A file costs at most the stop limit times this before it is over budget. |
+| `EVERMATTER_MEDIA_BUDGETS` | Fallback: 640 MiB anon, 1024 MiB VmData. Cloud overrides: speech 1024 MiB anon, 5120 MiB VmData; `clip` 256 MiB anon, 1792 MiB VmData. | Documents and OCR retain the earlier small-sample margin. Speech uses a provisional budget for its file-backed model; cell qualification remains open. The `clip` entry covers the image tower measured alone. |
+| `EVERMATTER_MEDIA_VMDATA_MARGIN_MIB` | 128 | Covers the allocator's own arenas above the engine's budget. |
+| `EVERMATTER_MEDIA_ADMISSION_FRACTION` | 0.80 | The service-v1 profile's 80% cgroup peak gate. |
+| `EVERMATTER_MEDIA_PRESSURE_AVG10` | 10.0 | Sustained reclaim, well above an idle cell and below the stalls that come before an OOM kill. |
+| `EVERMATTER_MEDIA_STOP_LIMIT` | 3 | One limit for three counts, each kept apart: consecutive memory stops before a job leaves the stop cycle, watchdog stops, and job crashes. Job crashes count on every install. |
+| `EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS` | 900 | Far above the samples' sub-second times, with room for a long scanned PDF. A file costs at most the stop limit times this before it is over budget. |
 
-`EXOMEM_MEDIA_BUDGETS` maps each engine to its budget, for example `{"speech": {"anon_mib": 1024, "vmdata_mib": 5120}, "default": {"anon_mib": 640, "vmdata_mib": 1024}}`.
+`EVERMATTER_MEDIA_BUDGETS` maps each engine to its budget, for example `{"speech": {"anon_mib": 1024, "vmdata_mib": 5120}, "default": {"anon_mib": 640, "vmdata_mib": 1024}}`.
 The `default` entry covers kinds without an engine.
 The `clip` entry covers the CLIP image tower, which a child loads when it embeds an image or video and image search is on.
 A child keeps each engine it loads until it exits, so its anonymous-memory budget is the sum of their entries.
@@ -242,7 +244,7 @@ The brakes above see one cell. Two cells that start an engine child at the same 
 |---|---|---|
 | `mediaSlotLease.poolMiB` | 1280 | About 1.25 GiB: room for one speech job, or two default jobs, beside the serving pods. Measure it on the node before the fleet switch. |
 | `mediaSlotLease.queueSeconds` | 60 | How long a waiting cell may go without polling, and how long a grant may go uncollected. The supervisor polls every 15 seconds, so keep it above 30. |
-| `mediaSlotLease.maxJobSeconds` | 900 | The longest job timeout a cell may state. It matches the default `EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS`. A larger value also lengthens the grant-free wait after a service restart. |
+| `mediaSlotLease.maxJobSeconds` | 900 | The longest job timeout a cell may state. It matches the default `EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS`. A larger value also lengthens the grant-free wait after a service restart. |
 | `mediaSlotLease.leaseMarginSeconds` | 60 | Time for the watchdog to stop a child and for the supervisor to release the slot. The schema requires at least 15 s. |
 
 A Cloud cell keeps the image's `EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS`: the variable is not in the closed `cellctl.modelEnvironment` set, so `cellctl` refuses it at startup. If a later image raises its default above `maxJobSeconds`, raise `maxJobSeconds` first, or media waits.
@@ -322,12 +324,12 @@ OCR first detects each image's script with Tesseract's OSD model. It then reads 
 
 Reading each pack's script means reading every model file, 353 MB in the Cloud image. The image build writes the result to `EVERMATTER_OCR_INVENTORY` (`/opt/exomem-ocr/inventory.json`), so a fresh media child reads one small file instead. A personal install keeps the same inventory in `~/.cache/exomem/ocr-inventory.json` and reads the models again when their names, sizes or dates change. Tesseract 4.x does not name its model directory; there OCR reads each image once in Tesseract's default language.
 
-The Cloud image installs every Tesseract script model and the language packs that the `EXOMEM_OCR_LANGS` build argument names. The default is `eng+jpn+jpn_vert+est`. The image sets `EVERMATTER_OCR_DEFAULT_LANGS` from the same argument; OCR uses it for an image with too little text to detect a script.
+The Cloud image installs every Tesseract script model and the language packs that the `EVERMATTER_OCR_LANGS` build argument names. The default is `eng+jpn+jpn_vert+est`. The image sets `EVERMATTER_OCR_DEFAULT_LANGS` from the same argument; OCR uses it for an image with too little text to detect a script.
 
 To add a language:
 
 1. Find its Debian package name: `tesseract-ocr-<code>`, with `_` written as `-`.
-2. Build the Cloud image with `--build-arg EXOMEM_OCR_LANGS=eng+jpn+jpn_vert+est+<code>`.
+2. Build the Cloud image with `--build-arg EVERMATTER_OCR_LANGS=eng+jpn+jpn_vert+est+<code>`.
 3. Check that the build's media sample gate passes.
 
 Expect the new pack to read pages whose script its unicharset names.
@@ -336,12 +338,12 @@ A script that OSD names differently from every script model has no route, and it
 
 ## OCR word confidence
 
-Tesseract reports a confidence from 0 to 100 for each word. OCR leaves a word under `EXOMEM_OCR_WORD_CONFIDENCE_FLOOR` (default `70`) out of `## Extracted text` and search. The sidecar keeps the word under a `## Low-confidence OCR` section after the `exomem:sidecar-low-confidence-ocr` marker, and records the page's `ocr_confidence`. A value that is not a number selects the default. The floor applies when OCR reads an image, so a completed sidecar keeps its section until an explicit reprocess reads the image again. To keep every word searchable, set the variable to `0`; each image that OCR reads from then on keeps all its words. A page where every word is under the floor has an empty `## Extracted text`; that page still counts as extracted and does not retry.
+Tesseract reports a confidence from 0 to 100 for each word. OCR leaves a word under `EVERMATTER_OCR_WORD_CONFIDENCE_FLOOR` (default `70`) out of `## Extracted text` and search. The sidecar keeps the word under a `## Low-confidence OCR` section after the `exomem:sidecar-low-confidence-ocr` marker, and records the page's `ocr_confidence`. A value that is not a number selects the default. The floor applies when OCR reads an image, so a completed sidecar keeps its section until an explicit reprocess reads the image again. To keep every word searchable, set the variable to `0`; each image that OCR reads from then on keeps all its words. A page where every word is under the floor has an empty `## Extracted text`; that page still counts as extracted and does not retry.
 
 ## Build-time gate
 
 The Cloud stage runs `scripts/check-media-samples.py` with the network off.
-The `EXOMEM_MEDIA_SHIPPED_ENGINES` build argument defaults to `documents,ocr,speech` and names the engines the image claims.
+The `EVERMATTER_MEDIA_SHIPPED_ENGINES` build argument defaults to `documents,ocr,speech` and names the engines the image claims.
 The gate needs a public fixture for each media kind served by those engines, plus kinds that need no engine.
 It extracts each fixture and checks the phrase in `expected.json`.
 A missing fixture or phrase fails the build, as does an installed CUDA wheel (`nvidia-*`) or PyTorch.

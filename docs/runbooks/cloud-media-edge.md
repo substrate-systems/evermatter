@@ -2,6 +2,8 @@
 
 # Cloud media edge: one canary cell
 
+Names that start with `EXOMEM_` in this runbook are operator variables, secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 This procedure turns the media edge on for one canary Cloud cell, checks it, and
 turns it off again. It implements `add-cloud-media-store`; it does not authorize a
 live rollout. The edge is the only workload that holds a key that can write to the

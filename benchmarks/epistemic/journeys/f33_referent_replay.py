@@ -659,7 +659,7 @@ def run_once(
     env.update(
         {
             **server_pins,
-            "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             "CLAUDE_CONFIG_DIR": str(profile),
             # The client version is a pin; an update mid-baseline would change it.
