@@ -5,7 +5,7 @@ from __future__ import annotations
 from evermatter import commands
 from evermatter.domain_packs import record
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
-from evermatter.tui.backend import ExomemBackend
+from evermatter.tui.backend import EvermatterBackend
 
 CAPABILITY = {
     "id": "reading-history", "description": "An e-reader that reports what you read.", "optional": True,
@@ -100,7 +100,7 @@ def test_session_bootstrap_bounds_the_installed_pack_summary(vault):
 def test_the_tui_backend_returns_the_installed_domain_pack_beside_the_catalogue(vault):
     install_record(vault, record.INSTALLED)
 
-    backend = ExomemBackend(str(vault))
+    backend = EvermatterBackend(str(vault))
     backend.resolve_vault()
     state = backend.packs_state()
 
