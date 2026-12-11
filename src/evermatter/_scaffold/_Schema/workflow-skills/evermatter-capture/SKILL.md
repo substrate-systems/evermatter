@@ -2,7 +2,7 @@
 name: evermatter-capture
 description: 'Save what a conversation settled into Evermatter: a conclusion, a decision, a fact about a person or thing, a recurring item or measurement, or a proof file. Use when the user says save, remember, log or file this, or when the session lands on something durable that the engagement level allows you to capture.'
 metadata:
-  skill_contract: ff6d74bbd5a2da7d163c440576c2c0f79f46d0048ae885f96afb6ef9fbd4f7be
+  skill_contract: e3d8587d27abc6305b8e408dadf946d3c92ae32025dcb991247174932c0ce40c
   version: "0.2.0"
 ---
 
@@ -47,7 +47,7 @@ is durable: save it when it is agreed, as `proactive_capture` allows.
    1. A booked event that occupies a day or period goes in a Records collection that declares `dated`, when one fits. Otherwise it is a plan item with `window_start` and `window_end`; a single day sets both. A plan that lacks the two fields gains them from that write.
    2. Anything awaited from someone else, such as an approval, is a plan item in `waiting`; name who it waits on in the title or body.
    3. A completed step that leaves something open gets a follow-on item.
-   4. A deadline goes in a field the plan declares as `due`.
+   4. A deadline goes in the plan's `due` field when the plan declares one, otherwise in `window_end` alone.
    When the person says they did, dropped or moved something, update its item or row in that turn. When the agenda in `recall_context` lists overdue or ended items, ask once per conversation whether they happened; never infer it from the date.
 5. Entities: call `inspect_memory(operation="connections.resolve_entity", arguments={"name": ...})`. One match: add the fact with `add_observation` or `edit_note` on that page. No match, and the identity is stable, and central or recurring, and useful beyond this source: `manage_memory(operation="connections.create_entity", arguments={...})`. When the name you write is in another script than the user's spelling of it, add a native-script alias (`aliases` at create, or through `edit_note`). A stable fact about a resolved person, the vault owner's own entity included, goes to that entity under `proactive_capture`, not just in the reply that used it. Contact details (phone, address, email, identifiers) go on the same page in a dedicated `## Contact` section, each as its own `- [contact] ...` unit, never in the summary: recall serves them only when the turn asks to reach the person. Do not create a separate contact page or page type.
 6. Compiled notes: check for an existing note on the same question first, and prefer `edit_note`, `add_observation` or `supersede_note` over a parallel page. Otherwise call `create_note` with the note type that fits, `sources` naming what steps 2 and 3 saved, and the links you already know; ask `create_note(..., suggest_links=true)` or `inspect_memory(operation="connections.suggest_links", arguments={"path": "<page path>"})` (or `"draft_title"` and `"draft_body"` for an unsaved draft) when links are still unknown.

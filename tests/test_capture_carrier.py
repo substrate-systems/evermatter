@@ -343,9 +343,8 @@ def test_a_rule_text_over_its_cap_is_dropped_and_say_is_kept() -> None:
     from test_retrieve_nudge_working_set import hook
 
     block = prominence.capture_policy("silent", "confirm-shortcut")
-    over = {**block, "rules": "More guidance. " * 100}
+    over = {**block, "rules": "x" * (hook._CAPTURE_RULES_MAX_CHARS + 1)}
 
-    assert len(over["rules"]) > hook._CAPTURE_RULES_MAX_CHARS
     assert hook._capture_rules_text(over) == ""
     assert hook._capture_policy_text(over) == f"{hook._CAPTURE_POLICY_HEADER}\n{block['say']}"
 

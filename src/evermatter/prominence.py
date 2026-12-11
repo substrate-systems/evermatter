@@ -306,9 +306,10 @@ _STRUCTURED_WORK_CAPTURE = (
 #: matches.
 _DATED_CAPTURE = (
     "A commitment with a day, period or deadline, and anything awaited from someone else, goes where the "
-    "agenda reads it: a booked event to a dated Records collection when one fits, else a plan item with "
-    "window_start and window_end or due; an awaited item to a plan item in waiting. When the person reports "
-    "one done, dropped or moved, update its item."
+    "agenda reads it: a booked event to a dated Records collection when one fits, else a plan item with its "
+    "day or period in window_start and window_end, and a deadline in the plan's due field when it declares one, "
+    "otherwise in window_end alone; an awaited item to a plan item in waiting. When the person reports one done, "
+    "dropped or moved, update its item."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
