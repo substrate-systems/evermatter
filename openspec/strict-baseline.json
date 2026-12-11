@@ -685,6 +685,7 @@
     "too-long change/reconcile-vocabulary-variants/mutation-terminal-contract :: Unavailable vocabulary guidance names a closed reason",
     "too-long change/rename-agent-surfaces-to-evermatter/adoption-studio :: A folder outside the vault imports through local staging",
     "too-long change/rename-agent-surfaces-to-evermatter/client-artifact-preservation :: The upload handoff has an import lane",
+    "too-long change/rename-agent-surfaces-to-evermatter/retrieve-inject-hook :: Recall Injection Defaults Off",
     "too-long change/repair-template-write-recovery/live-index-freshness :: Ambiguous graph lineage resets only by explicit derived-state quarantine",
     "too-long change/repair-template-write-recovery/records :: Templates are ordinary independent scaffolds",
     "too-long change/replace-agent-tool-surface/agent-bootstrap-contract :: Bootstrap exposes collection guidance compactly",

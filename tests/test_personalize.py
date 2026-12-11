@@ -89,7 +89,7 @@ def test_already_configured_not_reproposed() -> None:
 def test_merge_fresh_file() -> None:
     text = p.merge_access_yaml(None, ["Reference", "Daily"], ["Photos"])
     assert yaml.safe_load(text) == {"readonly": ["Daily", "Reference"], "excluded": ["Photos"]}
-    assert "# exomem access policy" in text
+    assert "# evermatter access policy" in text
 
 
 def test_merge_preserves_existing_and_unknown_keys() -> None:

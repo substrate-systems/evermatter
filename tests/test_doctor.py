@@ -49,6 +49,48 @@ def test_doctor_lean_passes_with_fixture_vault(vault: Path) -> None:
     assert checks["command.registry"].status == "pass"
 
 
+def test_unset_remedies_name_the_spelling_actually_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter import env_compat
+
+    canonical = "EVERMATTER_DISABLE_EMBEDDINGS"
+    for name in env_compat.names_for(canonical):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(env_compat, "inherited_environment", dict)
+    # Nothing set: the remedy falls back to the name a writer persists.
+    assert doctor_module._setting_spelling(canonical) == "EVERMATTER_DISABLE_EMBEDDINGS"
+
+    # An alias the process inherited (then promoted into the canonical name) is
+    # the spelling the user's environment actually holds, so the remedy names
+    # it: os.environ carries the canonical name after promotion.
+    monkeypatch.setenv(canonical, "1")
+    monkeypatch.setattr(
+        env_compat,
+        "inherited_environment",
+        lambda: {"EXOMEM_DISABLE_EMBEDDINGS": "1"},
+    )
+    assert doctor_module._setting_spelling(canonical) == "EXOMEM_DISABLE_EMBEDDINGS"
+    check = doctor_module._check_embeddings_disabled()
+    assert "Unset EXOMEM_DISABLE_EMBEDDINGS" in check.remediation
+
+    monkeypatch.setattr(
+        env_compat,
+        "inherited_environment",
+        lambda: {"EVERMATTER_DISABLE_EMBEDDINGS": "1"},
+    )
+    assert doctor_module._setting_spelling(canonical) == "EVERMATTER_DISABLE_EMBEDDINGS"
+    check = doctor_module._check_embeddings_disabled()
+    assert "Unset EVERMATTER_DISABLE_EMBEDDINGS" in check.remediation
+
+    monkeypatch.setattr(
+        env_compat,
+        "inherited_environment",
+        lambda: {"KB_MCP_DISABLE_EMBEDDINGS": "1"},
+    )
+    assert doctor_module._setting_spelling(canonical) == "KB_MCP_DISABLE_EMBEDDINGS"
+
+
 def test_doctor_includes_observability_check(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
