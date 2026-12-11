@@ -7239,6 +7239,7 @@ class LeaseManager:
         operation: str,
         request_id: str | None = None,
         holder_kind: str = "background",
+        acquire_seconds: float | None = None,
     ) -> Iterator[VaultMutationCoordinator]:
         """Hold the vault mutation boundary, with writer authority, to write a projection file.
 
@@ -7246,7 +7247,8 @@ class LeaseManager:
         on, such as the collection store's derived rows, or for machine-local job rows. The
         holder is background work unless the caller names its own, and the commit generation
         does not move, so every captured validity stamp stays current. A writer of canonical
-        content takes `mutation_guard`.
+        content takes `mutation_guard`. `acquire_seconds` shortens the wait for the boundary;
+        0 tries once and refuses a busy boundary.
         """
         with self._mutation_boundary(
             vault_root,
@@ -7254,6 +7256,7 @@ class LeaseManager:
             operation=operation,
             holder_kind=holder_kind,
             advance_generation=False,
+            acquire_seconds=acquire_seconds,
         ) as mutation:
             yield mutation
 

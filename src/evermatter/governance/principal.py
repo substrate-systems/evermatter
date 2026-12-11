@@ -523,7 +523,7 @@ def cloud_request_principal(cell_id: str, *, surface: str) -> RequestPrincipal:
         cloud_origin.with_origin(who),
         workspace_member=WorkspaceMember(member.actor, member.context_id, member.membership_revision),
     )
-    matter_bindings.require_open(root, resolved)
+    matter_bindings.admit(root, resolved)
     return resolved
 
 

@@ -325,6 +325,44 @@ def test_a_binding_write_drops_only_the_records_of_grants_unseen_past_retention(
                                                                        DIRECT_GRANT)))
 
 
+def test_a_binding_in_use_survives_retention_though_its_matter_was_selected_before_the_window(
+    vault, walled, gateway, monkeypatch
+):
+    """Catches retention that counts only selections: a conversation in daily use whose matter was selected more than
+    RETENTION_SECONDS ago would lose its binding at the next binding write anywhere in the cell."""
+    now = time.time()
+    selected_at = now - matter_bindings.RETENTION_SECONDS - 30 * 86400
+    used_at = now - 10 * 86400
+    alice = matter_bindings.record_path(
+        vault, matter_bindings.Holder(ALICE, LOGIN["resource"], LOGIN["client_id"], DIRECT_GRANT))
+
+    def at(moment):
+        monkeypatch.setattr(matter_bindings, "clock", lambda: moment)
+
+    def last_written_at_the_selection():
+        # The stat that skips recent records then reads this one, so only its stored last_seen can keep it.
+        os.utime(alice, (selected_at, selected_at))
+
+    async def reads_matter_a(client, request_id):
+        answer = await _mcp(client, gateway, ALICE, 5, "read_page", {"page": "Knowledge Base/Matters/alpha/harbour.md"},
+                            request_id=request_id, **_in(CONTEXT))
+        return "canary alpha" in _outcome(answer)[1]
+
+    async def scenario(client):
+        at(selected_at)
+        await _select(client, gateway, ALICE, MATTER_A, _in(CONTEXT))
+        last_written_at_the_selection()
+        at(used_at)
+        used = await reads_matter_a(client, 400)
+        last_written_at_the_selection()
+        at(now)
+        # Bob's selection writes his own record, and every binding write drops the records of ended grants.
+        await _select(client, gateway, BOB, MATTER_A, _in(CONTEXT), request_id=401)
+        return used, await reads_matter_a(client, 402)
+
+    assert _run(walled, scenario) == (True, True)
+
+
 def test_a_request_without_a_member_reads_a_walled_vault_as_before(vault, unswitched, membership_key, gateway):
     """Catches walls that reach the bare bearer: the owner's own connector would lose both matters."""
     _wall(vault)

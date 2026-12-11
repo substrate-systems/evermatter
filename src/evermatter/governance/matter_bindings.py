@@ -31,12 +31,22 @@ from .principal import RequestPrincipal
 # product, which starts a new grant with an empty record.
 MAX_LIVE = 64
 MAX_CLOSED = 256
-# Longer than any grant lives, so a record unseen this long belongs to an ended grant and dropping it evicts nothing live.
+# Longer than any grant lives. A grant in use moves its record's last_seen (`admit`), so a record unseen this long
+# belongs to an ended grant and dropping it evicts nothing live.
 RETENTION_SECONDS = 400 * 24 * 3600
+# A request moves its record's last_seen at most this often, so reads write about once a day, not on every request.
+SEEN_REFRESH_SECONDS = 24 * 3600
 # 64 live bindings of about 150 bytes and 256 closed ids of about 40 bytes, with room to spare.
 _MAX_RECORD_BYTES = 64 * 1024
 
 CONTEXT_CLOSED = "WORKSPACE_CONTEXT_CLOSED"
+
+# The clock that every binding time reads; a test sets it to move time without sleeping.
+clock = time.time
+
+
+def _now() -> int:
+    return int(clock())
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,11 +166,39 @@ def closed() -> workspace_members.WorkspaceAccessUnavailable:
         CONTEXT_CLOSED, "This conversation was closed, so it serves no content. Start a new conversation.")
 
 
-def require_open(vault_root: Path, who: RequestPrincipal) -> None:
-    """Refuse a request in a context that its product closed; the grant never uses that context id again."""
+def admit(vault_root: Path, who: RequestPrincipal) -> None:
+    """Refuse a request in a context that its product closed, and note that the request used its grant's record.
+
+    The grant never uses a closed context id again. A request on a grant whose record holds a binding or a closed id
+    moves the record's last_seen once a day, so retention never drops a grant in use, nor reopens its closed ids.
+    Principal resolution calls this at request entry, before the request holds any boundary.
+    """
     found = holder_of(who)
-    if found is not None and found[1] in read(vault_root, found[0]).closed:
+    if found is None:
+        return
+    holder, context = found
+    record = read(vault_root, holder)
+    if context in record.closed:
         raise closed()
+    if (record.live or record.closed) and _now() - record.last_seen >= SEEN_REFRESH_SECONDS:
+        _note_use(vault_root, holder)
+
+
+def _note_use(vault_root: Path, holder: Holder) -> None:
+    from ..writer_lease import get_manager
+
+    try:
+        # A projection hold: the refresh moves no binding, so no cached read goes stale and the commit generation
+        # stays. It never waits: a busy boundary skips the refresh, and a later request makes it.
+        with get_manager().projection_guard(vault_root, operation="matter_binding_seen", holder_kind="command",
+                                            acquire_seconds=0):
+            current = read(vault_root, holder)
+            now = _now()
+            if (current.live or current.closed) and now - current.last_seen >= SEEN_REFRESH_SECONDS:
+                _write(vault_root, replace(current, last_seen=now))
+    except OpError as error:
+        if error.code != "MUTATION_BUSY":
+            raise
 
 
 def _full() -> OpError:
@@ -197,7 +235,7 @@ def select(vault_root: Path, who: RequestPrincipal, matter: str) -> Binding:
                    else "Add a new connection to work in this one."))
         if len(current.live) >= MAX_LIVE or len(current.closed) >= MAX_CLOSED:
             raise _full()
-        now = int(time.time())
+        now = _now()
         binding = Binding(matter, now, now)
         _write(vault_root, replace(current, live={**current.live, context: binding}, last_seen=now))
         return binding
@@ -219,7 +257,7 @@ def close(vault_root: Path, who: RequestPrincipal) -> None:
         if len(current.closed) >= MAX_CLOSED:
             raise _full()
         live = {key: value for key, value in current.live.items() if key != context}
-        _write(vault_root, replace(current, live=live, closed=current.closed | {context}, last_seen=int(time.time())))
+        _write(vault_root, replace(current, live=live, closed=current.closed | {context}, last_seen=_now()))
 
 
 def _write(vault_root: Path, record: Record) -> None:
