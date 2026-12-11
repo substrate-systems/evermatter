@@ -881,8 +881,8 @@ _TOOL_HELP = {
     "change_connections": ("write", "Change connections", "Create a governed entity or accept a reviewed relation using current fingerprints."),
     "read_schema": ("read", "Read schema", "Inspect schemas without saving changes. Use preview for a registry delta merged with its live overlay, including collision and cap checks. Pass proposal={\"upsert\":{\"<key>\":{...}}}. Use validate-document for a complete registry document."),
     "change_schema": ("write", "Change schema", "Save, refresh or restore a reviewed schema or vocabulary contract."),
-    "read_governance": ("read", "Read governance", "Inspect access policy, evaluate an audience or read vocabulary requests. Existing credential rules apply."),
-    "change_governance": ("write", "Change governance", "Persist owner policy proposals, standing grants, rule changes or companion backfill. Existing owner checks apply."),
+    "read_governance": ("read", "Read governance", "Inspect access policy, evaluate an audience, read vocabulary requests or read a release's state. Existing credential rules apply."),
+    "change_governance": ("write", "Change governance", "Persist owner policy proposals, standing grants, rule changes or companion backfill, or seal an approved release for another workspace. Existing owner and approver checks apply."),
     "grant_session_access": ("write", "Grant session access", "Redeem a token to grant access to this authorization session. A verified authorization session is required."),
     "change_session_access": ("write", "Change session access", "Revoke a session grant or declare a purpose. A verified authorization session is required."),
     "manage_authorization_session": ("write", "Manage authorization session", "Open, inspect, rotate or close an authorization session. Open forbids a credential; other operations require one. Session status remains write-classified."),
@@ -1230,15 +1230,17 @@ def _governance_rows():
         "declare": ("authorization_session", "purpose"),
         "backfill_companion": ("backfill_action", "companion_input", "proposal_id"),
         "session": ("session_action", "authorization_session", "ttl_seconds"),
+        "release": ("transfer_id",), "release-status": ("transfer_id",),
     }
     if set(fields) != set(OPERATION_SPECS):
         raise RuntimeError("governance operation fields drifted from OPERATION_SPECS")
     tools = {"inspect": "read_governance", "owner": "change_governance",
-             "token_session": "grant_session_access", "self_session": "change_session_access"}
+             "token_session": "grant_session_access", "self_session": "change_session_access",
+             "member": "change_governance"}
     # Each owner write reports one verb; the inspect operations are reads and have none. The keys are
     # the closed operation names of OPERATION_SPECS, which the fields check above keeps in step.
     verbs = {"propose": "saved", "commit": "saved", "grant": "saved", "revoke": "discarded", "suspend": "updated",  # nosemgrep: ep-word-dict -- closed OPERATION_SPECS names.
-             "resume": "updated", "undo": "discarded", "declare": "saved", "backfill_companion": "saved"}
+             "resume": "updated", "undo": "discarded", "declare": "saved", "backfill_companion": "saved", "release": "saved"}
     rows = []
     for action, spec in OPERATION_SPECS.items():
         if action == "session":

@@ -123,6 +123,7 @@ def test_operation_registry_drives_read_write_and_receipt_mapping() -> None:
         "simulate",
         "vocabulary-request",
         "vocabulary-status",
+        "release-status",
     }
     assert {
         name for name, spec in OPERATION_SPECS.items() if spec.authorization_affecting

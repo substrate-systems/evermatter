@@ -36,7 +36,7 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 import yaml
 
@@ -184,6 +184,15 @@ _RELEASE_DEPENDENCY_FIELDS = frozenset(
     {"ref", "path", "content_hash", "restriction_signature"}
 )
 _RELEASE_OPTIONS_FIELDS = frozenset({"strip_provenance"})
+_EXPORT_APPROVAL_ALLOWED_FIELDS = frozenset(
+    {"governance_version", "id", "kind", "path", "destination", "purpose", "content_hash", "bridge_of"}
+)
+_IMPORT_PERMISSION_ALLOWED_FIELDS = frozenset(
+    {"governance_version", "id", "kind", "source_workspace", "purpose", "scope_id", "audience"}
+)
+_TRANSFER_SWITCH_ALLOWED_FIELDS = frozenset({"governance_version", "id", "kind", "direction", "enabled"})
+# The two directions a transfer crosses a boundary; the release protocol fixes them and code implements each.
+_TRANSFER_DIRECTIONS = frozenset({"export", "import"})  # nosemgrep: ep-word-set -- the closed directions the release protocol fixes.
 _RULE_OPTION_STRING_FIELDS = frozenset({"notice", "constraint", "abstract", "bridge"})
 _RULE_OPTION_CONTROL_FIELDS = frozenset({"suspended"})
 _RULE_OPTION_FIELDS = _RULE_OPTION_STRING_FIELDS | _RULE_OPTION_CONTROL_FIELDS
@@ -349,6 +358,45 @@ class ReleaseGrant:
 
 
 @dataclass(frozen=True)
+class ExportApproval:
+    """One approval that seals one directed transfer; bridges never serve it, so it has its own tuple.
+
+    `path` names the draft, `content_hash` fingerprints its exact bytes, and `bridge_of` snapshots each source
+    version the draft used, as `ReleaseGrant.bridge_of` does. `destination` and `purpose` are authored data.
+    """
+
+    id: str
+    source: str
+    path: str
+    destination: str
+    purpose: str
+    content_hash: str
+    bridge_of: tuple[ReleaseDependency, ...]
+
+
+@dataclass(frozen=True)
+class ImportPermission:
+    """The destination's admission of one source workspace and purpose, and where the item then lands."""
+
+    id: str
+    source: str
+    source_workspace: str
+    purpose: str
+    scope_id: str
+    audience: str
+
+
+@dataclass(frozen=True)
+class TransferSwitch:
+    """Policy's switch for one transfer direction; a document that says `enabled: false` refuses that direction."""
+
+    id: str
+    source: str
+    direction: str
+    enabled: bool
+
+
+@dataclass(frozen=True)
 class Policy:
     fingerprint: str
     scopes: dict[str, Scope] = field(default_factory=dict)
@@ -356,6 +404,26 @@ class Policy:
     grants: tuple[StandingGrant, ...] = ()
     release_grants: tuple[ReleaseGrant, ...] = ()
     findings: tuple[dict[str, str], ...] = ()
+    export_approvals: tuple[ExportApproval, ...] = ()
+    import_permissions: tuple[ImportPermission, ...] = ()
+    transfer_switches: tuple[TransferSwitch, ...] = ()
+
+    @property
+    def transfer_documents(self) -> tuple[tuple[Any, ...], ...]:
+        """The transfer documents, for a comparison that tells whether a change touches any of them."""
+        return (self.export_approvals, self.import_permissions, self.transfer_switches)
+
+    @property
+    def grant_ids(self) -> frozenset[str]:
+        """Every id a document under `grants/` holds, whichever tuple keeps it."""
+        return frozenset(
+            document.id for documents in (self.grants, self.release_grants, *self.transfer_documents)
+            for document in documents
+        )
+
+    def transfers_enabled(self, direction: str) -> bool:
+        """False once policy switches this direction off; a direction with no switch document stays on."""
+        return all(switch.enabled for switch in self.transfer_switches if switch.direction == direction)
 
     @property
     def empty(self) -> bool:
@@ -831,6 +899,13 @@ def canonical_compiled_bytes(policy: Policy) -> bytes:
         ],
         "findings": list(policy.findings),
     }
+    # The transfer keys join the bytes only when a policy holds one, so every policy authored before the
+    # transfer documents existed keeps the authority bytes its stored digest was taken over.
+    for key, documents in (("export_approvals", policy.export_approvals),
+                           ("import_permissions", policy.import_permissions),
+                           ("transfer_switches", policy.transfer_switches)):
+        if documents:
+            value[key] = [dataclasses.asdict(document) for document in documents]
     return json.dumps(
         value,
         ensure_ascii=False,
@@ -1317,21 +1392,15 @@ def _load_unguarded(vault_root: Path) -> Policy:
         _CACHE[key] = (signature, cached[1])
         return cached[1]
 
-    findings, scopes, rules, grants, release_grants = _compile(root, files)
+    documents = _compile(root, files)
+    findings = documents.findings
     errors = [f for f in findings if f["severity"] == "error"]
     if errors:
         if cached is not None:
             return dataclasses.replace(cached[1], findings=tuple(findings))
         return _blocked(tuple(findings))
 
-    compiled = Policy(
-        fingerprint=fingerprint,
-        scopes=scopes,
-        rules=rules,
-        grants=grants,
-        release_grants=release_grants,
-        findings=tuple(findings),
-    )
+    compiled = Policy(fingerprint=fingerprint, **documents.policy_fields())
     _CACHE[key] = (signature, compiled)
     return compiled
 
@@ -1760,15 +1829,27 @@ def _load_guarded(vault_root: Path) -> Policy:
     )
 
 
-def _compile(
-    root: Path, _files: list[tuple[str, Path]]
-) -> tuple[
-    list[dict[str, str]],
-    dict[str, Scope],
-    tuple[Rule, ...],
-    tuple[StandingGrant, ...],
-    tuple[ReleaseGrant, ...],
-]:
+class _Compiled(NamedTuple):
+    findings: list[dict[str, str]]
+    scopes: dict[str, Scope]
+    rules: tuple[Rule, ...]
+    grants: tuple[StandingGrant, ...]
+    release_grants: tuple[ReleaseGrant, ...]
+    export_approvals: tuple[ExportApproval, ...] = ()
+    import_permissions: tuple[ImportPermission, ...] = ()
+    transfer_switches: tuple[TransferSwitch, ...] = ()
+
+    def policy_fields(self) -> dict[str, Any]:
+        """The compiled documents as `Policy` fields, so every constructor carries every tuple."""
+        return {
+            "scopes": self.scopes, "rules": self.rules, "grants": self.grants,
+            "release_grants": self.release_grants, "export_approvals": self.export_approvals,
+            "import_permissions": self.import_permissions, "transfer_switches": self.transfer_switches,
+            "findings": tuple(self.findings),
+        }
+
+
+def _compile(root: Path, _files: list[tuple[str, Path]]) -> _Compiled:
     documents: dict[str, bytes] = {}
     findings: list[dict[str, str]] = []
     for path in _iter_all_files(root, policy_inputs=True):
@@ -1778,29 +1859,16 @@ def _compile(
         except OSError as error:
             findings.append(_finding("read_error", relative, str(error)))
     compiled = _compile_document_bytes(documents)
-    return (
-        [*findings, *compiled[0]],
-        compiled[1],
-        compiled[2],
-        compiled[3],
-        compiled[4],
-    )
+    return compiled._replace(findings=[*findings, *compiled.findings])
 
 
-def _compile_document_bytes(
-    documents: Mapping[str, bytes],
-) -> tuple[
-    list[dict[str, str]],
-    dict[str, Scope],
-    tuple[Rule, ...],
-    tuple[StandingGrant, ...],
-    tuple[ReleaseGrant, ...],
-]:
+def _compile_document_bytes(documents: Mapping[str, bytes]) -> _Compiled:
     findings: list[dict[str, str]] = []
     scopes: dict[str, Scope] = {}
     rules: list[Rule] = []
     grants: list[StandingGrant] = []
     release_grants: list[ReleaseGrant] = []
+    transfer_documents: dict[type, list[Any]] = {ExportApproval: [], ImportPermission: [], TransferSwitch: []}
     rule_ids: set[str] = set()
     grant_ids: set[str] = set()
     residual_source: str | None = None
@@ -1871,9 +1939,8 @@ def _compile_document_bytes(
                     rule_ids.add(rule.id)
                     rules.append(rule)
         else:
-            grant, release_grant, doc_findings = _parse_grant(data, rel)
+            document, doc_findings = _parse_grant(data, rel)
             findings.extend(doc_findings)
-            document = grant if grant is not None else release_grant
             if document is not None:
                 if document.id in grant_ids:
                     findings.append(
@@ -1881,10 +1948,12 @@ def _compile_document_bytes(
                     )
                 else:
                     grant_ids.add(document.id)
-                    if grant is not None:
-                        grants.append(grant)
+                    if isinstance(document, StandingGrant):
+                        grants.append(document)
+                    elif isinstance(document, ReleaseGrant):
+                        release_grants.append(document)
                     else:
-                        release_grants.append(release_grant)  # type: ignore[arg-type]
+                        transfer_documents[type(document)].append(document)
 
     for document in (*rules, *grants):
         for scope_id in document.scope_ids:
@@ -1897,7 +1966,25 @@ def _compile_document_bytes(
                     )
                 )
 
-    return findings, scopes, tuple(rules), tuple(grants), tuple(release_grants)
+    for permission in transfer_documents[ImportPermission]:
+        if permission.scope_id not in scopes:
+            findings.append(
+                _finding("unknown_scope", f"{permission.source}:scope_id", f"scope id {permission.scope_id!r} is not defined")
+            )
+
+    switches = transfer_documents[TransferSwitch]
+    for direction in _TRANSFER_DIRECTIONS:
+        # Two documents for one direction could disagree, and which one wins would depend on file order.
+        later = [switch for switch in switches if switch.direction == direction][1:]
+        findings.extend(
+            _finding("duplicate_switch", switch.source, f"a policy holds one transfer switch for {direction}")
+            for switch in later
+        )
+
+    return _Compiled(
+        findings, scopes, tuple(rules), tuple(grants), tuple(release_grants),
+        tuple(transfer_documents[ExportApproval]), tuple(transfer_documents[ImportPermission]), tuple(switches),
+    )
 
 
 @functools.lru_cache(maxsize=64)
@@ -1907,17 +1994,10 @@ def _compile_pinned_documents(
     """Compile one exact immutable source map with bounded process reuse."""
 
     pinned = dict(documents)
-    findings, scopes, rules, grants, release_grants = _compile_document_bytes(pinned)
-    if any(finding["severity"] == "error" for finding in findings):
-        return _blocked(tuple(findings))
-    return Policy(
-        fingerprint=_document_fingerprint(pinned),
-        scopes=scopes,
-        rules=rules,
-        grants=grants,
-        release_grants=release_grants,
-        findings=tuple(findings),
-    )
+    compiled = _compile_document_bytes(pinned)
+    if any(finding["severity"] == "error" for finding in compiled.findings):
+        return _blocked(tuple(compiled.findings))
+    return Policy(fingerprint=_document_fingerprint(pinned), **compiled.policy_fields())
 
 
 def compile_documents(documents: Mapping[str, bytes]) -> Policy:
@@ -2368,17 +2448,21 @@ def _parse_rule(data: dict[str, Any], rel: str) -> tuple[Rule | None, list[dict[
 
 def _parse_grant(
     data: dict[str, Any], rel: str
-) -> tuple[StandingGrant | None, ReleaseGrant | None, list[dict[str, str]]]:
+) -> tuple[StandingGrant | ReleaseGrant | ExportApproval | ImportPermission | TransferSwitch | None, list[dict[str, str]]]:
     kind = data.get("kind", "standing")
     if kind == "collection-fields":
-        release, findings = _parse_field_release_grant(data, rel)
-        return None, release, findings
+        return _parse_field_release_grant(data, rel)
     if kind == "raw-artifact":
-        release, findings = _parse_raw_release_grant(data, rel)
-        return None, release, findings
+        return _parse_raw_release_grant(data, rel)
     if kind == "release":
-        release, findings = _parse_release_grant(data, rel)
-        return None, release, findings
+        return _parse_release_grant(data, rel)
+    # The transfer kinds are the release protocol's closed document types; each has its own parser and tuple.
+    if kind == "export-approval":
+        return _parse_export_approval(data, rel)
+    if kind == "import-permission":
+        return _parse_import_permission(data, rel)
+    if kind == "transfer-switch":
+        return _parse_transfer_switch(data, rel)
     findings, doc_id = _check_common(data, rel, _STANDING_GRANT_ALLOWED_FIELDS)
     if kind != "standing":
         findings.append(
@@ -2417,15 +2501,15 @@ def _parse_grant(
         ceiling = None
 
     if doc_id is None or not scope_ids or audience is None or ceiling is None:
-        return None, None, findings
+        return None, findings
 
     grant = StandingGrant(
         id=doc_id, source=rel, scope_ids=scope_ids, audience=audience, ceiling=ceiling
     )
-    return grant, None, findings
+    return grant, findings
 
 
-def _parse_field_release_grant(data: dict[str, Any], rel: str):
+def _parse_field_release_grant(data: dict[str, Any], rel: str) -> tuple[ReleaseGrant | None, list[dict[str, str]]]:
     # Fixed S1 field-release wire keys; these are authority bindings, not scope selectors.
     allowed = frozenset({"governance_version", "id", "kind", "path", "ref", "content_hash",
                          "to_audience", "released_at", "why", "field_release"})
@@ -2458,7 +2542,7 @@ def _parse_field_release_grant(data: dict[str, Any], rel: str):
                         bridge_scope="", bridge_of=(), strip_provenance=(), field_release=dict(spec)), findings
 
 
-def _parse_raw_release_grant(data: dict[str, Any], rel: str):
+def _parse_raw_release_grant(data: dict[str, Any], rel: str) -> tuple[ReleaseGrant | None, list[dict[str, str]]]:
     allowed = frozenset({"governance_version", "id", "kind", "path", "ref", "content_hash",
                          "to_audience", "released_at", "why", "raw_protection"})
     findings, doc_id = _check_common(data, rel, allowed)
@@ -2494,17 +2578,133 @@ def _parse_raw_release_grant(data: dict[str, Any], rel: str):
     ), findings
 
 
+def _parse_dependencies(
+    raw_dependencies: Any, rel: str, findings: list[dict[str, str]], *, allow_empty: bool
+) -> list[ReleaseDependency]:
+    """The exact source snapshots a `bridge_of` list names; each fault lands in `findings`."""
+    dependencies: list[ReleaseDependency] = []
+    if not isinstance(raw_dependencies, list) or (not raw_dependencies and not allow_empty):
+        findings.append(_finding("missing_field", f"{rel}:bridge_of", "bridge_of must be a non-empty list"))
+        return dependencies
+    seen_refs: set[str] = set()
+    for index, raw in enumerate(raw_dependencies):
+        location = f"{rel}:bridge_of[{index}]"
+        if not isinstance(raw, dict):
+            findings.append(_finding("invalid_field", location, "dependency must be a mapping"))
+            continue
+        _check_mapping_keys(
+            raw,
+            _RELEASE_DEPENDENCY_FIELDS,
+            location,
+            findings,
+            separator=".",
+            noun="dependency field",
+        )
+        dep_ref = raw.get("ref")
+        dep_path = raw.get("path")
+        dep_hash = raw.get("content_hash")
+        dep_signature = raw.get("restriction_signature")
+        valid = True
+        if not isinstance(dep_ref, str) or memory_refs.parse_memory_ref(dep_ref) is None:
+            findings.append(_finding("invalid_field", f"{location}.ref", "dependency ref must be stable"))
+            valid = False
+        if not _valid_relative_path(dep_path):
+            findings.append(_finding("invalid_field", f"{location}.path", "dependency path must be canonical"))
+            valid = False
+        if not isinstance(dep_hash, str) or _SHA256_RE.fullmatch(dep_hash) is None:
+            findings.append(_finding("invalid_field", f"{location}.content_hash", "dependency hash must be lowercase SHA-256"))
+            valid = False
+        if not isinstance(dep_signature, str) or _SHA256_RE.fullmatch(dep_signature) is None:
+            findings.append(_finding("invalid_field", f"{location}.restriction_signature", "restriction signature must be lowercase SHA-256"))
+            valid = False
+        if isinstance(dep_ref, str) and dep_ref in seen_refs:
+            findings.append(_finding("duplicate_reference", f"{location}.ref", "dependency refs must be unique"))
+            valid = False
+        if valid:
+            seen_refs.add(dep_ref)
+            dependencies.append(
+                ReleaseDependency(
+                    ref=dep_ref,
+                    path=str(dep_path),
+                    content_hash=str(dep_hash),
+                    restriction_signature=str(dep_signature),
+                )
+            )
+    return dependencies
+
+
+def _required_text(data: dict[str, Any], name: str, rel: str, findings: list[dict[str, str]]) -> str | None:
+    value = data.get(name)
+    if not isinstance(value, str) or not value.strip():
+        findings.append(_finding("missing_field", f"{rel}:{name}", f"{name} is required"))
+        return None
+    return value.strip()
+
+
+def _parse_export_approval(
+    data: dict[str, Any], rel: str
+) -> tuple[ExportApproval | None, list[dict[str, str]]]:
+    findings, doc_id = _check_common(data, rel, _EXPORT_APPROVAL_ALLOWED_FIELDS)
+    path = _required_text(data, "path", rel, findings)
+    if path is not None and not _valid_relative_path(path):
+        findings.append(_finding("invalid_field", f"{rel}:path", "path must be canonical and vault-relative"))
+        path = None
+    destination = _required_text(data, "destination", rel, findings)
+    purpose = _required_text(data, "purpose", rel, findings)
+    content_hash = _required_text(data, "content_hash", rel, findings)
+    if content_hash is not None and _SHA256_RE.fullmatch(content_hash) is None:
+        findings.append(_finding("invalid_field", f"{rel}:content_hash", "content_hash must be lowercase SHA-256"))
+        content_hash = None
+    # A draft that used no source in the vault binds no version; the list stays required so that is said on purpose.
+    dependencies = _parse_dependencies(data.get("bridge_of"), rel, findings, allow_empty=True)
+    if any(value is None for value in (doc_id, path, destination, purpose, content_hash)):
+        return None, findings
+    return ExportApproval(
+        id=str(doc_id), source=rel, path=str(path), destination=str(destination), purpose=str(purpose),
+        content_hash=str(content_hash),
+        bridge_of=tuple(sorted(dependencies, key=lambda item: (item.ref, item.path))),
+    ), findings
+
+
+def _parse_import_permission(
+    data: dict[str, Any], rel: str
+) -> tuple[ImportPermission | None, list[dict[str, str]]]:
+    findings, doc_id = _check_common(data, rel, _IMPORT_PERMISSION_ALLOWED_FIELDS)
+    source_workspace = _required_text(data, "source_workspace", rel, findings)
+    purpose = _required_text(data, "purpose", rel, findings)
+    scope_id = _required_text(data, "scope_id", rel, findings)
+    audience = _reject_reserved_audience(_required_text(data, "audience", rel, findings), rel, "audience", findings)
+    if any(value is None for value in (doc_id, source_workspace, purpose, scope_id, audience)):
+        return None, findings
+    return ImportPermission(
+        id=str(doc_id), source=rel, source_workspace=str(source_workspace), purpose=str(purpose),
+        scope_id=str(scope_id), audience=str(audience),
+    ), findings
+
+
+def _parse_transfer_switch(
+    data: dict[str, Any], rel: str
+) -> tuple[TransferSwitch | None, list[dict[str, str]]]:
+    findings, doc_id = _check_common(data, rel, _TRANSFER_SWITCH_ALLOWED_FIELDS)
+    direction = data.get("direction")
+    if direction not in _TRANSFER_DIRECTIONS:
+        findings.append(_finding("invalid_field", f"{rel}:direction", "direction must be 'export' or 'import'"))
+        direction = None
+    enabled = data.get("enabled")
+    if not isinstance(enabled, bool):
+        findings.append(_finding("invalid_field", f"{rel}:enabled", "enabled must be true or false"))
+        enabled = None
+    if doc_id is None or direction is None or enabled is None:
+        return None, findings
+    return TransferSwitch(id=doc_id, source=rel, direction=direction, enabled=enabled), findings
+
+
 def _parse_release_grant(
     data: dict[str, Any], rel: str
 ) -> tuple[ReleaseGrant | None, list[dict[str, str]]]:
     findings, doc_id = _check_common(data, rel, _RELEASE_GRANT_ALLOWED_FIELDS)
 
-    def required_text(name: str) -> str | None:
-        value = data.get(name)
-        if not isinstance(value, str) or not value.strip():
-            findings.append(_finding("missing_field", f"{rel}:{name}", f"{name} is required"))
-            return None
-        return value.strip()
+    required_text = functools.partial(_required_text, data, rel=rel, findings=findings)
 
     path = required_text("path")
     if path is not None and not _valid_relative_path(path):
@@ -2534,55 +2734,7 @@ def _parse_release_grant(
         findings.append(_finding("invalid_field", f"{rel}:bridge_scope", "bridge_scope must be a lowercase slug"))
         bridge_scope = None
 
-    raw_dependencies = data.get("bridge_of")
-    dependencies: list[ReleaseDependency] = []
-    if not isinstance(raw_dependencies, list) or not raw_dependencies:
-        findings.append(_finding("missing_field", f"{rel}:bridge_of", "bridge_of must be a non-empty list"))
-    else:
-        seen_refs: set[str] = set()
-        for index, raw in enumerate(raw_dependencies):
-            location = f"{rel}:bridge_of[{index}]"
-            if not isinstance(raw, dict):
-                findings.append(_finding("invalid_field", location, "dependency must be a mapping"))
-                continue
-            _check_mapping_keys(
-                raw,
-                _RELEASE_DEPENDENCY_FIELDS,
-                location,
-                findings,
-                separator=".",
-                noun="dependency field",
-            )
-            dep_ref = raw.get("ref")
-            dep_path = raw.get("path")
-            dep_hash = raw.get("content_hash")
-            dep_signature = raw.get("restriction_signature")
-            valid = True
-            if not isinstance(dep_ref, str) or memory_refs.parse_memory_ref(dep_ref) is None:
-                findings.append(_finding("invalid_field", f"{location}.ref", "dependency ref must be stable"))
-                valid = False
-            if not _valid_relative_path(dep_path):
-                findings.append(_finding("invalid_field", f"{location}.path", "dependency path must be canonical"))
-                valid = False
-            if not isinstance(dep_hash, str) or _SHA256_RE.fullmatch(dep_hash) is None:
-                findings.append(_finding("invalid_field", f"{location}.content_hash", "dependency hash must be lowercase SHA-256"))
-                valid = False
-            if not isinstance(dep_signature, str) or _SHA256_RE.fullmatch(dep_signature) is None:
-                findings.append(_finding("invalid_field", f"{location}.restriction_signature", "restriction signature must be lowercase SHA-256"))
-                valid = False
-            if isinstance(dep_ref, str) and dep_ref in seen_refs:
-                findings.append(_finding("duplicate_reference", f"{location}.ref", "dependency refs must be unique"))
-                valid = False
-            if valid:
-                seen_refs.add(dep_ref)
-                dependencies.append(
-                    ReleaseDependency(
-                        ref=dep_ref,
-                        path=str(dep_path),
-                        content_hash=str(dep_hash),
-                        restriction_signature=str(dep_signature),
-                    )
-                )
+    dependencies = _parse_dependencies(data.get("bridge_of"), rel, findings, allow_empty=False)
 
     options = data.get("options")
     strip: tuple[str, ...] = ()

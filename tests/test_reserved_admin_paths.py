@@ -416,6 +416,8 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "original-pool",
         "references-store",
         "refs-store",
+        "release-import",
+        "release-transfer",
         "review-state",
         "source-corrections",
         "source-custody",

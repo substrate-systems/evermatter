@@ -33,7 +33,7 @@ from evermatter import (
     vault_backup,
     vault_backup_cli,
 )
-from evermatter.governance import workspace_members
+from evermatter.governance import release_transfer, workspace_members
 from evermatter.governance.principal import library_scope
 
 #: Keep rules combine as a union in restic, so "keep only the newest snapshot" must zero the other three.
@@ -257,6 +257,27 @@ def test_a_restored_cell_gets_its_membership_revision_back(
     shutil.copy(target / workspace_members.RECORD_NAME, workspace_members.record_path(vault))
 
     assert workspace_members.applied(vault) == held
+
+
+def test_a_restored_cell_gets_its_release_tickets_ciphertexts_and_records_back(
+    restic_binary: str, vault: Path, tmp_path: Path, configured
+) -> None:
+    """Catches a backup that drops a transfer record: the restored cell would let a spent approval seal again."""
+    configured()
+    held = release_transfer.state_dir(vault)
+    files = {"ticket-3f6c1d2e-9a4b-4c8d-8e7f-1a2b3c4d5e6f.json": b'{"purpose":"share-lesson"}',
+             "ciphertext-3f6c1d2e-9a4b-4c8d-8e7f-1a2b3c4d5e6f.age": b"age-encryption.org/v1 sealed bytes",
+             "record-01ARZ3NDEKTSV4RRFFQ69G5FC0.json": b'{"state":"sealed-awaiting-receipt"}'}
+    for name, content in files.items():
+        (held / name).write_bytes(content)
+    vault_backup.run_now(vault, init_repository=True)
+    shutil.rmtree(held)  # the cell is rebuilt without its state
+
+    target = tmp_path / "recovered-state"
+    vault_backup.restore(vault, target, state=True)
+
+    restored = target / held.name
+    assert {path.name: path.read_bytes() for path in restored.iterdir()} == files
 
 
 def test_originals_left_out_by_the_owner_are_counted_and_the_sidecar_stays(

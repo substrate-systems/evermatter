@@ -279,6 +279,7 @@ SAMPLES = {
     "govern_memory:simulate": {"operation": "simulate", "audience": "external", "paths": [CLAIM, SECRET]},
     "govern_memory:vocabulary-request": {"operation": "vocabulary-request", "vocabulary_request_id": "missing"},
     "govern_memory:vocabulary-status": {"operation": "vocabulary-status"},
+    "govern_memory:release-status": {"operation": "release-status", "transfer_id": "3f6c1d2e-9a4b-4c8d-8e7f-1a2b3c4d5e6f"},
     "remember": {
         "validate_only": True, "title": "Lantern Routine", "slug": "lantern-routine",
         "content": "## Observations\n\n- [finding] Check the lantern before dusk.\n",
@@ -324,6 +325,7 @@ OWNER_REFUSALS = {
     "plan_memory:history": "COLLECTION_NOT_FOUND:",
     "govern_memory:vocabulary-request": "VOCABULARY_AUTHORITY_UNAVAILABLE:",
     "govern_memory:vocabulary-status": "VOCABULARY_AUTHORITY_UNAVAILABLE:",
+    "govern_memory:release-status": "No sealed release has this transfer ID.",
     "observe_transfer": "CLOUD_GATEWAY_REQUIRED:",
 }
 

@@ -67,6 +67,7 @@ from .server_transfer import (
     register_cloud_download_route,
     register_cloud_import_recipient_route,
     register_cloud_membership_route,
+    register_cloud_release_transfer_routes,
     register_cloud_upload_route,
     register_cloud_upload_session_routes,
     register_transfer_routes,
@@ -1315,6 +1316,7 @@ def build_server(
                 register_cloud_upload_session_routes(mcp, vault_root=runtime.vault_root)
         if cloud_origin.verification_enabled():
             register_cloud_membership_route(mcp, vault_root=runtime.vault_root)
+            register_cloud_release_transfer_routes(mcp, vault_root=runtime.vault_root)
             register_cloud_import_recipient_route(
                 mcp, vault_root=runtime.vault_root,
                 current_registration=import_registration.current if import_registration is not None else None,

@@ -1734,6 +1734,79 @@ def register_cloud_membership_route(mcp_app: FastMCP, *, vault_root: Path) -> No
         return JSONResponse(receipt, headers=_RECOVERY_HEADERS)
 
 
+def register_cloud_release_transfer_routes(mcp_app: FastMCP, *, vault_root: Path) -> None:
+    """Serve the source's three control-plane steps of one release transfer: ticket, ciphertext and outcome.
+
+    Each request carries a `release-transfer` proof that binds the transfer ID in the path and the exact body, so a
+    proof for one transfer reads, delivers or reports nothing of another. The routes read their own body under a byte cap
+    because the proof binds those bytes, and the MCP carrier middleware records no body for a custom route.
+    """
+    from . import cloud_cell, cloud_origin
+    from .cli_ops import OpError, http_status_for
+    from .governance import release_transfer
+
+    def answer(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
+        return JSONResponse({"code": code, "reason": reason}, status_code=status, headers={**_RECOVERY_HEADERS, **headers})
+
+    def refusal(error: release_transfer.ReleaseRefused) -> JSONResponse:
+        headers = {} if error.retry_after is None else {"retry-after": str(error.retry_after)}
+        body = {"code": error.code, "reason": error.reason, "fix": error.fix}
+        return JSONResponse(body, status_code=error.status, headers={**_RECOVERY_HEADERS, **headers})
+
+    async def proved(request: Request, limit: int) -> bytes | JSONResponse:
+        """The body when the transfer's proof binds it, else the answer to send."""
+        transfer_id = request.path_params["transfer_id"]
+        body = bytearray()
+        declared = _header_count(request.headers.get("content-length", ""))
+        if declared is not None and declared > limit:
+            return answer("RELEASE_BODY_TOO_LARGE", "the request body is larger than this step takes", 413)
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > limit:
+                return answer("RELEASE_BODY_TOO_LARGE", "the request body is larger than this step takes", 413)
+        # A path that is no canonical transfer ID names no transfer, so no proof can bind it.
+        if cloud_cell.canonical_app_id(transfer_id) is None or not cloud_origin.verify_release_transfer(
+            request.headers, transfer_id, hashlib.sha256(body).hexdigest()
+        ):
+            return answer("RELEASE_PROOF_REQUIRED", "this request carries no valid release-transfer proof for this transfer", 401)
+        return bytes(body)
+
+    async def run(call: Callable[..., Any], *arguments: Any) -> Any:
+        try:
+            return await run_in_threadpool(call, vault_root, *arguments)
+        except release_transfer.ReleaseRefused as error:
+            return refusal(error)
+        except OpError as error:
+            # A busy writer lease: the control plane sends the same step again.
+            return answer(error.code, error.message, http_status_for(error.code), **{"retry-after": "5"})
+
+    @mcp_app.custom_route("/release-transfer/{transfer_id}/ticket", methods=["POST"])
+    async def _release_ticket(request: Request) -> Response:
+        body = await proved(request, release_transfer.MAX_TICKET_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        result = await run(release_transfer.accept_ticket, request.path_params["transfer_id"], body)
+        return result if isinstance(result, JSONResponse) else JSONResponse(result, headers=_RECOVERY_HEADERS)
+
+    @mcp_app.custom_route("/release-transfer/{transfer_id}/ciphertext", methods=["GET"])
+    async def _release_ciphertext(request: Request) -> Response:
+        body = await proved(request, 0)
+        if isinstance(body, JSONResponse):
+            return body
+        result = await run(release_transfer.collect, request.path_params["transfer_id"])
+        if isinstance(result, JSONResponse):
+            return result
+        return Response(result, media_type="application/octet-stream", headers=_RECOVERY_HEADERS)
+
+    @mcp_app.custom_route("/release-transfer/{transfer_id}/outcome", methods=["POST"])
+    async def _release_outcome(request: Request) -> Response:
+        body = await proved(request, release_transfer.MAX_OUTCOME_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        result = await run(release_transfer.report_outcome, request.path_params["transfer_id"], body)
+        return result if isinstance(result, JSONResponse) else JSONResponse(result, headers=_RECOVERY_HEADERS)
+
+
 def _tus_headers(session: upload_sessions.Session | None = None, **extra: str) -> dict[str, str]:
     headers = {
         "Tus-Resumable": upload_sessions.TUS_VERSION, "Cache-Control": "no-store", **extra

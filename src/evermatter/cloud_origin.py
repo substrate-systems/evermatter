@@ -397,7 +397,7 @@ def verify_request(
 
 
 # nosemgrep: ep-word-set -- the closed proof purposes the protocol fixes; each names no member and authorises one operation.
-SYSTEM_PURPOSES = frozenset({"import-recipient", "membership-revision"})
+SYSTEM_PURPOSES = frozenset({"import-recipient", "membership-revision", "release-transfer", "release-import"})
 
 
 def _system_claims(headers: Mapping[str, str], purpose: str, extra: frozenset[str]) -> dict | None:
@@ -444,6 +444,31 @@ def verify_membership_delivery(headers: Mapping[str, str], body_sha256: str) -> 
     """
     proof = _system_claims(headers, "membership-revision", frozenset({"request_sha256"}))
     return proof is not None and proof["request_sha256"] == body_sha256
+
+
+def verify_release_transfer(headers: Mapping[str, str], transfer_id: str, body_sha256: str) -> bool:
+    """Whether the control plane proved this exact request as a step of this one release transfer.
+
+    The proof binds the digest of the transfer ID and of the forwarded body, so a proof for one transfer
+    reads, delivers or reports nothing of another, and it authorises nothing else.
+    """
+    # nosemgrep: ep-word-set -- The release-transfer proof's exact JWT claim set.
+    proof = _system_claims(headers, "release-transfer", frozenset({"target_sha256", "request_sha256"}))
+    return (proof is not None and proof["request_sha256"] == body_sha256
+            and proof["target_sha256"] == hashlib.sha256(transfer_id.encode("ascii")).hexdigest())
+
+
+def verify_release_import(headers: Mapping[str, str], transfer_id: str, source_workspace: str, body_sha256: str) -> bool:
+    """Whether the control plane proved this exact request as a step of this transfer from this source workspace.
+
+    It binds the transfer, the source workspace and the body; a destination route acts only on the
+    transfer and the source the proof names.
+    """
+    # nosemgrep: ep-word-set -- The release-import proof's exact JWT claim set.
+    proof = _system_claims(headers, "release-import", frozenset({"target_sha256", "source_workspace_sha256", "request_sha256"}))
+    return (proof is not None and proof["request_sha256"] == body_sha256
+            and proof["target_sha256"] == hashlib.sha256(transfer_id.encode("ascii")).hexdigest()
+            and proof["source_workspace_sha256"] == hashlib.sha256(source_workspace.encode("utf-8")).hexdigest())
 
 
 @contextmanager

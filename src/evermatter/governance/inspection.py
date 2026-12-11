@@ -89,10 +89,7 @@ def inspect_operation(
             "fingerprint": pol.fingerprint if owner else None,
             "scopes": sorted(pol.scopes) if owner else [],
             "rules": sorted(rule.id for rule in pol.rules) if owner else [],
-            "grants": sorted(
-                [grant.id for grant in pol.grants]
-                + [grant.id for grant in pol.release_grants]
-            ) if owner else [],
+            "grants": sorted(pol.grant_ids) if owner else [],
         }
     if pol.blocked:
         raise InspectionError("GOVERNANCE_BLOCKED", "current policy cannot be evaluated")

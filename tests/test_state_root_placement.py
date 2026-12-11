@@ -61,6 +61,8 @@ def _constructor_map():
         projection_measurement_store,
         projection_store,
         projections,
+        release_import,
+        release_transfer,
         workspace_members,
     )
 
@@ -110,6 +112,8 @@ def _constructor_map():
         "matter-bindings": (
             lambda root: matter_bindings.record_path(root, matter_bindings.Holder("a", "b", "c", "d")),
         ),
+        "release-transfer": (release_transfer.state_dir,),
+        "release-import": (release_import.state_dir,),
         "media-jobs-store": (media_jobs.job_store_path, media_jobs.worker_lock_path),
         "media-previews": (media_previews.store_path,),
         "governance-store": (index_paths.governance_sidecar_path,),
@@ -189,6 +193,8 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "ownership-review",
     "references-store",
     "refs-store",
+    "release-import",
+    "release-transfer",
     "review-state",
     "served-context",
     "source-import-intents",
@@ -395,6 +401,8 @@ def test_the_vault_backup_stages_exactly_the_families_declared_not_rebuildable()
         "write-intake-store",
         "membership-revision",
         "matter-bindings",
+        "release-transfer",
+        "release-import",
         "face-people",
         "face-deletion",
         "writer-lease-coordinator",

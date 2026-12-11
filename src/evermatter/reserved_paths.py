@@ -75,6 +75,12 @@ MEMBERSHIP_REVISION_NAME = ".membership-revision"
 # Which walled matter each work context of a Cloud workspace member holds; governance/matter_bindings.py owns the tree.
 MATTER_BINDINGS_DESCRIPTOR_ID = "matter-bindings"
 MATTER_BINDINGS_DIRNAME = ".matter-bindings"
+# A directed release keeps its transfer state outside the vault: the source's tickets, ciphertexts and transfer
+# records (governance/release_transfer.py), and the destination's per-transfer keys and outcomes (governance/release_import.py).
+RELEASE_TRANSFER_DESCRIPTOR_ID = "release-transfer"
+RELEASE_TRANSFER_DIRNAME = "release-transfers"
+RELEASE_IMPORT_DESCRIPTOR_ID = "release-import"
+RELEASE_IMPORT_DIRNAME = "release-imports"
 # Fixed suffix for the owner's portable relationship files.
 RELATIONS_FILE_DESCRIPTOR_ID = "store-relationships"
 RELATIONS_FILE_SUFFIX = ".evermatter-relations.jsonl"
@@ -764,6 +770,20 @@ _REGISTRY = (
         # would let a context that read one matter select another, across the wall.
         rebuildable=False,
         trees=(MATTER_BINDINGS_DIRNAME,),
+    ),
+    InternalStateDescriptor(
+        RELEASE_TRANSFER_DESCRIPTOR_ID, "governance.release_transfer", StatePlacement.EXTERNAL_STATE,
+        # A used approval stays spent only while the transfer record that names it survives, a restart or a restore
+        # of the vault included; the ciphertext cannot be sealed again from the vault alone.
+        rebuildable=False,
+        trees=(RELEASE_TRANSFER_DIRNAME,),
+    ),
+    InternalStateDescriptor(
+        RELEASE_IMPORT_DESCRIPTOR_ID, "governance.release_import", StatePlacement.EXTERNAL_STATE,
+        # The per-transfer key opens a sealed release that is still in flight, and the outcome record answers a
+        # retry after a lost receipt; neither can be derived again once lost.
+        rebuildable=False,
+        trees=(RELEASE_IMPORT_DIRNAME,),
     ),
     InternalStateDescriptor(
         "face-index", "face_store", StatePlacement.EXTERNAL_STATE,

@@ -146,6 +146,8 @@ INVALID_CREDENTIAL: Final = object()
 _SELF_INSPECTION_OPERATIONS = frozenset({"list", "explain", "simulate"})
 _OWNER_OPERATIONS = frozenset({"propose", "commit", "suspend", "resume", "undo"})
 _VOCABULARY_OPERATIONS = frozenset({"vocabulary-request", "vocabulary-status"})
+# A release acts for a signed workspace member; a session credential may accompany it and never decides it.
+_RELEASE_OPERATIONS = frozenset({"release", "release-status"})
 _SESSION_ACTION_RULES: Mapping[str, CredentialRule] = {
     "open": CredentialRule.FORBIDDEN,
     "status": CredentialRule.REQUIRED,
@@ -238,6 +240,7 @@ _GOVERNANCE_OPERATIONS = frozenset(
     _SELF_INSPECTION_OPERATIONS
     | _OWNER_OPERATIONS
     | _VOCABULARY_OPERATIONS
+    | _RELEASE_OPERATIONS
     | {"grant", "revoke", "declare", "backfill_companion", "session"}
 )
 
@@ -285,7 +288,7 @@ def credential_rule(
         return CredentialRule.REQUIRED
     if operation in _SELF_INSPECTION_OPERATIONS:
         return CredentialRule.OPTIONAL
-    if operation in _OWNER_OPERATIONS:
+    if operation in _OWNER_OPERATIONS or operation in _RELEASE_OPERATIONS:
         return CredentialRule.NON_AUTHORIZING
     if operation == "backfill_companion":
         if arguments.get("backfill_action") in {"preview", "commit"}:

@@ -85,6 +85,25 @@
         ],
         "binds": "the exact request body: the signed revision for an apply, the empty body for a read of the current revision",
         "operation": "POST /membership-revision to apply a revision, GET /membership-revision to read the current one"
+      },
+      "release-transfer": {
+        "fields": [
+          "purpose",
+          "target_sha256",
+          "request_sha256"
+        ],
+        "binds": "sha256 hex of the transfer ID in the path, and the exact request body: the ticket for a delivery, the empty body for a ciphertext read, the outcome for a report",
+        "operation": "POST /release-transfer/{transfer_id}/ticket to deliver the ticket, GET /release-transfer/{transfer_id}/ciphertext to collect the sealed ciphertext, POST /release-transfer/{transfer_id}/outcome to report the destination's outcome"
+      },
+      "release-import": {
+        "fields": [
+          "purpose",
+          "target_sha256",
+          "source_workspace_sha256",
+          "request_sha256"
+        ],
+        "binds": "sha256 hex of the transfer ID, sha256 hex of the source workspace ID and the exact request body; the destination acts only on the transfer and the source the proof names",
+        "operation": "the destination's release-import steps; the source cell serves none of them"
       }
     }
   },

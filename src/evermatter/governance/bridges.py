@@ -23,7 +23,7 @@ from urllib.parse import unquote
 from .. import context_refs, find_corpus, memory_refs, note_types, reserved_paths
 from ..kbdir import managed_split
 from . import membership
-from .policy import Policy, ReleaseGrant
+from .policy import Policy, ReleaseDependency, ReleaseGrant
 
 RELEASE_UNAPPROVED = "RELEASE_UNAPPROVED"
 RELEASE_STALE = "RELEASE_STALE"
@@ -889,6 +889,23 @@ def _dependency_snapshot(
     ):
         return None
     return resolved, digest, signature, parsed.title, live_ref
+
+
+def exact_bytes(vault_root: Path, rel_path: str) -> bytes | None:
+    """The exact bytes of one held Markdown leaf, or None when it is gone, reserved or not a unique leaf."""
+    snapshot = _read_exact_snapshot(Path(vault_root), rel_path)
+    return None if snapshot is None else snapshot[0]
+
+
+def current_dependency(
+    vault_root: Path, ref: str, *, policy: Policy, audience: str
+) -> ReleaseDependency | None:
+    """One source as it is now, in the form an approval binds, or None when it no longer resolves."""
+    live = _dependency_snapshot(Path(vault_root), ref, policy=policy, audience=audience)
+    if live is None:
+        return None
+    path, content_hash, signature, _title, live_ref = live
+    return ReleaseDependency(ref=live_ref, path=path, content_hash=content_hash, restriction_signature=signature)
 
 
 def admit(

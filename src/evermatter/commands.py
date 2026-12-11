@@ -16682,6 +16682,8 @@ _GovernanceOperation = Literal[
     "declare",
     "backfill_companion",
     "session",
+    "release",
+    "release-status",
 ]
 if frozenset(_GovernanceOperation.__args__) != frozenset(governance_operations.OPERATION_SPECS):
     raise RuntimeError("govern_memory surface operation choices drifted from governance registry")
@@ -16717,6 +16719,7 @@ def op_govern_memory(
     companion_input: dict[str, object] | None = None,
     vocabulary_request_id: str | None = None,
     raw_release: dict[str, object] | None = None,
+    transfer_id: str | None = None,
 ) -> dict:
     """Manage opt-in confidential access policy.
 
@@ -16742,6 +16745,7 @@ def op_govern_memory(
         companion_input: Version-1 artifact, companion, semantics and binding input.
         vocabulary_request_id: Pending additive request id (inspect via vocabulary-request).
         raw_release: Version-1 whole-artifact recipient surface/issuer, purpose and included-location acknowledgment; use grant, scope=standing, path and audience.
+        transfer_id: The release transfer to seal (release) or read (release-status); a workspace owner or administrator only.
     """
     values = {
         "session_action": session_action,
@@ -16768,6 +16772,7 @@ def op_govern_memory(
         "companion_input": companion_input,
         "vocabulary_request_id": vocabulary_request_id,
         "raw_release": raw_release,
+        "transfer_id": transfer_id,
     }
     return governance_tool_module.op_govern_memory(
         vault_root,
