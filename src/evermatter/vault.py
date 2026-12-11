@@ -8736,18 +8736,19 @@ def _is_curated_top_level(vault_root: Path, head: str) -> bool:
 
 
 def kb_folder_pages(rel_paths: Iterable[str]) -> dict[str, tuple[str, ...]]:
-    """The pages under each first folder of the managed root, by that folder's name.
+    """The pages under each first folder of the managed root, by that folder's `free_name_key`.
 
     `rel_paths` are vault-relative page paths. A page that sits directly in the managed root, or
-    outside it, belongs to no folder.
+    outside it, belongs to no folder. The key, not the spelling, names a folder: the vault holds two
+    spellings that share a key as one folder, and `[[people/Kit Vale]]` reaches `People/`.
     """
     below = managed_splitter()
     found: dict[str, list[str]] = {}
     for rel in rel_paths:
         rest = below(rel)
         if rest is not None and "/" in rest:
-            found.setdefault(rest.split("/", 1)[0], []).append(rel)
-    return {head: tuple(pages) for head, pages in found.items()}
+            found.setdefault(free_name_key(rest.split("/", 1)[0]), []).append(rel)
+    return {key: tuple(pages) for key, pages in found.items()}
 
 
 def candidate_folder_pages(
@@ -8780,11 +8781,11 @@ def slashed_path_check(
     """
     pages: Mapping[str, Iterable[str]] | None = None
 
-    def in_folder(head: str) -> Iterable[str]:
+    def in_folder(key: str) -> Iterable[str]:
         nonlocal pages
         if pages is None:
             pages = folders()
-        return pages.get(head, ())
+        return pages.get(key, ())
 
     return _slashed_path_check(vault_root, in_folder, visible)
 
@@ -8794,18 +8795,36 @@ def indexed_slashed_path_check(
     entries: tuple[tuple[str, str], ...],
     visible: Callable[[str], bool] | None,
 ) -> Callable[[str], bool]:
-    """Use the corpus's path order to consider only pages under the requested folder."""
-    def in_folder(head: str) -> Iterator[str]:
-        prefix = managed_join(head + "/")
-        # A root-layout vault can have unmanaged trees even when their paths are in the resolver.
-        if managed_split(prefix) is None:
-            return
-        start = bisect.bisect_left(entries, prefix, key=operator.itemgetter(0))
-        for index in range(start, len(entries)):
-            path = entries[index][0]
-            if not path.startswith(prefix):
-                break
-            yield path
+    """Use the corpus's path order to consider only pages under the requested folder.
+
+    The first folders are found by skipping from one to the next in the sorted paths, so the cost
+    follows the number of folders, not of pages; the pages of one folder are then read in place.
+    """
+    root = managed_join("")
+    folders: dict[str, list[tuple[str, int, int]]] | None = None
+
+    def folders_by_key() -> dict[str, list[tuple[str, int, int]]]:
+        nonlocal folders
+        if folders is None:
+            folders = {}
+            index = bisect.bisect_left(entries, root, key=operator.itemgetter(0))
+            while index < len(entries) and entries[index][0].startswith(root):
+                head, slash, _ = entries[index][0][len(root) :].partition("/")
+                if not slash:  # a page directly in the managed root belongs to no folder
+                    index += 1
+                    continue
+                # "0" is the character after "/", so this is the first path past the folder.
+                end = bisect.bisect_left(entries, root + head + "0", lo=index, key=operator.itemgetter(0))
+                folders.setdefault(free_name_key(head), []).append((head, index, end))
+                index = end
+        return folders
+
+    def in_folder(key: str) -> Iterator[str]:
+        for head, start, end in folders_by_key().get(key, ()):
+            # A root-layout vault can have unmanaged trees even when their paths are in the resolver.
+            if managed_split(managed_join(head + "/")) is not None:
+                for index in range(start, end):
+                    yield entries[index][0]
 
     return _slashed_path_check(vault_root, in_folder, visible)
 
@@ -8820,17 +8839,36 @@ def _slashed_path_check(
     # so there the first folder decides, as it does for a link written without the prefix.
     prefixed = bool(managed_join(""))
 
+    declared: frozenset[str] | None = None
+
+    def names_declared_type_folder(head: str) -> bool:
+        """Whether `head` is the folder of an entity type the vault's registry declares."""
+        nonlocal declared
+        if declared is None:
+            from . import semantic_contract
+
+            declared = frozenset(
+                free_name_key(definition.folder)
+                for definition in semantic_contract.entity_type_registry(vault_root).active_definitions
+            )
+        return free_name_key(head) in declared
+
     def is_path(cleaned: str) -> bool:
         if prefixed and managed_split(cleaned) is not None:
             return True
         head = cleaned.split("/", 1)[0]
+        # `[[People/Kai Brandt]]` reaches `Entities/People/` through the resolver's trailing-path step:
+        # a type folder sits below `Entities/`, so it is no top folder of the managed root. The registry
+        # declares it, so it is configuration like a curated tree and names no page.
+        if head and cleaned.count("/") == 1 and names_declared_type_folder(head):
+            return True
         if head not in held:
             if not head:
                 held[head] = False
             elif _is_curated_top_level(vault_root, head):
                 held[head] = True
             else:
-                held[head] = any(visible is None or visible(rel) for rel in in_folder(head))
+                held[head] = any(visible is None or visible(rel) for rel in in_folder(free_name_key(head)))
         return held[head]
 
     return is_path

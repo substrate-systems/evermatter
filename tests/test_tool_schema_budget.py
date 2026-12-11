@@ -145,7 +145,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `decide_review_item` explains that a read-first save needs a new request after the agent reports the target.
 # Its ceiling and the total round the resulting wire size up to 10.
 # `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
-# each identity a text names and to create the Entity of the one it is about, 191 B each (teach-linking-on-public-writes);
+# each identity a text names and to create the Entity of the one it is about, 192 B each, counting the separating space (teach-linking-on-public-writes);
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
 TOTAL_BUDGET = 37_790
 
