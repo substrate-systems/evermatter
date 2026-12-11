@@ -52,7 +52,7 @@ fields to add.
 - **THEN** the write is refused and the message names `window_start` and `window_end` as the fields to add
 
 ### Requirement: Planning ships fixed values
-Shipped kinds SHALL be `area`, `outcome`, `initiative`, and `work-item`. Shipped statuses SHALL be `candidate`, `planned`, `active`, `blocked`, `waiting`, `completed`, and `cancelled`; shipped priorities `critical`, `high`, `medium`, `low`, and `none`; shipped commitments `uncommitted`, `considering`, and `committed`; shipped horizons `inbox`, `week`, `month`, `quarter`, `year`, and `multi-year`. A vault MAY add values. A save SHALL NOT change a shipped value; an overlay entry that differs keeps its vault meaning, as the pack-growth requirement says.
+Shipped kinds SHALL be `area`, `outcome`, `initiative`, and `work-item`. Shipped statuses SHALL be `candidate`, `planned`, `active`, `blocked`, `waiting`, `completed`, and `cancelled`; shipped priorities `critical`, `high`, `medium`, `low`, and `none`; shipped commitments `uncommitted`, `considering`, and `committed`; shipped horizons `inbox`, `week`, `month`, `quarter`, `year`, and `multi-year`. A vault MAY add values; a save SHALL NOT change a shipped value.
 
 #### Scenario: The shipped statuses include waiting
 - **WHEN** a caller lists the shipped Planning statuses

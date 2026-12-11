@@ -91,7 +91,7 @@ the agenda's counts. The compact reply SHALL keep the agenda, including its warm
 
 ### Requirement: The limits agree with the agenda
 The `limits` of a recall SHALL NOT say that Planning items were not read for a collection that the agenda read.
-Because the agenda shows only a plan's dated, waiting and ended items, `limits` SHALL say so for that plan and keep
+Because the agenda shows only a plan's dated and waiting items, `limits` SHALL say so for that plan and keep
 the route to its other items.
 
 #### Scenario: A plan the agenda read

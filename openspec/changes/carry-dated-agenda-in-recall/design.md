@@ -129,8 +129,9 @@ happened. The agenda gives the agent the prompt, and the person
 gives the fact; nothing infers completion from time.
 
 ### Limits and hook sessions
-- The `limits` sentence "Planning items were not read for <names>" must agree with the agenda: it never names a
-  plan that the agenda read. A rule of that kind holds for other blocks that serve rows in recall.
+- The `limits` sentence "Planning items were not read for <names>" must agree with the agenda. A plan that the
+  agenda read gets "The agenda shows only the dated and waiting items of <names>" instead, followed by the route to
+  its other items, because the agenda reads only those items of a plan. Do not suppress that sentence.
 - The retrieve hook renders only the blocks it names, and hook sessions skip `recall_context`. The hook renders
   the agenda's counts line and its rows within its own ceiling.
 
