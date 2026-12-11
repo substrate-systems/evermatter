@@ -12,10 +12,11 @@ import zipfile
 from contextlib import closing
 from pathlib import Path
 
+import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, migrate_apply, queue_writes, vault  # noqa: F401
 
-from evermatter import vault_portability
+from evermatter import vault_portability, writer_lease
 from evermatter.collection_store import connection, replica
 from evermatter.vault_store import drained_export, marker, relationship_files, verify
 
@@ -153,3 +154,18 @@ def test_an_operator_export_from_a_hot_clone_drains_a_private_copy_and_leaves_th
     proof = drained_export.read_proof(store_meta(replica.replica_path(scratch)))
     assert proof is not None and GAMMA in dict(proof["pages"])
     assert drained_export.PROOF_KEY not in store_meta(replica.replica_path(vault))
+
+
+def test_an_export_refuses_with_its_code_when_the_hand_back_cannot_publish(vault, tmp_path, monkeypatch):  # noqa: F811
+    """The export copies the head that the hand-back publishes, so a held publication refuses the export."""
+    assert migrate_apply(vault) == 0
+    close = writer_lease.LeaseManager.close
+
+    def held_publication(manager, **kwargs):
+        close(manager, **kwargs)
+        raise connection.CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING", "publication is held")
+
+    with monkeypatch.context() as run:
+        run.setattr(writer_lease.LeaseManager, "close", held_publication)
+        with pytest.raises(vault_portability.PortabilityError, match="COLLECTION_STORE_FLUSH_PENDING"):
+            export_tree(vault, tmp_path)

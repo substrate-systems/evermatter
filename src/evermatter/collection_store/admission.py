@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import tempfile
 import time
+from collections.abc import Mapping
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -848,7 +849,7 @@ def migrate_route(vault_root, *, step, deadline=None, create_empty=False):
     raise ValueError("migrate step must be dry-run, prepare, apply or handoff")
 
 
-def store_mode_route(vault_root, operation, step, *, operator=True):
+def store_mode_route(vault_root, operation, step, *, operator=True, report_held_publication=False):
     """The offline owner's route behind ``exomem store-mode migrate`` and ``rollback`` (OpenSpec make-vault-store-canonical).
 
     It runs ``step(session, token, writer)`` as the owner's offline step: with the service stopped, in its own
@@ -858,6 +859,9 @@ def store_mode_route(vault_root, operation, step, *, operator=True):
     ``operator=False`` is for a step that may not move a store fence, such as an export: its client
     carries the writer credential and only reads the fence.
     A step that returns no details gets an empty report so an uncertain lease hand-back can still be recorded.
+    ``report_held_publication`` is for a step whose committed result stands without the hand-back's publication,
+    such as setup, init and personalize: a held publication is reported on the result. A step that needs the
+    published head, such as an export that copies it or a release replay that publishes it, leaves it False and refuses.
     """
     require_owner(vault_root, operation)
     root = Path(vault_root).resolve()
@@ -886,7 +890,8 @@ def store_mode_route(vault_root, operation, step, *, operator=True):
                 result = step(session, token, writer)
                 return {} if result is None else result
 
-    return _offline_owner(root, operation, apply, operator=operator, committed=True)
+    return _offline_owner(root, operation, apply, operator=operator, committed=True,
+                          report_held_publication=report_held_publication)
 
 
 def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, abandon=False):
@@ -1090,15 +1095,17 @@ def require_owner(root, operation):
 OFFLINE_HANDBACK_SECONDS = 300.0
 
 
-def _offline_owner(root, operation, work, *, operator=True, drain_views=True, committed=False):
+def _offline_owner(root, operation, work, *, operator=True, drain_views=True, committed=False,
+                   report_held_publication=False):
     """Run ``work(session, manager, fence_client)`` as the owner's offline store step.
 
     It refuses while any service holds the lease, then holds its own producer session and
     lease, which it hands back with the flushed head within ``OFFLINE_HANDBACK_SECONDS``.
     ``operator=False`` is for a step that only reads the fence: its client carries the writer
     credential, not the operator's.
-    ``committed`` is for a step whose result is already durable when it returns: a failed hand-back
-    is reported on that result, never raised over it.
+    ``committed`` is for a step whose result is already durable when it returns: a lost coordinator
+    answer at hand-back is reported on that result, never raised over it, and so is a held publication
+    when ``report_held_publication`` says the step does not need the published head.
     """
     config = writer_lease.LeaseConfig.from_env()
     fence_client = (writer_lease.configured_schema_fence_operator_client() if operator
@@ -1131,13 +1138,16 @@ def _offline_owner(root, operation, work, *, operator=True, drain_views=True, co
             # A held publication reaches here as CollectionStoreError (runtime flush), a lost
             # coordinator answer as OpError; neither undoes what the step already committed.
             except (OpError, connection.CollectionStoreError) as error:
+                held = isinstance(error, connection.CollectionStoreError)
                 if committed:
+                    # Only a mapping can carry the report, and a step that needs the published head refuses.
+                    if not isinstance(result, Mapping) or (held and not report_held_publication):
+                        raise
                     result = {**result, "lease": "expires", "lease_reason": error.code}
                 elif operation == "rollback" and result["status"] == "disabled":
                     # The local disable already committed; a failed handoff must not hide it.
                     result = {**result, "publication": "pending", "reason": error.code}
-                elif (isinstance(error, OpError) and operation == "migrate"
-                      and result.get("status") != "marker_admitted"):
+                elif not held and operation == "migrate" and result.get("status") != "marker_admitted":
                     # A migrate that admitted nothing has no head to hand off; the report must not hide.
                     result = {**result, "lease": "expires", "lease_reason": error.code}
                 else:

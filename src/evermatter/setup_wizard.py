@@ -850,6 +850,7 @@ def run_setup(
                         "paths": init_module.refresh_shipped_schema(vault_path, writer=writer),
                     },
                     operator=False,
+                    report_held_publication=True,
                 )
             else:
                 refresh = {"paths": init_module.refresh_shipped_schema(vault_path)}
@@ -900,7 +901,11 @@ def run_setup(
                      == saved_packs["selected_pack_ids"])
         if unchanged:
             # A rerun records no write, but a choice saved while the prompt was open still wins.
-            recheck_path_guards(vault_path, (pack_guard,))
+            try:
+                recheck_path_guards(vault_path, (pack_guard,))
+            except PathGuardError as error:
+                report("packs", f"[failed: The saved pack choices changed while setup ran. {error}. Rerun setup.]")
+                return finish()
             selection = saved_packs
         elif store_mode.store_mode_active(vault_path):
             # A fresh init may already have activated store mode before setup saves these preferences.
@@ -910,6 +915,7 @@ def run_setup(
                     vault_path, selected_ids, source="setup", writer=writer, guard=pack_guard,
                 ),
                 operator=False,
+                report_held_publication=True,
             )
         else:
             selection = knowledge_packs_module.write_selected_packs(

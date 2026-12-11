@@ -258,6 +258,7 @@ def write_access_yaml(report: PersonalizeReport) -> PersonalizeReport:
         if mode.store_mode_active(root):
             receipt = admission.store_mode_route(
                 root, "personalize access policy", lambda _session, _token, writer: persist(writer), operator=False,
+                report_held_publication=True,
             )
         else:
             persist()

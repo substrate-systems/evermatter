@@ -407,7 +407,9 @@ def _overlay_in_store(vault_root: Path) -> dict:
             raise OpError(error.code, str(error), "Restore safe scaffold destinations and retry.") from error
         return {"created": [dest.relative_to(vault_root).as_posix() for dest in written]}
 
-    report = admission.store_mode_route(vault_root, "evermatter init --force", overlay)
+    report = admission.store_mode_route(
+        vault_root, "evermatter init --force", overlay, report_held_publication=True,
+    )
     return {"vault": str(vault_root), "kb": str(kb), "layout": vault_layout.value, **report}
 
 
