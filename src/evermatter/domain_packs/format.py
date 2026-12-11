@@ -408,7 +408,7 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
     if header.kind == KIND_VOCABULARY:
         return Part(header.id, header.kind, header.file, text, registry=header.registry, entries=_vocabulary_entries(header, text))
     try:
-        frontmatter, body, block = yaml_text.frontmatter(text, strict=True, where=header.file, part=header.id)
+        frontmatter, body, block = yaml_text.frontmatter(text, strict=True, where=header.file, pack=True, part=header.id)
     except vault.FrontmatterError as error:
         raise PackError("PACK_PART_INVALID", f"{header.file} has frontmatter that is not valid: {error.reason}.",
                         "Fix the YAML block between the --- fences.", part=header.id) from error

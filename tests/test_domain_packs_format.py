@@ -323,13 +323,13 @@ def test_an_anchor_and_alias_in_a_part_file_is_refused_before_anything_expands_i
 
     error = refused(files)
 
-    assert error.code == "PACK_PART_INVALID" and "anchor or alias" in error.reason and error.details["part"] == "books"
+    assert error.code == "PACK_PART_INVALID" and "anchor, alias" in error.reason and error.details["part"] == "books"
 
 
 def test_an_anchor_in_pack_yaml_is_refused():
     error = refused(edited(files_of(), "pack.yaml", "title: Reading list", "title: Reading list\nroot: &t [a, b]\nalso: *t"))
 
-    assert error.code == "PACK_MANIFEST_INVALID" and "anchor or alias" in error.reason
+    assert error.code == "PACK_MANIFEST_INVALID" and "anchor, alias" in error.reason
 
 
 def test_a_value_written_twice_into_pack_text_comes_back_without_an_alias():
@@ -348,17 +348,47 @@ def test_the_lineage_a_governed_move_writes_is_a_system_key_a_part_may_not_carry
     assert error.code == "PACK_PART_INVALID" and error.details["key"] == "moved_from"
 
 
-def test_an_alias_that_the_text_parser_refuses_but_the_loader_accepts_is_still_refused():
-    # The loader that reads a part accepts a tab after a key; a second parser of the same text would raise and let the alias through.
+def test_text_that_only_the_vault_loader_accepts_is_refused_as_pack_yaml():
+    # The vault loader accepts a tab after a key. The strict parser that gates pack text does not, so it never reaches a loader.
     bomb = "name:\treading-list\ndescription: x\nroot: &a [x, x]\nmore: [*a, *a]\nlift: *a"
     files = edited(files_of(), "collections/books.md", "lifecycle: active", f"lifecycle: active\n{bomb}")
 
     error = refused(files)
 
-    assert error.code == "PACK_PART_INVALID" and "anchor or alias" in error.reason
+    assert error.code == "PACK_PART_INVALID" and "not YAML that a pack may use" in error.reason
 
 
 def test_a_pack_title_must_be_one_short_line():
     error = refused(edited(files_of(), "pack.yaml", "title: Reading list", f"title: {'x' * 81}"))
 
     assert error.code == "PACK_MANIFEST_INVALID" and error.details["key"] == "title"
+
+
+def _merge_bomb(levels: int = 20) -> str:
+    text = "{k: 1}"
+    for level in range(levels):
+        text = f"{{<<: [&a{level} {text}, *a{level}]}}"
+    return text
+
+
+def test_a_merge_key_bomb_is_refused_before_a_loader_builds_it():
+    # A merge key doubles a mapping inside the loader, so a check of the loaded value would come too late.
+    files = {**files_of(), "pack.yaml": files_of()["pack.yaml"] + f"\nroot: {_merge_bomb()}\n".encode()}
+
+    error = refused(files)
+
+    assert error.code == "PACK_MANIFEST_INVALID" and "merge key" in error.reason
+
+
+def test_a_bomb_inside_a_quoted_string_of_a_part_is_refused_because_the_page_writer_parses_each_string():
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", f'lifecycle: active\nnote: "z: {_merge_bomb()}"')
+
+    error = refused(files)
+
+    assert error.code == "PACK_PART_INVALID" and error.details["part"] == "books"
+
+
+def test_an_explicit_tag_in_a_part_is_refused():
+    error = refused(edited(files_of(), "collections/books.md", "lifecycle: active", "lifecycle: active\nreviewers: !!set {Ada}"))
+
+    assert error.code == "PACK_PART_INVALID"

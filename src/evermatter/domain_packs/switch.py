@@ -114,7 +114,8 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
             written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
         else:
             # Whether the hand-set status leaves the skill off is the lifecycle class's answer, never a comparison of status keys.
-            _skill, off = skill_block.identify(root, path, yaml_text.frontmatter(text, strict=False)[0])
+            skill, off = skill_block.identify(root, path, yaml_text.frontmatter(text, strict=False)[0])
+            off = off or skill is None  # A page that is no skill serves nothing, so nothing of it is on.
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": current, "off": off,
                                "note": "the status was set by hand, so no pack operation changed it", "cause": "set_by_hand"})
     return {"on": on, "held": held, "written": written, "left_alone": left_alone}

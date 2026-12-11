@@ -45,6 +45,7 @@ NOT_COVERED = (
     "a folder path inside the vault is found only when it starts with the managed root's name, so a vault without one has none found",
     "a collection part is checked for the relations its link fields use, and for no other vocabulary key",
     "a rule that withholds a part from an audience is not read; only the part's own sensitivity mark is listed",
+    "the owner's one-word name or alias is matched in the case it is registered in, and a name of two words or more in any case",
     "a collection identity is found only in references.collection, and a page link only in a body",
 )
 

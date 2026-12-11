@@ -562,7 +562,7 @@ Export SHALL list, each with an id: a URL in prose or a YAML string value; a lit
 
 Export SHALL run the existing name-mention matcher over prose and over every string value in frontmatter and manifest YAML, a skill's `description` included. It SHALL select the pages whose names it matches by the `self_identity` entity-type attribute, never by entry keys.
 
-The matcher SHALL also read each string with `/`, `\`, `_` and `-` as spaces, so a name inside a folder path or an id slug is found as a name written in prose is.
+The matcher SHALL also read each string with every character that is not a letter, a digit or whitespace as a space, and SHALL match a name of two words or more that nothing separates, so a name inside a folder path, an id slug, a dotted file name, a possessive or an address is found as a name written in prose is. It SHALL read the YAML keys as well as the values.
 
 #### Scenario: The owner's name in a folder path refuses the export
 - **WHEN** a selected skill sits in a folder named for the owner, or its id is a slug of the owner's name

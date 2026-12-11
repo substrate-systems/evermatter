@@ -6,6 +6,7 @@ without bound, so the check reads the loaded value, not the text: it holds for a
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,9 +15,65 @@ import yaml
 from .. import vault
 from .errors import PackError
 
+# What a YAML core document holds; a set, a binary value or any other constructed type is not pack text.
+_PLAIN_VALUES = (str, int, float, bool, type(None), datetime.date, datetime.datetime)
+
+
+def expands(text: str) -> bool:
+    """Whether YAML ``text`` uses an anchor, an alias, a merge key or an explicit tag, read from the parser's events.
+
+    Each of these makes a loader build more than the text holds, and the merge key does it inside the loader, before any check of
+    the loaded value could run. A text that this parser cannot read is not judged here: the caller decides what that means.
+    """
+    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None or getattr(event, "tag", None) is not None:
+            return True
+        # The merge key is the plain scalar `<<`; a quoted one is an ordinary string.
+        if isinstance(event, yaml.ScalarEvent) and event.value == "<<" and event.style is None:
+            return True
+    return False
+
+
+def refuse_expansion(text: str, *, where: str, code: str, **detail: Any) -> None:
+    """Refuse pack YAML that expands or that the strict parser cannot read, before any loader builds it."""
+    try:
+        refused = expands(text)
+    except yaml.YAMLError as error:
+        # The strict parser is the gate. A loader that accepts more, such as a tab after a key, is not trusted with pack text.
+        raise PackError(code, f"{where} is not YAML that a pack may use ({type(error).__name__}).",
+                        f"Write {where} with spaces and plain YAML.", **detail) from error
+    if refused:
+        raise PackError(code, f"{where} uses a YAML anchor, alias, merge key or tag, which a pack does not allow.",
+                        f"Write each value out in {where} instead of reusing it.", **detail)
+
+
+def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: Any) -> None:
+    """Refuse a string value that the page writer would re-parse into something that expands.
+
+    The page writer reads each string value as YAML to choose its quoting, so a quoted string can carry the same bomb.
+    """
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            try:
+                refused = expands(node)
+            except yaml.YAMLError:
+                continue  # The writer's parser reads it as plain text too.
+            if refused:
+                raise PackError(code, f"{where} holds a text that uses a YAML anchor, alias, merge key or tag.",
+                                f"Write each value out in {where} instead of reusing it.", **detail)
+        elif isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+
 
 def require_tree(value: object, *, where: str, code: str = "PACK_PART_INVALID", **detail: Any) -> None:
-    """Refuse a loaded value in which one list or mapping is reached twice; that is how an alias shows after loading."""
+    """Refuse a loaded value in which one list or mapping is reached twice, or that holds a type YAML text does not.
+
+    This is the read of the vault's own pages, which the vault wrote and the strict gate is not meant for.
+    """
     seen: set[int] = set()
     stack = [value]
     while stack:
@@ -27,19 +84,31 @@ def require_tree(value: object, *, where: str, code: str = "PACK_PART_INVALID", 
                                 f"Write each value out in {where} instead of reusing it.", **detail)
             seen.add(id(node))
             stack.extend(node.values() if isinstance(node, dict) else node)
+        elif not isinstance(node, _PLAIN_VALUES):
+            raise PackError(code, f"{where} holds a {type(node).__name__} value, which YAML text does not hold.",
+                            f"Write {where} as plain text, lists and mappings.", **detail)
 
 
 def load(text: str, *, where: str, code: str, **detail: Any) -> Any:
-    """``vault.yaml_safe_load`` with the shared-value check; a syntax error is the caller's to name."""
+    """Load pack YAML: gate its events, load it with the vault's loader, and check what came out."""
+    refuse_expansion(text, where=where, code=code, **detail)
     loaded = vault.yaml_safe_load(text)
     require_tree(loaded, where=where, code=code, **detail)
+    refuse_expanding_strings(loaded, where=where, code=code, **detail)
     return loaded
 
 
-def frontmatter(text: str, *, strict: bool = False, where: str = "a page", **detail: Any) -> tuple[dict[str, Any], str, str | None]:
-    """``vault.parse_frontmatter`` with the shared-value check, for every page and part that this package reads."""
+def frontmatter(text: str, *, strict: bool = False, where: str = "a page", pack: bool = False,
+                **detail: Any) -> tuple[dict[str, Any], str, str | None]:
+    """``vault.parse_frontmatter`` with the checks. ``pack`` text is gated by its events first; a vault page is checked as loaded."""
+    if pack:
+        fenced = vault._FM_PATTERN.match(text)  # noqa: SLF001 - the one frontmatter fence, so the gate and the loader read the same block
+        if fenced is not None:
+            refuse_expansion(fenced.group(1), where=where, code="PACK_PART_INVALID", **detail)
     front, body, block = vault.parse_frontmatter(text, strict=strict)
     require_tree(front, where=where, **detail)
+    if pack:
+        refuse_expanding_strings(front, where=where, code="PACK_PART_INVALID", **detail)
     return front, body, block
 
 
