@@ -1160,11 +1160,9 @@ re-applies cells one at a time as soon as each is eligible. Set it back to `true
 
 ## Cell namespaces
 
-A cell lives in one Kubernetes namespace, `exo-cell-<cell id>` or `evm-cell-<cell id>`.
-cellctl records the name in the cell's row (`exomem_cloud_cells.namespace`) before it first applies the cell.
-For a live cell, cellctl records the name of the namespace the cluster already holds, on its next pass.
-A recorded name never changes. A row that records no name means the legacy name, `exo-cell-<cell id>`.
-A new cell takes the `exo-cell-` name. cellctl and these runbooks still read an `evm-cell-` namespace where one exists.
+A cell lives in one Kubernetes namespace. A new cell takes the name `exo-cell-<cell id>`.
+The cell's row can store another name, `evm-cell-<cell id>`, in `exomem_cloud_cells.namespace`. cellctl reads that name and never writes it.
+A row that stores no name means `exo-cell-<cell id>`.
 A per-cell `kubectl` command in these runbooks takes the namespace from the step below and never builds the name.
 
 ### Find a cell's namespace
@@ -1178,32 +1176,17 @@ A per-cell `kubectl` command in these runbooks takes the namespace from the step
    echo "$NS"
    ```
 
-2. If the output is empty, the namespace is gone or cellctl has not created it. Read the stored name from the row:
+2. If the output is empty, the namespace is gone or cellctl has not created it. Read the name from the row:
 
    ```bash
    NS=$(psql "$EXOMEM_CELLCTL_DSN" --tuples-only --no-align --command "SELECT coalesce(namespace, 'exo-cell-' || cell_id) FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'")
    echo "$NS"
    ```
 
-   An error that names the column `namespace` means that the database predates migration 0123, as a rehearsal or a restored dump does. The name is then `exo-cell-$CELL_ID`.
+   An error that names the column `namespace` means that the database predates migration 0123, as a restored old dump does. The name is then `exo-cell-$CELL_ID`.
 3. If step 1 lists two names, cellctl reports `IDENTITY_CONFLICT`. Follow "Clear an `IDENTITY_CONFLICT`".
 
 Expected result: one name, `exo-cell-<cell id>` or `evm-cell-<cell id>`, in `$NS`. Keep the shell open: the steps that follow use `$NS`.
-
-### Confirm that each cell's namespace is recorded
-
-Do this after the cellctl rollout that first records namespaces.
-
-1. List the live cells whose row records no namespace:
-
-   ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --tuples-only --no-align --command "SELECT cell_id FROM exomem_cloud_cells WHERE namespace IS NULL AND desired_state <> 'deleted'"
-   ```
-
-2. If it lists a cell, wait for cellctl's next pass, then run step 1 again. A cell that cellctl has not yet applied stays listed until its first apply.
-3. If a cell stays listed after a pass, read its row and cellctl's log as "Clear an `IDENTITY_CONFLICT`" says.
-
-Expected result: no rows once cellctl has passed every live cell.
 
 ### Clear an `IDENTITY_CONFLICT`
 
@@ -1215,7 +1198,6 @@ These are the causes:
 - Both `exo-cell-<cell id>` and `evm-cell-<cell id>` exist.
 - The cell's namespace exists without the label `exomem.io/cloud-cell=<cell id>`, or with another cell's ID.
 - The cell's claim binds a volume that the row, the claim or the storage class does not match.
-- The database refused a namespace name. The stored name is write-once, and it must be the cell's own name under one of the two prefixes. The trigger `exomem_cloud_cells_namespace_final_trigger` refuses a changed name, and the constraint `exomem_cloud_cells_namespace_check` refuses another cell's name. cellctl's log then reads `the database refused a namespace name for cell <cell id>`.
 
 1. Set `CELL_ID`, then read the row:
 
@@ -1223,31 +1205,24 @@ These are the causes:
    psql "$EXOMEM_CELLCTL_DSN" --command "SELECT cell_id, namespace, observed_state, last_error_code, volume_id, generation, observed_generation FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'"
    ```
 
-   Expect `last_error_code` to read `IDENTITY_CONFLICT`. `namespace` is the stored name, and it is empty for a cell with no recorded name.
+   Expect `last_error_code` to read `IDENTITY_CONFLICT`. `namespace` is the stored name, and it is empty for a row that stores none.
 2. Read the cell's namespaces and their labels, under both names:
 
    ```bash
    kubectl get namespace "exo-cell-$CELL_ID" "evm-cell-$CELL_ID" --ignore-not-found --show-labels
    ```
 
-3. Read cellctl's log for the cell: `kubectl -n exomem-cloud logs deployment/cellctl --since=24h | grep "$CELL_ID"`.
-4. If the log shows the refusal, compare the stored name with step 2. The stored name must be the namespace that holds the cell's `cell-data` claim.
-5. If both namespaces exist, list the claims in each: `kubectl -n "<name>" get persistentvolumeclaim,pods`. Delete a namespace only when it holds no claim and no pod.
+3. If both namespaces exist, list the claims and pods in each: `kubectl -n "<name>" get persistentvolumeclaim,pods`.
+4. If the namespace that the row names holds the cell's `cell-data` claim, delete the other namespace. Delete it only when it holds no claim and no pod.
+5. If the other namespace holds the claim, stop. The row names the wrong namespace. Only Substrate's database owner can correct a stored name.
 6. If the namespace has no label for the cell, or a volume does not match, stop. Find the cell's data first, as "Row error codes" in [Cloud node loss](cloud-node-loss.md#row-error-codes) says. Never relabel to clear the code.
-7. If the stored name is wrong, correct it. Only the control database's owner can change a stored name, and it is a production write: run it only with that authority.
-
-   While the trigger is off, any `UPDATE` can change a stored name, so keep the transaction to the one statement. A failed `UPDATE` rolls back the `DISABLE`:
+7. After you remove the cause, raise the row's generation so that cellctl looks at the cell again. Only the control database's owner can do this, and it is a production write: run it only with that authority.
 
    ```sql
-   BEGIN;
-   ALTER TABLE exomem_cloud_cells DISABLE TRIGGER exomem_cloud_cells_namespace_final_trigger;
-   UPDATE exomem_cloud_cells SET namespace = '<the namespace that holds the cell>' WHERE cell_id = '<cell id>';
-   ALTER TABLE exomem_cloud_cells ENABLE TRIGGER exomem_cloud_cells_namespace_final_trigger;
-   COMMIT;
+   UPDATE exomem_cloud_cells SET generation = generation + 1 WHERE cell_id = '<cell id>';
    ```
 
    The `UPDATE` must report `UPDATE 1`.
-8. As the control database owner, raise the row's generation so that cellctl looks at the cell again: `UPDATE exomem_cloud_cells SET generation = generation + 1 WHERE cell_id = '<cell id>';`. It must report `UPDATE 1`.
 
 Expected result: within a few minutes the row's `last_error_code` is empty and its `observed_state` leaves `failed`.
 

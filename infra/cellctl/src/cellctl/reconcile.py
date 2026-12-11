@@ -25,7 +25,7 @@ from typing import Any
 import asyncpg
 import urllib3.exceptions
 import yaml
-from keycustodian.cells import namespace_name, namespace_names
+from keycustodian.cells import namespace_names
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
@@ -185,7 +185,6 @@ from .state import (
     GROWTH_NO_ROOM,
     GROWTH_NOT_NEEDED,
     GROWTH_PLANNED,
-    IDENTITY_CONFLICT,
     MANIFEST_IMMUTABLE,
     MOVE,
     NODE_CORE_ABSENT,
@@ -739,8 +738,8 @@ class ClusterConfig:
     store_migration_fleet_default: bool = False
     store_migration_rollback_cell_ids: tuple[str, ...] = ()
     # Whether the schema has the namespace column (Substrate migration 0123). run_loop observes it on each connect; it
-    # is never configured. The column is optional so cellctl runs against a database that predates 0123, such as a
-    # rehearsal or a restored dump. Without it cellctl names every cell by the legacy name and records nothing.
+    # is never configured. cellctl reads the column when present and runs without it on a database that predates it,
+    # such as a restored old dump. cellctl never writes it: a row that stores no name means the legacy name.
     namespace_column: bool = False
     # add-cloud-media-store D4-D6: the media edge's settings; None leaves every cell as before.
     media_edge: MediaEdgeConfig | None = None
@@ -2118,83 +2117,6 @@ def _log_orphan_namespaces(cluster: ClusterGateway, rows: list[CellRow], now: da
             logger.warning("cellctl: orphan namespace %s is labelled for cell %s, which has no row; left in place", namespace, cell_id)
 
 
-# Substrate migration 0123 refuses a change of a stored namespace (SQLSTATE P0001, a plpgsql RAISE) and a name that
-# is not this cell's own under either prefix (a CHECK). Either means the pass's view of the row is wrong, so the
-# cell stops as an identity conflict; retrying with another name would only point the gateway at the wrong namespace.
-_NAMESPACE_REFUSALS = (asyncpg.exceptions.RaiseError, asyncpg.CheckViolationError)
-
-
-def _observed_namespace(row: CellRow, observation: ClusterObservation) -> str | None:
-    """The name of the namespace the cluster already holds for a cell whose row stores none, or None. The
-    observation was made under the legacy name, so `namespace_twin_exists` is the new name's presence. With both or
-    neither present no name is observed: both is ambiguous, and decide() reports it as an identity conflict."""
-    if observation.namespace_exists == observation.namespace_twin_exists:
-        return None
-    return namespace_name(row.cell_id, new=observation.namespace_twin_exists)
-
-
-async def _stop_on_namespace_refusal(
-    connection: asyncpg.Connection, row: CellRow, error: Exception, now: datetime,
-) -> bool:
-    """The refusal ends the cell's pass as an identity conflict: the row update decide() makes for one, written only
-    where it differs from the row. Returns whether a column changed, as `_reconcile_row` does."""
-    logger.error("cellctl: the database refused a namespace name for cell %s: %s", row.cell_id, type(error).__name__)
-    updates = {"observed_state": "failed", "ready": False, "last_error_code": IDENTITY_CONFLICT,
-               "observed_generation": row.generation}
-    return await _write_observed(connection, row, {key: value for key, value in updates.items()
-                                                   if getattr(row, key) != value}, now)
-
-
-async def _store_namespace(connection: asyncpg.Connection, row: CellRow, name: str) -> CellRow:
-    # A plain UPDATE, not `try_write_once`: a stale read must reach the database's write-once refusal, not be skipped.
-    await db.write_observed(connection, row.cell_id, {"namespace": name})
-    return dataclass_replace(row, namespace=name)
-
-
-async def _record_observed_namespaces(
-    connection: asyncpg.Connection, cluster: ClusterGateway, rows: list[CellRow],
-    observed: dict[str, ClusterObservation | Exception], now: datetime,
-) -> list[CellRow]:
-    """The backfill: a cell whose row stores no namespace but whose namespace the cluster already holds has that
-    name written to its row, so every live cell fills its own row on the next pass. The observed name is the one
-    stored, so no pass can re-home a live cell. A cell the database refuses is left out of `observed`, like a cell
-    that could not be observed. Returns the rows with their names."""
-    recorded: dict[str, CellRow] = {}
-    for row in rows:
-        result = observed.get(row.cell_id)
-        if row.namespace is not None or not isinstance(result, ClusterObservation):
-            continue
-        name = _observed_namespace(row, result)
-        if name is None:
-            continue
-        try:
-            recorded[row.cell_id] = await _store_namespace(connection, row, name)
-        except _NAMESPACE_REFUSALS as error:
-            await _stop_on_namespace_refusal(connection, row, error, now)
-            del observed[row.cell_id]
-    # An observation made under the legacy name says nothing of a cell that lives under the new one.
-    moved = {cell_id: row.namespace for cell_id, row in recorded.items() if row.namespace != namespace_name(cell_id)}
-    if moved:
-        try:
-            observed.update(cluster.observe_cells(moved))
-        except Exception as error:  # noqa: BLE001 - these cells go unobserved this pass, like any unreadable cell
-            logger.error("cellctl could not observe %d cell(s) under their stored namespace: %s", len(moved),
-                         _describe_error(error))
-            for cell_id in moved:
-                del observed[cell_id]
-    return [recorded.get(row.cell_id, row) for row in rows]
-
-
-async def _record_first_namespace(connection: asyncpg.Connection, row: CellRow, observation: ClusterObservation) -> CellRow:
-    """Before a cell's first apply, the name its row stores: the one the cluster already holds, else the legacy
-    `exo-cell-<id>` that a cell that has never had a namespace keeps. The row is written before anything is applied,
-    and a refusal from the database (`_NAMESPACE_REFUSALS`) reaches the caller, which applies nothing."""
-    if row.namespace is not None:
-        return row
-    name = _observed_namespace(row, observation) or namespace_name(row.cell_id)
-    return await _store_namespace(connection, row, name)
-
-
 # add-cloud-media-store D12: how a live cell's media store renders, a closed set this module implements.
 # Served: the edge selects it. Draining: the edge no longer selects it, and it keeps its key, credential,
 # egress and active-set entry, with offload off, until it drains. Retained: its store identity alone.
@@ -2565,8 +2487,6 @@ async def reconcile_once(
     except Exception as error:  # noqa: BLE001 - every row goes unobserved this pass
         logger.error("cellctl could not observe the fleet: %s", _describe_error(error))
         observed = {}
-    if cluster_config.namespace_column:
-        rows = await _record_observed_namespaces(connection, cluster, rows, observed, now)
     for row in rows:
         result = observed.get(row.cell_id)
         if isinstance(result, ClusterObservation):
@@ -4260,7 +4180,7 @@ async def _reconcile_row(
                 connection, row.cell_id, item.import_id, media_keys=cluster_config.reads_media_keys)
             if current is None:
                 return False  # Rearmed discard, lifecycle or a newer observation wins; reread next pass.
-            # `current` is read without the namespace column; the stored name is write-once, so the pass's own stands.
+            # `current` is read without the namespace column; a stored name never changes, so the pass's own stands.
             row = dataclass_replace(current, namespace=row.namespace, hold_kind=None, hold_started_at=None,
                                     last_error_code=None)
             decision.hold_kind = None
@@ -4414,11 +4334,6 @@ async def _reconcile_row(
     refused: list[tuple[str, str]] = []
     applied_cleanly = False
     if decision.apply_manifests and decision.image:
-        if cluster_config.namespace_column:
-            try:
-                row = await _record_first_namespace(connection, row, observation)
-            except _NAMESPACE_REFUSALS as error:
-                return await _stop_on_namespace_refusal(connection, row, error, now)
         edge = cluster_config.media_edge
         media_mode = _media_mode(cluster_config, row)
         media_version = _media_credential_version(cluster_config, media_active, row)

@@ -101,31 +101,6 @@ async def test_write_observed_persists_through_the_cellctl_role(cell_db: CellDat
     assert rows[0].observed_generation == 1
 
 
-async def test_a_cell_namespace_is_written_once_through_the_cellctl_role(cell_db: CellDatabase) -> None:
-    """Catches a cell moved to the other prefix: the database, not cellctl, refuses to change a stored name."""
-    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
-    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
-    try:
-        await db.write_observed(connection, "aaaaaaaaaaaaaaaa", {"namespace": "evm-cell-aaaaaaaaaaaaaaaa"})
-        await db.write_observed(connection, "aaaaaaaaaaaaaaaa", {"namespace": "evm-cell-aaaaaaaaaaaaaaaa"})
-        with pytest.raises(asyncpg.exceptions.RaiseError, match="write-once"):
-            await db.write_observed(connection, "aaaaaaaaaaaaaaaa", {"namespace": "exo-cell-aaaaaaaaaaaaaaaa"})
-        rows = await db.select_all_rows(connection, namespace=True)
-    finally:
-        await connection.close()
-    assert rows[0].namespace == "evm-cell-aaaaaaaaaaaaaaaa"
-
-
-async def test_a_namespace_that_is_not_the_cells_own_is_refused(cell_db: CellDatabase) -> None:
-    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
-    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
-    try:
-        with pytest.raises(asyncpg.CheckViolationError):
-            await db.write_observed(connection, "aaaaaaaaaaaaaaaa", {"namespace": "evm-cell-bbbbbbbbbbbbbbbb"})
-    finally:
-        await connection.close()
-
-
 async def test_write_observed_rejects_a_desired_column() -> None:
     with pytest.raises(ValueError):
         await db.write_observed(None, "x", {"desired_state": "stopped"})  # type: ignore[arg-type]

@@ -85,9 +85,9 @@ MEDIA_USAGE_COLUMNS = ("vault_used_bytes", "media_used_bytes", "media_allowance_
 # add-cloud-media-store D9, D12: the custody observation's key for a cell's media store record. Substrate
 # has no column for it, and a new one needs a Substrate migration; the observation is cellctl's to write.
 MEDIA_STORE_RECORD = "media_store"
-# Substrate migration 0123: the namespace cellctl chose for a cell, written once before its first apply.
-# Optional, so outside OBSERVED_COLUMNS: cellctl must run against a database that predates 0123, such as a
-# rehearsal or a restored dump.
+# Substrate migration 0123: the namespace that Substrate stores for a cell. cellctl only reads it, and only when
+# it is present, so it sits outside CELL_COLUMNS: cellctl runs without it on a database that predates 0123, such
+# as a restored old dump. A row that stores none means the legacy name.
 NAMESPACE_COLUMN = "namespace"
 
 ROLLOUT_COLUMNS = ("paused", "error_code", "held_cell_id", "last_good_image")
@@ -105,8 +105,8 @@ CELL_COLUMNS = (
     "created_at",
 )
 
-# The columns cellctl writes. A media key, media usage or namespace write reaches the server only on a schema that has them.
-WRITABLE_COLUMNS = (*OBSERVED_COLUMNS, *MEDIA_KEY_COLUMNS, *MEDIA_USAGE_COLUMNS, NAMESPACE_COLUMN)
+# The columns cellctl writes. A media key or media usage write reaches the server only on a schema that has them.
+WRITABLE_COLUMNS = (*OBSERVED_COLUMNS, *MEDIA_KEY_COLUMNS, *MEDIA_USAGE_COLUMNS)
 
 NOTIFY_CHANNEL = "exomem_cloud_cells"
 
@@ -157,14 +157,13 @@ async def has_media_key_columns(connection: asyncpg.Connection) -> bool:
 
 
 async def has_namespace_column(connection: asyncpg.Connection) -> bool:
-    """Whether Substrate's `namespace` column exists and cellctl's role may read and update it. A column that the
-    migration added before its grants lists in the information schema yet refuses cellctl's reads, so it counts as
-    absent until the grants land."""
+    """Whether Substrate's `namespace` column exists and cellctl's role may read it. A column that the migration
+    added before its grants lists in the information schema yet refuses cellctl's reads, so it counts as absent
+    until the grants land. cellctl never writes the column, so it needs no UPDATE grant."""
     return bool(await connection.fetchval(
         "SELECT count(*) FROM information_schema.columns "
         "WHERE table_schema = current_schema() AND table_name = 'exomem_cloud_cells' AND column_name = $1 "
-        "AND has_column_privilege(current_user, format('%I.%I', table_schema, table_name), column_name, 'SELECT') "
-        "AND has_column_privilege(current_user, format('%I.%I', table_schema, table_name), column_name, 'UPDATE')",
+        "AND has_column_privilege(current_user, format('%I.%I', table_schema, table_name), column_name, 'SELECT')",
         NAMESPACE_COLUMN))
 
 
