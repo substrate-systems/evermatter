@@ -2290,7 +2290,8 @@ def _carry_title_groups(
     query_context=None,
     timings=None,
 ) -> list[tuple[tuple[str, float], ...]]:
-    """Pages a turn names by TITLE when no two distinctive words name them.
+    """Pages a turn names by TITLE, or by its one distinctive word beside another
+    turn word on the page, when no two distinctive words name them.
 
     A page called "Support rota current" is named by "the support rota" even
     though "support" is an ordinary word: one distinctive word (`rota`) beside
@@ -2303,6 +2304,10 @@ def _carry_title_groups(
     A complete title qualifies its own occurrence; equal namesakes and titles
     containing that whole phrase still compete. Runs only when the strict
     phrase rule found no page.
+
+    When the turn holds exactly ONE distinctive word and no title is named,
+    the pages that hold it beside another turn word, said within the window,
+    are one last group (`_loose_body_group`).
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
 
@@ -2335,6 +2340,7 @@ def _carry_title_groups(
     if not result.readiness.complete or len(result.value or ()) >= fetch:
         # A bounded prefix cannot prove that a namesake was not cut off.
         return []
+    current = []
     titles = []
     for path, score in result.value or ():
         path = str(path)
@@ -2344,12 +2350,57 @@ def _carry_title_groups(
             or not working_set._is_current_page(vault_root, path, status_basis=status_basis)
         ):
             continue
+        current.append((path, float(score)))
         title = working_set._page_title(vault_root, path)
         if title:
             titles.append((path, float(score), title))
-    return _qualified_carry_title_groups(
+    groups = _qualified_carry_title_groups(
         turn, stems=stems, titles=titles, occurrences=occurrences, contacts=contacts,
     )
+    # One distinctive word alone floods with every page that mentions it; beside a turn word the page holds
+    # too, it names that page. Last in the chain: a title, or two distinctive words, is better evidence.
+    if not groups and len(rare) == 1:
+        groups = _loose_body_group(vault_root, turn, current, occurrences, contacts)
+    return groups
+
+
+def _loose_body_group(
+    vault_root: Path,
+    turn: str,
+    current: Sequence[tuple[str, float]],
+    occurrences: Sequence[tuple[int, int, int, tuple[str, str]]],
+    contacts: dict[str, set[tuple[int, int]]] | None,
+) -> list[tuple[tuple[str, float], ...]]:
+    """The one group of current pages whose text holds the turn's only distinctive
+    word beside another turn word said within its window.
+
+    `current` is the ranked window of `_carry_title_groups`, which the catalogue
+    already cut to pages holding both stems of some loose pair, so no second
+    query runs here; the strict path's own page check (both stems of a pair in
+    the page's title and body) is repeated per page, as it also keeps numeric
+    pairs out. One distinctive word alone is not a name: it floods with every
+    page that mentions it. An ordinary word the turn said beside it, found
+    beside it on the page, makes the page the one the turn was about.
+    The pairs share the distinctive stem, so they are one phrase and one group:
+    one page is a domain, several are a question, as for every other group.
+    """
+    from . import find
+
+    letters = tuple(occurrence for occurrence in occurrences if _pair_has_letter(occurrence[3]))
+    sentences = _positioned_words(turn)
+    kept = []
+    for path, score in current:
+        page = find._CACHE.get(Path(vault_root) / path, Path(vault_root))
+        found = frozenset(content_stems(page.title + " " + page.search_body)) if page else frozenset()
+        supported = tuple(occurrence for occurrence in letters if set(occurrence[3]) <= found)
+        if not supported:
+            continue
+        kept.append((path, score))
+        if contacts is not None:
+            contacts.setdefault(path, set()).update(
+                (left, right) for left, right, _pair in _carry_occurrence_positions(turn, sentences, supported)
+            )
+    return [tuple(kept)] if kept else []
 
 
 def _qualified_carry_title_groups(

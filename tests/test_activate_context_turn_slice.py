@@ -15,6 +15,7 @@ from test_activate_context_maps import _activate, _capture_chars, _without_respo
 from test_context_catalogue import INSIGHTS, _built, _seed, _write
 from test_context_views import OWNER, _cold, _second_vault
 from test_governance_egress import _external
+from test_working_set_carry import seed_ordinary_notes
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
@@ -918,3 +919,49 @@ def test_a_slice_the_request_budget_stops_reports_no_conversation_read(vault: Pa
         request_budget.reset_current(token)
     assert packet["turn_slice"]["state"] == "skipped"
     assert packet["generation"]["conversation"] == "absent"
+
+
+CONSOLE_SALE = f"{KB}/Notes/Research/Marnok console sale - November 2026.md"
+CONSOLE_TASTE = f"{KB}/Notes/Personal/Console taste.md"
+BUYER_TURN = "Should I call the prospective buyer of my marnok?"
+
+
+def _single_rare_word_vault(vault: Path) -> None:
+    """A vault large enough to measure rarity, where `buyer` and `prospective` are everyday words and `marnok`
+    is the only distinctive word of `BUYER_TURN`: one note holds it beside `buyer`, another holds it alone."""
+    seed_ordinary_notes(vault)
+    for index in range(6):
+        _write(
+            vault, f"{KB}/Notes/Journal/viewing-{index}.md",
+            "---\ntype: note\nstatus: active\nupdated: 2026-08-02\n---\n\n"
+            f"# Viewing {index}\n\n## Summary\n\n- [note] The prospective buyer of the flat asked for a call. ^v-{index}\n",
+        )
+    _write(
+        vault, CONSOLE_SALE,
+        "---\ntype: research-note\nstatus: active\nupdated: 2026-11-28\n---\n\n# Marnok console sale - November 2026\n\n"
+        "Possible private sale of the original disc-model console.\n\n## Observations\n\n"
+        "- [contact] Prospective buyer: the neighbour who asked about the marnok, number on request. ^c-buyer\n"
+        "- [decision] The owner confirmed the sale on 28 Nov 2026. ^c-decision\n",
+    )
+    _write(
+        vault, CONSOLE_TASTE,
+        "---\ntype: note\nstatus: active\nupdated: 2026-10-01\n---\n\n# Console taste\n\n## Observations\n\n"
+        "- [position] Prefers single-player story games on the marnok over online shooters. ^t-games\n",
+    )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+
+def test_one_distinctive_word_beside_an_ordinary_turn_word_leads_to_the_page_holding_both(vault: Path) -> None:
+    """The turn names no title and only `marnok` is rare, so no word pair names a page. The note that holds it
+    beside `buyer` is the lead; the note that only mentions it is not."""
+    _single_rare_word_vault(vault)
+    block = _activate(vault, turn=BUYER_TURN)["turn_slice"]
+    assert [(item["ref"], item["match"]) for item in block["items"]] == [(CONSOLE_SALE, "carried")], block
+
+
+def test_one_distinctive_word_alone_leads_to_no_page(vault: Path) -> None:
+    """Every turn word but `marnok` is on no page that holds it, so a page that merely mentions it is no lead."""
+    _single_rare_word_vault(vault)
+    block = _activate(vault, turn="Is my marnok still worth keeping?")["turn_slice"]
+    assert block["items"] == [], block
