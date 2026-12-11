@@ -167,7 +167,7 @@ Interactive is the default. A cold copy's cost grows with rows times columns rea
 
 Exceeding a bound returns `QUERY_COST_LIMIT` with a change that applies to the call. A statement that passes a bound is told to filter in the statement or read fewer columns. A copy that passes a bound is told to read fewer columns or collections, because a filter cannot shrink the copy. Only a call under interactive is told to use analytics. The refusal names the step that ran out. Assembling and sizing the result count against the query budget. SQL checks expiry after sizing each row and before returning success. A refusal reports no row or step counts and no partial result.
 
-A progress handler on the sandbox enforces the deadline. It covers runaway recursion and cartesian joins too.
+A progress handler on the sandbox checks the deadline between SQLite virtual-machine steps, every 200,000 of them. It covers runaway recursion and cartesian joins. It cannot interrupt one function call, such as `instr` or `LIKE` over a long value, or a sort's spill, so fixed limits on the compiled program size, the value length and the `LIKE` pattern length bound those. A hard time bound needs the sandbox in a child process (parent task 6.6). The call runs on the vault's store thread, so until that bound exists one statement can hold every store read and write of the vault. The setting therefore stays off everywhere until then.
 
 ### 7. Copy cache
 

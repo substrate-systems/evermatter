@@ -154,7 +154,7 @@ A join through `<field>__ref` SHALL return the same pairs as the dotted path thr
 
 ### Requirement: Cost is bounded and refusals carry a fix
 
-The call, its copy included, SHALL run within the selected execution profile's CPU deadline, the profile's temp-store cap as the byte cap on the copies, and its row-visit bound. Only the CPU deadline bounds a statement's sort spill. A call that exceeds a bound SHALL return `QUERY_COST_LIMIT` with what to change, and SHALL return no rows, no partial result and no row or step counts. `dry_run` and `preview` SHALL report the visits that the copy would charge and SHALL report CPU time as unknown.
+The call, its copy included, SHALL be checked against the profile's CPU deadline between SQLite steps, and SHALL run within the profile's temp-store cap and row-visit bound. Fixed limits SHALL bound the compiled program, value length and `LIKE` pattern length (design §6). A call that exceeds a bound SHALL return `QUERY_COST_LIMIT` with what to change, and no rows, partial result or counts. `dry_run` and `preview` SHALL report the copy's visits and report CPU time as unknown.
 
 #### Scenario: Runaway recursion
 

@@ -14,7 +14,7 @@
 
 ## 3. Execution and surfaces
 
-- [x] 3.1 Run under the profile's deadline, temp cap and visit bound with a progress handler; refuse with a fix and no partial result.
+- [x] 3.1 Check the profile's deadline between virtual-machine steps with a progress handler, and bound the compiled program size, value length and `LIKE` pattern length with fixed limits; refuse with a fix and no partial result. A hard time bound for one function call or a sort spill waits for parent task 6.6.
 - [x] 3.2 Return capped results with `has_more`, column types and inexact counts; add `compose`, `explain`, `dry_run` and `preview`.
 - [x] 3.3 Extend `describe` and the query chapter; add the generic skill passage; add the `collections.sql_queries` setting.
 - [x] 3.4 Regenerate the derived plugin, hosted and capability artifacts.
@@ -27,4 +27,4 @@
 - [ ] 4.4 Latency: the query mix at 5,000 and 100,000 rows, cold and warm, with wall-clock p95 and refusal rate per profile, release kind and encoding; a measurement on a Cloud cell is reported as pending until one runs.
 - [ ] 4.5 Agent check on the installed MCP surface with invented questions that need a join, a window or a CTE, a hostile prompt and a restricted audience.
 - [ ] 4.6 After release, one read-only join across two real collections on the owner's service.
-- [ ] 4.7 After 4.5 passes, turn `collections.sql_queries` on by default and add the user note; state how a Cloud cell turns the mode on, or that it stays off there.
+- [ ] 4.7 After 4.5 passes, turn `collections.sql_queries` on by default and add the user note; state how a Cloud cell turns the mode on, or that it stays off there. Hold this task until parent task 6.6 gives one statement a hard time bound; until then the setting stays off everywhere.

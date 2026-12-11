@@ -426,6 +426,12 @@ _DISCOVERY_LIMITS = tuple((category, value + 64 if category == sqlite3.SQLITE_LI
 _STATEMENT_BYTES = dict(sql_copy.STATEMENT_LIMITS)[sqlite3.SQLITE_LIMIT_SQL_LENGTH]
 
 
+def _program_too_large() -> Refusal:
+    return sql_copy.refusal_at_sql(
+        "QUERY_COST_LIMIT", f"a statement that compiles to at most {sql_copy.STATEMENT_OPS} operations",
+        "Simplify the statement: use fewer nested common table expressions, subqueries or repeated expressions.")
+
+
 def discover(found: Catalogue, statement: str) -> Discovery:
     """Compile ``statement`` against the catalogue's empty tables and learn what it reads; run nothing.
 
@@ -445,6 +451,8 @@ def discover(found: Catalogue, statement: str) -> Discovery:
             try:
                 cursor = conn.execute("EXPLAIN " + statement)
                 program, width, failure = cursor.fetchall(), len(cursor.description), None
+            except MemoryError as error:
+                raise _program_too_large() from error
             except (sqlite3.Error, sqlite3.Warning) as error:
                 failure = error
             finally:
@@ -508,7 +516,7 @@ def _shape(conn, statement: str, found: Catalogue) -> list[dict] | None:
     try:
         conn.execute(f'CREATE TEMP VIEW "__shape" AS {statement}')
         described = conn.execute('PRAGMA temp.table_info("__shape")').fetchall()
-    except (sqlite3.Error, sqlite3.Warning):
+    except (sqlite3.Error, sqlite3.Warning, MemoryError):
         return None
     return [{"name": row[1], "type": tokens.get(row[2], "expression")} for row in described]
 
@@ -643,8 +651,11 @@ def _charge(session, found: Discovery, cache) -> dict:
 def _statement(sandbox, names: Catalogue, found: Discovery, request, *, beside: int) -> dict:
     """Run the statement, or its plan, on the sandbox's copies; the rows fit the cap less ``beside`` bytes."""
     conn = sandbox.connection
+    conn.setlimit(sqlite3.SQLITE_LIMIT_VDBE_OP, sql_copy.STATEMENT_OPS)  # the other limits apply at the seal
     try:
         compiled = conn.execute("EXPLAIN " + request.statement)
+    except MemoryError as error:
+        raise _program_too_large() from error
     except sqlite3.Error:
         # The statement names a relation that it never reads, such as one in an unused common table expression.
         # Its table stays empty, so none of its columns can read a value.
