@@ -248,3 +248,16 @@ def test_a_pack_without_references_plans_file_collections_in_a_file_vault(vault,
 
     assert result["preconditions"] == [] and result["plan_id"]
     assert result["diagnostics"]["storage"] == "markdown-items"
+
+
+def test_a_skill_that_only_the_commit_refuses_fails_at_preview_too(service, tmp_path):  # noqa: F811
+    # `type: procedure` passes the writer's dry run and is refused at commit, which left an install that could never finish.
+    files = edited(files_of("v1"), "skills/reading/SKILL.md", "description:", "type: procedure\ndescription:")
+    source = write_folder(tmp_path, files)
+    before = tree(service.root)
+
+    with pytest.raises(PackError) as refused:
+        preview_in_store(service, source)
+
+    assert refused.value.code == "PACK_SKILL_REFUSED" and "reading" in str(refused.value)
+    assert tree(service.root) == before

@@ -403,3 +403,41 @@ def test_what_the_writers_cannot_write_back_as_read_is_refused_at_preview(old, n
     error = refused(edited(files_of(), "collections/books.md", old, new))
 
     assert error.code == "PACK_PART_INVALID" and error.details["part"] == "books"
+
+
+def test_a_byte_order_mark_that_hides_an_anchor_from_one_parser_is_refused():
+    hidden = "lifecycle: active\nnotes: [a:\n\ufeff &x yyy,\nb:\n\ufeff *x]"
+
+    error = refused(edited(files_of(), "collections/books.md", "lifecycle: active", hidden))
+
+    assert error.code == "PACK_PART_INVALID" and error.details["part"] == "books"
+
+
+def test_a_string_that_only_the_page_writers_parser_expands_is_refused():
+    # The pure parser fails at `[q?, w]` and never reaches the anchors that libyaml, which the writer uses, goes on to read.
+    bomb = "z: [q?, w]\n" + "\n".join(f"l{i}: &l{i} {{<<: [*l{max(i - 1, 0)}, *l{max(i - 1, 0)}]}}" for i in range(24))
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", "lifecycle: active\nnote: |-\n" + "".join(f"  {line}\n" for line in bomb.splitlines()))
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+@pytest.mark.parametrize("key", ["123", "true", "on", "null", "1.5", "2026-01-01"])
+def test_a_key_that_the_writer_would_read_back_as_a_number_a_flag_or_a_date_is_refused(key):
+    error = refused(edited(files_of(), "collections/books.md", "lifecycle: active", f'lifecycle: active\n"{key}": one'))
+
+    assert error.code == "PACK_PART_INVALID" and error.details["part"] == "books"
+
+
+@pytest.mark.parametrize("hidden", ["\U000e0041\U000e0042", "\u202e"])
+def test_text_the_owner_cannot_see_in_the_preview_is_refused(hidden):
+    files = edited(files_of(), "skills/reading/SKILL.md", "description:", "description:")
+    files["skills/reading/SKILL.md"] = files["skills/reading/SKILL.md"] + f"\nRead it.{hidden}\n".encode()
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_a_line_of_many_link_openings_is_refused_before_the_link_scan_reads_it():
+    files = edited(files_of(), "skills/reading/SKILL.md", "description:", "description:")
+    files["skills/reading/SKILL.md"] = files["skills/reading/SKILL.md"] + ("\n" + "[[ " * 5000).encode()
+
+    assert refused(files).code == "PACK_PART_INVALID"

@@ -21,13 +21,13 @@ from .errors import PackError
 _PLAIN_VALUES = (str, int, float, bool, type(None), datetime.date, datetime.datetime)
 
 
-def expands(text: str) -> bool:
-    """Whether YAML ``text`` uses an anchor, an alias, a merge key or an explicit tag, read from the parser's events.
+def expands(text: str, loader: type = yaml.SafeLoader) -> bool:
+    """Whether YAML ``text`` uses an anchor, an alias, a merge key or an explicit tag, read from ``loader``'s parser events.
 
     Each of these makes a loader build more than the text holds, and the merge key does it inside the loader, before any check of
-    the loaded value could run. A text that this parser cannot read is not judged here: the caller decides what that means.
+    the loaded value could run. A text that this parser cannot read raises ``yaml.YAMLError``: the caller decides what that means.
     """
-    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+    for event in yaml.parse(text, Loader=loader):
         if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None or getattr(event, "tag", None) is not None:
             return True
         # The merge key is the plain scalar `<<`; a quoted one is an ordinary string.
@@ -37,11 +37,14 @@ def expands(text: str) -> bool:
 
 
 def refuse_expansion(text: str, *, where: str, code: str, **detail: Any) -> None:
-    """Refuse pack YAML that expands or that the strict parser cannot read, before any loader builds it."""
+    """Refuse pack YAML that expands, or that either parser cannot read, before any loader builds it.
+
+    Two parsers read pack text: the pure one gates it here and the vault's libyaml loader builds it. They differ on a few inputs,
+    so the text must be clean to both. Neither is trusted with what the other refuses.
+    """
     try:
-        refused = expands(text)
+        refused = any(expands(text, loader) for loader in (yaml.SafeLoader, vault.scalar_loader("")))
     except yaml.YAMLError as error:
-        # The strict parser is the gate. A loader that accepts more, such as a tab after a key, is not trusted with pack text.
         raise PackError(code, f"{where} is not YAML that a pack may use ({type(error).__name__}).",
                         f"Write {where} with spaces and plain YAML.", **detail) from error
     if refused:
@@ -52,16 +55,17 @@ def refuse_expansion(text: str, *, where: str, code: str, **detail: Any) -> None
 def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: Any) -> None:
     """Refuse a string value that the page writer would re-parse into something that expands.
 
-    The page writer reads each string value as YAML to choose its quoting, so a quoted string can carry the same bomb.
+    The page writer reads each string value as YAML to choose its quoting, so a quoted string can carry the same bomb. The check
+    reads each string with the parser that the writer reads it with.
     """
     stack = [value]
     while stack:
         node = stack.pop()
         if isinstance(node, str):
             try:
-                refused = expands(node)
+                refused = expands(node, vault.scalar_loader(node))
             except yaml.YAMLError:
-                continue  # The writer's parser reads it as plain text too.
+                continue  # The writer's own parser fails before it builds anything, and then writes the string quoted.
             if refused:
                 raise PackError(code, f"{where} holds a text that uses a YAML anchor, alias, merge key or tag.",
                                 f"Write each value out in {where} instead of reusing it.", **detail)
@@ -69,6 +73,24 @@ def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: 
             stack.extend(node.values())
         elif isinstance(node, (list, tuple)):
             stack.extend(node)
+
+
+# Text that no reader of a pack sees: the byte-order mark (one YAML parser skips it at a line start and the other does not) and the
+# characters that hide text from a reader or reorder it: Unicode tag characters and bidirectional controls.
+_HIDDEN = re.compile("[\ufeff\U000e0000-\U000e007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# One line with this many `[[` is not prose; the wiki link scan costs the line's length for each opening.
+MAX_LINK_OPENINGS_PER_LINE = 40
+
+
+def require_plain_text(text: str, *, where: str, code: str, **detail: Any) -> None:
+    """Refuse pack text that holds hidden characters or a line of link openings, before any reader scans it."""
+    hidden = _HIDDEN.search(text)
+    if hidden is not None:
+        raise PackError(code, f"{where} holds the invisible character U+{ord(hidden.group()):04X}, which the owner cannot see in the preview.",
+                        f"Remove it from {where}.", **detail)
+    if "[[" in text and any(line.count("[[") > MAX_LINK_OPENINGS_PER_LINE for line in text.splitlines()):
+        raise PackError(code, f"{where} has a line with more than {MAX_LINK_OPENINGS_PER_LINE} link openings.",
+                        f"Put the links of {where} on separate lines.", **detail)
 
 
 def require_tree(value: object, *, where: str, code: str = "PACK_PART_INVALID", **detail: Any) -> None:
@@ -93,7 +115,7 @@ def require_tree(value: object, *, where: str, code: str = "PACK_PART_INVALID", 
 
 # A frontmatter key as the page writer writes it, unquoted. The writer emits a top-level key as written, so a key that holds a colon, a
 # line break or a space can carry YAML of its own. The shape is a format rule, like a slug; it decides nothing about meaning.
-_FIELD_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,63}")
+_FIELD_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}")
 
 
 def require_writable(value: object, *, where: str, code: str, top_level_keys: bool = False, **detail: Any) -> None:
@@ -118,9 +140,10 @@ def require_writable(value: object, *, where: str, code: str, top_level_keys: bo
             raise PackError(code, f"{where} holds an invisible control or format character.", f"Remove it from {where}.", **detail)
     if top_level_keys and isinstance(value, dict):
         for key in value:
-            if not _FIELD_KEY.fullmatch(key):
+            # The writer emits the key unquoted, so it must read back as the same text: `123`, `true`, `on` and a date do not.
+            if not _FIELD_KEY.fullmatch(key) or list(vault.yaml_safe_load(f"{key}: 1")) != [key]:
                 raise PackError(code, f"{where} has the key {key!r}, which is not a field name.",
-                                "Use letters, digits, underscores, dots and hyphens in a key, at most 64 characters.", **detail)
+                                "Use a name that starts with a letter, and letters, digits, underscores, dots and hyphens, at most 64 characters.", **detail)
 
 
 def load(text: str, *, where: str, code: str, **detail: Any) -> Any:

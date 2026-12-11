@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import html
 import re
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from urllib import parse
 
 from linkify_it import LinkifyIt
 
@@ -203,18 +206,30 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
         for match in links.match(text.value) or ():
             add(Finding(LISTED, "url", text.part, _place(text, match.index), match.url,
                         "Accept it when the pack may carry this address, or remove it."))
-        owner_found = _spaced(text.value, lambda value: name_mentions.find_mentions(value, names.owner_index, ()))
-        known = {mention.start for mention in owner_found}
-        owner_found += [mention for mention in _run_together(text.value, names.owner_index) if mention.start not in known]
+        owner_found: list[name_mentions.Mention] = []
+        for variant in _variants(text.value):
+            found_here = _spaced(variant, lambda value: name_mentions.find_mentions(value, names.owner_index, ()))
+            known = {mention.start for mention in found_here}
+            found_here += [mention for mention in _run_together(variant, names.owner_index) if mention.start not in known]
+            owner_found += [mention for mention in found_here if all((mention.path, mention.start) != (seen.path, seen.start) for seen in owner_found)]
         for mention in owner_found:
             add(Finding(REFUSED, "owner_name", text.part, _place(text, mention.start), mention.written,
                         "Replace the owner's name with a neutral example, or remove it.", of=Path(mention.path).stem))
-        for mention in _spaced(text.value, lambda value: _mentions(value, names.index)):
+        for mention in [m for variant in _variants(text.value) for m in _spaced(variant, lambda value: _mentions(value, names.index))]:
             if mention.path != names.owner_path:
                 add(Finding(LISTED, "name", text.part, _place(text, mention.start), mention.written,
                             "Accept it when the pack may carry this person or organisation, or replace it with a neutral example.",
                             of=Path(mention.path).stem))
     return list(found.values())
+
+
+def _variants(value: str) -> list[str]:
+    """``value`` and, when it differs, ``value`` as a reader of the page sees it: percent escapes and HTML entities decoded, composed form.
+
+    A link target or an entity writes a name that prose spells plainly, and a name may carry combining marks in a decomposed form.
+    """
+    seen = unicodedata.normalize("NFC", html.unescape(parse.unquote(value)))
+    return [value] if seen == value else [value, seen]
 
 
 def _as_words(value: str) -> str:

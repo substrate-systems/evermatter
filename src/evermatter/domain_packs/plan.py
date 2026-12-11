@@ -19,6 +19,7 @@ from .. import (
     record_memory,
     records,
     relation_registry,
+    semantic_writes,
     vault,
     vault_skills,
 )
@@ -451,9 +452,14 @@ def validate_skills(root: Path, plan: Plan) -> None:
             continue
         front, body = build.skill_content(plan.pack.part(item.id), plan.links, status=None)
         try:
-            create_file.create_file(root, path=str(item.page), content=body, frontmatter=front, validate_only=True, _assign_identity=True)
+            preflight = create_file.create_file(root, path=str(item.page), content=body, frontmatter=front, validate_only=True,
+                                                _assign_identity=True)
+            # A dry run returns the blocking findings that the commit raises, so raise them here or install refuses what preview approved.
+            semantic_writes.require_committable(preflight)
         except create_file.CreateFileError as error:
             raise refused_skill(item.id, error) from error
+        except semantic_writes.SemanticWriteError as error:
+            raise refused_skill(item.id, create_file.CreateFileError(error.code, error.reason)) from error
 
 
 def refused_skill(part_id: str, error: create_file.CreateFileError) -> PackError:

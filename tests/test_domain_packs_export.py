@@ -876,6 +876,7 @@ def test_a_part_marked_sensitive_is_listed_so_the_owner_accepts_that_the_zip_kee
 @pytest.mark.parametrize("body", [
     "Use Ada Lovelace's list.", "Use Ada Lovelace’s list.", "Ask Ada\nLovelace first.", "See ada.lovelace.md.",
     "Open AdaLovelace now.", "Mail ada+lovelace@example.test.", "Ask Ada\u200bLovelace first.",
+    "![photo](Attachments/Ada%20Lovelace.png)", "Signed, Ada&nbsp;Lovelace", "[CV](People/Ada%20Lovelace/CV.pdf)",
 ])
 def test_the_owner_name_joined_by_any_character_or_by_none_refuses_the_export(vault, body):
     identify_owner(vault)
@@ -896,3 +897,4 @@ def test_a_date_a_saved_view_filters_on_is_listed_like_any_other_literal():
     found = export_checks.view_literals("books", front)
 
     assert {item.found for item in found} == {"2021-06-01", "2024-02-01"}
+

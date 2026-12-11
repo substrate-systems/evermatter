@@ -280,7 +280,9 @@ def check_part_limit(count: int) -> None:
 
 def _load_yaml(data: bytes, *, where: str = PACK_FILE) -> dict[str, Any]:
     try:
-        loaded = yaml_text.load(data.decode("utf-8"), where=where, code="PACK_MANIFEST_INVALID")
+        text = data.decode("utf-8")
+        yaml_text.require_plain_text(text, where=where, code="PACK_MANIFEST_INVALID")
+        loaded = yaml_text.load(text, where=where, code="PACK_MANIFEST_INVALID")
     except (UnicodeDecodeError, yaml.YAMLError) as error:
         raise PackError("PACK_MANIFEST_INVALID", f"{PACK_FILE} is not valid YAML text.", f"Fix the YAML in {PACK_FILE}.") from error
     if not isinstance(loaded, dict):
@@ -405,6 +407,7 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
         text = files[header.file].decode("utf-8")
     except UnicodeDecodeError as error:
         raise PackError("PACK_PART_INVALID", f"{header.file} is not UTF-8 text.", "Save the part file as UTF-8 text.", part=header.id) from error
+    yaml_text.require_plain_text(text, where=header.file, code="PACK_PART_INVALID", part=header.id)
     if header.kind == KIND_VOCABULARY:
         return Part(header.id, header.kind, header.file, text, registry=header.registry, entries=_vocabulary_entries(header, text))
     try:
