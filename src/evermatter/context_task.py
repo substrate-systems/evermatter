@@ -972,13 +972,14 @@ def compile_context(
     # shrink the cap, and the declared-method top-up would never fire when time is short.
     guard_ceiling = _guard_ceiling()
     completion_holds = ExitStack()
+    turn_terms: set[str] = set()
     try:
         try:
             with find_types.timing_span(timings, "working_set.task_context"):
                 discovered, missing, link_targets = working_set.task_candidates(
                     root, catalogue=catalogue, caller=caller, turn=turn,
                     focus=conversation.focus, snapshot=snapshot, limit=MAX_CANDIDATES,
-                    index_token=index_token, projections=sources, timings=timings,
+                    index_token=index_token, projections=sources, timings=timings, turn_terms=turn_terms,
                 )
         except TaskDeadline:
             # The released corpus ran out of time before it ranked anything; a prefix would bias the ranking, so
@@ -1075,7 +1076,7 @@ def compile_context(
         unfinished = ["method_fit", "interpretation"]
         try:
             if len(candidates) > 1 and full_source_access(root, caller):
-                working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current)
+                working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current, turn_terms)
             with find_types.timing_span(timings, "working_set.method_fit"):
                 selected, block["method_fit"] = _selected_methods(
                     root, caller=caller, catalogue=catalogue, turn=turn, conversation=conversation, sources=sources,

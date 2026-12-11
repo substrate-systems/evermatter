@@ -1547,7 +1547,7 @@ def task_candidates(
     vault_root: Path, *, catalogue: Any, caller: Any, turn: str, focus: str,
     snapshot: Any, limit: int,
     index_token: tuple[int, int, int] | None = None, projections: dict | None = None,
-    timings: Any = None,
+    timings: Any = None, turn_terms: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], Mapping[str, Any]]:
     """Independent bounded recall over catalogue carriers, never anchor evidence.
 
@@ -1560,6 +1560,10 @@ def task_candidates(
     search's own lanes do, and the method lane keeps the lead limit. So a page that two lanes rank well
     outranks a page that one lane alone ranks first, and the keyword lane alone cannot fill every lead.
     A collection the turn routes to stays first.
+
+    `turn_terms`, when given, receives the stems of the units the turn's keyword reading kept: its
+    content words that the catalogue holds and does not count as common. It stays empty when that
+    reading did not complete, and for a restricted caller, whose leads no title reorders.
     """
     from . import (
         bm25,
@@ -1670,6 +1674,7 @@ def task_candidates(
             for path, _score in hits[:limit]:
                 add(path, origin)
             continue
+        kept_units: list = []
         # A lead the route already found must still be projected, so the query may spend only what that leaves.
         with (
             find_types.timing_span(timings, "working_set.task_context_text"),
@@ -1680,6 +1685,7 @@ def task_candidates(
                 vault_root, query_text, depth + 1, freshness=fresh, recall_checkpoint=checkpoint,
                 allowed_paths=allowed, admitted_paths=allowed, allow_delta=False,
                 exclude_navigation=True, term_budget=working_set_runtime.material_term_budget(),
+                retained_query_units=kept_units,
             )
         if result.readiness.status == lexstore.DEADLINE_STATUS:
             missing.append({"role": "task_context", "reason": "budget"})
@@ -1689,6 +1695,8 @@ def task_candidates(
             # A lexical index still catching up after a cutover or a write must not also silence the dense reading.
             missing.append({"role": "task_context", "reason": "lane_failed"})
         else:
+            if origin == "turn" and turn_terms is not None:
+                turn_terms.update(stem for unit in kept_units for stem in unit.stems)
             hits = result.value or []
             if len(hits) > depth:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
