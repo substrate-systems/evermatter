@@ -269,8 +269,9 @@ class ProjectBindings:
     repositories: Mapping[str, str]
     workspaces: Mapping[str, str]
     keys: Mapping[str, str]
-    #: Each registered key's display name: the last segment of its folder, as its project anchor is titled.
-    labels: Mapping[str, str] = MappingProxyType({})
+    #: Each registered key's display name: the last segment of its registered folder. No default: a mappingproxy
+    #: default is refused by dataclasses before Python 3.12, and `of` always passes it.
+    labels: Mapping[str, str]
 
     @classmethod
     def of(cls, registry: ProjectRegistry) -> ProjectBindings:

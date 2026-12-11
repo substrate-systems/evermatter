@@ -38,6 +38,7 @@ from evermatter import (
     domain_profiles,
     project_binding,
     project_keys,
+    recall_summary,
     repository_identity,
     unit_corrections,
     vocabulary_topics,
@@ -575,9 +576,10 @@ def test_a_cap_of_zero_names_no_project(profiles_vault) -> None:
     _registry(profiles_vault, ATLAS)
     _set_budgets(profiles_vault, profile_subject_domains_max=0)
 
-    packet = _activate(profiles_vault, GAMES_TURN, workspace="atlas")
+    # The turn picks cooking itself, so a capped-out subject must not claim the entry the turn brought.
+    packet = _activate(profiles_vault, "Which slow braises suit tonight", workspace="atlas")
 
-    assert "cooking" not in _subjects_by_domain(packet)
+    assert _subjects_by_domain(packet)["cooking"] is None
     assert set(_subjects_by_domain(packet).values()) == {None}
 
 
@@ -609,3 +611,26 @@ def test_a_known_subjects_goals_survive_a_selection_that_could_not_run_and_the_r
     ]
     # An empty turn selects nothing by design: that is no gap.
     assert recall_summary._LIMIT_PROFILES_UNREAD not in recall_summary.project(empty_turn).get("limits", [])
+
+
+@pytest.mark.parametrize("workspace", [None, "atlas"], ids=["no project", "a project with no profile page"])
+def test_a_vault_without_profile_pages_answers_a_turn_with_no_goals_not_a_failure(profiles_vault, workspace) -> None:
+    _registry(profiles_vault, ATLAS)
+    for page in (profiles_vault / PROFILES).glob("*.md"):
+        page.unlink()
+    _refresh(profiles_vault)
+
+    packet = _activate(profiles_vault, GAMES_TURN, workspace=workspace)
+
+    assert packet["domain_profiles"]["state"] == "empty"
+    assert not any("topic profiles" in limit for limit in packet.get("limits") or ())
+
+
+def test_a_door_that_recomposes_the_reply_keeps_an_empty_turn_free_of_the_unread_topics_limit() -> None:
+    served_unselected = {"state": "ready", "selection": "none", "profiles": [{"domain": "cooking"}]}
+
+    empty_turn = {"domain_profiles": served_unselected, "limits": [], "user_summary": "Memory found goals."}
+    read_turn = {**empty_turn, "limits": [recall_summary._LIMIT_PROFILES_UNREAD]}
+
+    assert recall_summary.attached_empty_turn(empty_turn)
+    assert not recall_summary.attached_empty_turn(read_turn)

@@ -693,7 +693,6 @@ def working_subjects(root: Path, *, repository: str | None, workspace: str | Non
     )
 
 
-
 class _Adapter(registry.FixedPackAdapter):
     """The fixed-pack grammar plus the domain view and the save-time findings."""
 

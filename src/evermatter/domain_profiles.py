@@ -290,7 +290,7 @@ def compile_block(
         used += cost
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
-    if block["state"] == "empty" and reading.evidence == domain_profile_selection.NONE and turn.strip():
+    if block["state"] == "empty" and reading.evidence == domain_profile_selection.NONE and reading.subjects and turn.strip():
         # Only the subject's domains were read and none served a line: the turn's own profiles stay unknown.
         block = _empty("unavailable")
         _pin(root, caller, block, [])

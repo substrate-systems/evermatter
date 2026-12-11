@@ -336,9 +336,7 @@ def note_withheld_pages(command_name, result, vault_root):
         out = {**result, "generation": {**result["generation"], "collection_store": activation_result.UNAVAILABLE}}
         # The stamp lands after the leaf's attach, so `limits` and `user_summary`
         # are recomposed here.
-        recall_summary.attach(
-            out, empty_turn=out.get("user_summary") == recall_summary._ABSTAINED["empty_turn"]
-        )
+        recall_summary.attach(out, empty_turn=recall_summary.attached_empty_turn(out))
         if "map" in out and isinstance(out.get("budget"), dict):
             out["budget"] = {**out["budget"], "serialized_chars": context_views.serialized_chars(out)}
         return out

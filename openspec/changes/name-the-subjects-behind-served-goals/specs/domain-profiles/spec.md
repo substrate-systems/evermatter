@@ -101,10 +101,15 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **WHEN** a non-empty turn carries a `workspace` that equals a registered project key, the project's domain has a visible profile page, and neither selection reading can run
 - **THEN** `selection` is `none`, the block is `ready`, and the project's profile is served
 
+#### Scenario: A known subject whose profile admits no line stays unknown
+
+- **WHEN** a non-empty turn carries a known project, neither selection reading can run, and the project's visible profile page admits no line
+- **THEN** the block is `unavailable`, not `empty`
+
 #### Scenario: The reply says the turn's own topics were not read
 
 - **WHEN** the block is `ready` with `selection` `none` for a non-empty turn, whether the profile is served or `unchanged`
-- **THEN** `limits` states that the turn's own topics were not checked and only the project's goals are shown
+- **THEN** `limits` states that the turn's own topics were not checked and only the project's goals were looked up
 - **AND** an empty turn adds no such limit
 
 ## ADDED Requirements
