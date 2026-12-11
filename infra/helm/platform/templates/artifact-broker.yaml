@@ -150,7 +150,7 @@ spec:
           port: 8767
     {{- else if .Values.artifactBroker.cellIds }}
     - from:
-        {{- /* A listed cell's namespace carries either prefix, and the chart cannot know which one cellctl stored, so each cell gets one peer per prefix. */}}
+        {{- /* Cell namespace readers accept either prefix, so each listed cell gets one peer per prefix. */}}
         {{- range .Values.artifactBroker.cellIds }}
         - namespaceSelector:
             matchLabels:

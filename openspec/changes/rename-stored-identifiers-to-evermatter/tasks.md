@@ -37,11 +37,9 @@
   - [x] 6.2.2 Accept both image-family predicate types in the release verifier, the admission policies and the chart profile, and keep the signer on the old type.
   - [ ] 6.2.3 Flip the signer to `https://evermatter.ai/attestations/image-family/v1` only when three things hold: the release verifier image that the platform values pin accepts a repeated `--predicate-type`; a real-cluster admission run admits an image whose only attestation carries the new type; and the same commit makes the new type `familyPredicateType` and moves it last in `acceptedFamilyPredicateTypes`.
   - [ ] 6.2.4 After the release that serves `evermatter_executor_*` is live, drop `exomem` from the protected executor alerts' name pattern.
-- [x] 6.3 Keep cell namespaces, secrets and cellctl tables under their names, and read each cell's namespace from its row so that no reader builds it.
+- [x] 6.3 Keep cell namespaces, secrets and cellctl tables under their names.
   - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.
-  - [x] 6.3.2 Read each cell's namespace from the stored column (Substrate migration and grant) at every cellctl create and lookup site, with an empty value meaning `exo-cell-`. A later change that picks a new prefix ships the writer.
-  - [x] 6.3.3 Move the memory-health template, the operator runbooks and the rehearsal harness to the stored name, and document `IDENTITY_CONFLICT`.
-    The key custody namespace count and the media pod listing read both prefixes. The per-cell commands that name `exo-cell-$CELL_ID` in the dedicated-host, node-loss, operator-access, operator-import, operator-restore and media-edge runbooks move to the stored name.
+  - [x] 6.3.2 Document `IDENTITY_CONFLICT` and how to clear each of its causes in the platform deploy runbook.
 
 ## 7. Compatibility window (optional for archive)
 

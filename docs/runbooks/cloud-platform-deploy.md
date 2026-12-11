@@ -1184,7 +1184,7 @@ These are the causes:
 
 3. If both namespaces exist, list the claims and pods in each: `kubectl -n "<name>" get persistentvolumeclaim,pods`.
 4. If `exo-cell-$CELL_ID` holds the cell's `cell-data` claim, delete `evm-cell-$CELL_ID`. Delete it only when it holds no claim and no pod.
-5. If `evm-cell-$CELL_ID` holds the claim, stop. Find the cell's data first, as "Row error codes" in [Cloud node loss](cloud-node-loss.md#row-error-codes) says.
+5. If `evm-cell-$CELL_ID` holds the claim, stop and escalate. No procedure moves a cell between names.
 6. If a namespace has no label for the cell, or a volume does not match, stop. Find the cell's data first, as step 5 says. Never relabel to clear the code.
 7. After you remove the cause, raise the row's generation so that cellctl looks at the cell again. Only the control database's owner can do this, and it is a production write: run it only with that authority.
 
