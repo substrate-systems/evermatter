@@ -128,7 +128,7 @@ The passage counts against the task-context allowance, which already excludes th
 
 The passage outranks the other leads because the step fires only when a recording clears the reading's threshold within the lead limit and a compiled page vouches for it. The passage then holds what the turn asks and the page leaves out. `cited_recording.evicted` names each lead that the room did not hold while the passage was seated. When even the cut matched line does not fit, no item carries the passage, the outcome is `left_out`, and the block reports `budget`. So `limits` says that more matched than the reply could hold.
 
-The compact reply keeps `recording_passage` on its item through `recall_summary.ITEM_KEEP`. That one key is added with the agreement of the change that owns that file.
+The compact reply keeps `recording_passage` on its item through `recall_summary.ITEM_KEEP`. Without that key, the compact reply drops the passage and keeps only the outcome in its diagnostics part.
 
 ### D11. Access and the final guard
 

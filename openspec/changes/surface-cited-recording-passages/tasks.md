@@ -32,7 +32,7 @@
 - [x] 4.8 Seat the carrier and the matched line, cut to the carrier's size, after the selected methods. Grow the passage into the room left before other links. Name every evicted lead.
 - [x] 4.9 Pass the recording's `extracted_by`, `speaker_verification` and `asr_language` through, and say that the lines come from a machine transcript.
 - [x] 4.10 Make `pin` and the final guard recheck the recording with its carrier. Record the recording in the reply's reach and in the served context.
-- [ ] 4.11 Keep `recording_passage` among the compact reply's lead keys in `recall_summary.ITEM_KEEP`. Land it after the agenda change that owns that file, or within it by agreement.
+- [x] 4.11 Keep `recording_passage` among the compact reply's lead keys in `recall_summary.ITEM_KEEP`.
 
 ## 5. Recall proof
 
@@ -46,6 +46,6 @@
 
 ## 6. Delivery
 
-- [ ] 6.1 Extend the user note to recall.
+- [x] 6.1 Extend the user note to recall.
 - [ ] 6.2 Get an independent review, then merge and release.
 - [ ] 6.3 After the release, archive this change with `openspec archive`, which synchronises the specs.

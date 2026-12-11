@@ -161,7 +161,11 @@ def test_a_page_past_the_lead_limit_is_brought_in_with_its_recordings_passage(
     opened = commands.op_read_memory(vault, path=RECORDING, offset=passage["offset"])
     assert opened["body"].startswith(passage["text"])
 
-    # The compact reply keeps the outcome in its diagnostics part, and the served context credits a later read.
+    # The compact reply carries the passage on its lead and the outcome in its diagnostics part.
+    compact = recall_summary.project(packet, "compact")
+    compact_leads = {item.get("ref"): item for item in compact["task_context"]["candidates"]}
+    assert compact_leads[served[NOTE]["ref"]]["recording_passage"]["text"] == passage["text"]
+    # The served context credits a later read.
     full = recall_summary.project(packet, "full")
     assert full["diagnostics"]["blocks"]["task_context"]["fields"]["cited_recording"]["outcome"] == "brought_in"
     recorded = served_context.metadata(packet)["task_context"]["candidates"]
