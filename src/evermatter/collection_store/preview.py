@@ -305,6 +305,37 @@ def store_notice(vault_root, authorize_path):
     return lambda path: owner or (path is not None and authorize_path(path))
 
 
+def keep_unserved_notices(sent, released, vault_root):
+    """Keep the owner's inventory row for each store collection that this process cannot reach.
+
+    A release pass withholds every path that the store owns while the store cannot decide it, a store
+    collection's manifest included. Without this, the row that `store_notice` grants the owner is lost, and
+    the collection reads as absent. The row names the manifest path with fixed texts. Only an owner with
+    unrestricted content access keeps it, as `egress._unplaced` keeps an unreadable page; anyone else
+    hears nothing.
+    """
+    if not isinstance(sent, Mapping) or not isinstance(released, Mapping):
+        return released
+    rows, kept = sent.get("unreadable_manifests"), released.get("unreadable_manifests")
+    if not isinstance(rows, list) or not isinstance(kept, list) or len(kept) >= len(rows):
+        return released
+    named = {row.get("path") for row in kept if isinstance(row, Mapping)}
+    withheld = [row for row in rows if isinstance(row, Mapping) and row.get("path") not in named
+                and row.get("error_code") == collections.STORE_UNAVAILABLE and row.get("message") == UNSERVED]
+    if not withheld:
+        return released
+    from ..governance import raw_protection
+    from ..governance.egress import unrestricted_content_access
+    from ..governance.principal import effective_principal
+
+    who = effective_principal()
+    if not (raw_protection.is_owner(who) and unrestricted_content_access(Path(vault_root), who)):
+        return released
+    restored = {row.get("path") for row in withheld}
+    return {**released, "unreadable_manifests": [
+        row for row in rows if isinstance(row, Mapping) and row.get("path") in named | restored]}
+
+
 def pages_unavailable(vault_root):
     """Whether the store refused a request of this command and this caller may be told its pages were withheld.
 

@@ -68,6 +68,7 @@ from ..collection_store.preview import (
     Batch,
     bound_writer,
     canonical_read,
+    keep_unserved_notices,
     note_checked_hash,
     projection_decision,
 )
@@ -7279,6 +7280,8 @@ def postfilter(
     ):
         request_budget.checkpoint()
         value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
+        # The walk withholds a store path that the store cannot decide; the owner's notice of an unreachable collection stays.
+        value = keep_unserved_notices(result, value, vault_root)
         if command_name == "record_memory":
             from ..record_governance import finish_query_fragment
 

@@ -177,6 +177,27 @@ def test_a_withheld_selection_without_a_service_is_indistinguishable_from_missin
     assert {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*.md")} == before
 
 
+def test_the_owners_inventory_names_a_store_collection_that_no_service_serves(tmp_path, monkeypatch):
+    """Defect: the release pass withheld every path that the store owns while no service served it, the store
+    collection's manifest included, so the owner's inventory through a tool named neither the collection nor an
+    error."""
+    root = _served_vault(tmp_path, monkeypatch)
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert offline_create(root, tmp_path / "c.md", manifest_path(), why="new store collection") == 0
+        inventory = call(root, "record_memory", action="inspect")
+        with request_scope(OWNER):
+            leaf = record_governance.inventory_collections(root)
+            again = egress.postfilter("record_memory", inventory, root)  # the MCP layer's second pass
+        with request_scope(RequestPrincipal(audience_id="external-agent", surface="mcp")):
+            other = egress.postfilter("record_memory", leaf, root)
+
+    assert [(row["path"], row["error_code"]) for row in inventory["unreadable_manifests"]] == [
+        (manifest_path(), "COLLECTION_STORE_UNAVAILABLE")]
+    assert again == inventory
+    # Anyone else hears that the collection is absent.
+    assert other["unreadable_manifests"] == []
+
+
 def test_public_progress_review_compares_file_intent_with_canonical_outcomes(service):
     """A review must reach canonical rows even when its Planning selector lives in files."""
     import yaml
