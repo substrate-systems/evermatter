@@ -18,7 +18,7 @@ Each one is stored in users' notes, on their machines or in live Cloud resources
 - **Reference scheme.** New references and MCP resources use `evermatter://`. Every `exomem://` reference keeps resolving forever.
 - **Python package.** The import package becomes `evermatter`. An `exomem` alias package keeps the same module objects and `python -m exomem` working through the compatibility window.
 - **Machine-local state.** An explicit command renames the state directory, the mode config and the import journals. Readers fall back to the old paths until then.
-- **Cloud infrastructure.** Images, their provenance assets, the image-family predicate type and the product metrics move, and new resources take the new name. Existing labels, the four scheduler metric names, the Helm release, host units, namespaces, secrets and cellctl tables keep their names, because stored objects, immutable selectors or a contract fix them. Each kept name moves only through its own change: a fleet rebuild that recreates every cell for labels, the Helm release and host units, and a schedules v2 contract for the scheduler metrics.
+- **Cloud infrastructure.** Images, their provenance assets, the image-family predicate type and the product metrics move. Existing labels, the four scheduler metric names, the Helm release, host units, cell namespaces (new cells included), secrets and cellctl tables keep their names, because stored objects, immutable selectors or a contract fix them. Each kept name moves only through its own change: a fleet rebuild that recreates every cell for labels, the Helm release and host units, and a schedules v2 contract for the scheduler metrics.
 
 ## Capabilities
 
