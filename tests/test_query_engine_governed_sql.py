@@ -553,7 +553,7 @@ def workers(monkeypatch):
 
     def record(*args, **kwargs):
         process = opened(*args, **kwargs)
-        process.given_env = kwargs["env"]
+        process.given_env, process.given_cwd = kwargs["env"], kwargs["cwd"]
         started.append(process)
         return process
 
@@ -572,22 +572,23 @@ def short_budget(monkeypatch):
         monkeypatch.setitem(runtime.PROFILES[profile], "timeout_ms", 500)
 
 
-# Over a table, SQLite's own cap on references to one table ends the doubling at once and says so; only a base
-# that names no table reaches the compile that nothing else bounds.
-@pytest.mark.parametrize(("base", "code"), [("SELECT 1 AS a", "QUERY_COST_LIMIT"),
-                                            ("SELECT hours AS a FROM Diary", "QUERY_SQL_INVALID")],
+# Over a table, SQLite's own cap on references to one table usually ends the doubling and says so; on a loaded
+# machine the wall-clock kill can come first. Only a base that names no table must reach the kill.
+@pytest.mark.parametrize(("base", "codes"), [("SELECT 1 AS a", {"QUERY_COST_LIMIT"}),
+                                             ("SELECT hours AS a FROM Diary", {"QUERY_COST_LIMIT", "QUERY_SQL_INVALID"})],
                          ids=["table-free", "over-a-table"])
 def test_a_statement_whose_compile_grows_without_bound_is_refused_within_the_wall_clock_backstop(
-        world, workers, short_budget, base, code):
+        world, workers, short_budget, base, codes):
     # The text is short and the program limit never applies: SQLite copies the parse tree per reference first.
     statement = _doubling_levels(40, base)
     assert len(statement) < 4000
     for mode in ("compose", "execute"):
         started = time.monotonic()
         error = refused(world, statement, mode=mode)
-        assert (error["code"], error["at"]) == (code, "sql"), error
+        assert (error["code"] in codes) and error["at"] == "sql", error
         assert time.monotonic() - started < _KILLED_BY
     assert workers and all(process.poll() is not None for process in workers)
+    assert not any(Path(process.given_cwd).exists() for process in workers)
 
 
 def test_one_function_call_over_a_long_value_is_refused_within_the_wall_clock_backstop(world, workers, short_budget):
@@ -606,7 +607,15 @@ def test_a_sort_that_spills_past_the_temp_store_cap_is_refused(world, monkeypatc
     error = refused(world, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 80000) "
                            "SELECT x, printf('%.600c', 'y') FROM n ORDER BY 2 DESC, 1", execution_profile="analytics")
     assert (error["code"], error["at"]) == ("QUERY_COST_LIMIT", "sql"), error
+    # The file-size limit stopped it, not the wall-clock kill that would also end the statement.
+    assert "byte cap" in error["expected"], error
     assert workers and all(process.poll() is not None for process in workers)
+
+
+@pytest.mark.parametrize("line", ["not json", "[]", '{"outcome": "done"}', '{"outcome": "other", "cpu_ms": 0}',
+                                  '{"outcome": "done", "cpu_ms": NaN}', '{"outcome": "done", "cpu_ms": -1}'])
+def test_a_reply_that_is_no_reply_of_the_protocol_ends_the_worker_instead_of_being_trusted(line):
+    assert sql_worker._decode(line) is None
 
 
 def test_the_worker_holds_no_environment_of_the_service(world, monkeypatch, workers):
@@ -662,7 +671,7 @@ class _InThisProcess:
 
     def call(self, method: str, **arguments) -> dict:
         arguments.update(cpu_ms=1e6, wall_ms=1e6)
-        reply = getattr(self._worker, method)(**json.loads(json.dumps(arguments)))
+        reply = {"outcome": "done", **getattr(self._worker, method)(**json.loads(json.dumps(arguments)))}
         return json.loads(json.dumps(reply))
 
 

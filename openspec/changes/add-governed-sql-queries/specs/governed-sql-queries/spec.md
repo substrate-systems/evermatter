@@ -163,12 +163,12 @@ The call, its copy included, SHALL be checked against the profile's CPU deadline
 
 ### Requirement: A hard time bound gates the default
 
-The progress handler cannot stop a statement's compile, one function call over a long value, or a sort's spill. The system SHALL compile and run each caller's statement in a child process with its own temporary directory and a wall-clock kill at the profile's backstop plus a short kill grace. The child SHALL have file-size and address-space limits where the platform enforces them. The mode SHALL NOT default to on on a platform where it cannot enforce them.
+The progress handler cannot stop a statement's compile, one function call over a long value, or a sort's spill. Each caller's statement SHALL compile and run in a child process with its own temporary directory and a wall-clock kill at the profile's backstop plus a short grace, and the wait for a killed child SHALL be bounded. The child SHALL have file-size and address-space limits where the platform enforces them. The mode SHALL NOT default to on where it cannot.
 
 #### Scenario: A statement that only a function call or a spill can slow
 
 - **WHEN** a statement spends its time in one function call over a long value, in a sort's spill, or in compiling nested common table expressions
-- **THEN** the call returns `QUERY_COST_LIMIT` within the backstop plus the kill grace and no child process outlives the call
+- **THEN** the call returns `QUERY_COST_LIMIT` within the backstop plus the kill grace and a bounded teardown, and no child process outlives the call
 
 ### Requirement: Cached copies never outlive their basis
 

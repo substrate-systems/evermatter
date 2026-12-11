@@ -447,7 +447,7 @@ def discover(found: Catalogue, statement: str, worker: sql_worker.Worker) -> Dis
     while True:
         reply = worker.call("compile", statement=statement,
                             tables={table: [column.name for column in found.columns(table)] for table in found.tables})
-        if reply.get("memory"):
+        if reply.get("too_large"):
             raise _program_too_large()
         message = reply.get("failure")
         if message is None:
@@ -555,6 +555,9 @@ def run(writer, raw, *, production: bool) -> dict:
             raise sql_copy.refusal_at_sql("QUERY_RESULT_TOO_LARGE", "the reply exceeds the result size cap",
                                           "Select fewer or shorter columns, or add LIMIT.")
         return reply
+    except sql_worker.WorkerUnavailable as unavailable:
+        raise _refuse("QUERY_UNAVAILABLE", "sql", "the service to start its SQL worker process",
+                      "Retry the call later; the service could not start the process that runs SQL.") from unavailable
     except sql_worker.WorkerLimit as limit:
         raise sql_copy.cost_limit("the statement ran past the profile's wall-clock, CPU or memory bound",
                                   profile=limits.profile) from limit
@@ -624,11 +627,11 @@ def _statement(worker: sql_worker.Worker, sandbox, names: Catalogue, found: Disc
         "temp_bytes": limits.max_temp_bytes,
     }
     reply = worker.call("execute", job=job)
-    if "refusal" in reply:
-        if reply["refusal"]["kind"] == "program":
+    if reply["outcome"] == "refused":  # nosemgrep: ep-lexical-intent -- a tag of this module's own worker protocol
+        if reply["refusal"]["kind"] == "program":  # nosemgrep: ep-lexical-intent -- same closed protocol
             raise _program_too_large()
         raise sql_worker.refusal_of(reply["refusal"], limits.profile)
-    return reply["result"] if "result" in reply else {"plan": reply["plan"]}
+    return reply["answer"]
 
 
 def _sources(found: Discovery, copied: dict | None = None) -> list[dict]:

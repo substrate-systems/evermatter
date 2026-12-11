@@ -36,9 +36,15 @@ from .wire import wire_bytes
 ADDRESS_SPACE_BYTES = 1024 * policy.MIB
 #: How long the parent waits past the call's own wall deadline for the worker's refusal before it kills the worker.
 KILL_GRACE_SECONDS = 0.25
+#: How long the parent waits for a killed worker to leave before it goes on.
+TEARDOWN_SECONDS = 1.0
 _POLL_SECONDS = 0.05
 #: VM instructions between deadline checks inside one statement: about a millisecond of SQLite work.
 PROGRESS_PERIOD = 200_000
+
+
+class WorkerUnavailable(Exception):
+    """The worker process could not start, so the call cannot run: a service fault, not a cost."""
 
 
 class WorkerLimit(Exception):
@@ -63,7 +69,6 @@ class Worker:
         self._process: subprocess.Popen | None = None
         self._replies: queue.Queue = queue.Queue()
         self._reader: threading.Thread | None = None
-        self.limited: frozenset[str] = frozenset()
 
     def __enter__(self) -> Worker:
         return self
@@ -87,12 +92,17 @@ class Worker:
         env = {name: os.environ[name] for name in ("SYSTEMROOT", "LD_LIBRARY_PATH") if name in os.environ}
         env.update(PYTHONPATH=str(Path(__file__).resolve().parents[2]), TMPDIR=str(spill), SQLITE_TMPDIR=str(spill),
                    TMP=str(spill), TEMP=str(spill))
-        isolation = ({"start_new_session": True} if os.name == "posix"
-                     else {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)})
-        self._process = subprocess.Popen(
-            [sys.executable, "-P", "-s", "-m", __spec__.name], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=env, cwd=self._directory.name, text=True, encoding="utf-8",
-            bufsize=1, **isolation)
+        # A new session (POSIX) or process group (Windows, with no console window) lets the parent end the whole tree.
+        isolation = ({"start_new_session": True} if os.name == "posix" else
+                     {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                      | getattr(subprocess, "CREATE_NO_WINDOW", 0)})
+        try:
+            self._process = subprocess.Popen(
+                [sys.executable, "-P", "-s", "-m", __spec__.name], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, env=env, cwd=self._directory.name, text=True, encoding="utf-8",
+                bufsize=1, **isolation)
+        except OSError as error:
+            raise WorkerUnavailable(str(error)) from error
         self._reader = threading.Thread(target=self._read, args=(self._process.stdout,), daemon=True,
                                         name="sql-worker-reader")
         self._reader.start()
@@ -100,10 +110,8 @@ class Worker:
 
         reply = self.call("start", address_space=ADDRESS_SPACE_BYTES, file_bytes=self._limits.max_temp_bytes,
                           pragmas=list(store_connection.QUERY_MEMORY_PRAGMAS))
-        if reply.get("started") is not True:
-            raise WorkerLimit("died")
-        #: The resource limits the operating system accepted for the worker; a platform without them has the wall-clock kill alone.
-        self.limited: frozenset[str] = frozenset(reply["limited"])
+        if reply["outcome"] != "done":  # nosemgrep: ep-lexical-intent -- a tag of this module's own worker protocol
+            raise WorkerUnavailable("the worker did not start")
 
     def _read(self, stream) -> None:
         try:
@@ -141,10 +149,16 @@ class Worker:
             if line is None:
                 self.kill()
                 raise WorkerLimit("died")
-            reply = json.loads(line)
-            self._deadline.charge_cpu(reply.get("cpu_ms", 0.0))
-            if "crash" in reply:
-                raise RuntimeError(f"the SQL worker failed: {reply['crash']}")
+            reply = _decode(line)
+            if reply is None:
+                self.kill()
+                raise WorkerLimit("died")
+            self._deadline.charge_cpu(reply["cpu_ms"])
+            # nosemgrep: ep-lexical-intent -- the tags are this module's own worker protocol, a closed set
+            if reply["outcome"] == "memory":
+                raise WorkerLimit("memory")
+            if reply["outcome"] == "crash":  # nosemgrep: ep-lexical-intent -- same closed protocol
+                raise RuntimeError(f"the SQL worker failed: {reply['message']}")
             return reply
 
     def kill(self) -> None:
@@ -155,20 +169,42 @@ class Worker:
         process, self._process = self._process, None
         if process is not None:
             _terminate(process)
-            process.wait()
+            # The call may run on the store thread, so the wait for the process to leave is bounded. A process that
+            # does not leave in time is already killed, and the operating system reaps it.
+            try:
+                process.wait(timeout=TEARDOWN_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass
             for stream in (process.stdin, process.stdout):
                 try:
                     stream.close()
                 except (OSError, ValueError):
                     pass
             if self._reader is not None:
-                self._reader.join(timeout=1)
+                self._reader.join(timeout=0.2)
         if self._directory is not None:
             try:
                 self._directory.cleanup()
             except OSError:
                 shutil.rmtree(self._directory.name, ignore_errors=True)
             self._directory = None
+
+
+def _decode(line: str) -> dict | None:
+    """The worker's reply, or None when it is no reply of the protocol: the parent trusts nothing it sends."""
+    try:
+        reply = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(reply, dict) or reply.get("outcome") not in _OUTCOMES:
+        return None
+    cpu = reply.get("cpu_ms")
+    if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) or not math.isfinite(cpu) or cpu < 0:
+        return None
+    return reply
+
+
+_OUTCOMES = frozenset({"done", "refused", "memory", "crash"})
 
 
 def _terminate(process: subprocess.Popen | None) -> None:
@@ -212,26 +248,23 @@ class _Clock:
         return self.used_ms() >= self.cpu_ms or (time.monotonic() - self._wall) * 1000 >= self.wall_ms
 
 
-def _limit_resources(address_space: int, file_bytes: int) -> list[str]:
-    """Limit this process where the platform allows it; the names of the limits that took hold."""
+def _limit_resources(address_space: int, file_bytes: int) -> None:
+    """Limit this process where the platform allows it; without them the parent's wall-clock kill is the bound."""
     try:
         import resource
-    except ImportError:  # no POSIX resource limits: the parent's wall-clock kill is the bound
-        return []
-    applied = []
-    for name, value in (("address_space", address_space), ("file_size", file_bytes)):
-        limit = getattr(resource, "RLIMIT_AS" if name == "address_space" else "RLIMIT_FSIZE", None)
+    except ImportError:
+        return
+    for name, value in (("RLIMIT_AS", address_space), ("RLIMIT_FSIZE", file_bytes)):
+        limit = getattr(resource, name, None)
         if limit is None:
             continue
         try:
             resource.setrlimit(limit, (value, value))
         except (ValueError, OSError):
             continue
-        applied.append(name)
     # A write past the file-size limit then fails with an error that SQLite reports, not a signal that ends the worker.
     if hasattr(signal, "SIGXFSZ"):
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-    return applied
 
 
 def _cost(why: str) -> dict:
@@ -257,12 +290,12 @@ class _Worker:
         self.pragmas: list[str] = []
 
     def start(self, *, address_space, file_bytes, pragmas, **_clock) -> dict:
-        limited = _limit_resources(address_space, file_bytes)
+        _limit_resources(address_space, file_bytes)
         self.pragmas = pragmas
         conn = self.discovery = sqlite3.connect(":memory:", isolation_level=None)
         policy.strict_names(conn)
         self.defaults = tuple((category, conn.getlimit(category)) for category, _ in policy.DISCOVERY_LIMITS)
-        return {"started": True, "limited": limited}
+        return {}
 
     def ddl(self, *, sql: str, **_clock) -> dict:
         """One CREATE TABLE of the catalogue, which is no caller's text, so the statement bounds lift."""
@@ -280,7 +313,7 @@ class _Worker:
             cursor = conn.execute("EXPLAIN " + statement)
             program, width = cursor.fetchall(), len(cursor.description)
         except MemoryError:
-            return {"memory": True}
+            return {"too_large": True}
         except (sqlite3.Error, sqlite3.Warning) as error:
             return {"failure": str(error), "denied": denied[:1]}
         finally:
@@ -298,9 +331,9 @@ class _Worker:
         try:
             return self._execute(job, clock)
         except _Refused as refused:
-            return {"refusal": refused.payload}
+            return {"outcome": "refused", "refusal": refused.payload}
         except MemoryError:
-            return {"refusal": {"kind": "program"}}
+            return {"outcome": "refused", "refusal": {"kind": "program"}}
 
     def _execute(self, job: dict, clock: _Clock) -> dict:
         conn = sqlite3.connect(job["path"], isolation_level=None)
@@ -385,8 +418,8 @@ class _Run:
         try:
             if self.job["mode"] == "explain":
                 plan = conn.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
-                return {"plan": [{"id": row[0], "parent": row[1], "detail": row[3]} for row in plan]}
-            return {"result": self._rows(statement)}
+                return {"answer": {"plan": [{"id": row[0], "parent": row[1], "detail": row[3]} for row in plan]}}
+            return {"answer": self._rows(statement)}
         except MemoryError:
             raise
         except sqlite3.Error as error:
@@ -440,15 +473,17 @@ class _Run:
 
 
 def serve(requests, replies) -> None:
-    """Answer requests until the parent closes the stream."""
+    """Answer requests until the parent closes the stream. Every reply names its outcome and the CPU it cost."""
     worker = _Worker()
     for line in requests:
         request = json.loads(line)
         clock = _Clock(0, 0)
         try:
-            reply = getattr(worker, request["method"])(**request["arguments"])
+            reply = {"outcome": "done", **getattr(worker, request["method"])(**request["arguments"])}
+        except MemoryError:
+            reply = {"outcome": "memory"}
         except Exception as error:  # noqa: BLE001 - the parent reports a worker that fails, with this text
-            reply = {"crash": f"{type(error).__name__}: {error}"}
+            reply = {"outcome": "crash", "message": f"{type(error).__name__}: {error}"}
         reply["cpu_ms"] = clock.used_ms()
         replies.write(json.dumps(reply) + "\n")
         replies.flush()

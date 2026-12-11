@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -92,7 +93,8 @@ class Deadline:
 
     def charge_cpu(self, ms: float) -> None:
         """Count CPU that a worker process spent for this call, which the thread's own clock does not see."""
-        self._cpu -= ms / 1000
+        if math.isfinite(ms) and ms > 0:
+            self._cpu -= ms / 1000
 
     def release_checkpoint(self):
         """Keep release checks within the same deadline as the query that produced the result."""
