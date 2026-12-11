@@ -1629,6 +1629,10 @@ class _LinkProjector:
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
             for item in value:
                 self._link_values(item, spec.items, values)
+        elif spec.type == "object" and isinstance(value, Mapping):
+            for name, member in spec.properties.items():
+                if name in value:
+                    self._link_values(value[name], member, values)
         elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
             values[raw] = None
 
@@ -1686,12 +1690,15 @@ class _LinkProjector:
 
     @staticmethod
     def carries_links(spec: collections.FieldSpec) -> bool:
-        """Whether projection can withhold this field's values: a link, or an array of them."""
+        """Whether projection can withhold this field's values: a link, or an array or object that holds one."""
         return spec.type == "link" or (
             spec.type == "array" and spec.items is not None and _LinkProjector.carries_links(spec.items)
-        )
+        ) or (spec.type == "object" and any(_LinkProjector.carries_links(member)
+                                             for member in spec.properties.values()))
 
-    def _project_value(self, value: Any, spec: collections.FieldSpec, holder: str | int | None = None) -> Any:
+    def _project_value(
+        self, value: Any, spec: collections.FieldSpec, holder: str | int | None = None, *, in_object: bool = False
+    ) -> Any:
         """`value` as this reader may see it; `holder`, the field or column that holds it, is noted when
         a value is withheld unchecked or shown as text that names no page.
 
@@ -1706,11 +1713,31 @@ class _LinkProjector:
         if not self.carries_links(spec):
             return value
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
+            element = spec.items
+            while element.type == "array" and element.items is not None:
+                element = element.items
+            # Projection through an object must preserve the stored null positions of its values.
+            keep_nulls = in_object or element.type == "object"
             return [
                 result
                 for item in value
-                if (result := self._project_value(item, spec.items, holder)) is not None
+                if (result := self._project_value(item, spec.items, holder, in_object=in_object)) is not None
+                or (item is None and keep_nulls)
             ]
+        if spec.type == "object" and isinstance(value, Mapping):
+            # A member that holds links is projected as a top-level field is: a withheld page leaves the
+            # member out, so the object reads like one saved without it. Its other members stay as stored.
+            projected = dict(value)
+            for name, member in spec.properties.items():
+                original = projected.get(name)
+                if original is None or not self.carries_links(member):
+                    continue
+                result = self._project_value(original, member, holder, in_object=True)
+                if result is None or (member.type == "array" and original and result == []):
+                    projected.pop(name)
+                else:
+                    projected[name] = result
+            return projected
         if spec.type != "link" or type(value) is not str:
             return value
         if self._allowed(value):
