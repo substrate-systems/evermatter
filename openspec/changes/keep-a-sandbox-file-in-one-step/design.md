@@ -19,7 +19,7 @@ An agent on a sandboxed client holds many of its files only as paths on disk. Th
 ## Non-goals
 
 - A parts send or a served sender on a Cloud cell; the gateway serves neither yet.
-- Any change to how `upload_files`, the held-upload sequence, or the send page behave, with one exception. The tool descriptions change: `save_source` and `save_evidence` name `upload` for one file on disk, and `upload_files` names itself for several files or an archive import. The exception is the closing clause of `redeem_step`, which tells the agent to report only whether the file is saved. That clause also reaches the Evidence destination reply of `upload_files`.
+- Any change to how `upload_files`, the held-upload sequence, or the send page behave, with two exceptions. The tool descriptions change: `save_source` and `save_evidence` name `upload` for one file on disk, and `upload_files` names itself for several files or an archive import. The first exception is the closing clause of `redeem_step`, which tells the agent to report only whether the file is saved. That clause also reaches the Evidence destination reply of `upload_files`. The second is the send page's answer for a save that committed with its reply withheld, which the keyed arrival save now reports as `committed`: the page says the file is saved and that where it was filed is not known yet.
 - A no-shell path; the page link remains the fallback for the Evidence lane.
 - More than one file per `upload`.
 

@@ -125,7 +125,7 @@ When a Source-bound ticket's send is held, the server SHALL save the held bytes 
 
 ### Requirement: A committed arrival save answers saved
 
-An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, also when its reply was withheld or `write_intake_kept.commit_answer` reads its refusal as committed; its status SHALL then read `saved` with `receipt: pending` until the receipt is known. A refusal that kept its input but committed nothing SHALL NOT answer saved. An uncertain outcome SHALL answer "Whether it was saved is not known yet." with HTTP 202, and so SHALL a refusal that `commit_answer` cannot settle, such as a commit that may have left parts unapplied.
+An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, also when its reply was withheld or `commit_answer` reads its refusal as committed; its status SHALL then read `saved` with `receipt: pending` until the receipt is known. A kept refusal that committed nothing SHALL NOT answer saved. An uncertain outcome, or a refusal that `commit_answer` cannot settle, SHALL answer "Whether it was saved is not known yet." with HTTP 202.
 
 #### Scenario: A committed save whose reply was withheld
 
