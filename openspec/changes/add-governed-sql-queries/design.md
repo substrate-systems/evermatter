@@ -124,7 +124,7 @@ These functions are excluded by name:
 
 Both the discovery and the sandbox connections turn off SQLite's fallback that reads an unknown double-quoted name as a string literal. A misspelt quoted name therefore fails to compile instead of reading as text. Python's `sqlite3` exposes this switch from Python 3.12. On an older Python the SQL mode returns `QUERY_UNAVAILABLE`, which says so.
 
-The authorizer refuses PRAGMA, ATTACH, DETACH, writes, DDL, transactions and every function outside the allowlist. The sandbox connection runs with `query_only` once the copy finishes. `setlimit` caps string and blob length, SQL length, compound-select terms and expression depth.
+The authorizer refuses PRAGMA, ATTACH, DETACH, writes, DDL, transactions and every function outside the allowlist. The sandbox connection runs with `query_only` once the copy finishes. `setlimit` caps string and blob length, SQL length, compound-select terms, expression depth, the compiled program's size and the `LIKE` pattern's length. A program over its size cap refuses as `QUERY_COST_LIMIT`; a pattern over its cap refuses as `QUERY_SQL_INVALID`, because SQLite reports it as a statement error.
 
 ### 5. Values
 
@@ -160,14 +160,14 @@ SQL has one NULL, so a present null and a missing field both read as NULL. Disco
 
 The existing execution profiles bound a call, the copy included:
 - the CPU deadline;
-- the sandbox's byte cap, which takes the profile's temp-store cap and bounds the copies. SQLite writes a sort's or temporary B-tree's spill to separate temporary files that no per-connection setting bounds, so only the CPU deadline bounds a statement's spill. The JSON grammar's temp cap has the same gap; a sound bound needs the sandbox in a child process with its own temporary directory;
+- the sandbox's byte cap, which takes the profile's temp-store cap and bounds the copies. SQLite writes a sort's or temporary B-tree's spill to separate temporary files that no per-connection setting bounds, so only the CPU deadline, checked between steps, bounds a statement's spill, and the bound is late. The JSON grammar's temp cap has the same gap; a sound bound needs the sandbox in a child process with its own temporary directory;
 - the row-visit bound, charged by the rows that each admitted collection copies.
 
 Interactive is the default. A cold copy's cost grows with rows times columns read, and depends on the encoding and the release kind. A new items collection starts as json-v1, and a summary collection publishes typed-v2. A json-v1 copy decodes each stored row, so it costs more than a typed-v2 copy of the same columns. Mixed release pays the shared admission cost for every row, as the JSON grammar does. The release benchmark reports, for each encoding and release kind, the sizes at which each profile refuses a cold copy. `SELECT *` reads every column, including links and `__ref` columns, which are resolved on every call; the cost refusal then says to name the columns needed. A larger collection, or a cold copy that misses the deadline, needs `execution_profile: "analytics"`. Analytics keeps its limit of one session per store.
 
 Exceeding a bound returns `QUERY_COST_LIMIT` with a change that applies to the call. A statement that passes a bound is told to filter in the statement or read fewer columns. A copy that passes a bound is told to read fewer columns or collections, because a filter cannot shrink the copy. Only a call under interactive is told to use analytics. The refusal names the step that ran out. Assembling and sizing the result count against the query budget. SQL checks expiry after sizing each row and before returning success. A refusal reports no row or step counts and no partial result.
 
-A progress handler on the sandbox enforces the deadline. It covers runaway recursion and cartesian joins too.
+A progress handler on the sandbox checks the deadline between SQLite virtual-machine steps, every 200,000 of them. It covers runaway recursion and cartesian joins. Three paths stay outside it, and no fixed limit bounds them by time. Compiling nested common table expressions grows in time and memory with each level, because SQLite copies the parse tree for each reference before it builds a program, and nothing can interrupt it, in discovery or the sandbox. One function call, such as `instr` or `LIKE` over a long value, is one step. A sort's spill writes to SQLite's temporary directory between checks. The program-size limit bounds program generation only, and the value-length and pattern-length limits cap one call; none bounds the compile's time or memory. The call runs on the vault's store thread, so one statement can delay every store read and write of the vault. A hard bound is a wall-clock kill in a child process with its own temporary directory, covering discovery's compile, the statement and its spill (task 6.1). The wait for the child happens off the store thread. The setting stays off by default in every edition until it exists; an owner who turns it on by hand is not yet warned of the stall risk (task 6.2).
 
 ### 7. Copy cache
 
@@ -226,7 +226,7 @@ The generic skill's Records reference gains a short passage on when to use SQL. 
 
 `query_records` takes the statement as `options.query = {"version": 1, "sql": …}`, without `collection`. A request that also gives `collection` or another query-shaping key or argument is refused with `QUERY_ARGUMENT_CONFLICT`. The refusal says that the statement names its own relations.
 
-The setting `collections.sql_queries` turns the SQL mode off. When it is off, a `sql` key returns `QUERY_UNAVAILABLE`, which names the setting and how to turn it on. It ships off, and a later change turns it on after the real-model agent check passes (the parent's rule that capabilities stay default-off until their gates pass).
+The setting `collections.sql_queries` turns the SQL mode off. When it is off, a `sql` key returns `QUERY_UNAVAILABLE`, which names the setting and how to turn it on. It ships off, and a later change turns it on after the real-model agent check passes and the hard time bound of task 6.1 exists (the parent's rule that capabilities stay default-off until their gates pass).
 
 The sandbox stays SQLite whatever engine holds the store, because it holds copies, so agent SQL keeps one dialect. A Postgres dialect would be a later change with its own governed relations, for example security-barrier views under a role that may only SELECT.
 
