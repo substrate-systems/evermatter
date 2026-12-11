@@ -131,6 +131,11 @@ def test_the_same_turn_without_a_binding_gets_no_profile(profiles_vault, tmp_pat
     assert packet["domain_profiles"]["profiles"] == []
 
 
+def _topics(vault, repository: str) -> tuple[str, ...]:
+    subjects = vocabulary_topics.working_subjects(vault, repository=repository, workspace="repo")
+    return tuple(topic for subject in subjects for topic in subject.topics)
+
+
 def test_the_working_subject_reads_the_registry_once_and_not_again_while_it_is_unchanged(
     profiles_vault, tmp_path, monkeypatch,
 ) -> None:
@@ -146,14 +151,14 @@ def test_the_working_subject_reads_the_registry_once_and_not_again_while_it_is_u
         lambda text, *a, **k: (parsed.append(text) if str(text).startswith("projects:") else None, real(text, *a, **k))[1],
     )
 
-    first = vocabulary_topics.working_subject_topics(profiles_vault, repository=key, workspace="repo")
-    again = vocabulary_topics.working_subject_topics(profiles_vault, repository=key, workspace="repo")
+    first = _topics(profiles_vault, key)
+    again = _topics(profiles_vault, key)
 
     assert len(parsed) == 1
     assert first == again == ("games",)
 
     _write(profiles_vault, REGISTRY, "projects:\n" + ATLAS.replace("cooking", "music"))
-    edited = vocabulary_topics.working_subject_topics(profiles_vault, repository=key, workspace="repo")
+    edited = _topics(profiles_vault, key)
 
     assert len(parsed) == 2
     assert edited == ("music",)
@@ -514,3 +519,108 @@ def test_a_folder_key_listed_on_two_projects_loads_matches_neither_and_the_audit
     assert (finding.category, finding.path) == ("project_binding", project_keys.registry_relpath())
     assert key in finding.detail and "atlas" in finding.detail and "beacon" in finding.detail
     assert "unbind-project" in finding.proposed_fix or "unbind_project" in finding.proposed_fix
+
+
+# --------------------------------------------------------------------------- #
+# Each served profile names the project it came from
+# --------------------------------------------------------------------------- #
+
+
+def _subjects_by_domain(packet: dict) -> dict[str, list[dict[str, str]] | None]:
+    """Each served or omitted entry's `subjects`, or None for an entry that names no project."""
+    block = packet["domain_profiles"]
+    return {entry["domain"]: entry.get("subjects") for entry in (*block["profiles"], *block["omitted"])}
+
+
+def test_a_profile_from_the_requests_repository_names_the_project_and_how_it_was_found(profiles_vault, tmp_path) -> None:
+    _registry(profiles_vault, ATLAS)
+    clone = _clone(tmp_path / "atlas", ATLAS_SSH)
+
+    packet = _activate(profiles_vault, UNRELATED_TURN, repository=_key(clone))
+
+    assert _subjects_by_domain(packet) == {"cooking": [{"label": "Atlas", "how": "repository"}]}
+    assert "subjects" not in packet["domain_profiles"]
+
+
+def test_a_profile_from_the_requests_workspace_key_names_the_project(profiles_vault) -> None:
+    _registry(profiles_vault, ATLAS)
+
+    packet = _activate(profiles_vault, UNRELATED_TURN, workspace="atlas")
+
+    assert _subjects_by_domain(packet) == {"cooking": [{"label": "Atlas", "how": "workspace"}]}
+
+
+def test_a_profile_from_a_listed_folder_key_names_the_project(profiles_vault, tmp_path) -> None:
+    folder = tmp_path / "work"
+    folder.mkdir()
+    key = repository_identity.workspace_key(str(folder))
+    _registry(profiles_vault, NO_REPOSITORY.replace("    domain: cooking\n", f"    domain: cooking\n    workspaces: [{key}]\n"))
+
+    packet = _activate(profiles_vault, UNRELATED_TURN, workspace=key)
+
+    assert _subjects_by_domain(packet) == {"cooking": [{"label": "Atlas", "how": "folder"}]}
+
+
+def test_only_the_profile_the_project_brought_names_it(profiles_vault) -> None:
+    _registry(profiles_vault, ATLAS)
+
+    packet = _activate(profiles_vault, GAMES_TURN, workspace="atlas")
+
+    # `games` came from the turn and `media` is its ancestor: neither came from Atlas.
+    assert _subjects_by_domain(packet) == {"games": None, "media": None, "cooking": [{"label": "Atlas", "how": "workspace"}]}
+    assert "subjects" not in {key for entry in packet["domain_profiles"]["profiles"] if entry["domain"] == "games" for key in entry}
+
+
+def test_a_cap_of_zero_names_no_project(profiles_vault) -> None:
+    _registry(profiles_vault, ATLAS)
+    _set_budgets(profiles_vault, profile_subject_domains_max=0)
+
+    # The turn picks cooking itself, so a capped-out subject must not claim the entry the turn brought.
+    packet = _activate(profiles_vault, "Which slow braises suit tonight", workspace="atlas")
+
+    assert _subjects_by_domain(packet)["cooking"] is None
+    assert set(_subjects_by_domain(packet).values()) == {None}
+
+
+def test_a_known_subjects_goals_survive_a_selection_that_could_not_run_and_the_reply_says_the_turn_was_not_read(
+    profiles_vault, monkeypatch,
+) -> None:
+    from test_domain_profiles import _keyword_lexstore, _keyword_reading_down
+
+    from evermatter import domain_profile_selection, recall_summary
+
+    _registry(profiles_vault, ATLAS)
+    monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(_keyword_reading_down))
+
+    first = _activate(profiles_vault, GAMES_TURN, workspace="atlas")
+    held = _activate(profiles_vault, GAMES_TURN, workspace="atlas", continuity=first["continuity"])
+    empty_turn = _activate(profiles_vault, "", workspace="atlas")
+
+    block = first["domain_profiles"]
+    assert block["state"] == "ready" and block["selection"] == "none"
+    assert [entry["domain"] for entry in block["profiles"]] == ["cooking"]
+    assert _subjects_by_domain(first) == {"cooking": [{"label": "Atlas", "how": "workspace"}]}
+    # A held generation comes back unchanged and is dropped from the compact block, yet the gap stays visible.
+    assert [(entry["domain"], entry["state"]) for entry in held["domain_profiles"]["profiles"]] == [("cooking", "unchanged")]
+    for packet in (first, held):
+        compact = recall_summary.project(packet)
+        assert recall_summary._LIMIT_PROFILES_UNREAD in compact["limits"]
+    assert [entry["subjects"] for entry in recall_summary.project(first)["domain_profiles"]["profiles"]] == [
+        [{"label": "Atlas", "how": "workspace"}]
+    ]
+    # An empty turn selects nothing by design: that is no gap.
+    assert recall_summary._LIMIT_PROFILES_UNREAD not in recall_summary.project(empty_turn).get("limits", [])
+
+
+@pytest.mark.parametrize("workspace", [None, "atlas"], ids=["no project", "a project with no profile page"])
+def test_a_vault_without_profile_pages_answers_a_turn_with_no_goals_not_a_failure(profiles_vault, workspace) -> None:
+    _registry(profiles_vault, ATLAS)
+    for page in (profiles_vault / PROFILES).glob("*.md"):
+        page.unlink()
+    _refresh(profiles_vault)
+
+    packet = _activate(profiles_vault, GAMES_TURN, workspace=workspace)
+
+    assert packet["domain_profiles"]["state"] == "empty"
+    assert not any("topic profiles" in limit for limit in packet.get("limits") or ())
+

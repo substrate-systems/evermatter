@@ -42,6 +42,7 @@ _ABSTAINED = {
 _LIMIT_OUT_OF_TIME = "Memory ran out of time, so part of it was not searched."
 _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
+_LIMIT_PROFILES_UNREAD = "This message's own topics were not checked for goals; only the goals of the project you are working in were looked up."
 _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
 _LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
@@ -172,6 +173,8 @@ ITEM_KEEP = frozenset(
         "lines",
         "state",
         "domain",
+        # The projects a profile came from: `domain_profiles.profiles[].subjects`.
+        "subjects",
         # A domain register's tied keys and the count it left out.
         "keys",
         "keys_omitted",
@@ -263,13 +266,13 @@ def _collections_listed(packet: Mapping[str, Any]) -> bool:
     return isinstance(names, Mapping) and bool(names.get(_COLLECTION_KIND))
 
 
-def _limits(packet: Mapping[str, Any]) -> list[str]:
+def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]:
     entries = _missing_entries(packet)
     reasons = {str(e.get("reason") or "") for e in entries}
 
     fired = dict.fromkeys(
-        ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale", "collections_reached",
-         "planning_reached", "incomplete_records"),
+        ("out_of_time", "did_not_fit", "unavailable", "profiles_unread", "collections_unavailable", "stale",
+         "collections_reached", "planning_reached", "incomplete_records"),
         False,
     )
     abstained = bool(packet.get("abstained"))
@@ -303,6 +306,13 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
     if isinstance(generation, Mapping) and generation.get("collection_store") == _UNAVAILABLE:
         unavailable_words.append(_COLLECTION_STORE_PAGES)
     fired["unavailable"] = bool(unavailable_words) or _LANE_FAILED in reasons
+    # A known project's goals served while neither selection reading ran: the turn's own topics were never read. An
+    # empty turn selects nothing by design, so it is not a gap. Read from the full block, which compaction may drop.
+    profiles = packet.get("domain_profiles")
+    fired["profiles_unread"] = (
+        not empty_turn and isinstance(profiles, Mapping) and profiles.get("state") == "ready"
+        and profiles.get("selection") == "none"
+    )
 
     map_block = packet.get("map")
     fired["stale"] = bool(
@@ -341,6 +351,7 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
             if unavailable_words
             else _LIMIT_UNAVAILABLE.replace(" (<blocks>)", "")
         ),
+        "profiles_unread": _LIMIT_PROFILES_UNREAD,
         "collections_unavailable": _LIMIT_COLLECTIONS_UNAVAILABLE,
         "stale": _LIMIT_STALE,
         "collections_reached": (
@@ -407,7 +418,7 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     """Set `user_summary` and `limits` on the final packet, on every door."""
-    limits = _limits(packet)
+    limits = _limits(packet, empty_turn=empty_turn)
     packet["user_summary"] = _user_summary(packet, limits, empty_turn=empty_turn)
     if limits:
         packet["limits"] = limits

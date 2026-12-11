@@ -303,12 +303,14 @@ def reader_pool(root, path):
 
 
 def flush_for_export(vault_root, *, timeout=30.0):
-    """Synchronously publish the replica of an admitted store this process serves.
+    """Synchronously publish the replica of an admitted store this process serves: a test helper now.
 
-    Returns the flushed head, or None when no flush runs here and the replica already
-    carries the live head. When this process cannot flush (no admitted store, a lost
-    lease or lost custody) and the live store is ahead of the head it last published,
-    it refuses FLUSH_PENDING rather than let an export drop acknowledged rows.
+    No export calls it: every export carries a snapshot of the live store instead
+    (``export_member``, task 10.11). Tests call it to publish at once, and task 10.13
+    removes it with the replica. Returns the flushed head, or None when no flush runs
+    here and the replica already carries the live head. When this process cannot flush
+    (no admitted store, a lost lease or lost custody) and the live store is ahead of
+    the head it last published, it refuses FLUSH_PENDING.
     """
     root = Path(vault_root).resolve()
     runtime = _SERVING.get(root)
@@ -329,7 +331,7 @@ def flush_for_export(vault_root, *, timeout=30.0):
 
 
 def _replica_carries_live_head(path):
-    """Whether the replica this store last published carries its committed head."""
+    """Whether the replica this store last published carries its committed head; only ``flush_for_export`` reads it."""
     with closing(connection.open_reader(path)) as reader:
         reader.execute("BEGIN")
         meta = legacy_originals.metadata(reader)

@@ -62,6 +62,20 @@ def replica_path(vault_root: Path) -> Path:
     return managed_root(Path(vault_root)) / "_Collections" / connection.STORE_FILENAME
 
 
+def read_copy_meta(vault_root: Path, keys: tuple[str, ...]) -> dict[str, str]:
+    """The ``keys`` that the vault's replica holds in its ``store_meta``, read without writing; raises what the read raises.
+
+    ``store_meta`` is a generic key and value table at every schema, so it is read without the store's schema
+    ceiling: a replica that an older or a newer build wrote reads too. Whether a missing file is absent or
+    unreadable is the caller's to decide.
+    """
+    path = replica_path(Path(vault_root)).resolve()
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True,
+                                 timeout=connection.BUSY_TIMEOUT_MS / 1000)) as reader:
+        return dict(reader.execute(
+            f"SELECT key, value FROM store_meta WHERE key IN ({', '.join('?' * len(keys))})", keys))
+
+
 def installed_digests(predecessor, pending):
     """Only a ready intent can have placed new bytes at the canonical name."""
     if pending is not None and pending["phase"] == "ready":
