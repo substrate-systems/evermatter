@@ -1,4 +1,4 @@
-"""Drain a store-mode vault before an export, and prove the drained export in the exported copy alone.
+"""Drain a store-mode vault before an export, and prove the drained export in the export's collection member alone.
 
 An export of a store-mode vault reads the projected Markdown, so it first projects every queued intent
 (``projector.drain``), as a rollback does. A held item does not refuse the export: the export carries the
@@ -10,16 +10,16 @@ make-vault-store-canonical, plan batch 4 §2). It holds the claim id, the draine
 ``(path, sha256)`` of every page that the store owned at that revision, and the held paths. It is integrity,
 not authentication: a forged proof only adopts the owner's own Markdown as canonical.
 
-Only the exported copy carries the proof. The hand-back copies the whole of ``store_meta`` into the replica,
-so a proof kept in the live store would ride every later copy. The export therefore enumerates a private
-copy of the replica with the proof key added, in place of the live replica member.
+Only the export's collection member carries the proof. The hand-back copies the whole of ``store_meta`` into
+the replica, so a proof kept in the live store would ride every later copy. The export therefore carries a
+snapshot of the live collection store, taken inside the drain's hold so that it sits at the proof's revision,
+with the proof key added, in place of the vault's replica (``export_member``).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import closing
@@ -27,29 +27,29 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .. import vault_portability
-from ..collection_store import admission, replica
+from ..collection_store import admission, export_member, replica
 from . import marker, mode, projection, projector, relationship_files, rollback
 
-#: The ``store_meta`` key of the proof, in the exported replica copy only.
+#: The ``store_meta`` key of the proof, in the export's collection member only.
 PROOF_KEY = "vault_store_drained_export"
 PROOF_VERSION = 1
-#: Where in the export scratch the replaced members and the replica copy are written.
+#: Where in the export scratch the replaced members are written.
 _MEMBERS = "members"
-_REPLICA = "replica.sqlite"
 
 
 @dataclass(frozen=True, slots=True)
 class Drained:
-    """A drained store's proof, and how the export's members differ from the files on disk."""
+    """What an export carries in place of files on disk: a drained store's proof and versions, and the collection member."""
 
-    proof: dict
+    #: None for a file-mode vault, whose export proves no claim and only swaps the collection member.
+    proof: dict | None
     #: Archive path to the scratch file that holds the bytes the export carries there.
     replaced: dict[str, Path]
     #: Paths whose files the store no longer holds: the export carries them only beside their path.
     dropped: frozenset[str]
 
     def members(self, listed: Iterable[vault_portability.ArchiveMember]) -> Iterator[vault_portability.ArchiveMember]:
-        """The archive's members: the listed files with the store's versions and the held copies put in."""
+        """The archive's members: the listed files with the store's versions, the held copies and the collection member put in."""
         pending = dict(self.replaced)
         for member in listed:
             if member.path in self.dropped:
@@ -72,14 +72,33 @@ def prepare(vault_root: Path, scratch: Path, *, operator: bool = False) -> Drain
     if not mode.store_mode_active(root):
         return None
     scratch.mkdir(parents=True, exist_ok=True)
-    drained = admission.store_mode_route(
-        root, "vault export", lambda session, token, writer: _drain(root, writer.connection, writer, scratch),
-        operator=operator,
-    )
-    # After the hand-back, so the copy carries the drained head that the hand-back published.
-    copy = proven_replica(replica.replica_path(root), scratch / _REPLICA, drained.proof)
+
+    def hold(session, token, writer):
+        drained = _drain(root, writer.connection, writer, scratch)
+        # Inside the hold, so the member sits at the revision that the proof names.
+        return drained, export_member.stage(root, scratch)
+
+    drained, member = admission.store_mode_route(root, "vault export", hold, operator=operator)
+    # After the hand-back, which publishes the snapshot's own head: that is no change, another host's publication is.
+    export_member.confirm(root, member)
+    write_proof(member.path, drained.proof)
     replica_member = replica.replica_path(Path()).as_posix()
-    return Drained(drained.proof, {**drained.replaced, replica_member: copy}, drained.dropped)
+    return Drained(drained.proof, {**drained.replaced, replica_member: member.path}, drained.dropped)
+
+
+def prepare_member(vault_root: Path, scratch: Path) -> Drained | None:
+    """What a file-mode export carries in place of the vault's collection copy: a snapshot of the live store.
+
+    None when the vault routes no live store on this host, so the export carries the copy as it lies.
+    ``scratch`` is a new or empty directory outside the vault that the caller removes after the export.
+    """
+    root = Path(vault_root).resolve()
+    if not export_member.routes_live_store(root):
+        return None
+    scratch.mkdir(parents=True, exist_ok=True)
+    member = export_member.stage(root, scratch)
+    export_member.confirm(root, member)
+    return Drained(None, {replica.replica_path(Path()).as_posix(): member.path}, frozenset())
 
 
 def _drain(root: Path, conn: sqlite3.Connection, writer, scratch: Path) -> Drained:
@@ -136,18 +155,9 @@ def _beside(root: Path, rel: str, label: str, taken: set[str]) -> str:
     raise OSError(f"no free name beside {rel}")
 
 
-def proven_replica(source: Path, target: Path, proof: dict) -> Path:
-    """A private copy of the replica at ``source`` with the proof in its ``store_meta``; the source stays."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # The replica is replaced by rename and never written in place, so a byte copy is one version of it.
-    shutil.copyfile(source, target)
-    write_proof(target, proof)
-    return target
-
-
-def write_proof(replica_copy: Path, proof: dict) -> None:
-    """Add the proof to a replica copy that no one else reads yet, leaving no journal beside it."""
-    with closing(sqlite3.connect(replica_copy, isolation_level=None)) as conn:
+def write_proof(member: Path, proof: dict) -> None:
+    """Add the proof to the export's collection member in scratch, which no one else reads yet, leaving no journal beside it."""
+    with closing(sqlite3.connect(member, isolation_level=None)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "INSERT INTO store_meta(key, value) VALUES (?, ?) "
