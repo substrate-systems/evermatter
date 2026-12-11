@@ -2,7 +2,7 @@
 name: evermatter-ingest
 description: 'Add an external article, PDF, pasted text, dataset, image, audio, video or a whole folder to Evermatter: keep the original, then compile what matters. Use when the user says ingest, import, add this, process this source, or shares a file to keep.'
 metadata:
-  skill_contract: bfb5da23cedf0e78134b010f69d267d447074203134ea363755f934fee9c0dc3
+  skill_contract: bf93c7c06eb5f3b58b1fabada0b3419b08b67335315a4702bfdc40f161892310
   version: "0.2.0"
 ---
 
@@ -11,7 +11,7 @@ metadata:
 This workflow builds on the `evermatter` skill. Its rules apply here and are not
 repeated. If that skill is not loaded, load it; a client that cannot load it calls
 `read_instructions(profile="compact")` for the portable rules. Before the first
-compiled-note write of the session, read [the authoring contract](references/semantic-authoring.md);
+compiled-note write of the session, read [the authoring contract](../evermatter/references/semantic-authoring.md);
 the same file sits in the `evermatter` skill's folder, and `read_instructions(section="authoring")` serves it too.
 Each call's fields are in the tool's description and in `read_instructions(topic=<tool or operation>)`.
 
@@ -23,10 +23,10 @@ The user asks to ingest, add, import, process or keep an external source, a file
 
 ## Workflow
 1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to extract and where it goes.
-2. Keep the original. Call `save_source` with `content` for text or `files` for attachments, and with `source_kind` and `domain` (open vocabularies: name the label that fits). Proof-bearing material goes to `save_evidence`. With no file handle, `upload_files(lane="source", ...)` sends the bytes and saves them on arrival. Never retype a file. For the media behind a link, such as a video post, follow [Save the media behind a link](references/tools.md#save-the-media-behind-a-link): the person runs `evermatter save` on their own machine.
-3. For a whole folder or archive, follow [importing](references/importing.md): `manage_memory(operation="imports.file", arguments={"path": ...})`, repeated with its `continuation` until filing ends.
+2. Keep the original. Call `save_source` with `content` for text or `files` for attachments, and with `source_kind` and `domain` (open vocabularies: name the label that fits). Proof-bearing material goes to `save_evidence`. With no file handle, `upload_files(lane="source", ...)` sends the bytes and saves them on arrival. Never retype a file. For the media behind a link, such as a video post, follow [Save the media behind a link](../evermatter/references/tools.md#save-the-media-behind-a-link): the person runs `evermatter save` on their own machine.
+3. For a whole folder or archive, follow [importing](../evermatter/references/importing.md): `manage_memory(operation="imports.file", arguments={"path": ...})`, repeated with its `continuation` until filing ends.
 4. Read what you will compile from: the extracted text with `read_page`, and for media the views in the evermatter-media workflow. Record the scope you actually read; media extraction runs on its own and may still be pending.
-5. Decide whether the Source's claims will be reused. If not, pass `options={"custody_only": true}` on the save and report it as kept for custody. If so, prepare the note with `inspect_memory(operation="sources.compile", arguments={"sources": [...]})` and follow the [source compilation pass](references/writing.md#source-compilation-pass). Keeping a Source verifies none of its claims, and the adjacent pages and suggested connections that preparation returns are unreviewed candidates, never accepted edges.
+5. Decide whether the Source's claims will be reused. If not, pass `options={"custody_only": true}` on the save and report it as kept for custody. If so, prepare the note with `inspect_memory(operation="sources.compile", arguments={"sources": [...]})` and follow the [source compilation pass](../evermatter/references/writing.md#source-compilation-pass). Keeping a Source verifies none of its claims, and the adjacent pages and suggested connections that preparation returns are unreviewed candidates, never accepted edges.
 6. Write the conclusions with `create_note`, listing the Source in `sources` so it leaves the unprocessed queue.
 7. Fix a wrong title, URL, kind or form with `save_source(..., options={"correction": ...})` and no `files`; the stored original is reused.
 

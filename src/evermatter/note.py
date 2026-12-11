@@ -144,7 +144,7 @@ def _plan_project_registrations(
     else:
         bootstrap_lines = [
             "# Project keys for research-notes and cross-cutting projects: list.",
-            "# exomem loads this at startup and auto-appends new keys on use.",
+            "# Evermatter loads this at startup and auto-appends new keys on use.",
             "",
             "projects:",
         ]
@@ -172,7 +172,7 @@ def _plan_project_registrations(
         if not text.endswith("\n"):
             text += "\n"
         text += (
-            "\n  # auto-registered by exomem\n"
+            "\n  # auto-registered by evermatter\n"
             f"  {candidate}:\n"
             f"    folder: {folder}\n"
             f"    category: {category}\n"
@@ -1827,7 +1827,7 @@ def _activity_summary(
     if definition.statuses != note_types.default_statuses() and status:
         modifier_parts.append(status)
     modifier = (", " + ", ".join(modifier_parts)) if modifier_parts else ""
-    return f'`{path_part}` ({note_type}{modifier}, mobile via exomem) — "{title.strip()}"'
+    return f'`{path_part}` ({note_type}{modifier}, mobile via evermatter) — "{title.strip()}"'
 
 
 def _log_entry_body(
@@ -1859,7 +1859,7 @@ def _log_entry_body(
     else:
         scope = "cross-cutting"
     parts.append(
-        f'Mobile compile via exomem. note_type={note_type}. scope={scope}. "{title.strip()}".'
+        f'Mobile compile via evermatter. note_type={note_type}. scope={scope}. "{title.strip()}".'
     )
     given = {
         "severity": severity,

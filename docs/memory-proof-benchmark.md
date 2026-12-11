@@ -5,7 +5,7 @@
 > **Rescope (2026-08-09).** An independent adversarial audit (2026-08-08)
 > found **every reported dimension of the Track B head-to-head unsafe** — six
 > critical and six major findings — and the comparison is **withdrawn in both
-> directions**: the original "exomem substantially ahead" (the harness never
+> directions**: the original "Evermatter substantially ahead" (the harness never
 > built the competitor's vector index) and the corrected "basic-memory at
 > parity or ahead" (the harness's renderer fed basic-memory oracle-normalised
 > facts phrased in the query vocabulary). Per OpenSpec change
@@ -13,7 +13,7 @@
 > instrument** (regression + compiled-path correctness, bounded by the oracle
 > ceiling and null floor); **no cross-contender comparative table authored in
 > this repository is publishable**, and no competitor integration will be
-> authored here again; the public number comes from the exomem-only
+> authored here again; the public number comes from the Evermatter-only
 > `public-suite-eval` lane (LongMemEval-S, cleaned, official judge) placed
 > beside figures competitors published for themselves. Latency and
 > harness-mode abstention columns are withheld permanently. Cross-contender
@@ -113,7 +113,7 @@ question; `find()` still emits 0 hits. Mechanism: the hybrid page path keeps a
 BM25 candidate only if it is corroborated by the vector/graph/CLIP lanes, has
 a literal-substring excerpt, or passes the ALL-stems gate
 (`find_results.stem_tokens_present`, applied at the hybrid retention seam);
-exomem's `keyword` lane is likewise conjunctive (every token a substring).
+Evermatter's `keyword` lane is likewise conjunctive (every token a substring).
 With embeddings disabled/unavailable and graph off, an interrogative query
 ("How many…", "What is…") always contains stems absent from the stored text,
 so every retention path fails and hybrid returns nothing — strictly fewer

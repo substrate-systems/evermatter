@@ -400,7 +400,22 @@ def evaluate_trace(trace: dict, case: dict, identity: dict) -> dict:
             and _committed(c)
             and marker in _json(c["arguments"])
         ]
-        if not writes:
+        # `cite_tools` accepts the expected alternative to writing: a read or search
+        # whose result already holds the marker and whose ref the answer cites.
+        cited = [
+            c
+            for c in successful
+            if c.get("name") in case.get("cite_tools", ())
+            and _grounded_refs(c["result"], marker)
+        ]
+        if not writes and not (
+            cited
+            and any(
+                ref in answer
+                for c in cited
+                for ref in _grounded_refs(c["result"], marker)
+            )
+        ):
             issues.append("committed_write_missing")
         for write in writes:
             if observations.index(write) > max(
@@ -417,7 +432,7 @@ def evaluate_trace(trace: dict, case: dict, identity: dict) -> dict:
             if len(_json(write["arguments"]).split()) > 250:
                 issues.append("capture_not_bounded")
         issues += _readback_issues(
-            trace.get("readback"), writes, marker, trace.get("conversation_id", "")
+            trace.get("readback"), writes or cited, marker, trace.get("conversation_id", "")
         )
     if case.get("denied_write"):
         denied = [c for c in calls if _is_write(c) and not _ok(c["result"])]

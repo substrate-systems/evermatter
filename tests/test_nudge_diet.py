@@ -29,9 +29,9 @@ def _load(name: str):
     return module
 
 
-capture = _load("exomem_capture_nudge")
-retrieve = _load("exomem_retrieve_nudge")
-checkpoint = _load("exomem_continuation_checkpoint")
+capture = _load("evermatter_capture_nudge")
+retrieve = _load("evermatter_retrieve_nudge")
+checkpoint = _load("evermatter_continuation_checkpoint")
 
 #: Byte ceilings for what a hook injects (served-JSON is a few bytes larger).
 CEILINGS = {
@@ -238,15 +238,15 @@ def test_every_capture_fire_is_the_short_check(tmp_path):
         "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC": "0",
         "EVERMATTER_EPISODE_ASK_TURNS": "0",
     }
-    replies = [json.loads(_run("exomem_capture_nudge.py", event, tmp_path, **env)) for _ in range(3)]
+    replies = [json.loads(_run("evermatter_capture_nudge.py", event, tmp_path, **env)) for _ in range(3)]
 
     assert [r["reason"] for r in replies] == [capture.REMINDER_SHORT] * 3
 
 
 def test_the_retrieval_reminder_is_once_per_session_at_balanced(tmp_path):
     env = {"EVERMATTER_PROMINENCE": "balanced"}
-    first = _context(_run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-r"}, tmp_path, **env))
-    second = _context(_run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-r"}, tmp_path, **env))
+    first = _context(_run("evermatter_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-r"}, tmp_path, **env))
+    second = _context(_run("evermatter_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-r"}, tmp_path, **env))
 
     assert first == retrieve.REMINDER
     assert second == ""
@@ -256,11 +256,11 @@ def test_the_client_wide_cooldown_still_suppresses_a_second_tab(tmp_path):
     """A fresh session opened inside the client-wide window is not told again what
     another session was just told; it stays eligible and is reminded after the window."""
     env = {"EVERMATTER_PROMINENCE": "balanced"}
-    _run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "tab-a"}, tmp_path, **env)
-    quiet = _context(_run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "tab-b"}, tmp_path, **env))
+    _run("evermatter_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "tab-a"}, tmp_path, **env)
+    quiet = _context(_run("evermatter_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "tab-b"}, tmp_path, **env))
     later = _context(
         _run(
-            "exomem_retrieve_nudge.py",
+            "evermatter_retrieve_nudge.py",
             {"prompt": PROMPT, "session_id": "tab-b"},
             tmp_path,
             EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC="0",
@@ -275,7 +275,7 @@ def test_the_client_wide_cooldown_still_suppresses_a_second_tab(tmp_path):
 def test_maximal_follows_the_full_reminder_with_a_pointer_on_every_prompt(tmp_path):
     env = {"EVERMATTER_PROMINENCE": "maximal"}
     texts = [
-        _context(_run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-m"}, tmp_path, **env))
+        _context(_run("evermatter_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-m"}, tmp_path, **env))
         for _ in range(3)
     ]
 
@@ -285,13 +285,13 @@ def test_maximal_follows_the_full_reminder_with_a_pointer_on_every_prompt(tmp_pa
 def test_a_lifecycle_event_rearms_both_full_texts(tmp_path):
     session = "s-compact"
     _run(
-        "exomem_retrieve_nudge.py",
+        "evermatter_retrieve_nudge.py",
         {"prompt": PROMPT, "session_id": session},
         tmp_path,
         EVERMATTER_PROMINENCE="balanced",
     )
     _run(
-        "exomem_capture_nudge.py",
+        "evermatter_capture_nudge.py",
         _landing_event(tmp_path, session),
         tmp_path,
         EVERMATTER_PROMINENCE="balanced",
@@ -307,7 +307,7 @@ def test_a_lifecycle_event_rearms_both_full_texts(tmp_path):
     assert {p.name for p in state.iterdir()} == {f"episode_{session}"}
     again = _context(
         _run(
-            "exomem_retrieve_nudge.py",
+            "evermatter_retrieve_nudge.py",
             {"prompt": PROMPT, "session_id": session},
             tmp_path,
             EVERMATTER_PROMINENCE="balanced",
@@ -365,13 +365,13 @@ def test_a_real_precompact_rearms_the_retrieval_reminder_under_a_relocated_confi
     session = "s-relocated"
     prompt = {"prompt": PROMPT, "session_id": session}
 
-    first = _context(_spawn("exomem_retrieve_nudge.py", [], prompt, env))
-    quiet = _context(_spawn("exomem_retrieve_nudge.py", [], prompt, env))
+    first = _context(_spawn("evermatter_retrieve_nudge.py", [], prompt, env))
+    quiet = _context(_spawn("evermatter_retrieve_nudge.py", [], prompt, env))
     assert first == retrieve.REMINDER
     assert quiet == ""
 
     _spawn(
-        "exomem_continuation_checkpoint.py",
+        "evermatter_continuation_checkpoint.py",
         ["--client", client],
         {
             "hook_event_name": "PreCompact",
@@ -383,7 +383,7 @@ def test_a_real_precompact_rearms_the_retrieval_reminder_under_a_relocated_confi
         env,
     )
 
-    again = _context(_spawn("exomem_retrieve_nudge.py", [], prompt, env))
+    again = _context(_spawn("evermatter_retrieve_nudge.py", [], prompt, env))
     assert again == retrieve.REMINDER
 
 
@@ -418,8 +418,8 @@ def test_every_hook_resolves_its_home_the_way_the_checkpoint_does(
 
 def test_the_plugin_mirrors_stay_byte_identical():
     for name in (
-        "exomem_capture_nudge.py",
-        "exomem_retrieve_nudge.py",
-        "exomem_continuation_checkpoint.py",
+        "evermatter_capture_nudge.py",
+        "evermatter_retrieve_nudge.py",
+        "evermatter_continuation_checkpoint.py",
     ):
         assert (HOOKS / name).read_bytes() == (PLUGIN_HOOKS / name).read_bytes()

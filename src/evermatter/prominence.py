@@ -563,7 +563,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
 
 #: Hook tunables per level, so the level changes behaviour and not only prose.
 #: Empty string means "unset this variable and take the hook's own default".
-#: Keep in sync with `_hooks/exomem_retrieve_nudge.py` and `_hooks/exomem_capture_nudge.py`.
+#: Keep in sync with `_hooks/evermatter_retrieve_nudge.py` and `_hooks/evermatter_capture_nudge.py`.
 _HOOK_PRESETS: dict[str, dict[str, str]] = {
     "off": {
         "EVERMATTER_RETRIEVE_NUDGE_DISABLE": "1",
@@ -606,7 +606,7 @@ _HOOK_PRESETS: dict[str, dict[str, str]] = {
 #: session's last `episode_memory` record, seconds between asks), or None for
 #: never. Hooks trigger and agents author: the ask names the session's key and
 #: only a successful record resets the count. Mirrored in
-#: `_hooks/exomem_capture_nudge.py`, which cannot import this module.
+#: `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
 EPISODE_ASK_PRESETS: dict[str, tuple[int, int] | None] = {
     "off": None,
     "light": (12, 3600),
@@ -961,7 +961,7 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        "reads": "operator environment, then this client machine's exomem configuration file",
+        "reads": "operator environment, then this client machine's Evermatter config file",
         "saved_preference_reaches_hooks": False,
         # Scoped deliberately. Without the parenthesis an agent reads the CLI as
         # THE way to set the level and starts telling users to run it for

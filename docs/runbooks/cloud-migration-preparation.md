@@ -92,7 +92,7 @@ beside the draft; reconcile newer changes before publication. Do not invent an
 inactive slot or weaken registry verification to stage the additions.
 
 First verify the complete-bundle handoff support from
-[PR #1398](https://github.com/Artexis10/exomem/pull/1398) has merged and is present
+[PR #1398](https://github.com/substrate-systems/evermatter/pull/1398) has merged and is present
 in the checkout used to seal and apply. The earlier scalar-only tooling rejects
 these bundles; do not work around that by splitting fields into competing
 Secrets. Multi-field Secrets require:

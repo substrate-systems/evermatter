@@ -17,7 +17,7 @@ What moves is the vault directory, as a point-in-time copy. The source machine's
 
 Three machines take part:
 
-- **Source:** where the vault lives. It needs `tar`, `age` and `exomem`.
+- **Source:** where the vault lives. It needs `tar`, `age` and `evermatter`.
 - **Operator machine:** reaches the source and the node over SSH. It only ever carries ciphertext.
 - **Node:** holds the one-time key in `/dev/shm` and the ciphertext on disk, decrypts, and runs `kubectl` as the admin kubeconfig. Only the helper pod's exec runs as break-glass.
 
@@ -47,11 +47,11 @@ On the source machine. Nothing here prints note names or content.
 set -o pipefail
 : "${VAULT:?absolute path of the source vault}"
 test -d "$VAULT/Knowledge Base"
-exomem --version
-exomem governance-schema status --vault "$VAULT" --json
+evermatter --version
+evermatter governance-schema status --vault "$VAULT" --json
 ```
 
-Record both version lines and the image digest of the owner's cell (step 5 prints it). Stop if `schema_version` is 4: a standalone cell cannot serve it. Take a copy of the vault back with `exomem governance-schema downmigrate` and import the copy instead.
+Record both version lines and the image digest of the owner's cell (step 5 prints it). Stop if `schema_version` is 4: a standalone cell cannot serve it. Take a copy of the vault back with `evermatter governance-schema downmigrate` and import the copy instead.
 
 Decide what stays out. `.git` history and a sync tool's trash are not notes. Attachments come in. Then count what the archive will hold. The pruned paths here must match the stream's `--exclude` options in step 4:
 
