@@ -26,7 +26,7 @@ returns the same receipt and runs nothing.
 
 A save that fails for any reason other than contention stays ``failed`` with
 its refusal and its arguments until the owner dismisses it
-(``exomem intake dismiss``). An applied save keeps its compact outcome and
+(``evermatter intake dismiss``). An applied save keeps its compact outcome and
 drops its arguments; applied rows are pruned after seven days.
 """
 

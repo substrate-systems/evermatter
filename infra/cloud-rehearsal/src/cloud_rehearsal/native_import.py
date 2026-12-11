@@ -71,7 +71,7 @@ print(json.dumps({'sha256': digest.hexdigest(), 'files': count, 'bytes': total})
 
 CELL_PROBE = """import hashlib, json, stat, sys
 from pathlib import Path
-from exomem.state_paths import vault_state_dir
+from evermatter.state_paths import vault_state_dir
 vault = Path('/data/vault'); import_id = sys.argv[1]
 folder = vault / '_Imports' / import_id
 files = {}
@@ -113,7 +113,7 @@ def enable_versioning(store: ObjectStore) -> None:
 
 @dataclass
 class CliRun:
-    """One finished `exomem cloud import` process and the files it left on the host."""
+    """One finished `evermatter cloud import` process and the files it left on the host."""
 
     name: str
     fixture: Path
@@ -173,7 +173,7 @@ async def run_cli_import(ctx: Context, image: str, source: Path, *, label: str =
     """Run the shipped CLI against `source` as a person would, signing in through the headless browser.
 
     `label` keeps a second import's container and files apart from the first one's. `tenant` is the person
-    whose cell receives it (default: the owner, A). `cli_args` go to `exomem cloud import` as given.
+    whose cell receives it (default: the owner, A). `cli_args` go to `evermatter cloud import` as given.
     A rehearsal cell has no media store, so the CLI sends one import. `cell_filing` is the claim that its result
     must make: `asked` when it asks the cell to file, and None for an upload with `--no-file`.
     """
@@ -186,7 +186,7 @@ async def run_cli_import(ctx: Context, image: str, source: Path, *, label: str =
     name = _cli_name(ctx, label)
     ctx.stack.containers.append(name)
     run(["docker", "run", "--detach", "--name", name, "--network", ctx.substrate.sealed_network,
-         "--user", f"{os.getuid()}:{os.getgid()}", "--entrypoint", "exomem",
+         "--user", f"{os.getuid()}:{os.getgid()}", "--entrypoint", "evermatter",
          "--mount", f"type=bind,source={source},target=/input,readonly",
          "--mount", f"type=bind,source={fixture},target=/fixture",
          "--mount", f"type=bind,source={ctx.resolver.ca_path},target=/ca.pem,readonly",

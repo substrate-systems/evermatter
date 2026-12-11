@@ -46,7 +46,7 @@ from ..widgets import (
     continuation,
     receipt,
 )
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 
 def _first_compiled_area() -> tuple[str, str]:
@@ -139,11 +139,11 @@ class PacksChoice(TopEdgeRewind, HoverMovesCursor, SelectionList):
         self.post_message(PacksChoice.Confirmed())
 
 
-class FirstRunScreen(ExomemScreen):
+class FirstRunScreen(EvermatterScreen):
     SCREEN_TITLE = "First run"
 
     BINDINGS = [
-        *ExomemScreen.BINDINGS,
+        *EvermatterScreen.BINDINGS,
         Binding("escape", "rewind", "rewind", show=False, priority=True),
         Binding("s", "skip", "skip", show=False),
         Binding("ctrl+s", "save_capture", "save and continue", show=False),

@@ -745,7 +745,7 @@ def _apply_step(session, manager, fence_client, step, *, why, preview_id, acknow
 
 
 def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skipped=False):
-    """The one owner route behind `exomem collections adopt-local` and its maintain_memory mode (A3).
+    """The one owner route behind `evermatter collections adopt-local` and its maintain_memory mode (A3).
 
     Preview-first: the preview reads without the writer lease and names its step,
     adopt-local or, once this store continues, reconciling preserved foreign evidence
@@ -800,7 +800,7 @@ def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skip
 
 
 def create_route(vault_root, manifest_path, manifest_text, *, why, request_id):
-    """The owner's offline create behind `exomem collections create` (S1.8 enrolment).
+    """The owner's offline create behind `evermatter collections create` (S1.8 enrolment).
 
     It runs with the service stopped, in its own producer session under the configured
     lease and the operator credential, so it may make the coordinator's first store fence
@@ -816,7 +816,7 @@ def create_route(vault_root, manifest_path, manifest_text, *, why, request_id):
 
 
 def migrate_route(vault_root, *, step, deadline=None, create_empty=False):
-    """The owner's route behind `exomem collections migrate` (P1b.3b, design §10 and A11).
+    """The owner's route behind `evermatter collections migrate` (P1b.3b, design §10 and A11).
 
     ``dry-run`` is the read-only preflight. ``prepare`` pre-imports and proves into private
     staging and may run beside the service. ``apply`` runs with the service stopped, in its
@@ -856,7 +856,7 @@ def migrate_route(vault_root, *, step, deadline=None, create_empty=False):
 
 
 def store_mode_route(vault_root, operation, step, *, operator=True):
-    """The offline owner's route behind ``exomem store-mode migrate`` and ``rollback`` (OpenSpec make-vault-store-canonical).
+    """The offline owner's route behind ``evermatter store-mode migrate`` and ``rollback`` (OpenSpec make-vault-store-canonical).
 
     It runs ``step(session, token, writer)`` as the owner's offline step: with the service stopped, in its own
     producer session under the configured lease and the operator credential, inside the mutation boundary, with
@@ -887,7 +887,7 @@ def store_mode_route(vault_root, operation, step, *, operator=True):
 
 
 def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, abandon=False):
-    """The owner's route behind `exomem collections export` and its maintain_memory mode (P1b.4).
+    """The owner's route behind `evermatter collections export` and its maintain_memory mode (P1b.4).
 
     Without ``plan_id`` it previews, read-only and without the lease. Applying runs only
     offline: with the service stopped, in its own producer session under the

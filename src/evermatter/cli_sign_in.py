@@ -25,7 +25,7 @@ from . import client_config
 from .state_paths import state_store_root
 
 #: The scopes the service defines for a client (`session_oauth.OAUTH_RESOURCE_SCOPES`); none is narrower than a write.
-SCOPES = ["exomem:read", "exomem:write"]
+SCOPES = ["exomem:read", "exomem:write"]  # protocol strings that stay (D0): the server's registered scope names
 #: Where the service publishes its OAuth metadata (RFC 8414), under the origin of its MCP endpoint.
 METADATA_PATH = "/.well-known/oauth-authorization-server"
 _REVOKE_TIMEOUT_SECONDS = 20

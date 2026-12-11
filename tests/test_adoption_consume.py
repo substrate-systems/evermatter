@@ -36,7 +36,7 @@ IMAGE = b"\x89PNG\r\n\x1a\n" + b"pixels" * 20
 
 @pytest.fixture(autouse=True)
 def _private_journal_folder(tmp_path, monkeypatch):
-    """`exomem import` keeps its journals in the user's state folder; a test must never write the real one."""
+    """`evermatter import` keeps its journals in the user's state folder; a test must never write the real one."""
     monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 

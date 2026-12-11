@@ -946,7 +946,7 @@ async def test_changing_the_allowed_account_suspends_but_does_not_end_sessions(
     )
     assert await restored.validate(resumed_access) is not None
 
-    # Only the generation bump (`exomem auth revoke --all`) ends them for good,
+    # Only the generation bump (`evermatter auth revoke --all`) ends them for good,
     # even when the account stays allowed.
     await restored.replace_generation()
     for bearer in (legacy, resumed_access):

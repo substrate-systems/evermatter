@@ -699,7 +699,7 @@ def _plist_moving_args(payload: dict, moves: list[Move]) -> list[str]:
 def _windows_service_parameters(name: str) -> dict[str, str] | None:
     """NSSM's Parameters values for the service (Application, AppParameters, AppDirectory), or None.
 
-    The registry read mirrors Get-ExomemServiceAppDirectory in scripts/_service-common.ps1: it needs
+    The registry read mirrors Get-EvermatterServiceAppDirectory in scripts/_service-common.ps1: it needs
     no elevation, and a service that is not installed or was not installed by NSSM reads as absent.
     """
     import winreg
@@ -1425,7 +1425,7 @@ def _operator_locks(runtimes: list[Path | None]) -> Iterator[None]:
 
 
 def _transition_receipt(service: Service) -> Path:
-    """Where `scripts/_service-common.sh` (`exomem_transition_receipt_path`) keeps this unit's upgrade receipt."""
+    """Where `scripts/_service-common.sh` (`evermatter_transition_receipt_path`) keeps this unit's upgrade receipt."""
     root = os.environ.get("EVERMATTER_TRANSITION_RECEIPT_ROOT", "").strip()
     if root:
         return Path(root) / f"{service.service_id}.json"

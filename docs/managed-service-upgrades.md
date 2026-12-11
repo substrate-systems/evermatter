@@ -131,11 +131,11 @@ cgroup are gone before touching the launcher venv or installed configuration:
 ```sh
 set -euo pipefail
 . scripts/_service-common.sh
-unit="$(exomem_unit_file)"
-exomem_service_is_managed "$unit"
-service_id="$(exomem_service_id "$unit")"
-launcher="$(exomem_service_python "$unit")"
-runtime_dir="$(exomem_managed_runtime_dir "$unit" "$launcher")"
+unit="$(evermatter_unit_file)"
+evermatter_service_is_managed "$unit"
+service_id="$(evermatter_service_id "$unit")"
+launcher="$(evermatter_service_python "$unit")"
+runtime_dir="$(evermatter_managed_runtime_dir "$unit" "$launcher")"
 status_json="$("$launcher" -m evermatter.service_upgrade --runtime-dir "$runtime_dir" --status)"
 printf '%s\n' "$status_json" | "$launcher" -c '
 import json
@@ -148,13 +148,13 @@ if status.get("phase") != "ready" or status.get("pending") is not None or not is
 if active.get("python") == sys.argv[1]:
     raise SystemExit("stage the current worker release with scripts/upgrade.sh before launcher maintenance")
 ' "$launcher"
-port="$(exomem_service_port "$unit")"
-main_pid="$(exomem_service_worker_pid "$service_id")"
-listeners="$(exomem_listener_pids "$port")"
+port="$(evermatter_service_port "$unit")"
+main_pid="$(evermatter_service_worker_pid "$service_id")"
+listeners="$(evermatter_listener_pids "$port")"
 [[ "$main_pid" =~ ^[1-9][0-9]*$ && "$listeners" == "$main_pid" ]]
 group="$(systemctl --user show "$service_id" --property ControlGroup --value)"
 systemctl --user stop "$service_id"
-exomem_assert_service_stopped "$main_pid" "$port" "$service_id"
+evermatter_assert_service_stopped "$main_pid" "$port" "$service_id"
 "$launcher" - "$group" <<'PY'
 import sys
 from pathlib import Path
@@ -168,7 +168,7 @@ if root.exists():
         if members.read_text().strip():
             raise SystemExit("service cgroup still has processes; maintenance refused")
 PY
-env_file="$(exomem_service_binding_path "$unit" "$launcher")"
+env_file="$(evermatter_service_binding_path "$unit" "$launcher")"
 cp -p "$env_file" "$env_file.before-maintenance"
 cp -p "$unit" "$unit.before-maintenance"
 ```

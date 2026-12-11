@@ -2950,7 +2950,7 @@ class LeaseCoordinatorClient:
 
     def release_holder(self, holder_replica_id: str, fencing_token: int) -> LeaseRecord:
         """Release on behalf of ANY holder, not just this client's own
-        configured `replica_id` — the ops-only `exomem lease release`
+        configured `replica_id` — the ops-only `evermatter lease release`
         cross-device path (R6). No coordinator change needed: the server
         already keys `/release` on the body's `replica_id` + `fencing_token`
         rather than the caller's own identity (the bearer token is a single

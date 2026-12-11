@@ -1,4 +1,4 @@
-"""`exomem cell-media-collect`: condemn the released names that no retained backup can reach.
+"""`evermatter cell-media-collect`: condemn the released names that no retained backup can reach.
 
 The backup Job runs this after its backup and its prune have both succeeded (collect-released-media
 D5). It reads the media manifest of every snapshot that restic retains. The candidates are the

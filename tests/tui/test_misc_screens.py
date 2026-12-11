@@ -224,11 +224,11 @@ async def test_side_pane_replaces_the_status_block_when_wide(make_app):
 
 
 async def test_no_color_keeps_every_status_legible(make_app, monkeypatch):
-    from evermatter.tui.app import ExomemTuiApp
+    from evermatter.tui.app import EvermatterTuiApp
     from evermatter.tui.theme import GLYPHS_ASCII
 
     monkeypatch.setenv("NO_COLOR", "1")
-    app = ExomemTuiApp(FakeBackend(), glyphs=GLYPHS_ASCII, color=False)
+    app = EvermatterTuiApp(FakeBackend(), glyphs=GLYPHS_ASCII, color=False)
     async with app.run_test(size=(80, 24)) as pilot:
         await _settle(app, pilot)
         assert app.screen.SCREEN_TITLE == "Home"
@@ -242,11 +242,11 @@ async def test_theme_toggle_restyles_everything_it_had_drawn(make_app):
     app = make_app()
     async with app.run_test(size=(100, 30)) as pilot:
         await _open(app, pilot, "settings")
-        assert app.theme == "exomem-dark"
+        assert app.theme == "evermatter-dark"
         dark_menu = str(app.screen.query_one("#settings-mode").get_option_at_index(0).prompt)
         await pilot.press("t")
         await _settle(app, pilot)
-        assert app.theme == "exomem-light"
+        assert app.theme == "evermatter-light"
         assert app.skin.accent != dark_menu, "the skin must follow the theme"
         # the screen is rebuilt, not left painted in the previous palette
         assert app.screen.SCREEN_TITLE == "Settings"

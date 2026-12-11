@@ -1,7 +1,7 @@
 """Workflow-skill manifest helpers.
 
 The canonical skill documents live inside the shipped `_Schema/` scaffold so
-`exomem init`, `exomem install-skill`, and `bootstrap()` all describe the same
+`evermatter init`, `evermatter install-skill`, and `bootstrap()` all describe the same
 product surface.
 """
 

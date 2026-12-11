@@ -1,4 +1,4 @@
-"""The call ledger and `exomem doctor` say which protocol features each MCP client declares.
+"""The call ledger and `evermatter doctor` say which protocol features each MCP client declares.
 
 The cases about what a call records drive the real MCP HTTP app, so the revision and
 capabilities are read from the request the way a client sends them, not from a faked
@@ -42,7 +42,7 @@ def ledger_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @asynccontextmanager
 async def _client(*, stateless: bool) -> AsyncIterator[httpx.AsyncClient]:
-    mcp = server.ExomemFastMCP("census")
+    mcp = server.EvermatterFastMCP("census")
     mcp.add_middleware(server.CallTraceMiddleware())
 
     @mcp.tool
@@ -313,7 +313,7 @@ def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
 @pytest.mark.anyio
 async def test_a_server_side_call_that_no_client_session_carries_still_leaves_its_row(ledger_dir: Path) -> None:
     # `mcp.call_tool` has a request context but no session, and FastMCP raises RuntimeError on `session`.
-    mcp = server.ExomemFastMCP("census")
+    mcp = server.EvermatterFastMCP("census")
     mcp.add_middleware(server.CallTraceMiddleware())
 
     @mcp.tool

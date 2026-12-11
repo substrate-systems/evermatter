@@ -1,4 +1,4 @@
-"""Rotating-file JSONL logger configuration for exomem."""
+"""Rotating-file JSONL logger configuration for Evermatter."""
 
 from __future__ import annotations
 
@@ -100,14 +100,14 @@ def _user_log_dir() -> Path:
     Windows is machine-wide (`%PROGRAMDATA%/evermatter/logs`, or `%PROGRAMDATA%/exomem/logs`
     on an install that has not moved, decided by `install_names.windows_machine_dir()`
     over the `mode.windows_machine_wide_root()` fallback chain), NOT the user profile:
-    the exomem service commonly runs as `LocalSystem` while an operator's
-    `exomem` CLI runs as their own logged-in user, and a home- or
+    the Evermatter service commonly runs as `LocalSystem` while an operator's
+    `evermatter` CLI runs as their own logged-in user, and a home- or
     `%LOCALAPPDATA%`-relative path resolves to two different, mutually
     unreadable profiles — exactly `mode.config_path()`'s own rationale,
     reused here rather than `install_info.managed_manifest_path()`'s
     per-user root, which answers a different question (per-user CLI install
     identity, correctly per-user) and would send a LocalSystem service's logs
-    to its restricted system profile where no operator-run `exomem doctor`
+    to its restricted system profile where no operator-run `evermatter doctor`
     could ever find them.
 
     macOS and Linux keep the per-user convention (services there commonly run

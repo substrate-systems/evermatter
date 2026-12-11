@@ -1,4 +1,4 @@
-"""`exomem demo` — the packaged 30-second proof (OpenSpec: add-one-command-onboarding).
+"""`evermatter demo` — the packaged 30-second proof (OpenSpec: add-one-command-onboarding).
 
 Pins the demo.py contract: the bundled sample vault ships inside the package,
 `run_demo`/CLI dispatch runs the four timed steps against a temp copy of it

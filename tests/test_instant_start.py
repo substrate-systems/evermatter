@@ -16,8 +16,8 @@ runs `warm_all` on a daemon thread while the transport serves requests, and
 - `evermatter.commands.op_find`'s "warming" envelope.
 - `evermatter.bm25.BM25Index`'s single-build-under-concurrency lock.
 - `evermatter.embeddings.upsert_after_write`'s defer-during-warm + exactly-once drain.
-- `exomem warm` CLI.
-- `exomem doctor`'s "models.cache" check.
+- `evermatter warm` CLI.
+- `evermatter doctor`'s "models.cache" check.
 
 Every test resets readiness state via the autouse fixture below (before AND
 after), regardless of whether the test itself also calls finish_warm().
@@ -1171,7 +1171,7 @@ def test_start_background_runs_finish_warm_in_finally_even_on_crash(
 def _enter_server_lifespan(mcp) -> None:
     async def exercise() -> None:
         async with mcp._lifespan_manager():
-            activation = mcp._exomem_local_runtime_activation
+            activation = mcp._evermatter_local_runtime_activation
             activation.start()
             assert activation._thread is not None
             activation._thread.join(timeout=1.0)
@@ -1625,12 +1625,12 @@ def test_upsert_after_write_defer_after_embeddable_filter_logmd_defers_nothing(
 
 
 # ============================================================================
-# `exomem warm` CLI
+# `evermatter warm` CLI
 # ============================================================================
 
 
 def test_warm_cli_skip_message_when_embeddings_disabled() -> None:
-    """With EVERMATTER_DISABLE_EMBEDDINGS set (the suite default), `exomem warm`
+    """With EVERMATTER_DISABLE_EMBEDDINGS set (the suite default), `evermatter warm`
     must print a skip message, exit 0, and never import torch.
 
     Runs the CLI in a SUBPROCESS and asserts torch-absence THERE: the contract
@@ -1660,7 +1660,7 @@ def test_warm_cli_skip_message_when_embeddings_disabled() -> None:
 def test_warm_cli_success_with_faked_models_clip_left_disabled(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    """`exomem warm` with the models faked light succeeds (exit 0); CLIP
+    """`evermatter warm` with the models faked light succeeds (exit 0); CLIP
     stays skipped when EVERMATTER_DISABLE_CLIP is left set (the suite default)."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
@@ -1679,7 +1679,7 @@ def test_warm_cli_success_with_faked_models_clip_left_disabled(
 def test_warm_cli_exit_1_when_a_model_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    """A raising model loader makes `exomem warm` report FAILED and exit 1."""
+    """A raising model loader makes `evermatter warm` report FAILED and exit 1."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     def _boom() -> None:
@@ -1698,7 +1698,7 @@ def test_warm_cli_exit_1_when_a_model_fails(
 def test_warm_cli_vault_flag_also_warms_lexical_caches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    """`exomem warm --vault <path>` also runs warmup.warm_caches for that vault."""
+    """`evermatter warm --vault <path>` also runs warmup.warm_caches for that vault."""
     from conftest import initialize_vault_state_offline
 
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
@@ -1715,7 +1715,7 @@ def test_warm_cli_vault_flag_also_warms_lexical_caches(
 
 
 # ============================================================================
-# `exomem doctor` — the "models.cache" check
+# `evermatter doctor` — the "models.cache" check
 # ============================================================================
 
 
@@ -1723,7 +1723,7 @@ def test_doctor_models_cache_warns_when_hf_cache_empty(
     vault: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """An empty/absent HF cache reports "models.cache" as a warn pointing at
-    `exomem warm`."""
+    `evermatter warm`."""
     monkeypatch.delenv("HF_HUB_CACHE", raising=False)
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
 

@@ -1,6 +1,6 @@
 """Which files of a folder an import takes, and why it leaves the others behind.
 
-`exomem import` and `exomem cloud import` both start here, so one folder gives the same
+`evermatter import` and `evermatter cloud import` both start here, so one folder gives the same
 selection and the same report on either route. The walk never follows a link, and it never
 reads a file's content. An entry is counted once, under the first reason that applies.
 """

@@ -1,4 +1,4 @@
-"""`exomem setup` — one-command guided local onboarding.
+"""`evermatter setup` — one-command guided local onboarding.
 
 Collapses the manual QUICKSTART steps (init → profile → doctor → Claude Code
 registration → skill → hooks) into a single interactive, idempotent wizard.
@@ -1172,7 +1172,7 @@ def run_setup(
 
 
 def setup_main(argv: list[str]) -> int:
-    # `exomem setup --remote` is a distinct wizard (tunnel + GitHub OAuth + .env
+    # `evermatter setup --remote` is a distinct wizard (tunnel + GitHub OAuth + .env
     # + live probe) with its own flags; route to it before the local parser so
     # the two flag sets never collide.
     if "--remote" in argv:

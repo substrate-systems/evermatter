@@ -466,7 +466,7 @@ def test_the_agent_environment_has_no_exomem_variable_but_keeps_home(tmp_path: P
 def test_the_fake_exomem_records_no_import_for_a_command_that_is_not_the_import(
     tmp_path: Path,
 ) -> None:
-    """Catches `exomem --version` blocking for the long import and writing the `exit` event that makes
+    """Catches `evermatter --version` blocking for the long import and writing the `exit` event that makes
     `filed_before_shell_exit` fail a run that filed in time."""
     [scenario_07] = runner.load_scenarios("07")
     runner.install_fake_commands(scenario_07, tmp_path / "bin")

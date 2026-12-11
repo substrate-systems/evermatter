@@ -9485,7 +9485,7 @@ def _schedule_resolver_warm(
             with _RECALL_REBUILD_LOCK:
                 inflight.discard(key)
 
-    # A literal thread name, like every other exomem thread: names reach the
+    # A literal thread name, like every other Evermatter thread: names reach the
     # log through `JsonLinesFormatter`, and hosted-cell redaction blanks a
     # record's fields rather than rebuilding it from an allowlist, so a vault
     # path encoded in a thread name would survive that boundary.

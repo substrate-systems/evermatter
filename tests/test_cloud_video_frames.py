@@ -44,7 +44,7 @@ def test_selected_cloud_cell_lists_video_and_status(vault, monkeypatch):
         assert "media.image" not in operations
         assert "media.preview" not in operations
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 def test_cloud_video_does_not_copy_original_in_serving_process(vault, monkeypatch):
@@ -469,7 +469,7 @@ time.sleep(30)
     try:
         asyncio.run(call_and_cancel())
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 @pytest.mark.parametrize("missing_codec", ["av", "PIL"])
@@ -598,7 +598,7 @@ def test_registered_cloud_read_hydrates_retained_video_and_returns_native_jpegs(
             run_middleware=True,
         ))
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
     metadata = result.structured_content
     assert "error" not in metadata, metadata
     assert metadata["path"] == captured.path

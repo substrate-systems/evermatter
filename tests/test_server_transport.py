@@ -191,7 +191,7 @@ def test_stdio_does_not_apply_http_stateless_configuration(fake_mcp: _FakeMcp) -
 
 
 def test_stateless_http_keeps_get_sse_compatibility() -> None:
-    mcp = server.ExomemFastMCP("transport-test")
+    mcp = server.EvermatterFastMCP("transport-test")
 
     app = mcp.http_app(transport="streamable-http", stateless_http=True)
 
@@ -219,7 +219,7 @@ def test_access_event_separates_worker_auth_and_final_body_handoff(
         verified.append(token)
         return token == "fixture-token"
 
-    mcp = server.ExomemFastMCP("boundary-test", auth=DebugTokenVerifier(validate=validate))
+    mcp = server.EvermatterFastMCP("boundary-test", auth=DebugTokenVerifier(validate=validate))
 
     @mcp.tool
     def material() -> str:
@@ -273,7 +273,7 @@ def test_access_event_separates_worker_auth_and_final_body_handoff(
 def test_mcp_preserves_declared_strict_integer_validation(value: object) -> None:
     from pydantic import StrictInt
 
-    mcp = server.ExomemFastMCP("strict-input-test")
+    mcp = server.EvermatterFastMCP("strict-input-test")
     calls: list[int] = []
 
     def bounded(limit: StrictInt) -> int:
@@ -292,7 +292,7 @@ def test_mcp_preserves_declared_strict_integer_validation(value: object) -> None
 
 
 def test_openid_discovery_alias_returns_oauth_metadata() -> None:
-    mcp = server.ExomemFastMCP("discovery-test")
+    mcp = server.EvermatterFastMCP("discovery-test")
     register_oauth_metadata_route(
         mcp,
         base_url="https://memory.example",
@@ -329,7 +329,7 @@ def test_openid_discovery_alias_returns_oauth_metadata() -> None:
 
 
 def test_bare_protected_resource_alias_omits_protocol_scope() -> None:
-    mcp = server.ExomemFastMCP("discovery-test")
+    mcp = server.EvermatterFastMCP("discovery-test")
     register_oauth_metadata_route(
         mcp,
         base_url="https://memory.example",

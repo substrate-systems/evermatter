@@ -80,7 +80,7 @@ def session_cell(vault, monkeypatch):
     try:
         yield key, app, vault
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ def plain_cell(vault, monkeypatch):
     try:
         yield key, app, vault
     finally:
-        mcp._exomem_local_runtime_activation._shutdown.set()
+        mcp._evermatter_local_runtime_activation._shutdown.set()
 
 
 def _session_capsule(key, login, session_id):
