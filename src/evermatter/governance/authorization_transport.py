@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import sys
@@ -73,6 +74,10 @@ _AUTHORIZATION_SESSION_HEADERS: Final = frozenset(
 MCP_CREDENTIAL_PARAMETER: Final = "authorization_session_credential"
 _REDACTED_CREDENTIAL_VALUE: Final = "authorization-session-credential-removed"
 _MAX_MCP_JSON_BYTES: Final = 64 * 1024 * 1024
+# The digest of an MCP POST body as received. The sanitizer below rewrites the body (compact JSON,
+# bearer placeholder removed), so a Cloud cell cannot digest what it sees; it checks this one against
+# its gateway proof.
+FORWARDED_BODY_SHA256_SCOPE_KEY: Final = "exomem.forwarded_body_sha256"
 _REQUEST_CARRIER: ContextVar[CredentialCarrier | None] = ContextVar(
     "exomem_authorization_credential_carrier", default=None
 )
@@ -624,7 +629,11 @@ class AuthorizationCarrierMiddleware:
                 if name.lower() != b"content-length"
             ]
             headers.append((b"content-length", str(len(sanitized.body)).encode()))
-            sanitized_scope = {**sanitized_scope, "headers": headers}
+            sanitized_scope = {
+                **sanitized_scope,
+                "headers": headers,
+                FORWARDED_BODY_SHA256_SCOPE_KEY: hashlib.sha256(raw).hexdigest(),
+            }
 
         with authorization_carrier_scope(carrier):
             await self.app(sanitized_scope, request_receive, send)

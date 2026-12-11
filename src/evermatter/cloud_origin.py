@@ -135,6 +135,7 @@ class Member:
 
 
 _MEMBER_FIELDS = frozenset(field.name for field in fields(Member))
+_EMPTY_BODY_SHA256 = hashlib.sha256(b"").hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,7 +323,7 @@ def _origin(claims: Mapping[str, Any]) -> Origin:
 
 def verify_request(
     headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
-    session_id: str | None = None, body: bytes | None = None,
+    session_id: str | None = None, body_sha256: str | None = None,
 ) -> RequestOrigin | None:
     """Verify the gateway's proof for this request, or None.
 
@@ -333,8 +334,8 @@ def verify_request(
     download needs a proof that names the exact path it requests; there is no
     ticket, so each GET carries its own proof. A session request needs the
     `upload-session` proof for the session in its path, checked before any body read.
-    On a cell switched to member claims, an MCP proof also names the digest of `body`,
-    so a captured proof cannot carry other arguments within its lifetime.
+    On a cell switched to member claims, an MCP proof also names the digest of the body
+    (`body_sha256`), so a captured proof cannot carry other arguments within its lifetime.
     """
     if session_id is not None:
         extra = {"session_id"}
@@ -354,9 +355,7 @@ def verify_request(
     if proof is None:
         return None
     member = _member(proof)
-    if "request_sha256" in extra and (
-        body is None or proof["request_sha256"] != hashlib.sha256(body).hexdigest()
-    ):
+    if "request_sha256" in extra and proof["request_sha256"] != body_sha256:
         return None
     if session_id is not None:
         if proof["purpose"] != "upload-session" or proof["session_id"] != session_id:
@@ -509,34 +508,18 @@ def _report_request(
     )
 
 
-async def _buffered(receive):
-    """The request body, and a receive that replays it once to the next app.
+def _forwarded_body_sha256(scope: Mapping[str, Any]) -> str | None:
+    """The digest of the body the gateway forwarded, which a member proof binds, or None.
 
-    The proof binds the body's digest, so the cell reads the body before the SDK does;
-    the SDK reads the whole JSON-RPC body itself, so this holds nothing it would not.
+    The authorization carrier middleware reads every MCP POST body first and hands the SDK a
+    rewritten one, so it records the digest of the bytes as received. A request that is not a POST
+    has no body, and the SDK reads none.
     """
-    chunks = []
-    while True:
-        message = await receive()
-        if message["type"] != "http.request":
-            # A disconnect before the body ends leaves nothing to verify; replay it as it came.
-            async def disconnected(message=message):
-                return message
-            return None, disconnected
-        chunks.append(message.get("body", b""))
-        if not message.get("more_body", False):
-            break
-    body = b"".join(chunks)
-    replayed = False
+    from .governance.authorization_transport import FORWARDED_BODY_SHA256_SCOPE_KEY
 
-    async def replay():
-        nonlocal replayed
-        if replayed:
-            return await receive()
-        replayed = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return body, replay
+    if scope["method"] != "POST":
+        return _EMPTY_BODY_SHA256
+    return scope.get(FORWARDED_BODY_SHA256_SCOPE_KEY)
 
 
 class CloudOriginMiddleware:
@@ -565,13 +548,9 @@ class CloudOriginMiddleware:
         from .server_auth import CloudCellAccessToken
 
         headers = Headers(scope=scope)
+        request_origin = verify_request(headers, body_sha256=_forwarded_body_sha256(scope))
         # A cell that serves members never falls back to the bearer: it would act as the owner.
-        member_claims = workspace_claims_enabled()
-        body = None
-        if member_claims:
-            body, receive = await _buffered(receive)
-        request_origin = verify_request(headers, body=body)
-        verdict = _report_request(scope, headers, request_origin, enforce=self.enforce or member_claims)
+        verdict = _report_request(scope, headers, request_origin, enforce=self.enforce or workspace_claims_enabled())
         if request_origin is None:
             if verdict is cloud_containment.Verdict.REFUSED:
                 await JSONResponse(
