@@ -82,6 +82,17 @@ def _add_missing(block: dict[str, Any], reason: str) -> None:
 
 
 def item_line(item: Mapping[str, Any], *, method: bool = False) -> str:
+    line = _own_line(item, method=method)
+    passage = item.get("recording_passage")
+    if not passage:
+        return line
+    from . import recall_recording
+
+    # The passage is served on the item that carries it, so the allowance charges it with that item.
+    return f"{line} {recall_recording.line(passage)}"
+
+
+def _own_line(item: Mapping[str, Any], *, method: bool) -> str:
     if method and item.get("kind") in (SKILL_KIND, COLLECTION_KIND):
         # The name and description are page text, so they are quoted and escaped like a method's title.
         name, description = (json.dumps(str(item.get(key, "")), ensure_ascii=False) for key in ("name", "description"))
@@ -929,7 +940,7 @@ def compile_context(
     block or the turn slice routes, and each link target that the block lists. It also learns when a lane that
     decides those pages failed, or discovery did not run.
     """
-    from . import working_set_runtime
+    from . import recall_recording, working_set_runtime
 
     if not working_set_runtime.activation_released_corpus_tasks() and not full_source_access(root, caller):
         # Without the raw fast path, discovery and method revalidation would prepare released sources on this
@@ -973,6 +984,7 @@ def compile_context(
     guard_ceiling = _guard_ceiling()
     completion_holds = ExitStack()
     turn_terms: set[str] = set()
+    cited = recall_recording.Choice()
     try:
         try:
             with find_types.timing_span(timings, "working_set.task_context"):
@@ -980,6 +992,7 @@ def compile_context(
                     root, catalogue=catalogue, caller=caller, turn=turn,
                     focus=conversation.focus, snapshot=snapshot, limit=MAX_CANDIDATES,
                     index_token=index_token, projections=sources, timings=timings, turn_terms=turn_terms,
+                    covered=covered, cited=cited,
                 )
         except TaskDeadline:
             # The released corpus ran out of time before it ranked anything; a prefix would bias the ranking, so
@@ -998,22 +1011,27 @@ def compile_context(
         contract_chars = int(
             activation_conventions.load_conventions(root).conventions.budget("method_contract_max_chars") or 0
         )
+
+        def affordable(path: str) -> bool:
+            """Whether one more projection, of `path`, still leaves the final guard its time."""
+            if not projected:
+                return True
+            mean_projection = projection_seconds / projected
+            paths = {item["source_ref"] for item in candidates} | {path}
+            reserve = _guard_reserve(
+                root, caller, paths, set(methods_by_source), full_cost=mean_projection, ceiling=guard_ceiling,
+            )
+            budget = request_budget.current()
+            return budget is None or budget.can_afford(mean_projection + reserve)
+
         for candidate in discovered:
-            if projected:
-                mean_projection = projection_seconds / projected
-                lead_paths = {item["source_ref"] for item in candidates}
-                lead_paths.add(candidate["source_ref"])
-                reserve = _guard_reserve(
-                    root, caller, lead_paths, set(methods_by_source), full_cost=mean_projection, ceiling=guard_ceiling,
-                )
-                budget = request_budget.current()
-                if budget is not None and not budget.can_afford(mean_projection + reserve):
-                    # The leads already projected are complete; the next one would leave the guard no time. It is a
-                    # time cut like the deadline's, so the request budget records it: the reply says time ran out,
-                    # and the positions read it, rather than a lead that did not fit the size limit.
-                    working_set.note_stopped(PROJECTION_STAGE)
-                    _add_missing(block, "budget")
-                    break
+            if not affordable(candidate["source_ref"]):
+                # The leads already projected are complete; the next one would leave the guard no time. It is a
+                # time cut like the deadline's, so the request budget records it: the reply says time ran out,
+                # and the positions read it, rather than a lead that did not fit the size limit.
+                working_set.note_stopped(PROJECTION_STAGE)
+                _add_missing(block, "budget")
+                break
             if candidate.pop("routed", False):
                 routed.add(candidate["source_ref"])
             cache_hit = candidate["source_ref"] in sources
@@ -1067,9 +1085,17 @@ def compile_context(
                 source, candidate["source_ref"],
             ):
                 methods_by_source.setdefault(candidate["source_ref"], []).extend(items)
+        passage, gaps = recall_recording.prepare(
+            root, caller, cited, carriers={item["source_ref"] for item in candidates}, sources=sources,
+            query=turn if turn.strip() else conversation.focus, affordable=affordable,
+        )
+        for reason in gaps:
+            _add_missing(block, reason)
+        # The recording is rechecked with its carrier, so the guard's time covers it too.
+        recorded = {cited.recording} if passage is not None else set()
         projection_cost = projection_seconds / projected if projected else 0.0
         completion_reserve = _guard_reserve(
-            root, caller, {item["source_ref"] for item in candidates}, set(methods_by_source),
+            root, caller, {item["source_ref"] for item in candidates} | recorded, set(methods_by_source),
             full_cost=projection_cost, ceiling=guard_ceiling,
         )
         completion_holds.enter_context(request_budget.leaving(completion_reserve))
@@ -1088,7 +1114,7 @@ def compile_context(
                 root, caller, candidates, sources, methods_by_source,
             )
             declared_reserve = _guard_reserve(
-                root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source),
+                root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source) | recorded,
                 set(methods_by_source), full_cost=projection_cost, ceiling=guard_ceiling,
             )
             if declared_reserve > completion_reserve:
@@ -1177,15 +1203,26 @@ def compile_context(
                 if skill_part:
                     method["skill"] = skill_part
                 _fit_contract(block, method, allowance)
+        # Each lead's links take room only when the loop below lists them, so the carrier's seat charges none.
+        links_of = {id(item): item.pop("links", []) for item in candidates}
+        # The passage outranks the other leads (design D10), so its carrier and matched line take their seat next.
+        carrier, gaps = recall_recording.seat(
+            block, cited, passage, allowance, candidates=candidates, selected_paths=selected_paths,
+        )
+        for reason in gaps:
+            _add_missing(block, reason)
         for item in candidates:
-            links = item.pop("links", [])
+            links = links_of[id(item)]
             # Guarded turn leads already carry this route, and a page the method-fit judgment selected is routed by its
             # own method item; keep only the method projection for both.
             if item["source_ref"] in selected_paths:
                 pass
             elif item["ref"] not in covered and item["source_ref"] not in covered:
-                block["candidates"].append(item)
-                if packet_chars(block) > allowance:
+                if item is not carrier:
+                    block["candidates"].append(item)
+                if item is not carrier and packet_chars(block) > allowance:
+                    if carrier is not None and recall_recording.evicts(block, carrier, allowance):
+                        cited.evicted.append(item["ref"])
                     block["candidates"].pop()
                     _add_missing(block, "budget")
                 elif links and _reasoned(block, links[0], reach):
@@ -1215,6 +1252,11 @@ def compile_context(
                 if not _fit_contract(block, method, allowance):
                     block["methods"]["items"].pop()
                     _add_missing(block, "budget")
+        if carrier is not None:
+            recall_recording.grow(block, carrier, passage, allowance)
+            # The carrier took its seat first; the block still lists the leads in rank order.
+            rank = {id(item): place for place, item in enumerate(candidates)}
+            block["candidates"].sort(key=lambda item: rank.get(id(item), len(rank)))
         for item, links, named in linked:
             if named:
                 block["candidates"].append(item)
@@ -1246,10 +1288,17 @@ def compile_context(
                     _add_missing(block, "budget")
         if reach is not None:
             _record_reach(reach.paths, candidates, block["candidates"], covered, target_paths)
+            if carrier is not None:
+                reach.paths.add(cited.recording)
+        if cited.outcome is not None:
+            block["cited_recording"] = cited.report()
         has_content = bool(block["candidates"] or block["methods"]["items"])
         block["state"] = "partial" if block["missing"] else ("ready" if has_content else "empty")
+        # A lead that carries the passage was given its room right after the selected methods.
+        seated = [item for item in block["candidates"] if item is carrier]
         _remember_sources(
-            root, caller, sources, _allocation_order(block, selected, candidates, methods_by_source, declared_by_lead),
+            root, caller, sources,
+            _allocation_order(block, [*selected, *seated], candidates, methods_by_source, declared_by_lead),
             projection_cost=projection_cost if projected else None,
         )
         return block
@@ -1303,7 +1352,10 @@ def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dic
 
         key = (*context_views._served_key(root, "task_context", caller, frozen["generation"], None), limit)
         compiled = store.get(("task_context_sources", str(root), caller.binding), {})
-        paths = {item["source_ref"] for item in (*frozen["candidates"], *frozen["methods"]["items"])}
+        served = (*frozen["candidates"], *frozen["methods"]["items"])
+        paths = {item["source_ref"] for item in served}
+        # A cited recording's passage is rechecked with the item that carries it.
+        paths |= {item["recording_passage"]["source_ref"] for item in served if item.get("recording_passage")}
         # The invocation record carries raw checks and the allocation order apart from the released block.
         store[key] = {
             "block": copy.deepcopy(frozen), "sources": {path: compiled.get(path) for path in paths},
@@ -1347,21 +1399,34 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
         key=lambda entry: rank.get(_item_key(*entry), len(rank)),
     )
     passed: set[int] = set()
+
+    def failed(path: str, version: str, *, needs_methods: bool, ref: str | None = None) -> str | None:
+        """Why the source at `path` no longer serves `version` (and the method `ref`), or None when it still does."""
+        expected = held["sources"].get(path)
+        if expected is None:
+            return "unrecorded"
+        if path not in sources:
+            sources[path] = _recheck_source(root, path, caller, expected, needs_methods=needs_methods)
+        source = sources[path]
+        if source is None:
+            return f"absent:{_absent_leg(root, path, caller)}"
+        if source.version != version or (ref is not None and not _holds_method(source, ref)):
+            return "changed"
+        return None
+
     for place, (section, item) in enumerate(items):
         try:
             path = item["source_ref"]
-            expected = held["sources"].get(path)
-            if expected is None:
-                return _withheld(len(items), section, place, "unrecorded", started=started)
-            if path not in sources:
-                sources[path] = _recheck_source(root, path, caller, expected, needs_methods=path in method_paths)
-            source = sources[path]
-            if source is None:
-                return _withheld(
-                    len(items), section, place, f"absent:{_absent_leg(root, path, caller)}", started=started,
-                )
-            if source.version != item["source_version"] or (section == "methods" and not _holds_method(source, item["ref"])):
-                return _withheld(len(items), section, place, "changed", started=started)
+            kind = failed(
+                path, item["source_version"], needs_methods=path in method_paths,
+                ref=item["ref"] if section == "methods" else None,
+            )
+            # A carried passage passes with its item or withholds the block with it, so no deadline splits the two.
+            passage = item.get("recording_passage")
+            if kind is None and passage:
+                kind = failed(passage["source_ref"], passage["source_version"], needs_methods=False)
+            if kind is not None:
+                return _withheld(len(items), section, place, kind, started=started)
         except TaskDeadline:
             # Named here, where the context is cut: a stop that a helper swallowed cut nothing.
             working_set.note_stopped(GUARD_STAGE)
@@ -1397,6 +1462,11 @@ def _checked_prefix(result: dict[str, Any], passed: set[int]) -> dict[str, Any]:
     """`result` cut to the items whose recheck passed, partial for the budget, with the reset compile gave it."""
     result["candidates"] = [item for item in result["candidates"] if id(item) in passed]
     result["methods"]["items"] = [item for item in result["methods"]["items"] if id(item) in passed]
+    served = (*result["candidates"], *result["methods"]["items"])
+    claimed = (result.get("cited_recording") or {}).get("outcome") in ("attached", "brought_in")
+    if claimed and not any(item.get("recording_passage") for item in served):
+        # The deadline dropped the passage's carrier, so the report must not claim a passage that is not served.
+        result["cited_recording"] = {"outcome": "left_out"}
     result["state"] = "partial"
     _add_missing(result, "budget")
     return _with_generation(result)

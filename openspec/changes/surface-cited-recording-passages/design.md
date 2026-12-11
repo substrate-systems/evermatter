@@ -107,6 +107,8 @@ If a citing page is among the leads, the passage rides the highest-ranked one. I
 
 The turn slice is another block with its own guard, so its items carry no passage. When the slice serves every citing page, the outcome is `left_out`.
 
+A long recording's stored text can split into part pages. The step does not map a part page's row to its parent recording, so a match there serves no passage.
+
 ### D10. The passage and the room
 
 `compile_context` projects the recording with a light `project_source`, which applies the admission legs again and records its version. It reads the best row's segment text through the matrix's chunk proof, as search reads a selected chunk. That is a read of the vector store, not of the transcript. `find_parts.passage_in` with `whole_lines` then cuts the window once, from the projected body that the projection already read. It leaves out `provenance.withheld_spans`, as a search hit does. A window without a timed matched line gives no passage, and the outcome is `left_out`.
@@ -130,11 +132,11 @@ The compact reply keeps `recording_passage` on its item through `recall_summary.
 
 ### D11. Access and the final guard
 
-The final guard rechecks the source version of each served item. An item that carries a passage passes only when its recording also passes the same light recheck. A failed recheck withholds the whole block, as a failed lead does. Under the deadline, the guard keeps the rechecked prefix: an item and its passage stay only when both rechecks passed, and otherwise both drop. `pin` keeps the recording's raw hash with the leads' hashes. The reach of the reply and the served context both record the recording's path, so a later read of it counts as a read of served context.
+The egress serves task connections only to a caller with full source access, and a passage is one. So the step runs only for such a caller. The final guard rechecks the source version of each served item. An item that carries a passage passes only when its recording also passes the same light recheck. A failed recheck withholds the whole block, as a failed lead does. Under the deadline, the guard keeps the rechecked prefix: an item and its passage stay only when both rechecks passed, and otherwise both drop. `pin` keeps the recording's raw hash with the leads' hashes. The reach of the reply and the served context both record the recording's path, so a later read of it counts as a read of served context.
 
 ### D12. Visible outcome in recall
 
-The task-context block carries `cited_recording.outcome`, which the compact reply moves to `diagnostics` with every other block field:
+The task-context block carries `cited_recording.outcome` whenever the step ran, and the compact reply moves it to `diagnostics` with every other block field. A caller without full source access gets no dense reading, so its block has no `cited_recording` field. The outcomes:
 
 - `attached`: the passage rides a lead that discovery found, or the method item that replaced it.
 - `brought_in`: the citing page joined the leads with the passage. `cited_recording.displaced` names the lead that it displaced, if any.
@@ -143,7 +145,7 @@ The task-context block carries `cited_recording.outcome`, which the compact repl
 - `not_cited`: recordings qualified, and no allowed compiled page lists one by path.
 - `read_failed`: the lexical catalogue, the graph, the segment or the recording could not be read. The block reports `lane_failed`.
 - `dense_unavailable`: the dense reading produced no scores, or too few admitted rows to calibrate its threshold. The reading's own state reports why.
-- `skipped_deadline`: the request deadline passed before the step's first read. The reply's `request_budget.skipped` names the step, so `limits` reports that time ran out.
+- `skipped_deadline`: the request deadline stopped the step before it chose a recording. This includes a deadline that stopped the dense reading. The reply's `request_budget.skipped` names the step, so `limits` reports that time ran out.
 
 The step adds no `limits` sentence. The existing reasons `budget`, `lane_truncated` and `lane_failed` fire the existing sentences. Agent-facing text stays on the carrier, and the outcome stays in the diagnostics part.
 

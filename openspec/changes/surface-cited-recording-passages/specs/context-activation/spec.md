@@ -26,7 +26,7 @@ When the dense reading scores the turn, recall SHALL test the rows of pages outs
 
 ### Requirement: A cited recording's passage rides the page that cites it
 
-Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible compiled page that lists it in `sources` by path. It SHALL take the best-scoring such recording. A citing lead SHALL carry the passage, else a selected method of a citing page. Otherwise the best-scoring citing page SHALL join the leads with it, in the last place of a full list. A call SHALL serve at most one passage, and a recording SHALL never be a lead.
+Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible compiled page that lists it in `sources` by path. It SHALL take the best-scoring such recording. A citing lead SHALL carry the passage, or the selected method that serves that lead in its place. Otherwise the best-scoring citing page SHALL join the leads with it, in the last place of a full list. A call SHALL serve at most one passage, and a recording SHALL never be a lead.
 
 #### Scenario: The citing page is a lead
 
@@ -97,5 +97,14 @@ The task-context block SHALL carry `cited_recording.outcome`, which the compact 
 
 #### Scenario: The deadline passes first
 
-- **WHEN** the request deadline passes before the step's first read
+- **WHEN** the request deadline stops the step before it chooses a recording, or stopped the dense reading
 - **THEN** the outcome is `skipped_deadline`, and `request_budget.skipped` names the step
+
+### Requirement: Recall serves a cited recording only to full source access
+
+Recall SHALL run the cited recording step only for a caller with full source access. Another caller's task-context block SHALL carry no `cited_recording` field and no passage.
+
+#### Scenario: A caller without full source access
+
+- **WHEN** a caller without full source access recalls a turn that a cited recording would answer
+- **THEN** no item carries `recording_passage`, and the block carries no `cited_recording` field
