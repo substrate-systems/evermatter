@@ -145,9 +145,9 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     that keeps its basename resolves as before and keeps its bytes, so a page
     holding only such links is neither rewritten nor, when append-only, refused.
     """
-    old_no_ext = old_rel.removesuffix(".md")
-    # A companion ending in .md.md needs both suffixes or the link names its original.
-    new_text = obsidian_links.page_text(new_rel)
+    old_no_ext = obsidian_links.without_suffix(old_rel)
+    # The inbound index drops only a lowercase .md. Preserve any other spelling for the next move.
+    new_text = obsidian_links.page_text(new_rel) if new_rel.endswith(".md") else new_rel
     old_full = managed_form(old_no_ext)
     new_full = managed_form(new_text)
     old_stripped = managed_relative(old_full)
@@ -159,6 +159,7 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
         # costs more than this check.
         return text, 0
     new_basename = new_text.rsplit("/", 1)[-1]
+    renamed = obsidian_links.without_suffix(new_rel).rsplit("/", 1)[-1] != old_basename
     changed = 0
     pieces: list[str] = []
     kept = 0
@@ -170,13 +171,13 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
         target_path, marker, anchor = target.partition("#")
         anchor_suffix = f"#{anchor}" if marker else ""
         target_path = target_path.rstrip()
-        target_no_ext = target_path.removesuffix(".md")
+        target_no_ext = obsidian_links.without_suffix(target_path)
         if target_no_ext in {old_full, old_stripped}:
             replacement = new_full if managed_split(target_path) is not None else new_stripped
         elif (
             "/" not in target_no_ext
             and target_no_ext == old_basename
-            and new_basename != obsidian_links.page_text(old_rel).rsplit("/", 1)[-1]
+            and renamed
         ):
             replacement = new_basename
         else:

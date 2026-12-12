@@ -1257,6 +1257,32 @@ def _merge_markdown_pair(served, writer, already_moved, legacy):  # noqa: F811
     return new, new_page, original
 
 
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_stored_split_moves_an_ordinary_capture_once_and_keeps_an_orphan_verbatim(served, writer):  # noqa: F811
+    from evermatter import path_variants, preserve
+    from evermatter.governance import raw_protection
+    from evermatter.vault_store import projector
+
+    data = "---\ntitle: Weather\n---\n# Rain\n"
+    capture = preserve.preserve(served, scope="garden", category="logs", filename="rain.md", content=data)
+    orphan = f"Knowledge Base/Evidence/garden/logs/{raw_protection.PREFIX}wind.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "a missing companion and a split",
+        puts=(write.PagePut(orphan, data.encode()), *(
+            write.PagePut(f"Knowledge Base/Evidence/garden/Logs/{name}.md", GAMMA_TEXT.encode())
+            for name in ("North", "South", "East", "West")
+        )),
+    ))
+    plan = path_variants.preview(served)
+    assert {unit["from"] for unit in plan["moves"]} == {capture.sidecar_path, orphan}
+    result = path_variants.apply(served, plan_id=plan["plan_id"], why="merge the stored capture")
+    assert result["skipped"] == []
+    assert projector.drain(served, writer) == {}
+    for path in (capture.path, orphan):
+        assert read.owned_bytes(served, path.replace("/logs/", "/Logs/")) == data.encode()
+        assert not (served / path).exists()
+
+
 def _store_pages(root, folder, stems):
     for stem in stems:
         vault_module.batch_atomic_write(

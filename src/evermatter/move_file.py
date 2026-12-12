@@ -288,13 +288,51 @@ def _compose_transforms(first, second):
     return lambda text: second(first(text))
 
 
+def _markdown_capture(
+    root: Path, rel: str, held: Callable[[str], bool] | None,
+) -> tuple[str, str] | None:
+    """Recognize a preserved Markdown original by the adjacent capture's binding, never by name alone."""
+    from .governance import companions
+    from .preserve import MARKDOWN_NOTES_SUFFIX
+
+    candidates = originals.companion_paths(rel)
+    # Preserve uses -notes.md for Markdown and used .md.md for older Sources.
+    if rel.lower().endswith((MARKDOWN_NOTES_SUFFIX, ".md.md")):
+        candidates = (rel, *candidates)
+    for candidate in candidates:
+        if not (held(candidate) if held is not None else (root / candidate).is_file()):
+            continue
+        try:
+            page = reserved_paths.read_generic_bytes(root, candidate).data
+            fields, _, _ = parse_frontmatter(page.decode("utf-8"), custody=True)
+            binding = originals.companion_binding(fields, sidecar_path=candidate)
+            if binding is None or rel not in (candidate, binding.path) or not originals.is_note_path(binding.path):
+                continue
+        except ValueError:
+            continue
+        except reserved_paths.ReservedPathLeafError as error:
+            raise MoveFileError("SOURCE_CHANGED", "the capture note is unavailable") from error
+        try:
+            data = reserved_paths.read_generic_bytes(root, binding.path).data
+            companions.classify_proposed_sibling(
+                binding.path, artifact_sha256=hashlib.sha256(data).hexdigest(),
+                artifact_size=len(data), companion=page,
+            )
+        except companions.CompanionClassificationError as error:
+            raise MoveFileError("SOURCE_CHANGED", "the original differs from its capture descriptor") from error
+        except reserved_paths.ReservedPathLeafError as error:
+            raise MoveFileError("SOURCE_CHANGED", "the captured Markdown original is unavailable") from error
+        return candidate, binding.path
+    return None
+
+
 def _paired_artifact(
     vault_root: Path, rel: str, page_held: Callable[[str], bool] | None = None
 ) -> tuple[str, str] | None:
     """Return `(page_rel, binary_rel)` when `rel` is half of a stored artifact.
 
     A captured artifact is two files — the bytes and the page that addresses
-    them, named `<filename>` and `<filename>.md`. Relocating one without the
+    them, with the layout that preserve chose. Relocating one without the
     other leaves the bytes with no page, which is the unaddressable state the
     page contract exists to prevent, or a page describing an artifact that is
     no longer there. So either half names the whole unit.
@@ -315,6 +353,10 @@ def _paired_artifact(
             block, companion, _ = pair
             return companion, block["artifact_path"]
     if rel.lower().endswith(".md"):
+        if not marked(rel) and in_append_only_tree(rel):
+            captured = _markdown_capture(vault_root, rel, page_held)
+            if captured is not None:
+                return captured
         binary_rel = rel[:-3]
         if not binary_rel or binary_rel.lower().endswith(".md"):
             return None
@@ -339,9 +381,15 @@ def paired_move(vault_root: Path, old_page: str, new_page: str) -> tuple[str, st
 
 
 def _original_destination(old_page: str, original: str, new_page: str) -> str:
+    from .preserve import MARKDOWN_NOTES_SUFFIX
+
     # A folder move also keeps the original's name for a legacy <stem>-notes.md companion.
     if PurePosixPath(old_page).name == PurePosixPath(new_page).name:
         return str(PurePosixPath(new_page).with_name(PurePosixPath(original).name))
+    if originals.is_note_path(original) and old_page == original[:-3] + MARKDOWN_NOTES_SUFFIX:
+        if not new_page.endswith(MARKDOWN_NOTES_SUFFIX):
+            raise MoveFileError("INVALID_PATH", "keep the -notes.md ending or rename the original instead")
+        return new_page.removesuffix(MARKDOWN_NOTES_SUFFIX) + original[-3:]
     return new_page[:-3] if new_page.lower().endswith(".md") else new_page
 
 
@@ -1210,8 +1258,24 @@ def _move_file_local(
     )
     if pair is not None:
         page_rel, binary_rel = pair
+        if originals.is_note_path(binary_rel):
+            # Neither entry point may move a sibling withheld from this caller.
+            sibling = page_rel if old_rel == binary_rel else binary_rel
+            try:
+                if store_writer is None:
+                    resolve_under_vault(vault_root, sibling, must_exist=True, must_be_file=True, refuse_withheld=True)
+                else:
+                    store_targets.resolve_existing(vault_root, sibling)
+            except VaultPathError as error:
+                raise MoveFileError("WRITE_REFUSED", "the other half of the capture is unavailable") from error
         if old_rel == binary_rel:
-            if not new_rel.lower().endswith(".md") or raw_protection.marked(old_rel):
+            if originals.is_note_path(binary_rel):
+                from .preserve import _sidecar_path
+
+                paired_binary = (binary_rel, new_rel)
+                new_rel = _sidecar_path(Path(new_rel), protected=page_rel == binary_rel + ".md").as_posix()
+                new_abs = vault_root / new_rel
+            elif not new_rel.lower().endswith(".md") or raw_protection.marked(old_rel):
                 paired_binary = (binary_rel, new_rel)
                 new_rel = f"{new_rel}.md"
                 new_abs = new_abs.with_name(new_abs.name + ".md")
@@ -1227,6 +1291,14 @@ def _move_file_local(
             paired_binary = (binary_rel, new_binary)
         _admit_destination(vault_root, new_rel)
         _admit_destination(vault_root, paired_binary[1])
+        if originals.is_note_path(binary_rel):
+            if not originals.is_note_path(paired_binary[1]):
+                raise MoveFileError("INVALID_PATH", "keep the Markdown extension of the original")
+            try:
+                original = reserved_paths.read_generic_bytes(vault_root, binary_rel).data
+            except reserved_paths.ReservedPathLeafError as error:
+                raise MoveFileError("SOURCE_CHANGED", "the Markdown original is unavailable") from error
+            _admit_publication(vault_root, paired_binary[1], original)
         collection_authority.refuse_view_paths(
             vault_root, (old_rel, new_rel, *paired_binary), MoveFileError
         )
@@ -1250,7 +1322,7 @@ def _move_file_local(
             store_writer is not None and store_targets.holds(vault_root, paired_binary[0])
         )
         if store_writer is not None and not addressed_binary:
-            # A protected Markdown original is itself a stored page. A disk rename leaves its store key behind.
+            # A Markdown original is itself a stored page. A disk rename leaves its store key behind.
             try:
                 store_targets.refuse_kind_change("move_file", *paired_binary)
             except OpError as error:
@@ -1458,6 +1530,9 @@ def _move_file_local(
     targets = [old_rel]
     if paired_binary and store_ownership.is_markdown(paired_binary[0]):
         targets.append(paired_binary[0])
+        if not paired_binary[0].endswith(".md"):
+            # The index keeps an uppercase extension literally. An extensionless link has its own bucket.
+            targets.append(paired_binary[0][:-3] + ".md")
     if store_writer is not None and update_wikilinks:
         # The store's links and the disk's, each once; the commit binds the store's linking pages. A
         # limited mover that rewrites for itself reads its linking pages through its governed views.
@@ -1532,11 +1607,12 @@ def _move_file_local(
     # A previous move can leave the Markdown original behind its companion. Its bytes are evidence,
     # including frontmatter and self-links, so only external referrers may change.
     recovery = None
-    if store_writer is not None and pair is None and raw_protection.marked(old_rel) and store_ownership.is_markdown(old_rel):
+    orphan = pair is None and raw_protection.marked(old_rel) and store_ownership.is_markdown(old_rel)
+    if store_writer is not None and orphan:
         binding = raw_protection.binding(vault_root, new_rel)
         if binding is not None and binding[0]["artifact_path"] == new_rel:
             recovery = binding
-    keeps_lineage = recovery is None and records_lineage(
+    keeps_lineage = not orphan and records_lineage(
         vault_root, old_rel, new_rel, undo=undo_lineage and not keep_vacated
     )
     store_rows = (
@@ -1567,8 +1643,8 @@ def _move_file_local(
                 code="SOURCE_CHANGED",
                 reason="the source changed before publication; read it again and retry.",
             ) from error
-        if recovery is not None:
-            if source_guard.expected_content_hash != recovery[0]["artifact_sha256"]:
+        if orphan:
+            if recovery is not None and source_guard.expected_content_hash != recovery[0]["artifact_sha256"]:
                 raise MoveFileError("SOURCE_CHANGED", "the original differs from the digest its destination note records")
             if kind_fields is not None or declared_transform is not None:
                 raise MoveFileError("APPEND_ONLY", "move the original without changing its content")
@@ -1583,10 +1659,18 @@ def _move_file_local(
                 declared_transform, _kind_transform(kind_change)
             )
         moved_prelineage = source
-        if update_wikilinks and recovery is None:
+        if update_wikilinks and not orphan:
             moved_prelineage, source_changes = _rewrite_wikilinks(
                 source, old_rel, new_rel
             )
+            if paired_binary and store_ownership.is_markdown(paired_binary[0]):
+                # The moved companion is absent from the external referrer writes.
+                _, paired_changes = _rewrite_wikilinks(moved_prelineage, *paired_binary)
+                source_changes += paired_changes
+                if paired_changes:
+                    declared_transform = _compose_transforms(
+                        lambda text: _rewrite_wikilinks(text, *paired_binary)[0], declared_transform
+                    )
             if source_changes and src_append:
                 raise MoveFileError(
                     code="APPEND_ONLY",
@@ -1819,7 +1903,7 @@ def _move_file_local(
             # The page's lineage changes last, so it records the move of the final bytes.
             lineage = (
                 None
-                if _exact_content or recovery is not None
+                if _exact_content or orphan
                 else _lineage_transform(
                     old_rel, new_rel, lineage_entry, undo_lineage, keep_vacated=keep_vacated
                 )

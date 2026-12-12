@@ -68,7 +68,8 @@ class LinkMatch:
         return self.paths[0] if self.outcome is Resolution.RESOLVED else None
 
 
-def _without_suffix(text: str) -> str:
+def without_suffix(text: str) -> str:
+    """Remove one Markdown extension, leaving a companion's inner extension intact."""
     return text[: -len(MARKDOWN_SUFFIX)] if text.lower().endswith(MARKDOWN_SUFFIX) else text
 
 
@@ -79,13 +80,13 @@ def page_text(path: str) -> str:
     loses a single trailing `.md` before it is read, and the text without it would name another file.
     A file that is not Markdown keeps its full name.
     """
-    stem = _without_suffix(path)
+    stem = without_suffix(path)
     return path if stem.lower().endswith(MARKDOWN_SUFFIX) else stem
 
 
 def basename_key(path: str) -> str:
     """The index key of a file path or a link text: its last segment without `.md`, under `vault_name_key`."""
-    return vault_name_key(_without_suffix(path).rsplit("/", 1)[-1])
+    return vault_name_key(without_suffix(path).rsplit("/", 1)[-1])
 
 
 def visible(path: str) -> bool:
@@ -164,7 +165,7 @@ class IndexResolver:
             exact: dict[str, set[str]] = {}
             tails: dict[str, set[str]] = {}
             for path in self._lookup(key) or ():
-                parts = vault_name_key(_without_suffix(path.removeprefix(self._root_prefix))).split("/")
+                parts = vault_name_key(without_suffix(path.removeprefix(self._root_prefix))).split("/")
                 exact.setdefault("/".join(parts), set()).add(path)
                 for depth in range(1, len(parts)):
                     tails.setdefault("/".join(parts[-depth:]), set()).add(path)
@@ -184,7 +185,7 @@ class IndexResolver:
         unresolved; several are ambiguous, whichever file Obsidian itself would prefer, so a
         writer never relies on that.
         """
-        text = _without_suffix(page.strip())
+        text = without_suffix(page.strip())
         if not text:
             return LinkMatch(Resolution.UNRESOLVED)
         # `text` has already lost its single `.md`; a stem that still ends in `.md` is part of the file name.
@@ -212,7 +213,7 @@ class LinkForm:
 def _group_forms(group: Iterable[str]) -> dict[str, LinkForm]:
     """The link form of every path in a basename group, from a single pass over the group."""
     paths = list(dict.fromkeys(group))
-    keys = {path: vault_name_key(_without_suffix(path)).split("/") for path in paths}
+    keys = {path: vault_name_key(without_suffix(path)).split("/") for path in paths}
     # A trailing path names every file whose path ends with it; a form is unique when it names a single file.
     holders = Counter(
         "/".join(parts[-depth:]) for parts in keys.values() for depth in range(1, len(parts) + 1)
