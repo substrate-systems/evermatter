@@ -2325,7 +2325,7 @@ def _carry_title_groups(
     another turn word: it names the pages that say the two in one sentence of
     their own text (`_loose_body_group`). That group exists only when nothing
     else in the turn found a page (no phrase of two distinctive words and no
-    stated title) and the turn says at most one word that no page holds.
+    stated title) and no more than half of the turn's words are on no page.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
 
@@ -2378,12 +2378,14 @@ def _carry_title_groups(
     # One distinctive word alone floods with every page that mentions it; beside a turn word the page says too,
     # it names that page. Last in the chain (a title, or two distinctive words, is better evidence). The gate
     # counts the words a page holds: an unseen word (a typo, "tmrw") is "rare" by frequency and must not cancel it,
-    # and a number never names a page, so it must not cancel it either. A turn that says two or more words no page
-    # holds is about something the vault does not hold, so its one held rare word is a coincidence (a function word of
-    # a language few pages use reads as rare); one unseen word is a typo or slang.
+    # and a number never names a page, so it must not cancel it either. A turn whose words are mostly on no page is
+    # about something the vault does not hold, so its one held rare word is a coincidence (a function word of a
+    # language few pages use reads as rare). A share, not a count: a new name beside a typo is still a question
+    # about what the vault holds.
     lone = [stem for stem in rare if stem in held and _stem_has_letter(stem)]
-    unseen = [stem for stem in rare if stem not in held and _stem_has_letter(stem)]
-    if not groups and len(lone) == 1 and len(unseen) <= 1:
+    unseen = {stem for stem in rare if stem not in held and _stem_has_letter(stem)}
+    words = {stem for stem in stems if _stem_has_letter(stem)}
+    if not groups and len(lone) == 1 and 2 * len(unseen) <= len(words):
         groups = _loose_body_group(vault_root, turn, lone[0], current, occurrences, contacts)
     return groups
 

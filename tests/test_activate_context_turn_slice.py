@@ -1002,10 +1002,12 @@ def test_a_word_the_vault_has_never_seen_does_not_cancel_the_lone_distinctive_wo
 
 
 def test_a_turn_mostly_of_words_no_page_holds_leads_nowhere(vault: Path) -> None:
-    """Two words no page holds make the turn about something the vault does not hold: the listing that pairs
-    `quillet` with `buyer` is a coincidence then, as a rare-looking function word of another language would be."""
+    """When most of a turn's words are on no page, the turn is about something the vault does not hold: the listing
+    that pairs `quillet` with `buyer` is a coincidence then, as a rare-looking function word of another language
+    would be. A new name beside a typo is a minority of the words, so that question still leads."""
     _single_rare_word_vault(vault)
-    assert _slice_refs(vault, "Will the keen buyer of my quillet frobnicate the zargle?") == []
+    assert _slice_refs(vault, "When will the keen buyer of my quillet glorp the zargle frobnitz wibble?") == []
+    assert _slice_refs(vault, "When will the keen buyer of my quillet ring Mirela tmrw?") == [SALE_LISTING]
 
 
 def test_a_lone_number_beside_an_ordinary_word_names_no_page(vault: Path) -> None:
