@@ -374,10 +374,13 @@ def _artifact_name(
     return safe, protected
 
 
+MARKDOWN_NOTES_SUFFIX = "-notes.md"
+
+
 def _sidecar_name(name: str, *, protected: bool) -> str:
     """The file name of the page beside an artifact: `<name>.md`, or `<stem>-notes.md` for an unprotected `.md`."""
     if name.lower().endswith(".md") and not protected:
-        return f"{name[:-3]}-notes.md"
+        return name[:-3] + MARKDOWN_NOTES_SUFFIX
     return f"{name}.md"
 
 
@@ -1735,10 +1738,7 @@ def ensure_media_sidecar(
     if media_type is None:
         raise ValueError(f"not an extractable media file: {binary_path.name!r}")
     name = binary_path.name
-    if name.lower().endswith(".md"):
-        sidecar = binary_path.with_name(name[:-3] + "-notes.md")
-    else:
-        sidecar = binary_path.with_name(name + ".md")
+    sidecar = _sidecar_path(binary_path, protected=False)
     from .governance import connector_boundary
     from .vault_store import read as store_read
 
@@ -1795,10 +1795,7 @@ def ensure_artifact_page(
         return ensure_media_sidecar(vault_root, binary_path, today=today)
 
     name = binary_path.name
-    if name.lower().endswith(".md"):
-        page = binary_path.with_name(f"{name[:-3]}-notes.md")
-    else:
-        page = binary_path.with_name(f"{name}.md")
+    page = _sidecar_path(binary_path, protected=False)
     from .governance import connector_boundary
     from .vault_store import read as store_read
 

@@ -9,7 +9,7 @@ and a commit that moves both spellings of a pair, as a folder's trash or recover
 ``plan`` runs before the commit's statements, to find the folder spellings that a new path introduces: after
 them the commit's own rows would hide that a spelling is new. ``verify`` runs after them, with the commit's own
 rows and its vacated paths gone, so a case-only rename of a page or a folder passes. Each query seeks the key
-index, so the work depends on the commit's size and on the depth of its paths, never on the store's size.
+index. Outside an existing split the work depends on the commit's size and the depth of its paths.
 
 A new folder spelling inside a folder pair that the store already holds as a split is no new twin when it differs
 from the other spelling only in that pair (``_inside_split``): a merge of the split moves one file at a time into
@@ -188,7 +188,7 @@ def verify(tx: Connection, plan: Plan) -> None:
 
     It runs after the commit's statements. A twin is a remaining row with the new path's key and another
     spelling, or for a new folder spelling, a row in its key range outside that spelling. Rows below the new
-    spelling are the commit's own, because the store held none before it, so the scan stays as small as the commit.
+    spelling are the commit's own, because the store held none before it.
     A twin that the commit's own moves carry from a pair the store held, as a folder's trash or recovery
     carries one, is no new twin (``_carried``). Neither is one inside a split that the store held
     (``_inside_split``), whose rows the scan reads past.

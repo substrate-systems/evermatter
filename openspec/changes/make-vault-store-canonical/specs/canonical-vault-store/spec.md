@@ -716,7 +716,7 @@ The store SHALL key each stored page path and binary path with one fold: Unicode
 - **THEN** the commit is refused with `CASE_COLLISION`, naming `files` and `Files`
 
 ### Requirement: A governed commit refuses a case twin of a path it newly occupies
-A governed commit SHALL check each path it newly occupies (a created page, a moved page's destination, a new binary record, a moved binary's destination) and each folder spelling that one of them introduces. It SHALL refuse with `CASE_COLLISION` when a key equals that of another remaining spelling or of another new path of the commit. It SHALL NOT check an edit of an existing path. A case-only rename SHALL succeed.
+A governed commit SHALL check each new page or binary path, each move destination and each folder spelling that these introduce. The store SHALL refuse a matching key with a different spelling that remains or that the commit adds, except under “Both spellings of a split folder accept matching subfolders” and “A store that already holds case twins stays usable”. The refusal SHALL use `CASE_COLLISION`. The store SHALL skip edits to existing paths and allow case-only renames.
 
 #### Scenario: A create beside a page that differs only by case is refused
 - **WHEN** a governed commit creates `Notes/foo.md` while the store holds `Notes/Foo.md` (commit level)
@@ -738,9 +738,9 @@ A governed commit SHALL check each path it newly occupies (a created page, a mov
 - **AND** one commit that renames the folder `Garden` to `garden` with every page below it succeeds too
 
 ### Requirement: The case check's work does not grow with the store
-The case check SHALL read rows by key. For each new path it SHALL read the rows that share its key, and for each new folder spelling the rows below its key range. The work SHALL depend on the depth of each new path and never on the number of pages or binaries in the store.
+The case check SHALL read rows by key. For each new path it SHALL read the rows that share its key, and for each new folder spelling the rows below its key range. The work SHALL depend only on the new paths, their depth and the rows in those key ranges. Within an existing split the check MAY read every row under the matching subfolder spelling. Unrelated paths SHALL add no work.
 
-#### Scenario: A write costs the same on a larger store
+#### Scenario: A write costs the same when unrelated paths increase
 - **WHEN** one create in a new folder, then one move of a 200-page folder, run on a store of 300 paths and on a store of 10,200 paths, both holding that folder
 - **THEN** the check runs the same number of SQLite steps on both
 - **AND** each query of the check searches the key index
@@ -785,8 +785,18 @@ The store SHALL keep the keys in a side table with one row for each stored page 
 - **WHEN** a build that predates the table creates one page and deletes another, and a build with the table then starts on the store
 - **THEN** the store starts, keys the new page and drops the key of the deleted page before it serves a write
 
+### Requirement: Both spellings of a split folder accept matching subfolders
+The store SHALL allow an ordinary write or a merge to open a matching subfolder when only an ancestor differs in case. Both ancestor spellings SHALL already exist before the write. A difference in the subfolder name itself SHALL still count as a new split.
+
+#### Scenario: A merge opens a matching subfolder under an existing split
+- **WHEN** the store holds `Garden/a.md`, `garden/Trip/b.md` and `garden/Trip/c.md`
+- **AND** a governed move takes `garden/Trip/b.md` to `Garden/Trip/b.md`
+- **THEN** the move succeeds while `garden/Trip/c.md` remains
+- **AND** a new file under `Garden/Trip/` also passes the folder check
+- **AND** opening `Garden/TRIP/` instead fails with `CASE_COLLISION`
+
 ### Requirement: A store that already holds case twins stays usable
-A store that holds case twins SHALL start. A write into either existing spelling SHALL proceed, as SHALL a path-variants move into the canonical spelling and a commit that moves both spellings of a pair. A governed commit that adds a third spelling or a new full-path twin SHALL be refused. `store-mode status` and the doctor SHALL count the twins from the case keys as of their last refresh, naming the pairs and the fix. A store without keys SHALL read as not counted yet, not as a failure.
+A store with twins SHALL start and allow writes in either spelling, moves into the canonical spelling and commits that move both twins. It SHALL refuse a third spelling of the differing folder name or a new file twin. `store-mode status` and the doctor SHALL report the count as of the last key refresh, with the pairs and fix. Without keys they SHALL report an unknown count.
 
 #### Scenario: A store that already holds case twins starts and stays usable
 - **WHEN** a store that an older build wrote holds `x.md` beside `X.md` and `Garden/a.md` beside `garden/b.md`, all with no keys

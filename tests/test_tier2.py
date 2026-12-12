@@ -347,6 +347,84 @@ def test_move_file_updates_inbound_wikilinks(vault: Path) -> None:
     assert "progressive-disclosure-without-mode-fragmentation" not in referrer_text
 
 
+def test_link_survives_two_moves_through_an_uppercase_extension(vault: Path) -> None:
+    directory = "Knowledge Base/Notes"
+    first, middle, last = (f"{directory}/{name}" for name in ("Weather.md", "WeatherLog.MD", "Forecast.md"))
+    (vault / first).write_text("# Weather\n")
+    referrer = vault / directory / "Garden.md"
+    referrer.write_text("# Garden\n\n[[Notes/Weather]]\n")
+    move_module.move_file(vault, old_path=first, new_path=middle, today=TODAY)
+    move_module.move_file(vault, old_path=middle, new_path=last, today=TODAY)
+    assert "[[Notes/Forecast]]" in _read(referrer)
+
+
+def test_move_keeps_the_markdown_capture_beside_its_notes(vault: Path) -> None:
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n", today=TODAY
+    )
+    new = captured.path.replace("/logs/", "/orchard/")
+    page = captured.sidecar_path.replace("/logs/", "/orchard/")
+    move_module.move_file(vault, old_path=captured.sidecar_path, new_path=page, today=TODAY)
+    assert (vault / new).read_bytes() == b"# Rain\n"
+    assert not (vault / captured.path).exists()
+    fields, _, _ = vault_module.parse_frontmatter(_read(vault / page))
+    assert fields["governance_companion"]["artifact_path"] == new
+
+
+def _field_log(vault: Path, suffix: str = ".md", *, legacy: bool = False) -> tuple[str, str]:
+    import hashlib
+
+    from evermatter import memory_refs
+    from evermatter.governance import raw_protection
+
+    name = f"{raw_protection.PREFIX}rain"
+    original = f"Knowledge Base/Evidence/garden/{name}{suffix}"
+    (vault / original).parent.mkdir(parents=True)
+    data = b"# Field log\n"
+    (vault / original).write_bytes(data)
+    note = original[:-3] + "-notes.md" if legacy else original + ".md"
+    (vault / note).write_text(raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Rain\n",
+        artifact_path=original, digest=hashlib.sha256(data).hexdigest(),
+    ))
+    return original, note
+
+
+@pytest.mark.parametrize("suffix", [".md", ".MD"])
+def test_move_keeps_original_and_companion_links_distinct(vault: Path, suffix: str) -> None:
+    """An extensionless link names the original even if the companion has its own stable identity."""
+    original, note = _field_log(vault, suffix)
+    destination = note.replace("garden/", "orchard/")
+    for leaf, target in (("Weather", original), ("Rain", original[:-3])):
+        (vault / f"Knowledge Base/Notes/{leaf}.md").write_text(f"# Weather\n\n[[{target}]]\n")
+    other = vault / "Knowledge Base/Evidence/Other.md"
+    other.write_text(f"# Field notes\n\n[[{note}|log]]\n")
+    preview = move_module.move_file(vault, old_path=note, new_path=destination, today=TODAY, preview=True)
+    move_module.move_file(vault, old_path=note, new_path=destination, today=TODAY, preview_digest=preview.preview_digest)
+    assert f"[[{destination}|log]]" in _read(other)
+    for leaf in ("Weather", "Rain"):
+        assert f"[[{destination[:-3].removesuffix('.md')}]]" in _read(vault / f"Knowledge Base/Notes/{leaf}.md")
+
+
+def test_move_refuses_to_leave_an_immutable_note_pointing_at_a_vacated_original(vault: Path) -> None:
+    original, note = _field_log(vault)
+    before = _read(vault / note) + f"\n[[{original}]]\n"
+    (vault / note).write_text(before)
+    with pytest.raises(move_module.MoveFileError) as error:
+        move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert error.value.code == "APPEND_ONLY"
+    assert _read(vault / note) == before
+    assert (vault / original).read_bytes() == b"# Field log\n"
+
+
+def test_move_by_original_keeps_a_legacy_companion_name(vault: Path) -> None:
+    original, note = _field_log(vault, legacy=True)
+    destination = original.replace("garden/", "orchard/")
+    move_module.move_file(vault, old_path=original, new_path=destination, today=TODAY)
+    assert (vault / note.replace("garden/", "orchard/")).is_file()
+    assert (vault / destination).read_bytes() == b"# Field log\n"
+
+
 def test_move_file_rewrites_wikilinks_with_anchor(vault: Path) -> None:
     """Refs like `[[Knowledge Base/Foo#section]]` should be rewritten on move.
 

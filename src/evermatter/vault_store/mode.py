@@ -443,8 +443,8 @@ def case_twin_figure(reader: sqlite3.Connection) -> dict:
         "shown": [list(twin.spellings) for twin in twins[:CASE_TWINS_SHOWN]],
         "as_of": "the last key refresh",
         "fix": (
-            "Preview and apply the path-variants merge for folders, and rename files by hand; "
-            "a governed write adds no new twin."
+            "Preview and apply the path-variants merge for folders. Rename files by hand. "
+            "A partial merge can leave more matching subfolders until it finishes."
             if twins else None
         ),
     }

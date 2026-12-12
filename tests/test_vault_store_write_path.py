@@ -1147,8 +1147,7 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served, writer):  
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
 def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(served, writer):  # noqa: F811
-    """Defect: each move opened `Stored Only/Trip/` beside the rest of `stored only/Trip/`, which the case check
-    refused as a new split, so only a subfolder's last file moved and the merge never finished."""
+    """The case check refused each move that opened a subfolder inside an existing split."""
     from evermatter import path_variants
 
     _store_pages(served, "Knowledge Base/Notes/Stored Only", ["Gamma", "Delta"])
@@ -1170,6 +1169,118 @@ def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(se
     rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ? ORDER BY path", "Knowledge Base/Notes/%/Trip/%")
     assert rows == [(rel.replace("stored only", "Stored Only"),) for rel in trip]
     assert path_variants.preview(served)["split_count"] == 0
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+@pytest.mark.parametrize(
+    ("already_moved", "legacy"), [(False, False), (True, False), (False, True)],
+    ids=["pair", "original-left-behind", "legacy-companion"],
+)
+def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(
+    stored, already_moved, legacy, tmp_path,  # noqa: F811
+):
+    """A merge repointed the companion but left the original under its old store key."""
+    from test_vault_store_import_release import exported_tree
+
+    from evermatter import writer_lease
+    from evermatter.collection_store.writer import CollectionWriter
+
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        owner = CollectionWriter(stored, handle)
+        with preview.offline_owner(stored, owner, production=False):
+            new, new_page, original = _merge_markdown_pair(stored, owner, already_moved, legacy)
+    if not legacy and not already_moved:
+        writer_lease.reset_managers_for_tests()
+        exported = exported_tree(stored, tmp_path / "export")
+        assert (exported / new).read_bytes() == original
+        assert (exported / new_page).read_bytes() == (stored / new_page).read_bytes()
+
+
+def _merge_markdown_pair(served, writer, already_moved, legacy):  # noqa: F811
+    from evermatter import memory_refs, path_variants
+    from evermatter.governance import raw_protection
+    from evermatter.vault_store import importer, projector
+
+    folder = "Knowledge Base/Evidence/Garden"
+    old = f"Knowledge Base/Evidence/garden/{raw_protection.PREFIX}rain.md"
+    new = old.replace("garden/", "Garden/")
+    old_page = old.removesuffix(".md") + "-notes.md" if legacy else old + ".md"
+    new_page = old_page.replace("garden/", "Garden/")
+    link = old.removeprefix("Knowledge Base/").removesuffix(".md")
+    original = f"---\ntitle: Field log\n---\n# Field log\n\nRain overnight. [[{link}]]\n".encode()
+    page = raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Field log\n",
+        artifact_path=old,
+        digest=hashlib.sha256(original).hexdigest(),
+    )
+    puts = [write.PagePut(old, original)]
+    if not already_moved:
+        puts.append(write.PagePut(old_page, page.encode()))
+    write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "an earlier capture", puts=tuple(puts)))
+    assert projector.drain(served, writer) == {}
+    (served / folder).mkdir()
+    paths = [f"{folder}/{stem}.md" for stem in ("Gamma", "Delta", "Epsilon")]
+    for path in paths:
+        (served / path).write_text(GAMMA_TEXT)
+    importer.Importer(served, run=lambda work: work(writer)).import_paths(paths)
+    if already_moved:
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "the page moved alone",
+            puts=(write.PagePut(new_page, page.replace(old, new).encode()),),
+        ))
+    companion = (new_page if already_moved else old_page).removeprefix("Knowledge Base/")
+    links = f"[[{link}]] [[{companion}|companion]]\n"
+    vault_module.batch_atomic_write(
+        [planned(served, GAMMA, GAMMA_TEXT + links, create_only=True)],
+        vault_root=served, post_commit_fanout=False,
+    )
+    preview = path_variants.preview(served)
+    assert preview["move_count"] == 1
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the stored pair")
+    assert result["skipped"] == []
+    assert read.owned_bytes(served, new) == original
+    assert projector.drain(served, writer) == {}
+    assert not (served / old).exists()
+    assert (served / new).read_bytes() == original
+    assert raw_protection.binding(served, new)[1] == new_page
+    assert memory_refs.ref_from_markdown((served / new_page).read_text()) == memory_refs.ref_from_markdown(page)
+    from evermatter import obsidian_links
+
+    rewritten = (served / GAMMA).read_text()
+    assert f"[[{link.replace('garden/', 'Garden/')}]]" in rewritten
+    page_link = obsidian_links.page_text(new_page.removeprefix("Knowledge Base/"))
+    assert f"[[{page_link}|companion]]" in rewritten
+    remaining = path_variants.preview(served)
+    assert remaining["move_count"] == 0
+    if remaining["folder_count"]:
+        path_variants.apply(served, plan_id=remaining["plan_id"], why="remove the empty spelling")
+    return new, new_page, original
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_stored_split_moves_an_ordinary_capture_once_and_keeps_an_orphan_verbatim(served, writer):  # noqa: F811
+    from evermatter import path_variants, preserve
+    from evermatter.governance import raw_protection
+    from evermatter.vault_store import projector
+
+    data = "---\ntitle: Weather\n---\n# Rain\n"
+    capture = preserve.preserve(served, scope="garden", category="logs", filename="rain.md", content=data)
+    orphan = f"Knowledge Base/Evidence/garden/logs/{raw_protection.PREFIX}wind.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "a missing companion and a split",
+        puts=(write.PagePut(orphan, data.encode()), *(
+            write.PagePut(f"Knowledge Base/Evidence/garden/Logs/{name}.md", GAMMA_TEXT.encode())
+            for name in ("North", "South", "East", "West")
+        )),
+    ))
+    plan = path_variants.preview(served)
+    assert {unit["from"] for unit in plan["moves"]} == {capture.sidecar_path, orphan}
+    result = path_variants.apply(served, plan_id=plan["plan_id"], why="merge the stored capture")
+    assert result["skipped"] == []
+    assert projector.drain(served, writer) == {}
+    for path in (capture.path, orphan):
+        assert read.owned_bytes(served, path.replace("/logs/", "/Logs/")) == data.encode()
+        assert not (served / path).exists()
 
 
 def _store_pages(root, folder, stems):
