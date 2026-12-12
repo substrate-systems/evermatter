@@ -1784,7 +1784,8 @@ def test_failed_rollback_then_kill_keeps_native_attempt_uncertain(vault, owner, 
     assert json.loads(_publication_record(vault, leaf, 1).read_bytes())["state"] == "started"
 
 
-def test_missing_publication_record_keeps_native_attempt_uncertain(vault, owner, enabled, monkeypatch):
+@pytest.mark.parametrize("record", ["missing", "legacy", "transferred"])
+def test_unproven_publication_record_keeps_native_attempt_uncertain(vault, owner, enabled, monkeypatch, record):
     """An attempt without its publication record, as one from an earlier release, must never be proved unpublished."""
     from evermatter import vault as vault_writes
 
@@ -1797,7 +1798,17 @@ def test_missing_publication_record_keeps_native_attempt_uncertain(vault, owner,
         crash.setattr(vault_writes._BatchWorkspace, "create_stream_artifact", die_while_staging)
         with pytest.raises(ProcessDeath):
             _resume_through_the_dispatcher(vault, disposed["journal_digest"])
-    _publication_record(vault, leaf, 1).unlink()
+    path = _publication_record(vault, leaf, 1)
+    if record == "missing":
+        path.unlink()
+    else:
+        intent = json.loads(path.read_bytes())
+        if record == "legacy":
+            del intent["owner"]
+            intent["version"] = 1
+        else:
+            intent["owner"] = "0" * 64
+        path.write_bytes(curation.canonical_json_bytes(intent))
     resumed = _resume_through_the_dispatcher(vault, _reviewed(vault))
 
     assert [item["leaf_id"] for item in resumed["blocked"]] == [leaf["leaf_id"]], resumed

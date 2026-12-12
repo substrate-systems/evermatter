@@ -14,10 +14,12 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 import unicodedata
+import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -5177,16 +5179,41 @@ def _no_effect_receipt(
     }
 
 
+def _publication_owner(root: Path, invocation_id: str, *, create: bool = False) -> str | None:
+    """Bind the attempt to the local governance database without publishing a stable machine identifier."""
+    from .governance import store
+
+    # A vault can preserve its first original before the first receipt. Never initialise state on recovery.
+    try:
+        connection = store.open_connection(root) if create else store.open_readonly_connection(root)
+        if connection is None:
+            return None
+        with closing(connection):
+            key = "curation_publication_owner"
+            row = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            if row is None and create:
+                owner = str(uuid.uuid4())
+                connection.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (key, owner))
+                connection.commit()
+            elif row is not None:
+                owner = str(uuid.UUID(row[0]))
+            else:
+                return None
+    except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError, AttributeError):
+        return None
+    return _digest([invocation_id, owner])
+
+
 def _publication_record(
-    run: str, plan_identity: str, operation: str, invocation: Mapping, binding: Mapping, *, started: bool
+    run: str, plan_identity: str, operation: str, invocation: Mapping, binding: Mapping, *, owner: str | None
 ) -> dict[str, Any]:
-    """One native preservation attempt's publication record, in its intent or its started form.
+    """One native preservation attempt's publication record, before its first install.
 
     `intent` and `started` are the two states that this record format fixes. Curation creates the
     intent before dispatch, and the vault marks it started just before the attempt's first install.
     """
     return {
-        "version": 1, "state": "started" if started else "intent", "run_id": run, "plan_id": plan_identity,
+        "version": 2, "state": "intent", "owner": owner, "run_id": run, "plan_id": plan_identity,
         "operation_id": operation, "invocation_id": invocation["invocation_id"],
         "episode_attempt": invocation["episode_attempt"], "prepared_effect_digest": _digest(binding),
     }
@@ -5268,7 +5295,6 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
             return
         reason = RECOVERY_STORE_TRANSACTION_ABSENT
     elif step["kind"] in PRESERVATION_STEP_KINDS:
-        # Writer authority never leaves this host, so no other host's publication can precede this `started`.
         writer, reason = None, RECOVERY_PUBLICATION_NOT_STARTED
     else:
         return
@@ -5298,7 +5324,11 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
         return
     invocation = {"invocation_id": leaf["invocation_id"], "episode_attempt": attempts}
     if reason == RECOVERY_PUBLICATION_NOT_STARTED:
-        intent = _publication_record(run, identity, operation, invocation, sealed, started=False)
+        # A synced intent can outlive a publication on another host. Legacy records never bound the owner.
+        owner = _publication_owner(root, leaf["invocation_id"])
+        if owner is None:
+            return
+        intent = _publication_record(run, identity, operation, invocation, sealed, owner=owner)
         try:
             recorded = store._read_bytes(store.publication_record_path(run, leaf["invocation_id"]))
         except CurationError:
@@ -5527,8 +5557,9 @@ def _execute_step(
     before_publication = None
     if invocation is not None and step["kind"] in PRESERVATION_STEP_KINDS:
         # A stopped attempt may retry only while this record still reads intent (see `_record_recovery_proof`).
-        intent = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, started=False)
-        started = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, started=True)
+        owner = _publication_owner(vault_root, invocation["invocation_id"], create=True)
+        intent = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, owner=owner)
+        started = {**intent, "state": "started"}
         record_path = store.create_publication_record(run_identity, intent)
         before_publication = functools.partial(store.mark_publication_started, record_path, intent, started)
     prepared_state = {

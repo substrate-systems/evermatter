@@ -169,7 +169,8 @@ or a native preservation step that holds an unstarted publication record for its
 Before dispatch, curation SHALL create that record once in the run, bound to invocation, operation, episode attempt and prepared effect digest.
 Before the attempt's witnessed batch installs its first destination, the vault SHALL mark the record started in its own write, which rollback SHALL NOT revert.
 For a native step, the recovery proof SHALL NOT read the step's output paths.
-A missing, changed or started record SHALL leave the attempt uncertain, and so SHALL writer-lease coordination across hosts.
+Recovery SHALL require an intent bound to the current local governance database instance.
+A missing, changed, started or unbound record SHALL leave the attempt uncertain.
 Other steps SHALL NOT receive a recovery proof.
 Generic failures, absent receipts or file witnesses alone, matching bytes and mutable progress SHALL NOT prove no effect.
 Reconciliation SHALL validate exact original plan/approval and invocation, exclude conflicting

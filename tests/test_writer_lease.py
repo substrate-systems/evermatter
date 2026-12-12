@@ -889,6 +889,17 @@ def test_single_host_coordination_refuses_origins_that_cannot_prove_locality(url
         })
 
 
+def test_collection_recovery_explains_a_retired_lease_instead_of_raising(tmp_path, monkeypatch, capsys):
+    from evermatter import __main__
+
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+    status = __main__.main(["collections", "adopt-local", "--vault", str(tmp_path), "--why", "check history", "--dry-run"])
+    message = capsys.readouterr().err
+    assert status == 1
+    assert "WRITER_LEASE_MULTI_HOST_UNSUPPORTED" in message and "single-host" in message
+
+
 def test_unknown_writer_topology_refuses_even_without_a_coordinator() -> None:
     with pytest.raises(ValueError, match="EVERMATTER_WRITER_LEASE_TOPOLOGY"):
         LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TOPOLOGY": "unrecognized"})

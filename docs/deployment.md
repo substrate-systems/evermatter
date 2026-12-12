@@ -930,20 +930,33 @@ fork the vault.
 4. If you use file sync, wait for the vault files to converge without conflicts.
 5. For each existing collection store, run `evermatter collections backup --vault <vault> --to <snapshot>` with that writer's state root.
 6. Keep each snapshot separately outside the vault, together with the original state roots.
-7. For a vault with a collection store, verify the owner's snapshot against every writer as described below.
+7. Preserve a separate copy of the synced replica at `_Collections/collections.sqlite` under the managed root.
+8. With the original coordinator still running, read its authenticated `GET /v1/vaults/{vault_id}/lease` response.
+9. Keep its `collection_store_head` with the snapshots.
 
-**Check the committed history.** Open the snapshots read-only in SQLite.
-Compare `store_id`, `commit_seq` and `store_head_hash` in `store_meta`.
-The owner must have the same store identity and contain every writer's
-committed history. For each nonempty snapshot, look up its last `commit_seq`
-in the owner's `txns` table. Its `store_head_hash` must match that row.
-A higher sequence alone proves nothing.
+**Check the committed history.** A vault that never enrolled a collection
+store can skip the store checks. An unavailable coordinator or a missing
+expected store, replica or head leaves the history unverified. Keep writes
+closed until the previous deployment can account for each missing source.
 
-If publication failed, use the machine and state root that hold the complete
-history as the owner. Repeat the checks there. If any snapshot is unavailable,
-its identity differs or no store contains every head, keep writes closed.
-Recover the missing history under the previous deployment before retrying.
-A fresh coordinator and `adopt-local` cannot recover a missing transaction.
+1. Open the snapshots and the replica copy read-only in SQLite.
+2. Compare their `store_id`, `commit_seq` and `store_head_hash` in `store_meta` with the coordinator's `store_id`, `commit_seq` and `head_hash`.
+3. Require the same store identity for every source.
+4. For each nonempty source, look up its last `commit_seq` in the owner's `txns` table.
+5. Check that the row's `store_head_hash` matches that source's hash, including the coordinator's recorded hash.
+6. For a source at sequence zero, verify that it has no head hash.
+
+A higher sequence alone proves nothing. Even identical local snapshots can
+lack a commit that the replica or the coordinator records. If publication
+failed, choose the machine and state root that contain every head. Repeat
+the checks there. If any identity or hash differs, or no store contains
+every head, keep writes closed. Recover the missing history under the
+previous deployment. A fresh coordinator and `adopt-local` cannot recover
+a missing transaction.
+
+An interrupted preservation from the previous release can stay uncertain.
+The service cannot infer from a synced intent whether another machine began
+publishing. Check that attempt before submitting a replacement.
 
 **Choose where OAuth state lives.** The HA Worker can serve both the
 connector and the shared state API. The direct service has no `/v1/state`

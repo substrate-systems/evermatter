@@ -347,6 +347,10 @@ After step 2, a backup restore is the undo for a store-mode vault. "Export to a 
 
 **Multi-host setups (owner, 2026-11-27).** Each vault is owned by one machine; other machines reach it through the connector. Multi-host writer-lease support is removed as its own step, which does not wait for step 2 (task 10.10). The change that removes it first moves the requirements that single-host coordination still relies on, on Cloud cells and local store-mode installs, into `writer-lease-fencing` (task 10.10), then removes the rest of `multi-host-writer-lease`.
 
+**Cutover evidence.** The previous coordinator and replica can hold a later head than every local backup. Before switching, the owner must contain all three sources of history. Compare each store identity and the head hash at each source's sequence. Never adopt past a missing commit.
+
+An old writer could publish before its `started` record reached another machine. The service keeps those attempts uncertain. New publication records bind the invocation to the local governance database instance. Recovery requires the same instance and the exact unstarted record. Replacing the database can leave a safe retry uncertain. This costs a manual check and avoids publishing the same original twice. The service reuses the database's instance token and adds no journal.
+
 **One machine, several state roots (ruled 2026-12-12).** Task 10.10 removes coordination across machines and nothing else. Two state roots on the owning machine that share one loopback coordinator, such as Windows and WSL (D8), stay supported, and so does a moved, copied or restored vault. The takeover machinery of `move-structured-collections-to-sqlite` is live single-machine machinery, not a record of an unsupported design: the foreign-head wait (§16 A3), instance lineage and divergence (§16 A4) and `collections adopt-local` hand a vault between those roots and check a moved vault.
 
 The in-vault collection replica retires as D17 states (tasks 10.11 and 10.13).

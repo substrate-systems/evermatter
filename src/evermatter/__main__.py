@@ -2947,6 +2947,7 @@ def _collections_main(argv: list[str]) -> int:
         print("collections: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
         return 2
 
+    from . import writer_lease
     from .cli_ops import OpError
     from .collection_store import admission, owner
     from .collection_store.connection import CollectionStoreError
@@ -3020,7 +3021,7 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.adopt_local_route(Path(args.vault), why=args.why, preview_id=args.preview_id,
                                                      acknowledge_skipped=args.acknowledge_skipped)
             print(json.dumps(result, sort_keys=True))
-    except (CollectionError, CollectionStoreError, OpError, OSError) as error:
+    except (CollectionError, CollectionStoreError, OpError, OSError, writer_lease.LeaseSettingsRefused) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
         print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
         return 1
