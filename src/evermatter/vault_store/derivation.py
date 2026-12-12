@@ -744,8 +744,9 @@ def drain(
     page took in the last batch (``_batch_limit``), and the drain yields once not one more fits. It
     runs a revision with more pages than a whole slice holds in pieces, so that a large save holds
     neither a queued request nor a stop past its deadline. A smaller revision that does not fit the
-    time left waits for the next stretch, which takes it whole, so that a reader never finds an
-    ordinary save, such as a move, half derived; a drain that has taken nothing yet runs it whole. It keeps whole each revision up to ``whole_through``: a
+    time left waits for the next stretch, which takes it whole. A move can include a log update
+    and link rewrites, so its two ends can derive separately when the revision exceeds a slice.
+    The drain keeps whole each revision up to ``whole_through``: a
     request's own commits where an upload's rows draw on its reserved room only during its request
     or a governed transition's settlement reads their exact rows, and every revision up to a commit's
     own when no store thread would finish the rest. A later revision still runs in pieces. A drain
@@ -955,7 +956,7 @@ def _next_batch(
 
 def _revision_fits_a_slice(writer: CollectionWriter, revision: int) -> bool:
     """Whether the due intents of ``revision`` fit in one whole slice, at the cost that a page took in
-    the last batch. A move's source and destination must stay together even on a cold writer."""
+    the last batch. A revision of just two paths stays whole even on a cold writer."""
     # A two-path save is indivisible even when a previous, unrelated page consumed the whole slice.
     pages = max(2, _estimated_pages(writer, SLICE_SECONDS))
     (count,) = writer.connection.execute(

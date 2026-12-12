@@ -99,8 +99,13 @@ In store mode, the store thread SHALL derive the rows of each path that an inten
 A drain SHALL keep one or two pending paths of a revision together. It MAY split larger revisions only above one full slice's estimated capacity. Otherwise it SHALL start a fresh stretch if needed and take the revision whole. It SHALL keep an upload’s or governed transition’s own revision whole, all revisions through an offline commit’s own, and every revision without a deadline.
 
 #### Scenario: A two-path move is first after a restart or an expensive page
-- **WHEN** the next revision contains the two paths of one move and the estimate allows only one page
+- **WHEN** the next revision contains only the two paths of one move and the estimate allows only one page
 - **THEN** the store thread derives both paths in one transaction on a fresh turn
+
+#### Scenario: A move also updates a log and links
+- **WHEN** a background drain meets a move whose revision includes other paths and exceeds a full slice's capacity
+- **THEN** it may derive the source and destination on separate turns
+- **AND** readers see the committed bytes and apply the pending-page rules to paths that still await derivation
 
 #### Scenario: A save that fits a slice but not the time left waits for the next turn
 - **WHEN** a turn has derived one save and the next save fits in one slice but not in the time left
