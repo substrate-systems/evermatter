@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.238.0](https://github.com/substrate-systems/evermatter/compare/v0.237.0...v0.238.0) (2026-12-12)
+
+
+### Features
+
+* **bench:** write an eval-runs record draft beside each outcome report ([#4041](https://github.com/substrate-systems/evermatter/issues/4041)) ([5b42b74](https://github.com/substrate-systems/evermatter/commit/5b42b7403f8099f375d5dab9a187fe32b7ec71c8))
+* **prominence:** run the client hooks at the saved involvement level ([#4042](https://github.com/substrate-systems/evermatter/issues/4042)) ([ea24f02](https://github.com/substrate-systems/evermatter/commit/ea24f02c9cc1f079bfce6747512b09385f981f5f))
+
 ## [0.237.0](https://github.com/substrate-systems/evermatter/compare/v0.236.0...v0.237.0) (2026-12-12)
 
 
