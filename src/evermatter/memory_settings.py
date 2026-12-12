@@ -72,6 +72,14 @@ _ENVELOPE_SETTINGS: dict[str, tuple[str, dict[str, str]]] = {
 #: The reverse map, for the `review.set_envelope` retry: action class -> setting.
 _CLASS_SETTINGS: dict[str, str] = {klass: name for name, (klass, _m) in _ENVELOPE_SETTINGS.items()}
 
+#: What an envelope setting follows, by `envelope.resolved()` provenance: the involvement level derives it,
+#: the person's own setting overrides it, or it is fixed. A closed set `envelope` owns.
+_FOLLOWS: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed envelope provenance values.
+    "derived": "involvement",
+    "override": "your setting",
+    "fixed": "fixed",
+}
+
 #: The setting names `change` and `reset` accept.
 SETTING_NAMES: tuple[str, ...] = ("involvement", "notices", *_ENVELOPE_SETTINGS)
 
@@ -206,12 +214,29 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
     notices = review_state.disposition_map(saved)
     classes = envelope.resolved()["classes"]
     others = {name: levels[name]["level"] for name in CONTEXTS if name != applied}
+    following = [
+        name for name, (klass, _meanings) in _ENVELOPE_SETTINGS.items()
+        if classes[klass]["provenance"] == "derived"
+    ]
     view = [
         {
             "name": "involvement",
             "value": levels[applied]["level"],
             "meaning": INVOLVEMENT_MEANING[levels[applied]["level"]],
             "choices": dict(INVOLVEMENT_MEANING),
+            # What picking each level changes: its contract summary, and the value each setting that follows
+            # involvement would take. A setting the person set themselves does not move with the level, so it is left out.
+            "choice_effects": {
+                level: {
+                    "summary": prominence.CONTRACTS[level].summary,
+                    "settings": {
+                        name: _ENVELOPE_SETTINGS[name][1].get(derived, derived)
+                        for name in following
+                        for derived in [envelope.derive_envelope(level)[_ENVELOPE_SETTINGS[name][0]]]
+                    },
+                }
+                for level in INVOLVEMENT_MEANING
+            },
             "applies": applied,
             "other_context": others,
         },
@@ -236,6 +261,7 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
                     for value in envelope.RANGES[klass]
                     if value in meanings
                 },
+                "follows": _FOLLOWS.get(classes[klass]["provenance"], classes[klass]["provenance"]),
                 "applies": "every context",
             }
         )
@@ -374,8 +400,8 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
         "settings": _settings_view(vault_root, applied),
         "state": state,
     }
-    # The standalone nudge hooks read the client machine, never the saved level, so a
-    # coding-context client is told what they read; a conversation client has no hooks.
+    # The standalone nudge hooks resolve from their environment, the saved level their own session fetch carried,
+    # then the client machine's config, so a coding-context client is told that; a conversation client has no hooks.
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence

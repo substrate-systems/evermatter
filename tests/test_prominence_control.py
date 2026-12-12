@@ -803,14 +803,8 @@ def test_configure_memory_tells_a_hook_capable_client_what_its_hooks_read(
                 expected_revision=latest["revision"],
             )
 
-    assert result["engagement"]["hook_cadence"] == {
-        "reads": "operator environment, then this client machine's Evermatter config file",
-        "saved_preference_reaches_hooks": False,
-        "change_with": (
-            "evermatter prominence <level> on the client machine "
-            "(changes hook cadence only; a saved preference still decides what is served)"
-        ),
-    }
+    # The words are pinned in test_prominence; here the point is that a cleared level keeps the statement.
+    assert result["engagement"]["hook_cadence"] == prominence._hook_cadence_for_context(prominence.CODING_CONTEXT)
 
 
 def test_configure_memory_stays_silent_about_hooks_on_a_hookless_client(vault, monkeypatch):
@@ -827,7 +821,7 @@ def test_bootstrap_carries_the_cadence_to_a_hook_capable_client(vault, monkeypat
     with request_scope(RequestPrincipal("principal:person-a", surface="mcp")):
         payload = writer_lease.invoke_command(bootstrap_command, vault, profile="compact")
 
-    assert payload["engagement"]["hook_cadence"]["saved_preference_reaches_hooks"] is False
+    assert "saved level" in payload["engagement"]["hook_cadence"]["reads"]
 
 
 def test_a_surface_without_the_preference_control_is_taught_a_route_it_can_take(vault):
