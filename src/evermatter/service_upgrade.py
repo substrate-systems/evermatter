@@ -504,7 +504,7 @@ def _release_lock(python: Path, profile: str) -> Path | None:
     """The lock file the staged release carries for `profile`, or None for a release without one."""
     result = subprocess.run(
         [str(python), "-I", "-c", _RELEASE_LOCK_PROBE, profile],
-        check=True, capture_output=True, text=True, timeout=60,
+        check=True, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=60,
     )
     path = json.loads(result.stdout)
     return Path(path) if path else None
