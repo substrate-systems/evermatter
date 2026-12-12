@@ -193,6 +193,8 @@ class Facts:
     """What the store records about one path, read in one snapshot and without any body."""
 
     path: str
+    #: Moving a related page changes the rendered locator before this path's intent changes.
+    snapshot_revision: int
     intent: Intent | None
     page: read.PageMeta | None
     manifest: Manifest | None
@@ -1416,6 +1418,7 @@ def _facts_for(
         for rel in batch:
             found[rel] = Facts(
                 path=rel,
+                snapshot_revision=view.revision,
                 intent=queued.get(rel),
                 page=pages.get(rel),
                 manifest=recorded.get(rel),

@@ -1013,7 +1013,10 @@ class Importer:
         if (
             verdict is Verdict.ADOPT and facts.page is not None and facts.intent is not None
             and facts.intent.operation == "write" and disk is not None
-            and (facts != look.facts or look.disk is None or disk.sha256 != look.disk.sha256)
+            and (
+                facts != look.facts or look.disk is None or disk.version != look.disk.version
+                or disk.size != look.disk.size or disk.sha256 != look.disk.sha256
+            )
         ):
             report.deferred.append(rel)
             return
