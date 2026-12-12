@@ -928,7 +928,18 @@ fork the vault.
 2. Stop every writer, including the service on the intended owner.
 3. Back up the coordinator database, service settings, OAuth configuration, tunnel settings and routing configuration for rollback.
 4. If you use file sync, wait for the vault files to converge without conflicts.
-5. With the original coordinator running, read the authenticated `GET /v1/vaults/{vault_id}/collection-store-fence` response.
+
+**Identify a legacy file-only deployment.** Some early coordinators predate
+collection stores. Check the deployed release and its route definitions.
+For that release only, confirm the absence of a store on every writer.
+Inspect each state root and vault for a local store, replica, marker,
+pending create, migration or export, and retired store files. With no
+store history, continue at **Choose where OAuth state lives**.
+
+For all other deployments, read the original coordinator's authenticated
+`GET /v1/vaults/{vault_id}/collection-store-fence` response. A missing
+route or failed request leaves the store history unknown. Keep writes
+closed until the previous deployment can establish the history.
 
 **Identify the store.** A vault with no enrolment and generation zero can
 skip the store checks. An active store needs the history checks below.
@@ -940,9 +951,17 @@ export. The lease response alone cannot confirm retirement.
 1. Read the previous coordinator's authenticated `GET /v1/vaults/{vault_id}/collection-store-fence/retired` response.
 2. Match its store ID and generation with the exported marker and the export's recorded fence.
 3. Verify that `mode.json.exported-<time>` and the replica `collections.sqlite.exported-<time>` share the export timestamp.
-4. Verify the export intent, its file verification result and the retired head against that replica.
-5. Check every exported collection against the verified files and account for any later file edits.
-6. Confirm that no active marker or local store remains on any writer.
+4. Match the replica's `pending_collection_create` export intent to the same marker, timestamp and collection paths.
+5. Verify the retired head in the replica's history using the sequence and hash checks below.
+6. Check the exporter's retired local database for that same intent with `verified` set to true.
+7. Check every exported collection against the verified files and account for any later file edits.
+8. Confirm that no active marker or local store remains on any writer.
+
+The exporter copies the replica before it verifies the files. Only its
+local store records the verification. If that database is unavailable,
+use the matching successful export report with its verified `collections`
+results. Match the store ID, retirement generation and export timestamp.
+A resumed report without those results cannot establish file verification.
 
 Use the previous release's [reverse export procedure](#export-the-vault-to-files-before-a-downgrade)
 to finish an incomplete export, including local retirement on other machines.
@@ -981,9 +1000,12 @@ Route reads and writes only to the state root holding that claim. A file-mode
 process can start while a replica is missing or unreadable. That start does
 not prove the files are current.
 
-An interrupted preservation from the previous release can stay uncertain.
-The service cannot infer from a synced intent whether another machine began
-publishing. Check that attempt before submitting a replacement.
+An interrupted preservation can stay uncertain after an upgrade, restore
+or restart. A synced intent alone cannot show whether publication began.
+Automatic recovery needs the separate runtime marker from the same
+attempt. Linux uses an independent per-user memory filesystem or the
+Cloud pod's temporary volume. Other hosts can save normally. Check an
+uncertain attempt before submitting a replacement.
 
 **Choose where OAuth state lives.** The HA Worker can serve both the
 connector and the shared state API. The direct service has no `/v1/state`
@@ -1005,18 +1027,29 @@ authorise again through its existing connector after the switch.
 
 1. On the verified owner, configure the [single-host writer lease](#single-host-writer-lease) with the existing state root.
 2. Preserve the stable base URL, OAuth identity, signing key and FastMCP home.
-3. If the coordinator database lives on this machine, reuse its path for `__COORDINATOR_DATABASE__`.
-4. Start the loopback coordinator and the owner's service with client traffic still paused.
-5. If the vault has a collection store, read a known stored collection through the owner's direct endpoint.
-6. If startup or that read reports `COLLECTION_STORE_ADOPTION_REQUIRED`, stop the service and follow the offline procedure below.
-7. After any adoption, restart the service and repeat the collection read.
+3. Stop the previous coordinator after collecting its evidence.
+4. For a store-mode vault, preserve its database as described below.
+5. Start the loopback coordinator and the owner's service with client traffic still paused.
+6. If the vault has a collection store, read a known stored collection through the owner's direct endpoint.
+7. If startup or that read reports `COLLECTION_STORE_ADOPTION_REQUIRED`, stop the service and follow the matching procedure below.
 8. Verify that the owner serves the latest acknowledged changes.
 9. If a legacy HA Worker owns the stable hostname, detach its route before pointing DNS at the owner's tunnel.
 10. Verify OAuth discovery and reconnect through the existing connector on the stable hostname.
 11. Verify an authenticated read and a governed write through that connector.
 12. Reopen traffic only to the owner, leaving the other services disabled.
 
-**Offline adoption.** A new coordinator has no record of the existing store.
+**Store-mode vaults.** Keep the original coordinator's database, including
+the store enrolment and head. For a local SQLite coordinator, reuse its
+path for `__COORDINATOR_DATABASE__`. When moving it, take a consistent SQLite
+backup of the stopped coordinator and configure the copy on the owner.
+Verify the fence and head against the original responses before starting
+the service. If adoption is required or the previous coordinator cannot
+supply a compatible database, keep traffic paused. Restore the original
+coordinator and resolve the missing state on the previous release.
+Store mode refuses `collections adopt-local`.
+
+**Offline adoption for file-mode vaults with a collection store.**
+A new coordinator has no record of the existing store.
 With the service stopped, use the operator credential and preview
 `evermatter collections adopt-local --vault <vault> --why "<reason>" --dry-run`.
 Check that the local head matches the verified snapshot. Apply that preview
@@ -1024,7 +1057,8 @@ with `--preview-id <id>` in place of `--dry-run`. Preview again. If the next
 step is `reconcile`, inspect and apply that preview to hold the preserved
 foreign changes for review. Resolve skipped changes before reopening writes.
 If the command refuses, keep the snapshots and resolve the refusal before
-continuing.
+continuing. After adoption, restart the service and repeat the collection
+read before you resume the switch.
 
 If a connector check fails, keep traffic paused and preserve the owner's
 latest state, including any test write. Restore the saved route only after

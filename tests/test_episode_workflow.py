@@ -1580,7 +1580,18 @@ def test_known_native_preservation_does_not_seal_an_inert_leaf(vault, owner, rou
     assert {path: path.read_bytes() for path in (vault / "Knowledge Base").rglob("*") if path.is_file()} == before
 
 
-def test_late_native_duplicate_proves_no_effect_and_retries_the_same_operation(vault, owner, enabled, monkeypatch):
+@pytest.fixture
+def publication_runtime(tmp_path, monkeypatch):
+    # Test the interruption protocol even on hosts without a private runtime mount.
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    monkeypatch.setattr(curation, "_publication_runtime", lambda *_: runtime)
+    return runtime
+
+
+def test_late_native_duplicate_proves_no_effect_and_retries_the_same_operation(
+    vault, owner, enabled, monkeypatch, publication_runtime,
+):
     """A collision after admission must not strand a verified zero-publication attempt."""
     original = commands.op_preserve_evidence(vault, scope="incoming", category="samples", filename="retry.bin", content="Retained retry bytes.")
     _record(vault)
@@ -1606,7 +1617,7 @@ def test_late_native_duplicate_proves_no_effect_and_retries_the_same_operation(v
     terminal = curation.CurationStore(vault).reconstruct(leaf["run_id"])["receipts"][0]
     assert terminal["outcome"] == "definite-no-effect"
     intent = json.loads(_publication_record(vault, leaf, 1).read_bytes())
-    assert not curation.CurationStore(vault).pending_publication(intent).exists()
+    assert intent["marker"] and not list(publication_runtime.rglob("*.unstarted"))
     assert not (vault / native["allocation"]["artifact"]).exists()
     destination.unlink()
     monkeypatch.setattr(curation, "_dispatch_step", dispatch)
@@ -1669,7 +1680,7 @@ def _publication_record(vault: Path, leaf: dict, attempt: int) -> Path:
     ("capture-source", False), ("preserve-evidence", False), ("preserve-evidence", True),
 ])
 def test_moved_core_after_partial_native_publication_stays_uncertain(
-    vault, owner, enabled, monkeypatch, kind, restore_intent,
+    vault, owner, enabled, monkeypatch, kind, restore_intent, publication_runtime,
 ):
     """An original that began publishing must never publish again after someone moves its installed core file."""
     from evermatter import vault as vault_writes
@@ -1718,7 +1729,9 @@ def test_moved_core_after_partial_native_publication_stays_uncertain(
 
 
 @pytest.mark.parametrize("lease", ["uncoordinated", "single-host"])
-def test_native_attempt_stopped_before_first_install_retries_once(vault, owner, enabled, monkeypatch, request, lease):
+def test_native_attempt_stopped_before_first_install_retries_once(
+    vault, owner, enabled, monkeypatch, request, lease, publication_runtime,
+):
     """A preservation killed before it began publishing must retry once at its sealed allocation, not stay stuck.
 
     A single-host coordinator keeps writer authority on this host, so it proves as much as no coordinator.
@@ -1808,15 +1821,29 @@ def test_a_cloud_volume_clone_cannot_copy_the_unstarted_marker(vault, monkeypatc
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
     marker = curation.CurationStore(vault).pending_publication({"invocation_id": "pending"})
-    assert marker.is_relative_to(Path("/tmp").resolve())
-    assert not marker.is_relative_to(tmp_path.resolve())
+    if scratch.stat().st_dev == Path("/tmp").stat().st_dev:
+        assert marker is None
+    else:
+        assert marker is not None and marker.is_relative_to(Path("/tmp").resolve())
 
 
-@pytest.mark.parametrize("record", ["missing", "legacy", "transferred"])
-def test_unproven_publication_record_keeps_native_attempt_uncertain(vault, owner, enabled, monkeypatch, record):
+def test_publication_runtime_cannot_use_a_temporary_sibling_of_the_vault(tmp_path, monkeypatch):
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    directory = curation._publication_runtime(tmp_path / "vault", tmp_path / "state")
+    assert directory is None or directory.stat().st_dev != tmp_path.stat().st_dev
+
+
+@pytest.mark.parametrize("record", ["missing", "legacy", "transferred", "no-runtime"])
+def test_unproven_publication_record_keeps_native_attempt_uncertain(
+    vault, owner, enabled, monkeypatch, record, publication_runtime,
+):
     """An attempt without its publication record, as one from an earlier release, must never be proved unpublished."""
     from evermatter import vault as vault_writes
 
+    if record == "no-runtime":
+        monkeypatch.setattr(curation, "_publication_runtime", lambda *_: None)
     _original, leaf, native, disposed = _routed_preservation(vault, "preserve-evidence", "unrecorded.bin")
 
     def die_while_staging(*_args, **_kwargs):
@@ -1833,8 +1860,10 @@ def test_unproven_publication_record_keeps_native_attempt_uncertain(vault, owner
         intent = json.loads(path.read_bytes())
         if record == "legacy":
             intent["version"] = 1
-        else:
+        elif record == "transferred":
             curation.CurationStore(vault).pending_publication(intent).rmdir()
+        else:
+            assert intent["marker"] == ""
         path.write_bytes(curation.canonical_json_bytes(intent))
     resumed = _resume_through_the_dispatcher(vault, _reviewed(vault))
 

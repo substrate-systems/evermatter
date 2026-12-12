@@ -353,7 +353,7 @@ A reverse export retires the coordinator fence. Check the retired head, verified
 
 **Interrupted preservation.** An old writer could publish before its `started` record reached another machine. A restore can put an old intent back even on the same machine. A stable machine identifier cannot prove continuity.
 
-The service creates an empty marker for the exact intent and both roots in the private lock directory outside the vault and state tree. Cloud uses the pod’s `/tmp` emptyDir because the normal temporary directory shares the cloned data volume. Neither a backup restore nor a volume clone carries the marker.
+The service binds a fresh random identifier to the exact intent and both roots. It creates an empty marker in a private runtime directory on a separate filesystem from both data trees. Cloud uses the pod’s `/tmp` emptyDir because the normal temporary directory shares the cloned data volume. Self-hosted Linux requires the user's `/run/user` directory on tmpfs. A temporary directory beside the data could travel with the same snapshot. On hosts without that independent runtime, curation still saves and records no marker. An interruption then needs a manual check.
 
 Before the first install or a recovery receipt, curation removes the marker and flushes the directory. A destination conflict also retires the marker. Only the exact unstarted record with its local marker permits recovery. A host move, pod replacement or temporary file cleanup can lose this evidence. That leaves the attempt uncertain and costs a manual check to prevent a duplicate publication.
 

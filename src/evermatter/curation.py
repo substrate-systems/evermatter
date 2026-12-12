@@ -15,7 +15,7 @@ import logging
 import os
 import re
 import stat
-import tempfile
+import sys
 import threading
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -5188,8 +5188,33 @@ def _no_effect_receipt(
     }
 
 
+def _publication_runtime(vault_root: Path, state_root: Path) -> Path | None:
+    """Only a private, independently mounted runtime can witness a restore of either data tree."""
+    from . import cloud_cell
+
+    if sys.platform != "linux":
+        return None
+    # The cell mounts /tmp as a pod emptyDir. Its TMPDIR shares the cloned data volume.
+    cloud = cloud_cell.cloud_mode_enabled()
+    root = Path("/tmp") if cloud else Path("/run/user") / str(os.getuid())
+    if not root.is_dir() or root.resolve() != root:
+        return None
+    device = root.stat().st_dev
+    for data in (vault_root, state_root):
+        ancestor = next((path for path in (data, *data.parents) if path.exists()), None)
+        if ancestor is None or ancestor.stat().st_dev == device:
+            return None
+    if not cloud:
+        # A separate disk can still travel with the backup. Require a kernel-backed runtime mount.
+        number = f"{os.major(device)}:{os.minor(device)}".encode()
+        with Path("/proc/self/mountinfo").open("rb") as mounts:
+            if not any(row.split()[2] == number and b" - tmpfs " in row for row in mounts):
+                return None
+    return root
+
+
 def _publication_record(
-    run: str, plan_identity: str, operation: str, invocation: Mapping, binding: Mapping, *, started: bool
+    run: str, plan_identity: str, operation: str, invocation: Mapping, binding: Mapping, *, marker: str
 ) -> dict[str, Any]:
     """One native preservation attempt's publication record, in its intent or its started form.
 
@@ -5197,7 +5222,7 @@ def _publication_record(
     intent before dispatch, and the vault marks it started just before the attempt's first install.
     """
     return {
-        "version": 2, "state": "started" if started else "intent", "run_id": run, "plan_id": plan_identity,
+        "version": 3, "marker": marker, "state": "intent", "run_id": run, "plan_id": plan_identity,
         "operation_id": operation, "invocation_id": invocation["invocation_id"],
         "episode_attempt": invocation["episode_attempt"], "prepared_effect_digest": _digest(binding),
     }
@@ -5308,14 +5333,17 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
         return
     invocation = {"invocation_id": leaf["invocation_id"], "episode_attempt": attempts}
     if reason == RECOVERY_PUBLICATION_NOT_STARTED:
-        intent = _publication_record(run, identity, operation, invocation, sealed, started=False)
         try:
             recorded = store._read_bytes(store.publication_record_path(run, leaf["invocation_id"]))
+            record = json.loads(recorded)
+            if not isinstance(record, dict) or not isinstance(marker := record.get("marker"), str) or not marker:
+                return
+            intent = _publication_record(run, identity, operation, invocation, sealed, marker=marker)
             if recorded != canonical_json_bytes(intent):
                 return
             # A restore can put an old intent back after an install. Its local marker cannot travel with it.
             pending = store.pending_publication(intent)
-            if not stat.S_ISDIR(pending.lstat().st_mode):
+            if pending is None or not stat.S_ISDIR(pending.lstat().st_mode):
                 return
         except (CurationError, OSError, ValueError):
             return
@@ -5547,10 +5575,12 @@ def _execute_step(
     before_publication = None
     if invocation is not None and step["kind"] in PRESERVATION_STEP_KINDS:
         # A stopped attempt may retry only while this record still reads intent (see `_record_recovery_proof`).
-        intent = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, started=False)
-        started = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, started=True)
-        record_path = store.create_publication_record(run_identity, intent)
-        before_publication = functools.partial(store.mark_publication_started, record_path, intent, started)
+        # A restored run can repeat an invocation ID. Its old marker must never prove this attempt.
+        intent = _publication_record(
+            run_identity, plan_identity, operation_identity, invocation, binding, marker=os.urandom(16).hex(),
+        )
+        record_path, unstarted_marker = store.create_publication_record(run_identity, intent)
+        before_publication = functools.partial(store.mark_publication_started, record_path, intent, unstarted_marker)
     prepared_state = {
         "version": 1,
         "run_id": run_identity,
@@ -5687,8 +5717,9 @@ def _execute_step(
         ):
             raise _error("CURATION_OUTCOME_UNCERTAIN", "native no-effect terminal is invalid") from error
         store.create_receipt(run_identity, ordinal, step["step_id"], receipt)
-        with suppress(OSError, ValueError):
-            store.pending_publication(intent).rmdir()
+        if unstarted_marker is not None:
+            with suppress(OSError):
+                unstarted_marker.rmdir()
         final = store.reconstruct(run_identity)
         store.write_state(run_identity, final)
         return {**final, "mutated": True, "step": receipt}
@@ -6674,38 +6705,46 @@ class CurationStore:
             raise _error("CURATION_OUTCOME_UNCERTAIN", "the move's intent record is invalid")
         return intent
 
-    def pending_publication(self, intent: Mapping[str, Any]) -> Path:
-        """One empty, local directory per unstarted attempt. Losing it only prevents an automatic retry."""
-        from . import cloud_cell
-
-        # A cell's TMPDIR shares the cloned data volume. Its /tmp emptyDir belongs to this pod alone.
-        root = Path("/tmp") if cloud_cell.cloud_mode_enabled() else Path(tempfile.gettempdir())
-        root = root.resolve()
+    def pending_publication(self, intent: Mapping[str, Any]) -> Path | None:
+        """The runtime witness is optional. Its absence costs a retry only after an interruption."""
         vault_root = self.vault_root.resolve()
         state_root = state_paths.state_store_root().resolve()
-        directory = vault._private_lock_directory(parent=root)
-        if directory.is_relative_to(vault_root) or directory.is_relative_to(state_root):
-            raise ValueError("the lock directory must be outside the vault and state root")
+        runtime = _publication_runtime(vault_root, state_root)
+        if runtime is None:
+            return None
+        directory = vault._private_lock_directory(parent=runtime)
+        if directory.stat().st_dev != runtime.stat().st_dev or any(
+            directory.is_relative_to(data) for data in (vault_root, state_root)
+        ):
+            return None
         key = _digest([str(vault_root), str(state_root), intent])
         return directory / f"{key}.unstarted"
 
-    def create_publication_record(self, run_identity: str, intent: Mapping[str, Any]) -> Path:
-        """Create one native attempt's publication record in its intent form; it lives as long as the run."""
+    def create_publication_record(self, run_identity: str, intent: dict[str, Any]) -> tuple[Path, Path | None]:
+        """Keep the original witness path through publication, even if runtime configuration changes."""
         path = self.publication_record_path(run_identity, str(intent["invocation_id"]))
-        self._write_json(path, dict(intent), create_only=True)
         try:
-            self.pending_publication(intent).mkdir(mode=0o700)
-        except (OSError, ValueError) as error:
-            raise _error(
-                "CURATION_STORE_WRITE_FAILED",
-                "use a writable private temporary directory outside the vault and state root, then check the attempt",
-            ) from error
-        return path
+            pending = self.pending_publication(intent)
+            if pending is not None:
+                pending.mkdir(mode=0o700)
+        except (OSError, ValueError):
+            pending = None
+        if pending is None:
+            intent["marker"] = ""
+        try:
+            self._write_json(path, intent, create_only=True)
+        except BaseException:
+            if pending is not None:
+                with suppress(OSError):
+                    pending.rmdir()
+            raise
+        return path, pending
 
     def mark_publication_started(
-        self, path: Path, intent: Mapping[str, Any], started: Mapping[str, Any]
+        self, path: Path, intent: Mapping[str, Any], pending: Path | None,
     ) -> None:
-        """Replace the exact intent record with its started form, without a commit point or fan-out."""
+        """Consume this attempt's witness before dispatch may install any destination."""
+        started = {**intent, "state": "started"}
         self._assert_safe(path)
         try:
             batch_atomic_write(
@@ -6721,9 +6760,9 @@ class CurationStore:
                 commit_point=False,
             )
             # Consume the marker durably before any core path can land, even if the vault record later rolls back.
-            pending = self.pending_publication(intent)
-            pending.rmdir()
-            private_state.sync_directory(pending.parent)
+            if pending is not None:
+                pending.rmdir()
+                private_state.sync_directory(pending.parent)
         except (BatchWriteError, ContentHashMismatchError, OSError, ValueError) as error:
             raise _error(
                 "CURATION_STORE_WRITE_FAILED", "the publication record could not be marked started"
