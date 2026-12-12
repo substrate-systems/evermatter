@@ -22,8 +22,8 @@ The notice also needs one rule for the caller's own failed saves, so that each r
 - Give the commit's refusal of a taken Evidence filename and of an edit of a Source page at the call, through the helpers that the commit raises. The filename check runs only while no other save is open or in flight, and never refuses a resend of a stored text. The relation disposition refusal stays at the commit; the design's "Not built" section gives the reason.
 - Name the specific relations that qualify, read from the relation registry, in the generic relation refusal and in the remediation of the relation disposition refusal, beside the prose link and the reviewed-none retry. Give the commit's refusal of a generic relation line in a note's own lines, or in the relations of an observation that states a `kind`, at the call.
 - Name the caller's own client registration's failed saves on every owner reply, read or write, as `name-every-failed-save` already says. Other registrations' failed saves stay where they are today: a count in the reply's diagnostics part, outside the sentence the agent repeats.
-- In a store-mode vault, give each save reply and receipt lookup a `projection` state for its written paths in the diagnostics part, read when it renders: projected, pending with its age, held or unknown. The outcome sentence does not change, except that a held page file adds one plain blocker sentence. It names only the resolutions that the hold still offers and what each does: `keep-store` keeps this save, and `keep-mine`, until a later save closes it, replaces this save with the person's file or deletes the page whose file the person deleted. The save tools' text says once to confirm a save with `read_page`, not the file or the search index.
-- Fold a line break in a note summary into a space too. `note.summary_refusal` refuses it today. The fold keeps every word and loses the line layout, as it does in a recap.
+- In a store-mode vault, give each save reply and receipt lookup a `projection` state for its written paths in the diagnostics part, read when it renders: projected, pending with its age, held or unknown. The outcome sentence does not change, except that a held page file adds one plain blocker sentence. It names only the resolutions that the hold still offers and what each does: `keep-store` keeps this save and moves a person's edit to the held-exports folder, and `keep-mine`, until a later save closes it, replaces this save with the person's file or deletes the page whose file the person deleted. A queued save that lands on a held page tells of the hold only when someone looks up its receipt; the follow-up batch owns telling it on the next save or recall reply. The save tools' text says once to confirm a save with `read_page`, not the file or the search index.
+- Fold each line break and tab in a note summary into one space too, and trim its ends, as a recap line does. `note.summary_refusal` refuses a line break today. The fold keeps every word and loses the line layout.
 - Add a one-line user note with the implementation.
 
 ## What Does Not Change
@@ -42,7 +42,17 @@ The notice also needs one rule for the caller's own failed saves, so that each r
 
 ## Unverified on real models
 
-Two fixes have no real-model proof. The relation naming of decision 10 ended level against its base on its real-model case, `an-unlinked-page-lands-on-one-corrected-retry`; the follow-up batch owns a refusal that shows one concrete retry line. The rule to confirm a save with `read_page` has no real-model case yet; the follow-up batch owns that case.
+Decision, open to contest: this change ships now, and its release does not wait for real-model proof. Two fixes ship unproven on real models:
+
+- The relation naming of decision 10 ended level against its base on its real-model case, `an-unlinked-page-lands-on-one-corrected-retry`. It is not worse than the base.
+- The rule to confirm a save with `read_page` has no real-model case yet. It is one added sentence in the save tools' text.
+
+The other fixes need no such wait: the refusals at the call are deterministic and replace late failures, which tests prove. The follow-up batch owns a real-model case for each unproven fix, and a relation refusal that shows one concrete retry line.
+
+Two known real-model failures stay open, as on the base. The follow-up batch owns both:
+
+- An agent answers a receipt lookup with a one-word "Saved." (case `busy-receipt-one-word`).
+- An unchanged resend after an unknown outcome is refused as a stale relation disposition.
 
 ## Reversal
 

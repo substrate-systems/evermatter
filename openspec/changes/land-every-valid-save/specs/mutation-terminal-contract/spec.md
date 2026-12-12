@@ -47,7 +47,7 @@ In a store-mode vault, a committed save's reply and each later receipt lookup SH
 
 ### Requirement: A held page file is a blocker and the tool text says how to confirm a save
 
-When `projection` reads `held`, `user_summary` SHALL add one blocker sentence: the page file was changed or deleted outside Evermatter and differs from the save until a person resolves it through the `held-resolve` call. It SHALL name only the choices that the hold offers, read with the page, and what each does for that kind of hold. A pending projection SHALL say it catches up shortly only within `PROJECTION_GRACE_SECONDS`. The save tools' text SHALL say once to confirm a save with `read_page`.
+When `projection` reads `held`, `user_summary` SHALL add one blocker sentence: the page file was changed or deleted outside Evermatter and differs from the save until a person resolves it through the `held-resolve` call. A pending projection SHALL say it catches up shortly only within `PROJECTION_GRACE_SECONDS`. The save tools' text SHALL say once to confirm a save with `read_page`.
 
 #### Scenario: A held page file is stated plainly
 
@@ -56,12 +56,30 @@ When `projection` reads `held`, `user_summary` SHALL add one blocker sentence: t
 - **THEN** `user_summary` holds the outcome sentence and one plain sentence that the page file and the save differ
 - **AND** the reply does not say that the file catches up
 
+#### Scenario: A queued save tells of a hold on its receipt lookup
+
+- **GIVEN** a store-mode vault whose projector holds a page file that a person changed outside Evermatter
+- **WHEN** a save to that page queues and its replay commits
+- **THEN** the replay stores its reply with no projection state, so no reply that the intake stores names the hold
+- **AND** a lookup of the save's receipt adds the blocker sentence to its `user_summary`
+- **AND** no later save or recall reply names the hold, which the follow-up batch owns
+
+#### Scenario: The confirmation rule lives in the tool text only
+
+- **WHEN** a client reads the tool text of a save tool
+- **THEN** it says once to confirm a save with `read_page`, not by reading the file, searching or comparing hashes
+- **AND** no save reply repeats that rule
+
+### Requirement: The held blocker names each choice that the hold offers and what it does
+
+The blocker sentence SHALL name only the choices that the hold offers, read with the page, and what each does for that kind of hold. For a changed file, `keep-store` SHALL say that it moves the person's edit to the held-exports folder. The sentence reads no file, so it does not weigh a case twin or a file over the body limit: it can name a choice that the `held-resolve` call then refuses with that block's reason.
+
 #### Scenario: The blocker names the choice that drops the save
 
 - **GIVEN** a store-mode vault whose projector holds a page file that a person changed outside Evermatter
 - **AND** no save has moved the page since the hold
 - **WHEN** a lookup of a save's receipt renders
-- **THEN** the blocker sentence says that `keep-store` keeps this save and writes it to the file
+- **THEN** the blocker sentence says that `keep-store` keeps this save, writes it to the file and moves the person's edit to the held-exports folder
 - **AND** it says that `keep-mine` replaces this save with the person's file
 - **AND** it names the `held-resolve` call, spelled for the surface that serves the reply
 
@@ -77,16 +95,11 @@ When `projection` reads `held`, `user_summary` SHALL add one blocker sentence: t
 - **AND** no save has moved the page since the hold
 - **WHEN** a lookup of a save's receipt renders
 - **THEN** the blocker sentence says that the file was deleted, that `keep-store` writes this save back to the file, and that `keep-mine` deletes the page and this save with it
+- **AND** it names no edit for `keep-store` to move, because the person's file is gone
 
-#### Scenario: A queued save tells of a hold on its receipt lookup
+#### Scenario: A block that only the file shows can refuse a named choice
 
-- **GIVEN** a store-mode vault whose projector holds a page file that a person changed outside Evermatter
-- **WHEN** a save to that page queues and its replay commits
-- **THEN** the replay stores its reply with no projection state, so no reply that the intake stores names the hold
-- **AND** a lookup of the save's receipt adds the blocker sentence to its `user_summary`
-
-#### Scenario: The confirmation rule lives in the tool text only
-
-- **WHEN** a client reads the tool text of a save tool
-- **THEN** it says once to confirm a save with `read_page`, not by reading the file, searching or comparing hashes
-- **AND** no save reply repeats that rule
+- **GIVEN** a store-mode vault whose projector holds a page file that shares one file with a case twin, or that is over the body limit
+- **WHEN** a save's reply or receipt lookup renders
+- **THEN** the blocker sentence names the choices that the hold and the page's revision offer, because the sentence reads no file
+- **AND** a `held-resolve` call for such a choice is refused with the block's reason

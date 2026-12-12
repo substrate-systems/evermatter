@@ -70,7 +70,14 @@ An `observe_memory` or `edit_memory` save that names a page under Sources/ or Ev
 
 ### Requirement: A generic relation line is refused at the call
 
-A `remember` save whose `## Relations` section names a generic relation, and an `observe_memory` add with a `kind` whose `relations` name one, SHALL get the commit's `GENERIC_RELATION_REFUSED` at the call, with a kept reference. The check SHALL read no corpus. It SHALL refuse only for a live note that is not an entity and whose text authors no other relation line, and only while no save that may change a declaration or set a frontmatter field is open, accepted since its mark or in flight.
+A `remember` save whose `## Relations` section names a generic relation, and an `observe_memory` add with a `kind` whose `relations` name one, SHALL get `GENERIC_RELATION_REFUSED` at the call, with a kept reference. The check SHALL read no corpus. It SHALL refuse only for a live note that is not an entity and whose text authors no other relation line, and only while no save that may change a declaration or set a frontmatter field is open, accepted since its mark or in flight.
+
+#### Scenario: A store-mode observation whose generic relation names a missing page is refused as generic
+
+- **GIVEN** a store-mode vault, where the commit of an `observe_memory` add refuses a relation target that it cannot resolve before it checks the relation
+- **WHEN** an owner sends such an add with a `kind` whose `relations` name the generic relation to a page that does not exist
+- **THEN** the call returns `GENERIC_RELATION_REFUSED`, where the commit would refuse the missing target with another code
+- **AND** the check refuses no save that would land, because the commit refuses it too
 
 #### Scenario: A note that names the generic relation is refused at once
 
