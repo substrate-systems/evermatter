@@ -1197,6 +1197,78 @@ def test_a_failed_batch_is_not_taken_whole_again_on_each_turn_of_the_store_threa
     assert code == derivation.FAILED and retry_at is not None
 
 
+def test_a_turn_after_a_start_derives_one_slice_of_a_bulk_save_and_later_turns_derive_the_rest(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """A takeover that finds a save of more pages than a batch holds, all in one revision, and a page
+    whose rows failed before. Each page's rows cost a quarter of a slice. The first turn derived the
+    whole revision in one transaction, many slices long, and every save queued behind it waited past
+    its deadline. A turn now derives the pages that fit in its slice and yields with the rest due, so
+    a save queued meanwhile lands while the backlog stands, and later turns derive the rest."""
+    root = served.resolve()
+    bulk = [f"Knowledge Base/Notes/Bulk {number:02}.md" for number in range(derivation.BATCH_PAGES + 8)]
+    failing, queued = "Knowledge Base/Notes/Zzz Failing.md", "Knowledge Base/Notes/Queued.md"
+    page_cost = derivation.SLICE_SECONDS / 4
+    # The derivation's own clock, which only a derived page moves, so that a turn's length counts pages.
+    clock = [0.0]
+    real = derive.derive_paths
+
+    def derive_paths(tx, vault_root, *, written, **keywords):
+        clock[0] += page_cost * len(written)
+        if failing in written:
+            raise RuntimeError("the derivation broke")
+        return real(tx, vault_root, written=written, **keywords)
+
+    def commit(rels):
+        """A save as the store thread serves it: acknowledged at its commit, its rows left to a turn."""
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+            with writer_lease.get_manager().mutation_guard(served, operation="note_save"):
+                vault_module.batch_atomic_write(
+                    [planned(served, rel, SMALL_TEXT.replace("Small", rel.split("/")[-1][:-3]), create_only=True)
+                     for rel in rels],
+                    vault_root=served,
+                    post_commit_fanout=False,
+                )
+
+    def waiting(rels):
+        return [rel for (rel,) in store_rows(served, "SELECT path FROM store_derivation_queue") if rel in rels]
+
+    def turn():
+        # A turn as the store thread runs it (``StoreServer._derive_owed``).
+        return derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS, stretch=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derive, "derive_paths", derive_paths)
+        commit(bulk)
+        commit([failing])
+        [(failing_revision,)] = store_rows(
+            served, "SELECT revision FROM store_derivation_queue WHERE path = ?", failing
+        )
+        derivation.drain(root, writer, from_revision=failing_revision)  # its first attempt fails
+
+        derivation.started(root, writer)  # the takeover makes the failed page due again
+        first = turn()
+        left_after_first = waiting(bulk)
+        commit([queued])  # served between two turns, as the queue is after a cut slice
+        turns = 1
+        while waiting([*bulk, queued]) and turns < 4 * len(bulk):
+            turn()
+            turns += 1
+
+    assert first.cut, "the first turn yielded with intents still due"
+    assert 0 < len(bulk) - len(left_after_first) <= derivation.SLICE_SECONDS / page_cost, (
+        f"the first turn derived {len(bulk) - len(left_after_first)} pages, past one slice of them"
+    )
+    assert read.owned_bytes(served, queued) is not None
+    assert waiting([*bulk, queued]) == [], "later turns derived the rest"
+    assert {*bulk, queued} <= set(bm25_paths(served, "ferry"))
+    [(left, attempts)] = store_rows(served, "SELECT path, attempts FROM store_derivation_queue")
+    # Its retries follow the real clock's backoff, so a slow run can reach a third attempt.
+    assert left == failing and attempts >= 2, "the failed page ran again alone, and held no other page back"
+
+
 def test_a_check_beside_many_failed_pages_parses_each_of_them_once(served, writer, monkeypatch):  # noqa: F811
     """More pages whose derivation used up its attempts than one check reads, which stay queued for
     good while they fail: each check that reads every pending page parsed all of them again. Each

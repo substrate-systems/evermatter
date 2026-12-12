@@ -4077,6 +4077,9 @@ def test_a_stop_drains_no_longer_than_its_bound_and_the_next_start_projects_the_
     activation.vault_projector = idle_service_projector(stored)
     created = [f"{NOTES}/Bounded {n:03d}.md" for n in range(150)]  # about 12 s of drain
     commit(stored, puts=tuple(write.PagePut(rel, f"# {rel}\n".encode()) for rel in created))
+    # A commit this large leaves part of its rows to the store thread's derivation slices, between
+    # which each projection waits its turn; this stop measures the projector's own bound.
+    derived(stored)
 
     began = time.monotonic()
     activation._stop_background_workers()

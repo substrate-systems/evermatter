@@ -89,6 +89,14 @@ In store mode, the store thread SHALL derive the rows of each path that a deriva
 - **THEN** the store thread copies it between its work
 - **AND** no governed write's commit runs that copy
 
+### Requirement: A stretch of derivation fits its slice
+A stretch of derivation on the store thread SHALL take only the pages that fit in its time slice, at the cost that a page took in the last transaction, and SHALL split a revision with more pages than fit. It SHALL take at least one page, so that derivation never starves. The first transaction of the stretch after a start SHALL hold one page, since nothing has measured a page yet.
+
+#### Scenario: A large backlog after a start yields to queued requests
+- **WHEN** the store thread starts with due intents that take many slices to derive, one of them failed before
+- **THEN** each turn derives only the pages that fit in one slice, and at least one
+- **AND** a request queued meanwhile is served before the backlog ends, and later turns derive the rest
+
 ### Requirement: Link and identity reads do not trust rows that lag their page
 While a page's derivation intent is pending or failed, every store-mode read of inbound-link or identity rows SHALL take that page's rows from its stored bytes by the rule that its derivation applies, in place of the rows that the store holds for it. No link check, link rewrite or reference resolution then trusts a row that the page no longer gives.
 
