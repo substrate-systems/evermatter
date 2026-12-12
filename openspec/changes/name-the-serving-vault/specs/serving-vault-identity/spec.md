@@ -2,7 +2,7 @@
 
 ### Requirement: Every MCP result names the vault that served it
 
-Every MCP tool result that is a JSON object SHALL carry a `store` block that names the vault that served the call. Successes, refusals and failure envelopes SHALL carry it. One function SHALL build the block, and bootstrap and the MCP result seam SHALL both use it. The block SHALL follow the leaf's own fields, come before the service, disk and update notices, and replace a top-level `store` key that a leaf returns.
+Every MCP tool result that is a JSON object, from a public or an internal tool, SHALL carry a `store` block that names the vault that served the call. Successes, refusals and failure envelopes SHALL carry it. One function SHALL build the block, and bootstrap and the MCP result seam SHALL both use it. The block SHALL follow the leaf's own fields and come before the service, disk and update notices. No leaf SHALL return a top-level `store` key with another meaning.
 
 #### Scenario: A search reply names the vault
 
@@ -44,7 +44,7 @@ The block SHALL hold `kind`, `name` and `vault_id`. It SHALL hold `label` only w
 
 ### Requirement: The vault id is stable and never invented
 
-On Cloud, `vault_id` SHALL be the cell id. On a personal or hosted install, it SHALL be the collection store's `store_id`. While no store exists, `vault_id` SHALL be `null`, and the service SHALL look for the store at most once per fixed interval, never once per result. The block SHALL NOT invent an id.
+On Cloud, `vault_id` SHALL be the cell id. On a personal or hosted install, it SHALL be the collection store's `store_id`. While no store exists, `vault_id` SHALL be `null`, and the service SHALL look for the store at most once per fixed interval, never once per result. The block SHALL NOT invent an id. Two copies of one vault that share a `store_id` are not supported as two serving writers, because the rules cannot tell them apart.
 
 #### Scenario: A new install has no id yet
 
@@ -88,11 +88,11 @@ Every deployment kind SHALL read the label from the `EVERMATTER_VAULT_LABEL` set
 
 ### Requirement: A Cloud cell takes its label and primary from the operator's Helm values
 
-The Helm chart SHALL hold one value map keyed by cell id. An entry MAY hold a label, a primary and the `readOnly` switch. A primary SHALL hold its label, address and vault id together. cellctl SHALL validate the map when it loads its settings and SHALL render each entry into its cell's environment under the setting names that a personal install reads. The chart SHALL admit those names in the serving environment. A change SHALL restart only the cells whose rendered settings change.
+On Cloud, the operator is the platform operator. It SHALL set one value map keyed by cell id in its private deployment values; the public chart's `values.yaml` keeps it empty. An entry MAY hold a label, a primary and `readOnly`, and a primary SHALL hold its label, address and vault id together. cellctl SHALL validate the map at load and render each entry under the names that a personal install reads, which the chart SHALL admit. A change SHALL restart only the cells whose settings change.
 
 #### Scenario: The operator labels a cell
 
-- **WHEN** the operator sets the label "Team archive" for one cell id in the Helm map and deploys
+- **WHEN** the platform operator sets the label "Team archive" for one cell id in its private deployment values and deploys
 - **THEN** cellctl renders the label setting for that cell, only that cell restarts, and its results carry `store.label` "Team archive"
 
 #### Scenario: cellctl refuses an invalid entry
@@ -147,17 +147,17 @@ The `user_summary` of a `recall_context` reply SHALL end with the vault's label 
 
 ### Requirement: A refused write goes only to the vault that the refusal names
 
-The agent SHALL follow rule 1. After a `VAULT_READ_ONLY` refusal that names a primary, it SHALL send the refused call once, only through a memory connector whose earlier result showed the primary's `vault_id` as `store.vault_id`. For a refused redeem, the refused call is the kept save's call that the refusal carries. When no connector shows that id, the agent SHALL tell the person and write nothing elsewhere. Rule 1 SHALL take precedence over "write nothing elsewhere" for such a refusal only.
+The agent SHALL follow rule 1. After a `VAULT_READ_ONLY` refusal that names a primary, it SHALL send the refused call once, only through a memory connector whose earlier result showed the primary's `vault_id` as `store.vault_id` and did not show `store.read_only` `true`. When no such connector exists, the agent SHALL tell the person and write nothing elsewhere. Rule 1 SHALL take precedence over "write nothing elsewhere" for such a refusal only.
 
 #### Scenario: The agent finds the primary by its vault id
 
 - **WHEN** a refusal names a primary whose `vault_id` an earlier result of connector B showed
 - **THEN** the agent sends the same call once through connector B and tells the person which vault took it
 
-#### Scenario: A refused redeem resends the kept call
+#### Scenario: A read-only connector to the primary does not count
 
-- **WHEN** the agent redeems a kept save on a read-only vault, and the refusal names a primary that connector B showed
-- **THEN** the agent sends the kept save's call from `error.call` once through connector B, and sends no redeem there
+- **WHEN** the only connector that shows the primary's `vault_id` also shows `store.read_only` `true`
+- **THEN** the agent sends nothing through it, tells the person, and writes nothing elsewhere
 
 #### Scenario: A matching label is not enough
 
@@ -180,12 +180,17 @@ The agent SHALL follow rule 2. It SHALL report every failed write other than a `
 
 ### Requirement: The agent asks first when several writable vaults could take a write
 
-The agent SHALL follow rule 3. When two or more writable memory servers could hold the item, and no standing instruction from the person says which, the agent SHALL ask which one to use before its first write. A server whose results show `store.read_only` `true` SHALL NOT count as writable. The ask SHALL apply before the first write only.
+The agent SHALL follow rule 3. When the writable memory servers that could hold the item show two or more distinct `store.vault_id` values, and no standing instruction from the person says which, the agent SHALL ask which one to use before its first write. A server whose results show `store.read_only` `true` SHALL NOT count as writable. The ask SHALL apply before the first write only.
 
 #### Scenario: Two writable servers and no instruction
 
-- **WHEN** two writable memory servers are attached and the person asks to save a note without naming one
+- **WHEN** two writable memory servers with different `store.vault_id` values are attached and the person asks to save a note without naming one
 - **THEN** the agent asks which one to use and writes nothing until the person answers
+
+#### Scenario: Two connectors to one vault
+
+- **WHEN** two writable connectors that show the same `store.vault_id` are attached
+- **THEN** the agent writes through either one without asking
 
 #### Scenario: A read-only server does not count
 

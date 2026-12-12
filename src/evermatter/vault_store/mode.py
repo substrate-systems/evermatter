@@ -225,16 +225,21 @@ UNHELD_INTENT = (
 )
 
 
-def queued_projections(vault_root: Path) -> int:
-    """Intents that the projector can still act on, for the read-only drain count; 0 outside store mode."""
+def queued_projections(vault_root: Path) -> tuple[int, int]:
+    """Queued intents as `(pending, held)` for the read-only drain counts; `(0, 0)` outside store mode.
+
+    An intent under a hold waits for keep-mine or keep-store, so it is held. The projector releases a case-twin
+    hold by itself on its next pass, so such an intent shows as held for at most that pass.
+    """
     if not state_migration.vault_store_recorded(vault_root):
-        return 0
+        return 0, 0
     row = _stored_row(
         vault_root,
         "SELECT (SELECT mode FROM store_mode WHERE id = 1), "
-        f"(SELECT COUNT(*) FROM store_projection_queue q WHERE {UNHELD_INTENT})",
+        f"(SELECT COUNT(*) FROM store_projection_queue q WHERE {UNHELD_INTENT}), "
+        f"(SELECT COUNT(*) FROM store_projection_queue q WHERE NOT {UNHELD_INTENT})",
     )
-    return int(row[1]) if row is not None and row[0] == STORE_MODE else 0
+    return (int(row[1]), int(row[2])) if row is not None and row[0] == STORE_MODE else (0, 0)
 
 
 #: What ``status`` reports for a record it cannot read: never a zero, which would pass for empty.

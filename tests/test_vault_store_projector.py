@@ -479,6 +479,16 @@ def test_the_status_reports_queue_age_and_held_kinds_and_unknown_for_an_unreadab
     assert "pages" not in unreadable_store, "an unknown mode must not carry store figures"
 
 
+def test_the_read_only_drain_counts_an_intent_under_a_hold_as_held(stored, writer, projecting):
+    """An intent that waits for keep-mine or keep-store and counts nowhere lets the drain read as finished."""
+    (stored / ALPHA).write_bytes(PERSON)
+    commit(writer, **put(ALPHA, EDITED))
+    projecting.run_pass()
+    commit(writer, **put(NEW, b"# Gamma\n"))
+
+    assert mode.queued_projections(stored) == (1, 1)
+
+
 def test_the_service_starts_the_projector_only_for_a_store_mode_vault(vault, monkeypatch):  # noqa: F811
     """A service that starts a projector thread for a file-mode vault, or one that never writes a
     committed page of a store-mode vault to its disk."""

@@ -80,6 +80,7 @@ The per-cell Helm map SHALL hold a `readOnly` field, which cellctl SHALL render 
 
 - **WHEN** billing sets a cell's `desired_state` to `read_only`, and the Helm map gives the cell no primary
 - **THEN** the cell refuses new writes with `VAULT_READ_ONLY`, names no primary, and drains its admitted work
+- **AND** its queued saves and media jobs land, where before this change their rows failed
 
 ### Requirement: An unknown setting value turns the mode on
 
@@ -152,7 +153,7 @@ In read-only mode the service SHALL serve every command that the registry declar
 
 ### Requirement: Admitted work drains in read-only mode
 
-Work that the vault admitted before the mode began SHALL complete and land: queued write-intake rows, queued media jobs, pending projections, open link fetches and upload sessions whose bytes all arrived. Because the service reads the mode once per process, every such item SHALL be one that a writable process admitted. In the mode, the write intake SHALL keep no new row. No write-intake row SHALL end as failed with either read-only code.
+Work that the vault admitted before the mode began SHALL complete and land: queued write-intake rows, queued media jobs, pending projections, open link fetches and upload sessions whose bytes all arrived. Because the service reads the mode once per process, a writable process admitted every such item. In the mode, the write intake SHALL keep no new row. No write-intake row SHALL end as failed with either read-only code. An upload whose bytes had not all arrived is not admitted work.
 
 #### Scenario: A queued save lands after the switch
 
@@ -164,6 +165,11 @@ Work that the vault admitted before the mode began SHALL complete and land: queu
 - **WHEN** a media job is queued and a projection is pending as the service starts in read-only mode
 - **THEN** both complete and change the vault as they would without the mode
 
+#### Scenario: An unfinished upload stays with its sender
+
+- **WHEN** a read-only vault with a primary receives the next part of an upload session whose bytes had not all arrived
+- **THEN** it answers `503` with `VAULT_READ_ONLY` and the primary, keeps none of the part, and the bytes stay with the client
+
 #### Scenario: A refused write is not kept
 
 - **WHEN** a covered save is refused with `VAULT_READ_ONLY`
@@ -174,23 +180,18 @@ Work that the vault admitted before the mode began SHALL complete and land: queu
 - **WHEN** a replay or a redeem of a write-intake row meets a read-only refusal
 - **THEN** the row stays queued or kept, and never ends as failed with `VAULT_READ_ONLY` or `CLOUD_CELL_READ_ONLY`
 
-### Requirement: A refused redeem carries the kept save's call
+### Requirement: A refused redeem leaves the save held on this vault
 
-In read-only mode the dispatcher SHALL refuse a redeem of a kept save like any new write, and the kept row SHALL stay kept. The refusal SHALL carry `error.call`, the kept save's public tool and arguments with the redeem's overrides merged, only when the caller owns the row, the call fits the write-outcome byte bound and it names no handle that lives only on this vault. Otherwise the refusal SHALL say that the save stays held on this vault.
+In read-only mode the dispatcher SHALL refuse a redeem of a kept save like any new write, and the kept row SHALL stay kept. The refusal SHALL name no primary, because the save's refs and held bytes mean nothing on another vault. Its message SHALL say that the save stays held on this vault. The save SHALL count in `store.held` until a process without the mode redeems it.
 
-#### Scenario: A redeem is refused with the call to resend
+#### Scenario: A redeem is refused and the save stays held
 
-- **WHEN** an agent redeems a kept `create_note` save on a read-only vault
-- **THEN** the call is refused with `VAULT_READ_ONLY`, `error.call` holds `create_note` and the kept arguments, and the row stays kept
-
-#### Scenario: A call that cannot travel stays held
-
-- **WHEN** an agent redeems a kept save that names an upload handle, or a save that another caller owns
-- **THEN** the refusal carries no `error.call`, says that the save stays held on this vault, and the row stays kept
+- **WHEN** an agent redeems a kept `create_note` save on a read-only vault that has a primary
+- **THEN** the call is refused with `VAULT_READ_ONLY` and no `error.primary`, the message says that the save stays held on this vault, and the row stays kept
 
 ### Requirement: Reads report the admitted work still pending
 
-While the vault serves read-only, `store.pending` SHALL count the admitted items that have not landed: queued write-intake rows, queued media jobs, pending projections, open link fetches and open upload commits. The service SHALL refresh the count off the result path, at most once per interval. `pending` SHALL be `null`, never 0, while the count or any part of it is unknown. An export SHALL keep its own drain and its drained-export proof, whatever `pending` says.
+While the vault serves read-only, `store.pending` SHALL count the admitted items that land without a person: queued write-intake rows, media jobs that are queued, running or blocked until they resume by themselves, unheld projection intents, open link fetches and open upload commits. The service SHALL refresh it off the result path, at most once per interval. `pending` SHALL be `null`, never 0, while any part is unknown. An export SHALL keep its own drain and proof, whatever `pending` says.
 
 #### Scenario: A read shows the drain
 
@@ -209,21 +210,31 @@ While the vault serves read-only, `store.pending` SHALL count the admitted items
 
 ### Requirement: Reads report the work that the mode holds
 
-While the vault serves read-only, `store.held` SHALL count the kept saves and the parked import stages. They wait for a person or the operator and never drain on their own. `held` SHALL follow the refresh and unknown rules of `pending`. No result or status SHALL present the drain as finished while `pending` or `held` is above 0 or `null`.
+While the vault serves read-only, `store.held` SHALL count the work that waits for a person or the operator: kept saves, import stages that are working or parked, blocked media jobs that need a person and projection intents under a hold. `held` SHALL follow the refresh and unknown rules of `pending`. Every admitted item that is not terminal SHALL count in `pending` or `held`. No result SHALL present the drain as finished while either is above 0 or `null`.
 
 #### Scenario: Held work keeps the drain open
 
 - **WHEN** a read-only vault has no queued work, one kept save and one parked import stage
 - **THEN** `store.pending` is 0 and `store.held` is 2, and nothing says that the drain has finished
 
+#### Scenario: A blocked media job counts by whether it returns by itself
+
+- **WHEN** a read-only vault holds one media job blocked while it waits for memory and one blocked because its engine is missing
+- **THEN** the first counts in `store.pending` and the second counts in `store.held`
+
 ### Requirement: Scheduled work starts no new canonical write
 
-While the mode is on, no scheduled or background job SHALL start a new write of canonical vault content. A job that would SHALL defer until a process without the mode runs it. Import filing SHALL park with the read-only need. The mode SHALL govern only Evermatter's own processes.
+While the mode is on, no scheduled or background job SHALL start a new write of canonical vault content or queue new work. A job that would SHALL defer until a process without the mode runs it. Media reconciliation SHALL queue no media job and no offload. Import filing SHALL park with the read-only need. The mode SHALL govern only Evermatter's own processes, so the file watcher SHALL still take in a person's own edits to the vault's files.
 
 #### Scenario: A scheduled job defers
 
 - **WHEN** a scheduled job that writes notes comes due on a read-only vault
 - **THEN** the job writes nothing and runs once a process without the mode starts
+
+#### Scenario: A new media file waits for a writable process
+
+- **WHEN** an audio file appears in a read-only vault
+- **THEN** no media job is queued, an explicit media reconcile is refused with `VAULT_READ_ONLY`, and a writable process finds the file on its next pass
 
 ### Requirement: The refusal names the primary vault
 
@@ -254,6 +265,20 @@ Every deployment kind SHALL read the primary from `EVERMATTER_PRIMARY_VAULT_LABE
 
 - **WHEN** the operator sets the primary label and address but no primary vault id
 - **THEN** the refusal carries no `error.primary`, and the log names `EVERMATTER_PRIMARY_VAULT_ID`
+
+### Requirement: A primary that names this vault counts as unset
+
+A primary whose `vault_id` equals this vault's own `vault_id` SHALL count as unset, because rule 1 would send the refused call back to this vault. The service SHALL log one warning that names `EVERMATTER_PRIMARY_VAULT_ID`. cellctl SHALL refuse at load a Helm map entry whose primary vault id is its own cell id.
+
+#### Scenario: A primary that names this vault counts as no primary
+
+- **WHEN** the operator sets the primary vault id to this vault's own `vault_id`
+- **THEN** the refusal carries no `error.primary`, and the log says that `EVERMATTER_PRIMARY_VAULT_ID` names this vault
+
+#### Scenario: cellctl refuses a cell that names itself
+
+- **WHEN** a Helm map entry gives a cell its own cell id as the primary vault id
+- **THEN** cellctl refuses to load its settings
 
 ### Requirement: Both read-only codes name one refusal
 

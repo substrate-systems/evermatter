@@ -31,7 +31,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter.cli_ops import OpError
-from evermatter.governance.principal import RequestPrincipal, local_owner_principal, request_scope
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 PRIMARY_ID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
 PRIMARY = {"label": "Home notes", "address": "https://memory.example.org/mcp", "vault_id": PRIMARY_ID}
@@ -176,6 +176,19 @@ def test_a_read_only_vault_still_serves_the_read_counterparts(vault: Path, monke
 # --------------------------------------------------------------------------- the mode setting
 
 
+def test_a_primary_that_names_this_vault_counts_as_unset(vault: Path, monkeypatch, caplog) -> None:
+    """Rule 1 would send the refused write back to this read-only vault, and the agent would loop or give up."""
+    _read_only_with_primary(monkeypatch)
+    monkeypatch.setattr(serving_vault, "vault_id", lambda _root: PRIMARY_ID)
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        refused = serving_vault.refusal(vault)
+
+    assert "primary" not in refused.details
+    assert refused.message.endswith("Tell the person, and write nothing elsewhere.")
+    assert any("EVERMATTER_PRIMARY_VAULT_ID names this vault" in record.message for record in caplog.records)
+
+
 def test_an_unknown_mode_value_serves_read_only_and_names_the_setting(vault: Path, monkeypatch, caplog) -> None:
     """A typo during a migration must not leave the old vault writable and split the writes."""
     monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "enabled")
@@ -282,6 +295,23 @@ def test_an_upload_commit_resumed_in_read_only_mode_counts_in_pending_until_it_l
     assert serving_vault.refresh_drain_counts(vault) == (0, 0)
 
 
+def test_the_next_part_of_an_unfinished_upload_is_refused_with_the_primary(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: a read-only process took the rest of an upload, and its next start landed it."""
+    from test_upload_sessions import _client, _create, _patch
+
+    data = b'{"samples": [{"heart_rate": 61}]}'
+    client = _client(vault, monkeypatch)
+    location, secret = _create(client, data)
+    assert _patch(client, location, secret, 0, data[:10]).status_code == 204
+    _read_only_with_primary(monkeypatch)  # the restart in read-only mode
+
+    refused = _patch(client, location, secret, 10, data[10:])
+
+    assert refused.status_code == 503
+    assert (refused.json()["code"], refused.json()["primary"]) == ("VAULT_READ_ONLY", PRIMARY)
+    assert serving_vault.refresh_drain_counts(vault)[0] == 0  # not admitted, so not pending
+
+
 def test_pending_is_unknown_while_one_counter_cannot_be_read(vault: Path, monkeypatch) -> None:
     """A partial count shown as 0 would tell the operator that the drain finished and the export is safe."""
     monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
@@ -289,12 +319,50 @@ def test_pending_is_unknown_while_one_counter_cannot_be_read(vault: Path, monkey
     def unreadable(_vault):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(media_jobs, "open_job_count", unreadable)
+    monkeypatch.setattr(media_jobs, "drain_job_counts", unreadable)
 
     pending, _held = serving_vault.refresh_drain_counts(vault)
 
     assert pending is None
     assert serving_vault.block(vault)["pending"] is None
+
+
+def test_a_blocked_media_job_counts_as_pending_or_held_by_whether_it_returns_by_itself(vault: Path, monkeypatch) -> None:
+    """A blocked job that neither count shows lets `pending` 0 and `held` 0 read as drained while it still waits."""
+    store = media_jobs.MediaJobStore(vault)
+    jobs = []
+    for name in ("waits-for-memory.mp4", "engine-broken.mp4"):
+        binary = vault / "Knowledge Base" / "Evidence" / name
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_bytes(b"x")
+        jobs.append(store.enqueue(media_jobs.MediaJob(
+            binary_path=binary, sidecar_path=binary.with_name(name + ".md"), media_type="video", do_ocr=True)))
+    store.mark(jobs[0], media_jobs.BLOCKED, blocked_reason=media_jobs.MEMORY_BLOCKED)  # returns by itself
+    store.mark(jobs[1], media_jobs.BLOCKED, blocked_reason=media_jobs.ENGINE_UNAVAILABLE)  # a person repairs it
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+
+    assert serving_vault.refresh_drain_counts(vault) == (1, 1)
+
+
+def test_a_read_only_process_queues_no_media_job(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: the start pass or the watcher queued new work, so the drain never reached 0."""
+    from evermatter import media_processing
+
+    binary = vault / "Knowledge Base" / "Evidence" / "field-recording.mp4"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"x")
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+
+    media_processing.reconcile_all_media(vault)
+    with pytest.raises(OpError) as refused:
+        media_processing.reconcile_media(vault, binary)
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+    assert not media_jobs.job_store_path(vault).exists() or media_jobs.drain_job_counts(vault) == (0, 0)
+    monkeypatch.delenv("EVERMATTER_VAULT_READ_ONLY")  # the same file queues a job once the vault is writable
+    serving_vault.reset_for_tests()
+    media_processing.reconcile_all_media(vault)
+    assert media_jobs.drain_job_counts(vault)[0] == 1
 
 
 # --------------------------------------------------------------------------- a refused redeem
@@ -314,55 +382,17 @@ def _redeem(ref: str, overrides: dict | None = None) -> dict:
     return {"operation": "review.redeem_save", "arguments": arguments}
 
 
-def test_a_refused_redeem_carries_the_kept_call_with_its_overrides_and_the_save_stays_kept(
-    vault: Path, monkeypatch
-) -> None:
-    """The primary holds no such kept row: without the call, the person's save is stranded on the old vault."""
+def test_a_refused_redeem_leaves_the_save_held_on_this_vault(vault: Path, monkeypatch) -> None:
+    """The primary holds no such kept row: a refusal that sent the redeem there would strand the person's save."""
     mcp, ref = _kept_plan_item(monkeypatch)
     _read_only_with_primary(monkeypatch)
 
     error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"collection": "Planning/Launch"}))["error"]
 
     assert error["code"] == "VAULT_READ_ONLY"
-    assert error["call"] == {"tool": "add_plan_item", "arguments": {
-        "collection": "Planning/Launch", "item": "Ship the beta", "why": "agreed at the planning review",
-    }}
-    assert "Send the call in error.call once" in error["message"]
-    assert serving_vault.refresh_drain_counts(vault)[1] == 1  # still held
-    assert [state for state, _ in _intake_rows(vault)] == ["kept"]
-
-
-def test_a_refused_redeem_by_another_login_learns_nothing_of_the_save(vault: Path, monkeypatch) -> None:
-    """The guard runs before the redeem's own ownership check: it must not hand one login another's save."""
-    _mcp_handle, ref = _kept_plan_item(monkeypatch)
-    _read_only_with_primary(monkeypatch)
-    redeem = {"action": "redeem-save", "ref": ref}
-
-    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as owner_refused:
-        writer_lease.invoke_command(_command("triage_memory"), vault, **redeem)
-    with request_scope(RequestPrincipal(audience_id="audience-b", surface="mcp")), pytest.raises(OpError) as refused:
-        writer_lease.invoke_command(_command("triage_memory"), vault, **redeem)
-
-    assert owner_refused.value.details["call"]["tool"] == "add_plan_item"  # the same call reaches the kept row
-    assert refused.value.code == "VAULT_READ_ONLY"
-    assert "call" not in refused.value.details
-    assert "Ship the beta" not in refused.value.message
-
-
-@pytest.mark.parametrize("overrides", [
-    {"why": "evermatter-held:abcdefghijklmnop"},  # a held upload that only this vault can resolve
-    {"why": "x" * (write_intake.OUTCOME_LIMIT_BYTES + 1)},  # larger than the intake keeps an outcome
-], ids=["local-handle", "over-bound"])
-def test_a_kept_call_that_cannot_travel_stays_held_here(vault: Path, monkeypatch, overrides: dict) -> None:
-    """Sending such a call to the primary would fail there or name bytes it never received."""
-    mcp, ref = _kept_plan_item(monkeypatch)
-    _read_only_with_primary(monkeypatch)
-
-    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
-
-    assert error["code"] == "VAULT_READ_ONLY"
-    assert "call" not in error
+    assert "primary" not in error
     assert "stays held on this vault" in error["message"]
+    assert serving_vault.refresh_drain_counts(vault)[1] == 1  # still held
     assert [state for state, _ in _intake_rows(vault)] == ["kept"]
 
 

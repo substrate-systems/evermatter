@@ -10397,13 +10397,10 @@ def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
     """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
-        from . import serving_vault, write_intake
+        from . import serving_vault
 
         vault_root = injected[0] if injected else None
-        # A drainer replay and a resumed link fetch are work that the vault admitted before the mode began,
-        # so they land (D12).
-        admitted = write_intake._REPLAY.get() is not None or serving_vault.in_admitted_work()  # noqa: SLF001
-        if not admitted and serving_vault.read_only(vault_root):
+        if serving_vault.frozen(vault_root):
             from .commands import (
                 invocation_dispatches_write,
                 invocation_previews_write,
@@ -10419,24 +10416,11 @@ def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
                 or invocation_writes_outside_writer(command, kwargs)
                 or invocation_previews_write(command, kwargs)
             ):
-                if invocation_dispatches_write(command, kwargs):
-                    raise _refused_redeem(vault_root, kwargs)
-                raise serving_vault.refusal(vault_root)
+                # A redeem's kept save stays held on this vault: its refs and held bytes mean nothing elsewhere.
+                raise serving_vault.refusal(vault_root, held_here=invocation_dispatches_write(command, kwargs))
         return function(command, *injected, **kwargs)
 
     return wrapped
-
-
-def _refused_redeem(vault_root: Any, kwargs: dict[str, Any]) -> OpError:
-    """A redeem's refusal carries the kept call for the primary when the caller may see it; the row stays kept."""
-    from . import serving_vault, write_intake_redeem
-
-    found, call = write_intake_redeem.refused_call(vault_root, kwargs.get("ref"), kwargs.get("overrides"))
-    if found == write_intake_redeem.CALL:
-        return serving_vault.refusal(vault_root, call=call)
-    if found == write_intake_redeem.HELD_HERE:
-        return serving_vault.refusal(vault_root, held_here=True)
-    return serving_vault.refusal(vault_root, resend=False)
 
 
 def _busy_write_intake(

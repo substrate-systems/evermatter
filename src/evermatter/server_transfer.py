@@ -1526,13 +1526,27 @@ def _handoff_unavailable() -> JSONResponse:
     return JSONResponse({"code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.TICKET_UNUSABLE_REASON}, status_code=401)
 
 
+def _read_only_answer(vault_root: Path, *, verified: bool = True) -> JSONResponse | None:
+    """The `503` answer while the vault serves read-only, else None; every upload route asks before it takes a ticket.
+
+    An upload whose bytes have not all arrived is not admitted work (D12), so a session request is refused too and
+    the bytes stay with the sender. A session whose bytes all arrived commits from the start sweep instead. Only a
+    `verified` caller learns the primary: a ticket's shape is checked before its claim, its proof only by the claim.
+    """
+    from . import serving_vault
+
+    if serving_vault.frozen(vault_root):
+        return JSONResponse(serving_vault.upload_refusal(vault_root, name_primary=verified), status_code=503)
+    return None
+
+
 def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     """Register a Cloud cell's one byte route, which receives held-upload tickets from the gateway.
 
     The route requires the gateway's proof for the exact ticket before it
     claims the ticket or reads a body byte.
     """
-    from . import cloud_origin, serving_vault
+    from . import cloud_origin
 
     @mcp_app.custom_route("/upload", methods=["POST"])
     async def _cloud_upload(request: Request) -> JSONResponse:
@@ -1545,8 +1559,8 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
         if request_origin is None:
             return _handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
-        if serving_vault.read_only(vault_root):
-            return JSONResponse(serving_vault.upload_refusal(vault_root), status_code=503)
+        if (read_only := _read_only_answer(vault_root)) is not None:
+            return read_only
         with cloud_origin.bound(request_origin):
             try:
                 claimed = await upload_handoff.claim_upload(
@@ -2021,6 +2035,9 @@ async def _serve_upload_session(
 
         if who is None or not cloud_origin.matches(who):
             return _tus_refusal("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404)
+    # After the session's secret check, so only its sender learns the primary; the next chunk stays with them.
+    if (read_only := _read_only_answer(vault_root)) is not None:
+        return read_only
     # A commit that a stop interrupted, or that can be retried, resumes when its session is read.
     await run_in_threadpool(upload_sessions.start_commit, session, commit)
     state = session.record["state"]
@@ -2109,14 +2126,11 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
     requires the `upload-session` proof for the session id in its path before any body byte is
     read; the cell secret the gateway forwards is then checked as on a personal server.
     """
-    from . import cloud_origin, serving_vault
+    from . import cloud_origin
 
     session_max_bytes = upload_sessions.max_bytes_from_env()
     # One per route: its proof is computed in the background and cached, so a per-request instance never answers.
     source_lifecycle = lifecycle.ReceiptLifecycle(vault_root)
-
-    def _read_only() -> JSONResponse:
-        return JSONResponse(serving_vault.upload_refusal(vault_root), status_code=503)
 
     @mcp_app.custom_route(upload_sessions.SESSIONS_PATH, methods=["POST", "OPTIONS"])
     async def _cloud_create_upload_session(request: Request) -> Response:
@@ -2130,8 +2144,8 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         if request_origin is None:
             return _handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
-        if serving_vault.read_only(vault_root):
-            return _read_only()
+        if (read_only := _read_only_answer(vault_root)) is not None:
+            return read_only
         if (refused := _tus_version_refused(request)) is not None:
             return refused
         with cloud_origin.bound(request_origin):
@@ -2152,8 +2166,8 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         if request_origin is None:
             return _handoff_unavailable()
         # The read-only window refuses every session request; a pending commit stays retryable on disk.
-        if serving_vault.read_only(vault_root):
-            return _read_only()
+        if (read_only := _read_only_answer(vault_root)) is not None:
+            return read_only
         with cloud_origin.bound(request_origin):
             return await _serve_upload_session(
                 vault_root, request, session_max_bytes=session_max_bytes, source_lifecycle=source_lifecycle, cloud=True,
@@ -2233,6 +2247,9 @@ def register_transfer_routes(
         header = request.headers.get("authorization", "")
         presented = header[len("Bearer "):].strip() if header.startswith("Bearer ") else ""
         if presented.startswith(upload_handoff.TOKEN_PREFIX):
+            # Refused before the claim, so a read-only window leaves the ticket usable, as on a Cloud cell.
+            if (read_only := _read_only_answer(vault_root, verified=False)) is not None:
+                return read_only
             try:
                 ticket = await upload_handoff.claim_upload(
                     vault_root, presented, admit_ticket=functools.partial(_ticket_admission, vault_root, request))
@@ -2255,6 +2272,8 @@ def register_transfer_routes(
                 {"code": "UNAUTHORIZED", "reason": "missing or invalid upload credential"},
                 status_code=401,
             )
+        if (read_only := _read_only_answer(vault_root)) is not None:
+            return read_only
         from .cli_ops import OpError, http_status_for
 
         max_bytes = (
@@ -2501,6 +2520,9 @@ def register_transfer_routes(
                 return _tus_refusal("UPLOAD_DISABLED", "uploads are off", 503)
             if not _authorized(request):
                 return _tus_refusal("UNAUTHORIZED", "missing or invalid upload credential", 401)
+        # A ticket is refused before its claim, so a read-only window leaves it usable.
+        if (read_only := _read_only_answer(vault_root, verified=not delegated)) is not None:
+            return read_only
         if (refused := _tus_version_refused(request)) is not None:
             return refused
         return await _serve_session_create(

@@ -875,6 +875,9 @@ class ClusterConfig:
             if not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id):
                 raise ValueError("a serving vault cell setting maps base32 cell IDs to settings")
             _check_serving_vault_setting(setting)
+            # Rule 1 would send a refused write back to this read-only cell; the runtime ignores such a primary too.
+            if str(setting.get("primaryVaultId", "")).strip() == cell_id:
+                raise ValueError("a serving vault cell setting names its own cell as its primary")
         for system, cell_ids in self.source_erasure_cell_ids.items():
             if (
                 not isinstance(system, str)

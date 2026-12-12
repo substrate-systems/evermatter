@@ -40,18 +40,20 @@ older `CLOUD_CELL_READ_ONLY`.
 1. Set `EVERMATTER_VAULT_LABEL` on both vaults, so that each `store` block names its vault.
 2. Finish or cancel each import stage of the old vault, and redeem or discard its kept saves.
 3. Set `EVERMATTER_VAULT_READ_ONLY=1` and the three `EVERMATTER_PRIMARY_VAULT_*` settings on the old vault.
-4. On a Cloud cell, set `readOnly` and the primary fields in the cell's `cellctl.servingVaultCellSettings` entry instead.
+4. On a Cloud cell, set `readOnly` and the primary fields in the cell's `cellctl.servingVaultCellSettings` entry instead, in the platform's private deployment values.
 5. Restart the old vault's service.
 6. Read through the old vault until `store.pending` shows `0`.
-7. Check `store.held`. Move each kept save through a refused redeem, which carries the call in `error.call`.
-8. If a held save's refusal carries no `error.call`, lift the mode, redeem the save, then set the mode again.
-9. Export or copy the old vault only when `store.pending` and `store.held` both show `0`.
+7. If `store.held` is above `0`, lift the mode, redeem or discard each kept save, then set the mode again.
+8. Export or copy the old vault only when `store.pending` and `store.held` both show `0`.
 
 The old vault serves reads and refuses every new write with the primary's `vault_id`.
 
-- `pending` counts queued saves, queued media jobs, pending projections and open link fetches.
-  `held` counts kept saves and unfinished import stages, which never drain on their own.
+- `pending` counts the work that lands by itself: queued saves, media jobs, unheld projections,
+  open link fetches and upload commits. `held` counts the work that waits for a person: kept saves,
+  unfinished import stages, blocked media jobs and held projections.
   `null` means that a count is unknown, never that it is 0.
+- A redeem in the mode is refused, and the save stays held on the old vault. An upload that had
+  not finished is refused at its next part, and the client keeps the file.
 - On a Cloud cell, cellctl's `desired_state` and `observed_state` do not show the `readOnly`
   switch. Every result's `store.read_only` shows it.
 - On a managed install, a CLI writer on the install's default vault reads a missing setting from

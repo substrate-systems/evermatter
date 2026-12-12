@@ -1318,11 +1318,12 @@ def enqueue_offloads(vault: Path, *, limit: int | None = None) -> int:
     With a `limit`, a pass checks at most that many projected bindings and the next pass resumes behind them
     (`_offload_candidates`); with none, it checks every one.
     """
-    from . import foreground_priority, media_bindings, original_pool
+    from . import foreground_priority, media_bindings, original_pool, serving_vault
     from .vault_store import mode
     from .writer_lease import get_manager
 
-    if originals.binding_for(vault) is None:
+    # An offload moves an original out of the vault: new work that a read-only process never queues (D12).
+    if originals.binding_for(vault) is None or serving_vault.frozen(vault):
         return 0
     if mode.store_mode_for_reads(vault):
         # The store sweep rebuilds the projection, so the start scan waits for no rebuild (D4).

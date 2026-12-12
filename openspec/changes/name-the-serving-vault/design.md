@@ -21,7 +21,7 @@
 - The MCP seam in `command_surface.py` adds the service, disk and update notices to every JSON-object result, by copy. A list result passes unchanged. `agent_refusal_result` sends every MCP refusal through the same seam.
 - The published public tools declare no output schema, so `server._takes_another_key` accepts another key on them. `search_memory` returns an object through `_agent_search_reply`.
 - `record_page.wrapper_reserve()` reserves the bytes that the MCP wrapper adds after a leaf returns.
-- The server instructions hold 889 characters. `conversation-aware-activation` bounds them at 900 characters and forbids raising the bound.
+- The server instructions sit close to their bound. `conversation-aware-activation` bounds them at 900 characters and forbids raising the bound.
 - The compact bootstrap core has a 15,000-byte ceiling that the tests forbid raising. At `maximal` on `claude-code`, its leaf already sits close to that ceiling, so the store block must fit in the room left.
 - The only specification of the mode is an ADDED requirement in the active change `adopt-exomem-cloud-plain-cells`, capability `cloud-cell`. That change keeps live-deployment tasks open, and no canonical `cloud-cell` spec exists.
 
@@ -34,7 +34,7 @@ Goals:
 - Work that a vault admitted before the mode began still lands, and a read shows how much is left.
 - The agent receives one consistent set of rules for several memory connectors.
 
-Non-goals: sync between vaults, a new role or vocabulary set, a change to which server a client connects to, and rename work.
+Non-goals: sync between vaults, a new role or vocabulary set, a change to which server a client connects to, rename work, and owner self-service for the label and the read-only switch. On Cloud, only the platform operator sets them; a self-service path is deferred.
 
 ## Decisions
 
@@ -62,7 +62,7 @@ Absent fields keep the common block small, and a reader never has to interpret a
 - The process reads `store_id` once and caches it, because a store never changes it.
 - While no store exists, `vault_id` is `null`. The process looks for the store at most once per fixed interval, never once per result, and results in between carry `null`. The block never invents an id, because a made-up id that changes later is worse than a visible gap.
 
-A copied vault shares `store_id` with its source, so the operator label is what tells a copy apart during a migration. The risks name this.
+A copied vault shares `store_id` with its source, so the operator label is what tells a copy apart during a migration. Two copies that share a `store_id` are not supported as two serving writers: rules 1 and 3 key on `vault_id` and cannot tell them apart. The risks name this.
 
 ### D4. Where the label and the primary come from
 
@@ -79,22 +79,24 @@ Every deployment kind reads the same five operator settings. Each `EXOMEM_` spel
 - An invalid label is omitted. An invalid primary counts as not configured. In both cases the service starts and logs one warning that names the setting. A display setting must not stop the memory service.
 - The primary counts as configured only when its label, address and id are all valid. The agent finds the primary's connector by its `vault_id`, because two connectors can show the same label. The label and the address tell the person which vault it is.
 - The address rule refuses every character that JSON escapes. The size bound in the result-size table therefore holds for every valid address.
+- A primary whose `vault_id` equals this vault's own `vault_id` counts as unset, and the service logs one warning. Rule 1 would otherwise send the refused call back to this read-only vault.
 
 ### D5. A Cloud cell takes its settings through cellctl
 
-A Cloud cell reads the label and the primary from the same settings. cellctl renders them from the operator's Helm values, through the path that per-cell settings already use:
+A Cloud cell reads the label and the primary from the same settings. On Cloud, the operator is the platform operator. cellctl renders the settings from its private deployment values, through the path that per-cell settings already use:
 
-1. The chart holds one value map keyed by cell id, for example `cellctl.servingVaultCellSettings`. Each entry holds `label`, `primaryLabel`, `primaryAddress`, `primaryVaultId` and `readOnly`. Each field is optional, and the three primary fields come together.
+1. The chart defines one value map keyed by cell id, `cellctl.servingVaultCellSettings`. The public chart's `values.yaml` keeps it empty, and the platform operator sets the entries in its private deployment values. Each entry holds `label`, `primaryLabel`, `primaryAddress`, `primaryVaultId` and `readOnly`. Each field is optional, and the three primary fields come together.
 2. The chart passes the map to cellctl as JSON, as it passes `linkAcquisitionCellSettings`.
-3. cellctl validates the map when it loads its settings. It refuses a key that is not a base32 cell id, an unknown field, a partial primary, and a value that breaks D4's rules.
+3. cellctl validates the map when it loads its settings. It refuses a key that is not a base32 cell id, an unknown field, a partial primary, a value that breaks D4's rules, and a primary vault id equal to the entry's own cell id.
 4. cellctl renders each entry into that cell's environment through `spec.env_name()`. `readOnly: true` renders `EVERMATTER_CLOUD_READ_ONLY=1`, because a cell image older than this change reads only that name.
 5. The chart's serving-environment policy admits the four new names beside the older read-only name.
 
-- Only the operator edits Helm values. A tenant request, a gateway header and a cell owner's setting cannot set them, because a label that a request sets would let any caller rename a vault.
+- Only the platform operator edits the deployment values. A tenant request, a gateway header and a cell owner's setting cannot set them, because a label that a request sets would let any caller rename a vault.
 - A change re-renders only the cells whose settings change, and the new environment restarts their pods. The runtime reads the settings once per process, so a restart is the only way a change takes effect.
 - `readOnly` is the operator's switch for a cutover and a rollback. `desired_state='read_only'` cannot serve: billing also sets it for a past-due cell, and the entitlement sweep can overwrite it.
 - cellctl's `desired_state` and `observed_state` do not show the `readOnly` switch. Every result's `store.read_only` shows it, so the runbook tells the operator to read that instead.
 - A past-due cell keeps refusing through the older setting, and drains its admitted work as D12 says. Its refusal names no primary unless the map gives the cell one.
+- This changes what a past-due cell does with its queue. Before this change, the guard refused the drainer's replays and the media worker's writes, so those rows failed. Now its queued saves and media jobs land.
 - cellctl refuses an invalid entry at load. The operator sees the refusal at deploy time, and an unrefused entry reaches the cell already valid. The runtime still validates every setting, because a personal install has no cellctl.
 
 ### D6. One module owns the serving vault
@@ -107,11 +109,11 @@ A new module, for example `src/evermatter/serving_vault.py`, owns the settings, 
 
 ### D7. The result seam adds the block
 
-- `command_surface` adds the block to every JSON-object result: successes, MCP refusals and failure envelopes.
+- `command_surface` adds the block to every JSON-object result of a public or an internal tool: successes, MCP refusals and failure envelopes.
 - The block follows the leaf's fields and comes before the service, disk and update notices. It never leads, because `user_summary` and an `activate_context` packet's `positions` lead.
-- A leaf's own top-level `store` key is replaced. A task finds each published tool that returns one and renames its key first.
+- A leaf's own top-level `store` key is replaced, so no leaf may give `store` another meaning. The search for such keys found one that reaches MCP: the replicate progress of `process_media` and `change_media`. It now names its store `replica_store`. The operator portability report keeps its `store` key, because it is a CLI module and reaches no MCP result.
 - A result that is not a JSON object passes unchanged, as the notices do today. A tool whose output schema refuses another key also passes unchanged.
-- The public tools declare no output schema and return objects, so these gaps cover only internal tools. A task confirms this for each public tool.
+- The public tools declare no output schema, except `recall_context`, whose object schema accepts another key. Their leaves return the dispatcher's objects, so these gaps cover only internal tools.
 - Bootstrap builds the same block inside its leaf, so CLI bootstrap carries it too. Over MCP the seam replaces it with an identical copy.
 
 The block is scoped to MCP results. REST and CLI results other than bootstrap stay unchanged, because the confusion comes from several MCP connectors in one client.
@@ -145,11 +147,10 @@ The block is scoped to MCP results. REST and CLI results other than bootstrap st
 - With a primary, the message states rule 1 for that `vault_id`. Without one, it tells the agent to tell the person and write nothing elsewhere.
 - The refusal carries no `retry`, because a retry at this vault cannot succeed.
 - The refusal carries rule 1 itself, so an agent without the skill still learns the rule at the moment it applies.
-- A redeem of a kept save is refused like any new write. Its refusal carries `error.call`: the public tool and the arguments of the kept save, with the redeem's overrides merged as a redeem merges them. Rule 1 resends that call to the primary, never the redeem, because the primary holds no such kept row. The merge keeps the person's correction, which the kept call alone would lose.
-- The guard runs before the redeem leaf, so it makes the leaf's ownership check itself. A caller that does not own the row gets the refusal without the call.
-- `error.call` travels only when the kept call fits the write-outcome byte bound, `OUTCOME_LIMIT_BYTES`, and names no handle that lives only on this vault, such as an upload handle. Otherwise the refusal says that the save stays held on this vault, and `held` keeps it visible.
+- A redeem of a kept save is refused like any new write, and the row stays kept. The refusal names no primary and says that the save stays held on this vault, because the save's refs and held bytes mean nothing on another vault. `held` keeps the save visible, and Migration Plan steps 3 and 7 deal with it.
+- The upload routes answer `503` with a JSON body that carries the code. They name the primary only to a verified caller: after the credential or session-secret check, never on a ticket whose proof only its claim checks.
 
-Example message: "Nothing was saved: Archive vault is read-only. Send this same call once, only through the memory connector whose results show store.vault_id 1b4e28ba-2fa1-11d2-883f-0016d3cca427 (Home notes, https://memory.example.org/mcp). If no connector shows it, tell the person and write nothing elsewhere."
+Example message: "Nothing was saved: Archive vault is read-only. Send this same call once, only through the memory connector whose results show store.vault_id 1b4e28ba-2fa1-11d2-883f-0016d3cca427 (Home notes) and not store.read_only. If no connector shows it, tell the person and write nothing elsewhere."
 
 ### D11. What the mode refuses and serves, per selector value
 
@@ -184,21 +185,38 @@ The mode refuses work that the vault has not yet admitted. Work that the vault a
 
 The service reads the mode once per process, so a read-only process admits nothing. Every queued item therefore came from a writable process, before the switch.
 
+- An upload whose bytes had not all arrived is not admitted work. Its next part gets the `VAULT_READ_ONLY` answer, which names the primary to its verified sender, and the bytes stay with the client.
 - The dispatcher guard serves a drainer replay of a queued row: the replay is the end of an admitted save, not new work.
 - `capture` keeps no row in the mode, as it does today, so a refused write leaves the intake unchanged.
-- No write-intake row ends as `failed` with either read-only code. A redeem of a kept row is a new write, so the mode refuses it with `error.call`, and the row stays `kept`. A drainer replay that meets the refusal through another path leaves its row queued.
-- Kept saves and parked import stages are held, not drained. They wait for a person or the operator, and no process finishes them on its own.
-- A scheduled or background job that would start a new canonical write defers until a process without the mode runs it. Import filing parks with the `read_only` need, as today. The original-fixity pass defers, because a pass may restore an original into the vault.
+- No write-intake row ends as `failed` with either read-only code. A redeem of a kept row is a new write, so the mode refuses it, and the row stays `kept`. A drainer replay that meets the refusal through another path leaves its row queued.
+- Kept saves and import stages that are working or parked are held, not drained. They wait for a person or the operator, and no process finishes them on its own.
 - A resumed link fetch and a resumed upload commit run as admitted work, because a writable process accepted each one. The guard serves them through a context mark that only these two resume paths set.
 - Derived and machine-local state may change, for example search indexes, caches and usage counts. Reads need them, and they do not travel with a migrated vault.
 - The mode governs Evermatter's own processes only. An editor or a file sync that writes the vault folder directly is outside it.
 
-`store.pending` counts the admitted items that have not landed: queued intake rows, queued media jobs, pending projections, open link fetches and open upload commits. An open upload commit is a session whose bytes all arrived and whose commit has not ended, which the service resumes at its start. No status counts them all today, so the module adds one from the existing counters.
+One rule, `serving_vault.frozen`, decides what a read-only process may start: new work is refused unless it is a drainer replay or admitted work. These paths check it:
+
+- the dispatcher guard;
+- media reconciliation, `reconcile_media` and `reconcile_all_media`, which queues no media job in the mode. The file watcher, the start-up pass and the reconcile command reach it, and an explicit reconcile is refused with `VAULT_READ_ONLY`;
+- offload queuing, `media_store.enqueue_offloads`, because an offload moves an original out of the vault;
+- the upload routes.
+
+Three older gates stay. Import filing parks with the `read_only` need, the original-fixity pass defers because it may restore an original into the vault, and the kept-schema upgrade at start skips a read-only vault. A new file, or a media job that an admitted save would queue later, waits for a writable process, which finds the file on its next reconcile pass.
+
+These file-watcher paths stay open in the mode:
+
+- The store-mode import of a person's own edits to the vault's files. The mode governs only Evermatter's own processes, and skipping the import would leave the store behind its files.
+- The re-queue of sidecars that already wait for text recognition. Each one is admitted work.
+- Derived and machine-local state: image indexing, cache eviction, name advice, preview retirement, the index, embedding and graph updates, binding recovery and the access-policy refresh.
+
+`store.pending` counts the admitted items that land without a person: queued intake rows, media jobs that are queued, running or blocked until they resume by themselves, projection intents under no hold, open link fetches and open upload commits. A media job resumes by itself when it waits for memory or an engine, or exceeds the processing budget (`media_jobs._returns_by_itself`). An open upload commit is a session whose bytes all arrived and whose commit has not ended, which the service resumes at its start. No status counts them all today, so the module adds one from the existing counters.
 
 - The service refreshes the count off the result path, at most once per fixed interval. Each result reads the cached value, so the block keeps its no-I/O rule.
 - The count is `null` while it is unknown or any part could not be read. It never shows 0 for an unknown count.
-`store.held` counts the kept saves and the unfinished import stages, working or parked. It follows the same refresh and unknown rules as `pending`.
 
+`store.held` counts the work that waits for a person or the operator: kept saves, import stages that are working or parked (`import_filing.unfinished_count`), blocked media jobs that need a person, and projection intents under a hold. A working stage parks on its next filing call, because a read-only vault files nothing. The projector releases a case-twin hold by itself on its next pass, so such an intent shows as held for at most that pass. `held` follows the same refresh and unknown rules as `pending`.
+
+- Every admitted item that is not terminal counts in `pending` or `held`. A failed media job is terminal.
 - The drain has finished only when `pending` and `held` are both 0. No result or status says that it has finished while either count is above 0 or `null`.
 - The drained-export proof stays the check before an export: an export drains the projector itself, whatever `pending` says.
 
@@ -206,9 +224,9 @@ The service reads the mode once per process, so a read-only process admits nothi
 
 The agent receives three rules:
 
-1. After a `VAULT_READ_ONLY` refusal that names a primary, send the refused call once, only through a memory connector whose earlier result showed that primary's `vault_id`. For a refused redeem, the refused call is the kept save's call in `error.call`. A read through a candidate connector shows its `store`. When no attached connector shows it, tell the person and write nothing elsewhere.
+1. After a `VAULT_READ_ONLY` refusal that names a primary, send the refused call once, only through a memory connector whose earlier result showed that primary's `vault_id` and did not show `store.read_only: true`. A read through a candidate connector shows its `store`. When no such connector is attached, tell the person and write nothing elsewhere.
 2. Report any other failed write, and never send its content through another memory connector. A failure at the primary itself, such as `MUTATION_OUTCOME_UNKNOWN`, falls under this rule. A busy primary queues the save, so `MUTATION_BUSY` is no failure here.
-3. When two or more writable memory servers could hold the item, and no standing instruction from the person says which, ask which one to use before the first write. A server whose results show `store.read_only: true` does not count.
+3. When the writable memory servers that could hold the item show two or more distinct `store.vault_id` values, and no standing instruction from the person says which, ask which one to use before the first write. A server whose results show `store.read_only: true` does not count. Two connectors to one vault show one `vault_id`, so they need no question.
 
 | Carrier | Rules |
 |---|---|
@@ -220,9 +238,10 @@ The agent receives three rules:
 - Rule 1 lives where it applies: in the refusal that triggers it, and in the skills. The server instructions do not carry it.
 - Rule 2 lives where it applies too. One sentence, `serving_vault.FAILED_WRITE_RULE`, ends every failed-write message at the refusal seam, `agent_refusal.reply`. A refusal whose change was saved, such as an incomplete cleanup after the commit, does not carry it. It keeps the write on this server, so the fix that a refusal names still runs.
 - Rule 3 applies before the first write, so the compact bootstrap core carries it as `write.writable_servers`.
-- The server instructions keep their 900-character bound and stay unchanged. They use 889 characters and keep every phrase that a test pins, so they carry none of the rules.
+- The server instructions keep their 900-character bound and stay unchanged. They have almost no room left and keep every phrase that a test pins, so they carry none of the rules.
 - To make room for rule 3 and the widest `store` block, the core stops copying reference detail that a section serves. `write.preflight` stays in `authoring`, and the note-type lists in `routing`. The records, planning and workflow-contract routes stay in `records_planning`; `routing.by_intent` names the two tools. The entity capture rule stays in `vocabulary`.
 - The ask applies before the first write only. A read names the vault that answered, so reading from both is safe and useful.
+- Before its store exists, a personal install shows `vault_id` `null`. Two such connectors read as one vault under rule 3. The first writer open creates the store, so this lasts only until a new install first starts its writer.
 - Rule 1 narrows the older skill rule "use the connector they named and write nothing elsewhere" for this one refusal. The refusal names the destination, and the operator set it.
 - The standalone workflow skills lost the store rule when they were rebuilt on the published tool surface, although `mutation-terminal-contract` still requires it. This change restores the rule there with the new ones.
 
@@ -252,16 +271,15 @@ The compact size is the block's own UTF-8 JSON. The wire cost is `copy_cost({"st
 
 - The spec bounds the block at 330 bytes compact. On a 10 KB recall reply, a typical block adds about 2 percent. Without `held`, the worst case is 656 bytes on the wire.
 - `error.primary` adds at most 445 bytes compact to a refusal, its key included, and `copy_cost({"primary": primary})` is at most 908 bytes. The worst case has a 40-character label of 4-byte characters, a 200-byte address and a 36-character `vault_id`. A refusal is small, so the cost is acceptable.
-- `error.call` on a refused redeem carries the kept arguments, so its size follows the kept row's. A redeem refusal is rare, and the agent needs the whole call to resend it.
 - `record_page.wrapper_reserve()` reserves `copy_cost({"store": block})`, as it reserves the notices. Every other leaf that sizes a result for the wire reserves the same cost.
 - The compact bootstrap core keeps its 15,000-byte ceiling, and the ceiling tests count the widest block. The core's measure escapes each 4-byte label character to 12 bytes, so the widest block costs 673 bytes there, and a labelled one 137 bytes. With the widest block, the core stays inside the ceiling at `maximal` on `claude-code`.
 - The block takes no per-result I/O. The settings are read once per process and `store_id` once per store. The store probe and the two counts run at most once per interval.
 
 ## Risks / Trade-offs
 
-- **Instruction bound.** The server instructions have 11 characters to spare and carry none of the rules. An agent without the skill receives rules 1 and 2 in a refusal, and rule 3 only when it reads the bootstrap core.
-- **Core room.** The core has 224 bytes to spare with the widest block. A client without the skill reads the moved reference detail from its section, one call later.
-- **Copied vaults.** A copied vault shares `store_id` with its source. Without a label, the two show the same block, and rule 1 cannot tell them apart. The docs tell the operator to set a label on each vault during a migration and to make the copy read-only before it is attached.
+- **Instruction bound.** The server instructions have almost no room left and carry none of the rules. An agent without the skill receives rules 1 and 2 in a refusal, and rule 3 only when it reads the bootstrap core. The real-model proof runs each connector case once more with no skill text, and checks that every write still passes the vault's own checks.
+- **Core room.** The core has little room left with the widest block, and the ceiling tests guard it. A client without the skill reads the moved reference detail from its section, one call later.
+- **Copied vaults.** A copied vault shares `store_id` with its source. The two show the same `vault_id`, so rules 1 and 3 cannot tell them apart. Two such copies are not supported as two serving writers. The docs tell the operator to set a label on each vault during a migration and to make the copy read-only before it is attached.
 - **Unmanaged CLI writers.** A CLI writer outside a managed install, or on Windows, reads only its own environment. The docs tell the operator to set the mode where every such writer runs.
 - **Long drains.** A large intake or media queue keeps `pending` above 0 for a while. The person sees the count fall, and the export drains whatever remains.
 - **Held work.** `held` never falls on its own in the mode, because discarding a kept save and finishing or cancelling a stage are writes. The drain therefore does not read as finished until the operator deals with each held item, as the Migration Plan says.
@@ -272,12 +290,12 @@ The compact size is the block's own UTF-8 JSON. The wire cost is `copy_cost({"st
 ## Migration Plan
 
 1. Ship the readers of both codes, the new emitter, the drain and the cellctl map in one release. All of them live in this repository.
-2. To migrate, the operator sets a label on both vaults. On Cloud, the operator sets it in the Helm map.
+2. To migrate, the operator sets a label on both vaults. On Cloud, the platform operator sets it in its private deployment values.
 3. The operator finishes or cancels every import stage of the old vault, and the person redeems or discards its kept saves. The aim is `store.held` at 0 before the mode starts.
-4. The operator sets the read-only setting and the three primary settings on the old vault, then restarts it. On Cloud, the operator sets `readOnly` and the primary in the Helm map. The settings take effect only at a start.
+4. The operator sets the read-only setting and the three primary settings on the old vault, then restarts it. On Cloud, the platform operator sets `readOnly` and the primary in its private deployment values. The settings take effect only at a start.
 5. The old vault drains the work that it admitted before the restart. The operator waits until a read shows `store.pending` at 0.
-6. Each kept save or parked import stage that remains shows in `store.held`. The person moves a kept save to the primary through a refused redeem and rule 1. The operator finishes or cancels a parked stage after a restart without the mode, or redoes the import at the primary.
-7. If a held save remains whose refusal carries no `error.call`, the operator lifts the mode briefly. The person redeems the save, and the operator sets the mode again.
+6. Each kept save, and each import stage that is working or parked, shows in `store.held`. A redeem in the mode is refused and leaves the save held on this vault. The operator finishes or cancels a parked stage after a restart without the mode, or redoes the import at the primary.
+7. If a held save remains, the operator lifts the mode briefly. The person redeems or discards the save, and the operator sets the mode again.
 8. The operator exports or copies the old vault once `pending` is 0 and each held item is dealt with. The export drains and proves the store itself.
 9. To roll back, the operator removes the read-only setting, or `readOnly` on Cloud, and restarts the vault. Stored rows keep their codes, and readers accept both.
 

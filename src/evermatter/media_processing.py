@@ -34,6 +34,7 @@ from . import (
     rename_journal,
     reserved_paths,
     sensitivity_classes,
+    serving_vault,
     speech_tracks,
     temporal,
 )
@@ -390,6 +391,11 @@ def reconcile_media(
     sidecar; a plan that writes one still takes `commit_guard`.
     """
     vault = Path(vault_root).resolve()
+    if serving_vault.frozen(vault):
+        # A read-only process queues no new media job (D12); a writable process finds the file on its next pass.
+        if explicit:
+            raise serving_vault.refusal(vault)
+        return None
     binary = Path(binary_path)
     if not binary.is_absolute():
         binary = vault / binary
@@ -834,6 +840,9 @@ def reconcile_all_media(
     if isinstance(limit, bool) or limit <= 0:
         raise ValueError("media reconciliation limit must be a positive integer")
     vault = Path(vault_root).resolve()
+    if serving_vault.frozen(vault):
+        # The pass queues media jobs and offloads, which are new work; a read-only process starts none (D12).
+        return 0
     try:
         media_previews.reconcile(vault)
     except (OSError, ValueError) as error:

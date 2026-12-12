@@ -629,9 +629,9 @@ def is_guarded_sidecar_sharing_violation(
     return os.path.lexists(destination)
 
 
-def open_job_count(vault_root: Path) -> int:
-    """Queued and running media jobs of `vault_root`; it raises when the job store cannot be read."""
-    return MediaJobStore(vault_root, create=False).open_count()
+def drain_job_counts(vault_root: Path) -> tuple[int, int]:
+    """The open media jobs of `vault_root` as `(pending, held)`; it raises when the job store cannot be read."""
+    return MediaJobStore(vault_root, create=False).drain_counts()
 
 
 def job_store_path(vault_root: Path) -> Path:
@@ -3433,16 +3433,25 @@ class MediaJobStore:
         out.update({str(row["state"]): int(row["n"]) for row in rows})
         return out
 
-    def open_count(self) -> int:
-        """Queued and running jobs, read without writing: a read-only vault still drains them."""
+    def drain_counts(self) -> tuple[int, int]:
+        """Every job that is not terminal, as `(pending, held)`, read without writing: a read-only vault drains them.
+
+        Queued and running jobs, and blocked ones that leave that state by themselves (`_returns_by_itself`), are
+        pending. Any other blocked job waits for a person, so it is held. A failed job is terminal.
+        """
         if not self.path.exists():
-            return 0
+            return 0, 0
         conn = self._connect(readonly=True)
         try:
-            row = conn.execute("SELECT count(*) FROM jobs WHERE state IN (?, ?)", (PENDING, RUNNING)).fetchone()
+            row = conn.execute(
+                "SELECT coalesce(sum(state IN (?, ?) OR (state = ? AND coalesce(blocked_reason, '') "
+                f"IN ({_SELF_RETURNING_SQL}))), 0), coalesce(sum(state = ? AND coalesce(blocked_reason, '') "
+                f"NOT IN ({_SELF_RETURNING_SQL})), 0) FROM jobs",
+                (PENDING, RUNNING, BLOCKED, BLOCKED),
+            ).fetchone()
         finally:
             conn.close()
-        return int(row[0])
+        return int(row[0]), int(row[1])
 
     def worker_pid(self) -> int | None:
         conn = self._connect()

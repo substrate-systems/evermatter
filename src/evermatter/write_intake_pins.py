@@ -626,27 +626,6 @@ def names_link(arguments: Mapping[str, Any], declared: FileParameters) -> bool:
                for _, items in _file_lists(arguments, declared) for item in items)
 
 
-def names_local_file(arguments: Mapping[str, Any], declared: FileParameters) -> bool:
-    """Whether a stored call names bytes that only this vault holds, so the call cannot be sent to another vault.
-
-    Such a file is a held upload, a pinned file or a file without a link; a held or pinned reference
-    can also sit in any other argument, such as an import's source.
-    """
-    from .held_uploads import is_held_reference
-
-    def local(value: Any) -> bool:
-        if isinstance(value, str):
-            return is_held_reference(value) or is_handle(value)
-        if isinstance(value, Mapping):
-            return any(local(item) for item in value.values())
-        return isinstance(value, list) and any(local(item) for item in value)
-
-    return local(dict(arguments)) or any(
-        not (isinstance(item, Mapping) and _fetched_link(item.get(_REFERENCE)))
-        for _, items in _file_lists(arguments, declared) for item in items
-    )
-
-
 def without_links(arguments: Mapping[str, Any], declared: FileParameters) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """`arguments` with each fetched link removed from its file, and each such file's state."""
     written = dict(arguments)

@@ -19,15 +19,15 @@ The specs also drift from the code. They name the stores "personal Exomem" and "
 - The write `user_summary` and the recall `user_summary` end with the label, or with the store name when no label is set. A recall from a read-only vault adds ", read-only".
 - The read-only mode becomes a vault read-only mode on every deployment kind. It refuses with the new code `VAULT_READ_ONLY`. Every reader also accepts `CLOUD_CELL_READ_ONLY` as the same refusal.
 - The mode freezes, then drains. It refuses new work before any work, including the validation, preview and dry-run forms of a write. Work admitted before the mode began still lands: queued saves, queued media jobs and pending projections. Kept saves and parked import stages are held for a person or the operator, not drained. A read shows how many items are still pending and how many are held.
-- The refusal names the primary vault's label, address and `vault_id` from operator configuration. It tells the agent to send the same call once, only through the connector whose results show that `vault_id`. A refused redeem carries the kept save's call, so the agent resends that call instead.
-- Only operator configuration sets the mode, the label and the primary. Every deployment kind reads the same settings. On a managed install, CLI writers read them from `service.env` too, and an unreadable or contradictory file turns the mode on. On Cloud, cellctl renders them per cell from the operator's Helm values, whose `readOnly` field is the durable switch. It keeps rendering the older mode setting from `desired_state`, which billing also uses.
+- The refusal names the primary vault's label, address and `vault_id` from operator configuration. It tells the agent to send the same call once, only through the connector whose results show that `vault_id`. A refused redeem leaves the save held on the old vault.
+- Only operator configuration sets the mode, the label and the primary. Every deployment kind reads the same settings. On a managed install, CLI writers read them from `service.env` too, and an unreadable or contradictory file turns the mode on. On Cloud, cellctl renders them per cell from the platform operator's private deployment values, whose `readOnly` field is the durable switch. It keeps rendering the older mode setting from `desired_state`, which billing also uses.
 - The agent receives three rules:
   - send a `VAULT_READ_ONLY` refusal once, to the connector that shows the primary's `vault_id`;
   - report any other failed write, and never send it through another memory connector;
-  - when two writable memory servers could take a write and nothing says which, ask first.
+  - when writable memory servers that show two vault ids could take a write and nothing says which, ask first.
 - The specs use the store names that the code uses.
 
-Non-goals: no sync between vaults, no new role or vocabulary set, no change to which server a client connects to, and no rename work.
+Non-goals: no sync between vaults, no new role or vocabulary set, no change to which server a client connects to, no rename work, and no owner self-service for the label or the read-only switch.
 
 ## Capabilities
 

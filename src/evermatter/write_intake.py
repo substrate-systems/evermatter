@@ -176,8 +176,7 @@ _REFUSAL_LOOKUP_ERROR_LIMIT = 3
 _REFUSAL_LOOKUP_ERRORS: dict[Path, dict[tuple[str, int], int]] = {}
 #: An idle drainer waits for an acceptance; this read-only re-check only covers a missed one.
 _IDLE_RECHECK_SECONDS = 300.0
-#: The largest stored replay outcome, and the largest kept call that a read-only refusal carries.
-OUTCOME_LIMIT_BYTES = 16 * 1024
+_OUTCOME_LIMIT_BYTES = 16 * 1024
 _LIST_LIMIT = 50
 _STABLE_READ_ATTEMPTS = 3
 #: How long a resend waits for an in-flight acceptance of its own origin; the acceptance itself is
@@ -2567,7 +2566,7 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
     if not isinstance(result, Mapping):
         return {"result": str(result)[:1024]}
     text = _report_json(dict(result))
-    if len(text.encode("utf-8")) <= OUTCOME_LIMIT_BYTES:
+    if len(text.encode("utf-8")) <= _OUTCOME_LIMIT_BYTES:
         return json.loads(text)
     if attached_source and isinstance(result.get("files"), list):
         from .write_intake_inputs import compact_source_outcome

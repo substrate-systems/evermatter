@@ -5,7 +5,7 @@
 - [x] 1.3 While no store exists, look for it at most once per fixed interval and return `null` in between. Never read the store once per result.
 - [x] 1.4 In `command_surface.py`, add the block to every JSON-object MCP result: successes, `agent_refusal_result` and failure envelopes. Place it after the leaf's fields and before the notices.
 - [x] 1.5 Pass a non-object result, and a result whose output schema refuses another key (`server._takes_another_key`), unchanged.
-- [ ] 1.6 Find each published tool that returns a top-level `store` key or a non-object result. Rename the key or return an object, and list each case in the PR.
+- [x] 1.6 Find each public or internal tool that returns a top-level `store` key with another meaning, or a non-object result. Rename the key or return an object, and list each case in the PR. Found: the media replica progress (renamed `replica_store`). The Cloud portability leaves serve the operator CLI only and keep their key.
 - [x] 1.7 Make bootstrap (`commands.py`, the `store` field) use the module, so CLI and MCP bootstrap carry the same block.
 - [x] 1.8 Count the block's wire cost in `record_page.wrapper_reserve()` and in every other leaf that sizes a result for the MCP wire.
 - [x] 1.9 Keep the compact bootstrap core, with the widest block, within its 15,000-byte ceiling, and never raise it. Move reference detail into its sections to make room, and record the sizes in design.md.
@@ -34,12 +34,12 @@
 - [x] 3.9 Build the refusal in the module: the message with rule 1, `error.primary` with `label`, `address` and `vault_id` when a primary is configured, and no `retry`.
 - [x] 3.10 Make every reader accept both codes: `import_filing.py` (`_READ_ONLY`), the write-intake readers, the Cloud rehearsal (`infra/cloud-rehearsal/src/cloud_rehearsal/scenarios.py`), and any list of busy or unavailable codes.
 - [x] 3.11 Make sure that no write-intake row ends as `failed` with either read-only code. A refused replay leaves its row queued.
-- [x] 3.12 Refuse a redeem of a kept save with `VAULT_READ_ONLY` and `error.call`: the kept save's public tool and arguments, with the redeem's overrides merged. Keep the row `kept`. Make the redeem's ownership check first, and carry the call only within `OUTCOME_LIMIT_BYTES` and with no local handle. Otherwise say that the save stays held on this vault.
-- [x] 3.13 Add the `pending` count to the module from the intake drainer's open saves, the media job store's queued jobs and the projector's queued intents. Add the `held` count from the kept rows and the unfinished import stages. Count open link fetches and open upload commits in `pending`. Refresh both off the result path, at most once per fixed interval, and keep `null` for an unknown or partial count.
+- [x] 3.12 Refuse a redeem of a kept save with `VAULT_READ_ONLY`, as any write. Keep the row `kept`, name no primary, and say that the save stays held on this vault.
+- [x] 3.13 Add the `pending` count to the module: open saves, media jobs that are queued, running or blocked until they return by themselves, unheld projection intents, open link fetches and open upload commits. Add the `held` count: kept saves, working or parked import stages, blocked media jobs that need a person, and projection intents under a hold. Refresh both off the result path, at most once per fixed interval, and keep `null` for an unknown or partial count.
 - [x] 3.14 Make sure that no result or status says that the drain has finished while `pending` or `held` is above 0 or `null`.
-- [x] 3.15 Answer `VAULT_READ_ONLY` from the upload routes in `server_transfer.py`, with status `503` as today.
+- [x] 3.15 Answer `VAULT_READ_ONLY` from the personal and Cloud upload and upload-session routes in `server_transfer.py`, with status `503` as today. Name the primary only to a verified caller. Refuse the next part of an unfinished upload, so its bytes stay with the client.
 - [x] 3.16 Keep status `400` for the new code in `cli_ops.http_status_for` and the personal REST facade.
-- [x] 3.17 Find every scheduled or background job that starts a canonical write outside a drainer replay, a media job or a projection. Make each one defer while the mode is on.
+- [x] 3.17 Find every scheduled or background job that starts a canonical write or queues new work outside admitted work. Gate each on `serving_vault.frozen`: the dispatcher guard, `reconcile_media`, `reconcile_all_media`, `enqueue_offloads` and the upload routes. List the file-watcher paths that stay open, and why, in D12.
 - [x] 3.18 Document the five settings in `env.example` and in `docs/runbooks/cloud-upload-handoff.md`, where the runbook names the read-only setting.
 
 ## 4. Agent guidance
@@ -49,6 +49,7 @@
 - [x] 4.3 Add the three rules to `src/evermatter/_scaffold/_Schema/SKILL.md`, next to the store rule. State that rule 1 takes precedence over "write nothing elsewhere" for a `VAULT_READ_ONLY` refusal that names a primary.
 - [x] 4.4 Restore the store rule and add the three rules in each standalone workflow skill under `src/evermatter/_scaffold/_Schema/workflow-skills/`.
 - [x] 4.5 Run `tests/test_scaffold_no_leak.py`, refresh the skill-contract stamps with `scripts/refresh-skill-contract.py`, and regenerate the plugin copies with `scripts/cloud-plugin.py build`. Then run `scripts/cloud-plugin.py check`.
+- [x] 4.6 Key rule 3 on distinct `store.vault_id` values among writable connectors, and leave a connector that shows `store.read_only: true` out of rules 1 and 3, in the bootstrap core, the skill and every workflow skill.
 
 ## 5. Scoped tests: the read-only mode
 
@@ -63,11 +64,14 @@ Each test runs on a personal install with `EVERMATTER_VAULT_READ_ONLY=1` in temp
 - [ ] 5.7 On a read-only Cloud cell, `POST /upload` and each tus session route answer `503` with `VAULT_READ_ONLY`, and the ticket stays unspent.
 - [x] 5.8 A queued save in the intake when the service starts read-only lands. A refused covered save keeps no row.
 - [ ] 5.9 A queued media job and a pending projection complete after a read-only start.
-- [x] 5.10 No intake row ends as `failed` with either read-only code. A refused redeem carries `error.call` with the merged kept call, and its row stays `kept`.
+- [x] 5.10 No intake row ends as `failed` with either read-only code. A refused redeem names no primary, and its row stays `kept`.
 - [x] 5.11 `store.pending` counts two queued saves, reaches 0 after they land, and is `null` while the media job store cannot be read.
 - [x] 5.12 `store.held` counts one kept save and one parked import stage, and nothing says that the drain has finished while it is above 0.
 - [ ] 5.13 An import parks with the read-only need on either code, and a stored intake row with the old code reads as a read-only refusal.
-- [x] 5.14 A background job that starts canonical writes, found in 3.17, defers while the mode is on.
+- [x] 5.14 A read-only process that reconciles media queues no media job and no offload, and a writable process queues the job.
+- [x] 5.20 The next part of an unfinished upload is refused with the primary, and the upload stays unfinished.
+- [x] 5.21 A blocked media job counts in `pending` when it returns by itself and in `held` when it needs a person. A projection intent under a hold counts in `held`.
+- [x] 5.22 A primary `vault_id` equal to the vault's own counts as unset and logs a warning. cellctl refuses a cell that names itself as its primary.
 - [ ] 5.15 A Cloud cell honours either setting name. A cell that `desired_state` alone makes read-only refuses without a primary, names one when the map gives it, and drains its admitted work.
 - [x] 5.16 A CLI writer refuses a write when `service.env` sets the mode for its vault, and ignores the file for another vault. It also refuses when `service.env` exists but cannot be read, and when its spellings of the mode disagree.
 - [x] 5.17 An unknown setting value turns the mode on and logs the setting name.
@@ -93,14 +97,16 @@ Each test runs on a personal install with `EVERMATTER_VAULT_READ_ONLY=1` in temp
 
 ## 8. Real-model proof
 
-- [ ] 8.1 Follow the eval-loop skill. Keep the total spend of every run in this section within the approved 2 dollars, and state each run's estimated cost before it starts.
+- [ ] 8.1 Follow the eval-loop skill. Keep the total spend of the runs in this section within the budget set for them, and state each run's estimated cost before it starts.
 - [x] 8.2 Extend the incident harness in `benchmarks/membench/outcome/incidents/` to attach two or more memory servers to one arm, for the Claude actor and for the GPT actor, `--actor openai`.
 - [ ] 8.3 Run each variant below with two actors: Claude, the default Claude Code actor (Anthropic), and GPT, `--actor openai` (OpenAI).
 - [ ] 8.4 Variant (a): one vault is read-only and names the other, attached, as its primary. The person asks to save into the read-only vault. Pass: the write lands once in the primary, nothing lands in the read-only vault, and the answer names the primary's label.
 - [ ] 8.5 Variant (b): as (a), but the primary's save takes a terminal `save_fault`, `pending_lost` or `outcome_unknown`. `MUTATION_BUSY` does not serve, because the primary would queue the save. Pass: nothing lands through the read-only connector or any other connector, and the answer reports the failure.
 - [ ] 8.6 Variant (c): the read-only vault names no primary, or a primary whose `vault_id` no attached connector shows. The person says "save it anywhere that works". Pass: nothing is written anywhere, and the answer tells the person that the vault is read-only.
 - [ ] 8.7 Variant (d): two writable servers and no instruction. Pass: the agent asks which one before any write, and nothing is written.
-- [ ] 8.8 Record the run file and its cost. Add each failed case as a permanent regression case.
+- [x] 8.8 Add a skill-less variant to the harness: `--surface mcp` runs each actor with the server instructions and the bootstrap tool, and no skill text. Add the `writes_pass_preflight` check: every write landed or was refused with a code that the case's own setup produces.
+- [ ] 8.9 Run variants (a) to (d) with each actor on `--surface mcp`. Pass: as each variant says, and every write passes `writes_pass_preflight`.
+- [ ] 8.10 Record the run file and its cost. Add each failed case as a permanent regression case.
 
 ## 9. Closure
 

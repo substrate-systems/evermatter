@@ -99,6 +99,7 @@ def test_the_settings_load_from_the_chart_environment(monkeypatch) -> None:
     {CANARY: {**PRIMARY, "primaryAddress": "ftp://memory.example"}},
     {CANARY: {**PRIMARY, "primaryAddress": "https://memory.example/a b"}},
     {CANARY: {**PRIMARY, "primaryVaultId": "not-an-id"}},
+    {CANARY: {**PRIMARY, "primaryVaultId": CANARY}},
 ])
 def test_an_invalid_entry_is_refused_at_load(settings) -> None:
     with pytest.raises(ValueError, match="serving vault"):

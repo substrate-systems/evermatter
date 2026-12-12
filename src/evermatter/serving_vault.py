@@ -230,7 +230,13 @@ def primary(vault_root: Path | str | None = None) -> dict[str, str] | None:
     for (name, raw), value in zip(raws.items(), found.values(), strict=True):
         if value is None:
             _warn_once(name, str(raw), f"{name} is missing or invalid; no primary vault is configured")
-    return found if all(found.values()) else None  # type: ignore[return-value]
+    if not all(found.values()):
+        return None
+    if found["vault_id"] == vault_id(vault_root):
+        # Rule 1 would send the refused call back to this read-only vault, so a primary that names it is unset.
+        _warn_once(PRIMARY_ID_ENV, str(found["vault_id"]), f"{PRIMARY_ID_ENV} names this vault; no primary vault is configured")
+        return None
+    return found  # type: ignore[return-value]
 
 
 def read_only(vault_root: Path | str | None = None) -> bool:
@@ -357,6 +363,19 @@ def in_admitted_work() -> bool:
     return _ADMITTED.get()
 
 
+def frozen(vault_root: Path | str | None) -> bool:
+    """Whether new work must wait here: the vault serves read-only and the caller is not admitted work (D12).
+
+    The dispatcher guard and every background job that would queue new work read this one rule. A drainer
+    replay and a resumed upload commit or link fetch are admitted work, so they land.
+    """
+    from . import write_intake
+
+    if write_intake._REPLAY.get() is not None or in_admitted_work():  # noqa: SLF001
+        return False
+    return read_only(vault_root)
+
+
 # --------------------------------------------------------------------------- the drain counts
 
 
@@ -388,18 +407,21 @@ def _guarded(read) -> int | None:
 
 
 def drain_counts(vault_root: Path | str) -> tuple[int | None, int | None]:
-    """Read `pending` and `held` now: admitted work that has not landed, and work that waits for a person."""
+    """Read `pending` and `held` now: admitted work that has not landed, and work that waits for a person.
+
+    Every state that is not terminal counts in one of them, so `pending` 0 and `held` 0 mean drained.
+    """
     from . import import_filing, link_acquisition, media_jobs, upload_sessions, write_intake
     from .vault_store import mode
 
     vault = Path(vault_root)
-    intake = _guarded(lambda: write_intake.drain_counts(vault))
-    open_saves, kept = (None, None) if intake is None else intake
-    pending = _sum([open_saves, _guarded(lambda: media_jobs.open_job_count(vault)),
-                    _guarded(lambda: mode.queued_projections(vault)),
+    saves = _guarded(lambda: write_intake.drain_counts(vault)) or (None, None)
+    jobs = _guarded(lambda: media_jobs.drain_job_counts(vault)) or (None, None)
+    intents = _guarded(lambda: mode.queued_projections(vault)) or (None, None)
+    pending = _sum([saves[0], jobs[0], intents[0],
                     _guarded(lambda: link_acquisition.open_count(vault)),
                     _guarded(lambda: upload_sessions.open_commit_count(vault))])
-    held = _sum([kept, _guarded(lambda: import_filing.unfinished_count(vault))])
+    held = _sum([saves[1], jobs[1], intents[1], _guarded(lambda: import_filing.unfinished_count(vault))])
     return pending, held
 
 
@@ -475,49 +497,46 @@ FAILED_WRITE_RULE = (
 )
 #: Rule 3: the compact bootstrap core carries it, because it applies before the first write.
 WRITABLE_SERVERS_RULE = (
-    "If two or more writable memory servers could take the item and the person has not chosen one, "
-    "ask which before the first write. A store.read_only server does not count."
+    "If the writable memory servers that could take the item show two or more store.vault_id values "
+    "and the person has not chosen one, ask which before the first write. A store.read_only server does not count."
 )
 
 
-def refusal(
-    vault_root: Path | str | None,
-    *,
-    call: Mapping[str, Any] | None = None,
-    held_here: bool = False,
-    resend: bool = True,
-):
+def refusal(vault_root: Path | str | None, *, held_here: bool = False):
     """The `VAULT_READ_ONLY` refusal: it names this vault, states rule 1 for a primary, and never offers a retry.
 
-    `call` is the kept call that a refused redeem carries in `error.call`. `held_here` says that a
-    kept save stays held on this vault because its call cannot travel. `resend` is False for a call
-    that no other vault could take, such as a redeem of a save that this caller cannot see.
+    `held_here` marks a refused redeem: a kept save's refs and held bytes mean nothing on another vault, so
+    the save stays held here and the refusal names no primary to send it to.
     """
     from .cli_ops import OpError
 
     name = display_name(vault_root)
-    found = primary(vault_root)
+    found = None if held_here else primary(vault_root)
     details: dict[str, Any] = {"committed": False}
     lead = f"Nothing was saved: {name} is read-only."
     if held_here:
-        message = f"{lead} This kept save stays held on this vault. Tell the person, and write nothing elsewhere."
-    elif found is not None and resend:
-        what = "the call in error.call" if call is not None else "this same call"
-        message = (f"{lead} Send {what} once, only through the memory connector whose results show "
-                   f"store.vault_id {found['vault_id']} ({found['label']}). "
+        message = f"{lead} A kept save stays held on this vault. Tell the person, and write nothing elsewhere."
+    elif found is not None:
+        message = (f"{lead} Send this same call once, only through the memory connector whose results show "
+                   f"store.vault_id {found['vault_id']} ({found['label']}) and not store.read_only. "
                    "If no connector shows it, tell the person and write nothing elsewhere.")
+        details["primary"] = found
     else:
         message = f"{lead} Tell the person, and write nothing elsewhere."
-    if found is not None:
-        details["primary"] = found
-    if call is not None:
-        details["call"] = dict(call)
     return OpError(VAULT_READ_ONLY, message, "", details=details)
 
 
-def upload_refusal(vault_root: Path | str | None) -> dict[str, str]:
-    """The body of an upload route's read-only answer (status 503); the route refuses before its ticket is spent."""
-    return {"code": VAULT_READ_ONLY, "reason": f"{display_name(vault_root)} is serving read-only"}
+def upload_refusal(vault_root: Path | str | None, *, name_primary: bool = True) -> dict[str, Any]:
+    """The body of an upload route's read-only answer (status 503), sent before the route takes a ticket or a byte.
+
+    An upload whose bytes have not all arrived is not admitted work: its next request gets this answer, and the
+    bytes stay with the sender. The answer names the primary, which takes the file instead, when `name_primary`.
+    """
+    body: dict[str, Any] = {"code": VAULT_READ_ONLY, "reason": f"{display_name(vault_root)} is serving read-only"}
+    if name_primary and (found := primary(vault_root)) is not None:
+        body["reason"] += f"; send the file to {found['label']} at {found['address']}"
+        body["primary"] = found
+    return body
 
 
 def reset_for_tests() -> None:
