@@ -554,7 +554,8 @@ def register_rest_facade(
                             # this door, so an agent's `recall_context` is never owed the hook cadence block.
                             hook_cadence_carrier.session_fetch(
                                 _cmd.name == "activate_context"
-                                and request.headers.get(hook_cadence_carrier.HEADER) == "1"
+                                and request.headers.get(hook_cadence_carrier.HEADER) == "1",
+                                cadence_only=request.headers.get(hook_cadence_carrier.ONLY_HEADER) == "1",
                             ),
                             request_budget.checking(check) if check is not None else nullcontext(),
                             retained_report_admission(retained_identity) if retained_identity is not None else nullcontext(),
@@ -691,7 +692,12 @@ def register_rest_facade(
                                     raise
                                 # A stored receipt's refusal needs the same wire checks as its successful reply.
                                 receipt_refusal, result = exc, None
-                        if receipt_refusal is None and write_intake.drainer_for(vault_root) is not None:
+                        # The hook consumes only the preference. Save notices belong on replies the agent sees.
+                        cadence_only = (
+                            _cmd.name == "activate_context" and isinstance(result, dict)
+                            and result.get(hook_cadence_carrier.ONLY_KEY) is True
+                        )
+                        if receipt_refusal is None and not cadence_only and write_intake.drainer_for(vault_root) is not None:
                             from . import write_intake_notice
 
                             notice = await run_in_threadpool(

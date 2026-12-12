@@ -56,7 +56,8 @@ serves the turn-independent map, stance and skills, and only the blocks the sess
 does not hold render, under the working set's data header. A timeout, a transport failure, an unusable answer or no lane
 leaves the activation text alone. After two timeouts in a row the fetch pauses (`session=skipped` in the log)
 for one minute, then tries once; each further timeout doubles the pause, up to ten minutes, and any answer
-inside the budget ends the run. This mode
+inside the budget ends the run. When the saved level needs refreshing after a timeout, the next eligible
+request asks for just that level. A nudge with that reply logs `session=cadence`. This mode
 includes short substantive follow-ups and resumes without the default length
 floor or reminder cooldowns; explicit length overrides, disable, prominence and
 task-control silence still apply. Working-set transport failure
@@ -179,6 +180,7 @@ _SESSION_UNCHANGED = "unchanged"
 _SESSION_TIMEOUT = "timeout"
 _SESSION_NONE = "none"
 _SESSION_SKIPPED = "skipped"
+_SESSION_CADENCE = "cadence"
 _MCP_ACTIVATION_HEAD = (
     "[Evermatter activation] Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers. If you lack Evermatter's current rules, call read_instructions. When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not. If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
 )
@@ -1351,10 +1353,11 @@ def _gather_packet_with_lane(
 #: Names this request as the hook's own session fetch, the only request the service answers with the saved level
 #: (`hook_cadence_carrier.HEADER`). The service reads it on the REST door alone, so an agent's own recall never gets it.
 _SESSION_FETCH_HEADERS = {"x-evermatter-hook-session": "1"}
+_CADENCE_HEADERS = {**_SESSION_FETCH_HEADERS, "x-evermatter-hook-cadence-only": "1"}
 
 
 def _session_context_packet(
-    session_id: str, cwd: str, continuity: str, max_chars: int, deadline: float
+    session_id: str, cwd: str, continuity: str, max_chars: int, deadline: float, *, cadence_only: bool = False
 ) -> tuple[dict | None, str]:
     """Native activation's session-context request, from credential discovery to the answer.
 
@@ -1372,7 +1375,8 @@ def _session_context_packet(
         sent = _attribution_with_native_skills(attribution(session_id, cwd))
         packet = _fetch_packet_via_rest(
             "", lane, continuity, deadline - time.monotonic(), sent,
-            max_chars=max_chars, retry=False, headers=_SESSION_FETCH_HEADERS, **_local_origin(lane),
+            max_chars=max_chars, retry=False, headers=_CADENCE_HEADERS if cadence_only else _SESSION_FETCH_HEADERS,
+            **_local_origin(lane),
         )
         return packet, lane.name
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
@@ -4799,16 +4803,31 @@ class _ContextFetch(NamedTuple):
     session: str
 
 
+def _cadence_refresh_due() -> bool:
+    """An Off refresh can touch the file without renewing the answer. Only receipt time counts here."""
+    try:
+        core = _state_core()
+        answer = core.stored_hook_cadence(_hook_home(), max_age=_OFF_REFRESH_SECONDS)
+        return not answer or (answer["source"] != core.HOOK_CADENCE_NONE and not _canonical_level(answer.get("level")))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return True
+
+
 def _bounded_session_fetch(
-    session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts
+    session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts,
+    *, refresh_off: bool = False,
 ) -> tuple[dict | None, str] | None:
     """The session-context request joined against its budget, and its outcome recorded. `None` is a timeout."""
     deadline = started + SESSION_CONTEXT_BUDGET_SECONDS
     request = (session_id, cwd, continuity, max_chars, deadline)
-    gathered = _bounded(lambda: _session_context_packet(*request), deadline - time.monotonic())
-    # The request's own socket timeout is the budget that remains, so a silent service can end the worker
-    # at the deadline before the join gives up: no packet at or after the deadline is a timeout too.
-    if gathered is not None and gathered[0] is None and time.monotonic() >= deadline:
+
+    def fetch():
+        cadence_only = refresh_off or (timeouts[0] > 0 and _cadence_refresh_due())
+        return _session_context_packet(*request, cadence_only=cadence_only)
+
+    gathered = _bounded(fetch, deadline - time.monotonic())
+    # A worker can return as the join expires. Neither a late packet nor a socket timeout is an on-time answer.
+    if time.monotonic() >= deadline:
         gathered = None
     # Written here, on the prompt's thread: the worker may still run past the deadline and writes nothing.
     _record_session_fetch(timeouts_path, timeouts, timed_out=gathered is None)
@@ -4827,6 +4846,7 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
     try:
         if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or _stored_cadence() is None:
             return
+        # Under Off only, even a failed attempt starts the next quiet window.
         if time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
             return
         if not _prompt(data).strip() or _is_task_control_event(data) or _inject_mode() != _MCP_MODE:
@@ -4837,7 +4857,8 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
         if _session_fetch_held_off(timeouts):
             return
         gathered = _bounded_session_fetch(
-            session_id, str(data.get("cwd") or ""), "", _working_set_max_chars(), started, timeouts_path, timeouts
+            session_id, str(data.get("cwd") or ""), "", _working_set_max_chars(), started, timeouts_path, timeouts,
+            refresh_off=True,
         )
         if gathered is not None and isinstance(gathered[0], dict):
             _record_hook_cadence(gathered[0].get("hook_cadence"))
@@ -4919,6 +4940,9 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
         packet = packet if isinstance(packet, dict) else {}
         if session_only:
             _record_hook_cadence(packet.get("hook_cadence"))
+            if packet.get("hook_cadence_only") is True:
+                # The agent received no session context. Leave every delivery marker and token alone.
+                return _ContextFetch(False, lane, 0, "", "", False, _SESSION_CADENCE)
         hit_count = len(packet.get("anchors") or ())
         delta, delta_delivered = _owed_vocabulary_delta(packet, session_id) if packet_available else (None, False)
         delta_text = _vocabulary_delta_text(delta, _VOCABULARY_DELTA_MAX_CHARS) if delta else ""

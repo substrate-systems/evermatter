@@ -108,6 +108,14 @@ def _saved_preference() -> dict:
     return current["preference"] if current is not None else {}
 
 
+def preference_read_succeeded() -> bool:
+    """An empty preference is authoritative only when this request actually read it."""
+    from .governance.principal import effective_principal
+
+    saved = _saved_preference()
+    return bool(saved) and effective_principal().resolved and "unavailable" not in saved
+
+
 CANON = ("off", "light", "balanced", "maximal")
 
 
