@@ -111,6 +111,29 @@ def test_the_unit_record_keeps_the_seconds_waited_and_says_none_when_the_wait_ra
     assert record["warm_seconds"] is None
 
 
+def test_an_embeddings_case_searches_once_after_the_wait_and_never_while_warming() -> None:
+    """Catches a session whose first recall meets a cold corpus matrix, which a used service has loaded.
+
+    Recall never loads the matrix; a search does. The search must follow the wait, because a search while the
+    server still warms would load nothing that the wait has not yet made ready.
+    """
+    clock, record, events = Clock(), {}, []
+
+    async def warm_after_two() -> dict:
+        events.append("ask")
+        return READY if clock.now >= 2 else WARMING
+
+    async def search() -> None:
+        events.append("search")
+
+    asyncio.run(
+        warmup.await_warm(warm_after_two, record, search=search, budget=30, poll=2, clock=clock, sleep=clock.sleep)
+    )
+    assert events == ["ask", "ask", "search"]
+    assert incidents.warm_search({"embeddings": True}, {}) is not None
+    assert incidents.warm_search({}, {}) is None
+
+
 def served_methods(root, *, remote_owner: bool, turn: str) -> tuple[str, list]:
     """What the loopback server gives a client's turn after the harness's own wait: the task context's state and methods."""
 

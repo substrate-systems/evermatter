@@ -5223,6 +5223,7 @@ def search_bm25_result(
     exclude_raw_material: bool = False,
     term_budget: QueryTermBudget | None = None,
     term_selection: dict[str, int] | None = None,
+    retained_query_units: list | None = None,
 ) -> CatalogQueryResult[list[tuple[str, float]]]:
     """Non-walking maintained-catalog BM25 query with explicit readiness.
 
@@ -5248,7 +5249,9 @@ def search_bm25_result(
     `select_query_units`): the units are chosen on the served snapshot, from
     the scope's own document frequencies, before the MATCH is built.
     `term_selection`, when given, receives `terms_kept` and `terms_dropped`
-    — counts only, never a term.
+    — counts only, never a term. `retained_query_units`, when given, receives
+    the units the MATCH asks for, chosen on the same snapshot, for a caller
+    that must tell the query's distinctive words from its common ones.
 
     `k` may be a function of the number of pages the request admits, with a
     `query_context`: it is applied to the count read in the ranking's own
@@ -5288,6 +5291,7 @@ def search_bm25_result(
         term_budget=term_budget,
         query_units=units if term_budget is not None or excluded_corroboration_stems else None,
         term_selection=term_selection,
+        retained_query_units=retained_query_units,
     )
 
 
@@ -13150,6 +13154,7 @@ class LexicalStore:
         term_budget: QueryTermBudget | None = None,
         query_units: list | None = None,
         term_selection: dict[str, int] | None = None,
+        retained_query_units: list | None = None,
     ) -> CatalogQueryResult[list[tuple[str, float]]]:
         return self._serve_from_ready_catalog_result(
             scope,
@@ -13168,6 +13173,7 @@ class LexicalStore:
                 term_budget=term_budget,
                 query_units=query_units,
                 term_selection=term_selection,
+                retained_query_units=retained_query_units,
             ),
             "lexical sidecar BM25 query failed (%s)",
             allow_delta=allow_delta,
@@ -14096,6 +14102,7 @@ class LexicalStore:
         term_budget: QueryTermBudget | None = None,
         query_units: list | None = None,
         term_selection: dict[str, int] | None = None,
+        retained_query_units: list | None = None,
     ) -> list[tuple[str, float]]:
         _require_current_parser(conn)
         if query_context is not None:
@@ -14146,6 +14153,8 @@ class LexicalStore:
             )
             if term_selection is not None:
                 term_selection.update(terms_kept=len(kept), terms_dropped=dropped)
+            if retained_query_units is not None:
+                retained_query_units[:] = kept
             if not kept:
                 # Nothing the scope holds: no page can rank, so no MATCH.
                 return []
