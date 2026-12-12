@@ -830,25 +830,8 @@ The service keeps its existing durable sessions and FastMCP OAuth storage when
 `EVERMATTER_OAUTH_STORAGE_URL` is absent. Supplying that URL still selects shared
 storage and requires its existing credentials and namespace. A coordinator URL
 without the single-host topology, or the topology `multi-host`, stops the service
-at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. To move such a setup to one
-owning machine, keep this order: a machine that still runs an older release keeps
-writing under the old shared coordinator, and its writes fork a synced vault.
-
-1. Stop the Evermatter service on every machine that does not own the vault.
-2. If file sync copies the vault, wait until it has copied the other machines' changes to the owning machine.
-3. If the old coordinator's database is on the owning machine, render `__COORDINATOR_DATABASE__` with its path.
-4. On the owning machine, set the settings above, then start the coordinator and the service.
-5. If the service refuses with `COLLECTION_STORE_ADOPTION_REQUIRED`, run `evermatter collections adopt-local` as that refusal names.
-
-The service then serves the vault, and the other machines reach it through its
-connector.
-
-The existing coordinator database keeps its record of the vault's collection
-store, so the service needs no adoption. A new database has no such record, so
-the service asks for adopt-local, which continues from the owning machine's
-store. A collection write that another machine made and that store lacks then
-comes back only as a held correction, when the write reaches the owning machine
-in a vault replica.
+at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. Before changing those settings,
+follow [Move to one owning machine](#move-to-one-owning-machine).
 
 `evermatter doctor --profile ha --probe` checks the local coordinator and lease
 configuration. It checks
@@ -931,27 +914,65 @@ user maintenance quiescent with the service stopped; separate state directories 
 an ownership boundary, not permission to create two concurrent mutation locks for
 one vault.
 
-The reference Cloudflare edge therefore treats `tools/call` as an ambiguous
-side-effect boundary. `ORIGIN_TIMEOUT_MS` remains the short connectivity window
-for discovery/initialization traffic, while `MCP_TOOL_TIMEOUT_MS` defaults to 60
-seconds for actual tools. While a lease holder exists, a tool call is sent only
-to that replica and is never replayed to the passive origin after a timeout or
-5xx response. Once the lease expires, the edge probes both origins, chooses one
-runtime-compatible replica, and forwards the next tool call exactly once. Runtime
-admission uses the content-free `/health/ready` contract: supported behavioral
-contract, stateless HTTP transport, expected replica identity, healthy writer
-coordination, and takeover eligibility. Admission is cached in the Durable Object
-against the active lease holder and fencing token, so steady-state tool calls do
-not pay another origin probe. The active origin
-renews its lease independently while a long tool runs; correctness does not rely
-on ordering `MCP_TOOL_TIMEOUT_MS` against `EVERMATTER_WRITER_LEASE_TTL`.
+### Move to one owning machine
 
-Both replicas must also use the same stable `EVERMATTER_BASE_URL`, GitHub OAuth client
-ID/secret, `EVERMATTER_GITHUB_USERNAME`, `EVERMATTER_GITHUB_USER_ID`, and
-`EVERMATTER_JWT_SIGNING_KEY`. Durable session records are Fernet-encrypted on the
-replica before leaving it. Session and auth-generation reads are always direct to
-the coordinator: there is no read-through mirror or stale local fallback that
-could resurrect a revoked session.
+An old writer can acknowledge a collection transaction before publishing its
+replica. Even a clean service exit can leave the hand-back pending. File sync
+alone cannot prove that the owning machine has every acknowledged write.
+
+Use the previous release for the checks below. Keep writes closed during the
+switch. An older service could still write under the shared coordinator and
+fork the vault.
+
+1. Pause incoming writes and disable automatic restarts on every machine.
+2. Stop every writer, including the service on the intended owner.
+3. Back up the coordinator database, service settings, OAuth configuration, tunnel settings and routing configuration for rollback.
+4. If you use file sync, wait for the vault files to converge without conflicts.
+5. For each existing collection store, run `evermatter collections backup --vault <vault> --to <snapshot>` with that writer's state root.
+6. Keep each snapshot separately outside the vault, together with the original state roots.
+7. For a vault with a collection store, verify the owner's snapshot against every writer as described below.
+
+**Check the committed history.** Open the snapshots read-only in SQLite.
+Compare `store_id`, `commit_seq` and `store_head_hash` in `store_meta`.
+The owner must have the same store identity and contain every writer's
+committed history. For each nonempty snapshot, look up its last `commit_seq`
+in the owner's `txns` table. Its `store_head_hash` must match that row.
+A higher sequence alone proves nothing.
+
+If publication failed, use the machine and state root that hold the complete
+history as the owner. Repeat the checks there. If any snapshot is unavailable,
+its identity differs or no store contains every head, keep writes closed.
+Recover the missing history under the previous deployment before retrying.
+A fresh coordinator and `adopt-local` cannot recover a missing transaction.
+
+**Switch the service and connector.**
+
+1. On the verified owner, configure the [single-host writer lease](#single-host-writer-lease) with the existing state root.
+2. Preserve the stable base URL, OAuth identity, signing key and any explicit shared OAuth storage settings.
+3. If the coordinator database lives on this machine, reuse its path for `__COORDINATOR_DATABASE__`.
+4. Start the loopback coordinator and the owner's service with client traffic still paused.
+5. If startup reports `COLLECTION_STORE_ADOPTION_REQUIRED`, follow the offline procedure below before restarting the service.
+6. Verify that the service reads the latest acknowledged changes through the owner's direct endpoint.
+7. If a legacy HA Worker owns the stable hostname, detach its route before pointing DNS at the owner's tunnel.
+8. Verify OAuth discovery and reconnect through the existing connector on the stable hostname.
+9. Verify an authenticated read and a governed write through that connector.
+10. Reopen traffic only to the owner, leaving the other services disabled.
+
+**Offline adoption.** A new coordinator has no record of the existing store.
+With the service stopped, use the operator credential and preview
+`evermatter collections adopt-local --vault <vault> --why "<reason>" --dry-run`.
+Check that the local head matches the verified snapshot. Apply that preview
+with `--preview-id <id>` in place of `--dry-run`. Preview again. If the next
+step is `reconcile`, inspect and apply that preview to hold the preserved
+foreign changes for review. Resolve skipped changes before reopening writes.
+If the command refuses, keep the snapshots and resolve the refusal before
+continuing.
+
+If a connector check fails, keep traffic paused and preserve the owner's
+latest state, including any test write. Restore the saved route only after
+the previous deployment contains that history and its readiness checks pass.
+[Staged personal cutover](runbooks/cold-standby.md#staged-personal-cutover-from-automatic-ha)
+describes the tunnel checks and rollback for a legacy HA Worker.
 
 ### When files change before a migration finishes
 

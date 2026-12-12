@@ -266,6 +266,11 @@ change "one machine owns each vault; refuse a writer lease across machines" unde
 "BREAKING CHANGES" in `CHANGELOG.md`. Run these steps before you upgrade to that
 release. A rollback to HA also needs a release from before it.
 
+This standalone procedure assumes file-based collections. If any machine
+has a collection store, follow [Move to one owning machine](../deployment.md#move-to-one-owning-machine)
+instead. That procedure verifies each writer's committed history and keeps
+the loopback coordinator that the store requires.
+
 1. Ship and test the tooling first. It is default-off: do not change service
    startup, public routing, OAuth, or HA environment yet.
 2. Back up both effective `.env` files, both tunnel configurations, service startup

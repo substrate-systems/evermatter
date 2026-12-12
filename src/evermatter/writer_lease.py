@@ -2491,11 +2491,10 @@ def _single_host_origin(url: str | None, topology: str) -> str | None:
         MULTI_HOST_UNSUPPORTED,
         "this environment configures writer-lease coordination across machines "
         "(EVERMATTER_WRITER_LEASE_TOPOLOGY is unset or multi-host), and Evermatter no longer supports it. "
-        "First stop the Evermatter service on every machine that does not own this vault, and if file sync "
-        "copies the vault, wait until it has copied their changes to the owning machine. Then, on the owning "
-        "machine, set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host with a loopback EVERMATTER_WRITER_LEASE_URL. "
-        "If the service then refuses with COLLECTION_STORE_ADOPTION_REQUIRED, run the adopt-local command that "
-        "the refusal names. The other machines reach the vault through the owning machine's connector."
+        "Stop all writers and let file sync finish. Before switching, verify that the owning machine's "
+        "store contains every writer's committed history. File sync alone cannot prove this. "
+        "Follow 'Move to one owning machine' in docs/deployment.md to set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host "
+        "with a loopback EVERMATTER_WRITER_LEASE_URL and switch the connector for all other machines."
     )
 
 

@@ -32,7 +32,8 @@ A coordinator URL without the topology, or the topology `multi-host`, SHALL refu
 - **WHEN** a service starts with a coordinator URL and no topology, or with the topology `multi-host`
 - **THEN** it refuses to start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`
 - **AND** the refusal names `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host` with a loopback `EVERMATTER_WRITER_LEASE_URL` on the owning machine, and the connector for every other machine
-- **AND** it says to stop the service on every other machine, and to let file sync copy their changes, before the owning machine changes its settings
+- **AND** it says to stop every writer, let file sync finish and verify that the owner holds every writer's committed history before switching
+- **AND** it points to the deployment procedure for switching the connector
 - **AND** it requests no lease and changes no vault byte
 
 #### Scenario: A standby worker refuses before it warms
