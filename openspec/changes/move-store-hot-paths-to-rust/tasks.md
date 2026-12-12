@@ -2,10 +2,12 @@
 
 Spike numbers stay in the owner's private evidence. Each task records its verdict per criterion here.
 
-- [ ] 1.1 Add sub-spans inside `lexical.query` for admission, catalogue rows, the FTS5 match, statistics, postings and scoring. Merge them to main, so that a release carries them.
+- [x] 1.1 Add sub-spans inside `lexical.query` for admission, catalogue rows, the FTS5 match, statistics, postings and scoring. Merge them to main, so that a release carries them.
   - Proof: a test activates a turn for a restricted caller on a store-mode vault and reads all six sub-spans from its trace.
-- [ ] 1.2 Add a store-mode arm with a restricted caller to `scripts/activation_lexical_latency.py`, so that ranking runs on admission. Add the contention arms to both harness arms: 1, 2 and 4 busy pure-Python threads at the service's switch interval, and two upload threads. Run each comparison as five repeated A/B pairs, and report each metric with its spread.
+  - Done: `tests/test_vault_store_lexical_cut.py::test_a_restricted_activation_times_each_stage_of_its_lexical_query` reads `lexical.query.admission`, `.catalogue_rows`, `.match`, `.statistics`, `.postings` and `.scoring` from the trace, and their sum stays within `lexical.query`.
+- [x] 1.2 Add a store-mode arm with a restricted caller to `scripts/activation_lexical_latency.py`, so that ranking runs on admission. Add the contention arms to both harness arms: 1, 2 and 4 busy pure-Python threads at the service's switch interval, and two upload threads. Run each comparison as five repeated A/B pairs, and report each metric with its spread.
   - Proof: a scratch run on today's code reports every metric and sub-span for each corpus and arm, and reads no path outside its scratch root.
+  - Done: scratch runs of `scripts/activation_lexical_latency.py` on Zipf and Japanese corpora, in both arms and every contention arm, reported each metric and sub-span, with an empty `outside_reads` list. Each condition records its window and host load. The runs share a loaded host, so they prove coverage, not the verdict; 1.3 measures on a quiet runner.
 - [ ] 1.3 Run the attribution on today's code in both harness arms. After 1.1 ships in a release, read the personal service's live sub-spans. Record which sub-spans hold the stage's time. When admission or the FTS5 match holds it, stop group 1 here and report that part as the target of a Python fix.
   - Proof: this task records each sub-span's share per arm and whether the file-mode arm shows the store-mode arm's profile, and names the private report.
 - [ ] 1.4 On a diagnostic branch that is never merged, build the native call for the sub-spans that hold the time, as D2 sets out. Build the numpy arm on the same branch. Feed each candidate's index after each lexical-row commit, and build it in bounded batches.
