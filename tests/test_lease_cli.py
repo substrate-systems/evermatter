@@ -191,3 +191,15 @@ def test_a_command_refused_for_its_lease_settings_prints_only_its_refusal(
     assert code == 1
     envelope = json.loads(capsys.readouterr().out)
     assert envelope["error"]["code"] == "WRITER_LEASE_MULTI_HOST_UNSUPPORTED"
+
+
+def test_lease_command_refuses_settings_for_several_machines_with_their_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The ops command read the refused settings unguarded and printed a traceback instead of JSON."""
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_TOPOLOGY")
+
+    code = main(["lease", "status", "--json"])
+
+    assert code == 1
+    assert json.loads(capsys.readouterr().out)["error"].startswith("WRITER_LEASE_MULTI_HOST_UNSUPPORTED: ")

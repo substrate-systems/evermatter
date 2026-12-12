@@ -3264,7 +3264,12 @@ def _lease_main(argv: list[str]) -> int:
 
     from . import writer_lease
 
-    config = writer_lease.LeaseConfig.from_env()
+    try:
+        config = writer_lease.LeaseConfig.from_env()
+    except ValueError as exc:
+        # from_env refuses settings only through ValueError, and its message starts with the code.
+        _lease_print_error(str(exc), as_json=args.json)
+        return 1
     if not config.enabled:
         _lease_print_error(
             "writer-lease coordination is not configured (EVERMATTER_WRITER_LEASE_URL unset).",

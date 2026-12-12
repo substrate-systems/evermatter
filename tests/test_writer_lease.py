@@ -1470,7 +1470,7 @@ def test_coordinator_requests_use_cloudflare_compatible_user_agent(monkeypatch) 
         seen["user_agent"] = request.get_header("User-agent")
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
     )
@@ -1498,7 +1498,7 @@ def test_coordinator_acquire_and_renew_attest_the_current_schema(monkeypatch) ->
         bodies.append(json.loads(request.data))
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
     )
@@ -1540,7 +1540,7 @@ def test_coordinator_schema_admission_uses_the_external_gate(monkeypatch) -> Non
         seen["body"] = json.loads(request.data)
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="old-v3")
     )
@@ -1585,7 +1585,7 @@ def test_store_client_round_trips_heads_and_keeps_operator_release_headless(
             assert response.status_code == 200
             return BytesIO(response.content)
 
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        answer_coordinator_requests(monkeypatch, urlopen)
         config = LeaseConfig(
             url="https://lease.example", vault_id="main", replica_id="desktop", token="operator"
         )
@@ -1657,7 +1657,7 @@ def test_store_client_retires_a_fence_and_re_enrols_at_the_next_generation(
             assert response.status_code == 200, response.text
             return BytesIO(response.content)
 
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        answer_coordinator_requests(monkeypatch, urlopen)
         operator = LeaseCoordinatorClient(
             LeaseConfig(
                 url="https://lease.example", vault_id="main", replica_id="desktop", token="operator"
@@ -1761,9 +1761,7 @@ def test_store_probe_requires_explicit_consistent_capability(monkeypatch, payloa
 
     from evermatter.writer_lease import LeaseCoordinatorClient
 
-    monkeypatch.setattr(
-        "urllib.request.urlopen", lambda request, timeout: BytesIO(json.dumps(payload).encode())
-    )
+    answer_coordinator_requests(monkeypatch, lambda request, timeout: BytesIO(json.dumps(payload).encode()))
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
     )
@@ -1806,7 +1804,7 @@ def test_coordinator_schema_fence_operator_reads_and_advances_exact_generation(
         assert request.headers["Authorization"] == "Bearer operator-secret"
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     client = LeaseCoordinatorClient(
         LeaseConfig(
             url="https://lease.example",
@@ -1895,7 +1893,7 @@ def test_coordinator_schema_responses_fail_closed_as_unavailable(
         def read(self):
             return response
 
-    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: Response())
+    answer_coordinator_requests(monkeypatch, lambda request, timeout: Response())
     client = LeaseCoordinatorClient(
         LeaseConfig(url="https://lease.example", vault_id="main", replica_id="desktop")
     )
@@ -1968,13 +1966,24 @@ def test_lease_record_rejects_inconsistent_schema_fence_metadata(
         LeaseRecord.from_json(payload)
 
 
+def answer_coordinator_requests(patch: pytest.MonkeyPatch, respond) -> None:  # noqa: ANN001
+    """Send the coordinator client's requests to ``respond(request, timeout)`` instead of the network."""
+    from evermatter.writer_lease import LeaseCoordinatorClient
+
+    patch.setattr(
+        LeaseCoordinatorClient,
+        "_open_request",
+        lambda client, request: respond(request, client._request_timeout()),
+    )
+
+
 def _coordinator_answering(monkeypatch, error: Exception):
     """Point the lease client at a URL that answers with `error`."""
 
     def fake_urlopen(request, timeout):  # noqa: ANN001, ARG001
         raise error
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     from evermatter.writer_lease import LeaseCoordinatorClient
 
     return LeaseCoordinatorClient(
@@ -2078,7 +2087,7 @@ def test_a_credential_in_the_coordinator_url_is_not_echoed_back(monkeypatch) -> 
     def fake_urlopen(request, timeout):  # noqa: ANN001, ARG001
         raise urllib.error.HTTPError("https://lease.example", 404, "Not Found", {}, None)
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    answer_coordinator_requests(monkeypatch, fake_urlopen)
     from evermatter.writer_lease import LeaseCoordinatorClient
 
     client = LeaseCoordinatorClient(

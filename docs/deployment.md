@@ -836,11 +836,19 @@ writing under the old shared coordinator, and its writes fork a synced vault.
 
 1. Stop the Evermatter service on every machine that does not own the vault.
 2. If file sync copies the vault, wait until it has copied the other machines' changes to the owning machine.
-3. On the owning machine, set the settings above and start the service.
-4. If the service refuses with `COLLECTION_STORE_ADOPTION_REQUIRED`, run `evermatter collections adopt-local` as that refusal names.
+3. If the old coordinator's database is on the owning machine, render `__COORDINATOR_DATABASE__` with its path.
+4. On the owning machine, set the settings above, then start the coordinator and the service.
+5. If the service refuses with `COLLECTION_STORE_ADOPTION_REQUIRED`, run `evermatter collections adopt-local` as that refusal names.
 
 The service then serves the vault, and the other machines reach it through its
 connector.
+
+The existing coordinator database keeps its record of the vault's collection
+store, so the service needs no adoption. A new database has no such record, so
+the service asks for adopt-local, which continues from the owning machine's
+store. A collection write that another machine made and that store lacks then
+comes back only as a held correction, when the write reaches the owning machine
+in a vault replica.
 
 `evermatter doctor --profile ha --probe` checks the local coordinator and lease
 configuration. It checks

@@ -2920,7 +2920,7 @@ class LeaseCoordinatorClient:
         self._kept = threading.local()
         self._opener_lock = threading.Lock()
         self._loopback = _loopback_origin(config.url) is not None
-        self._loopback_opener: urllib.request.OpenerDirector | None = None
+        self._opener: urllib.request.OpenerDirector | None = None
 
     def acquire(self, *, collection_store_capability: str | None = None) -> LeaseRecord:
         body = {
@@ -3209,16 +3209,14 @@ class LeaseCoordinatorClient:
             raise _coordinator_unavailable_error(exc) from None
 
     def _open_request(self, request: urllib.request.Request):
-        if not self._loopback:
-            # Only a config built in code names another origin; `from_env` admits loopback alone.
-            return urllib.request.urlopen(request, timeout=self._request_timeout())
         with self._opener_lock:
-            if self._loopback_opener is None:
-                # Reuse the TLS context across renewals and keep local authority off proxies and other origins.
-                self._loopback_opener = urllib.request.build_opener(
+            if self._opener is None:
+                # Reuse the TLS context across renewals, and keep the bearer off proxies and other origins
+                # for every origin: a plain urlopen follows a cross-origin redirect with the bearer.
+                self._opener = urllib.request.build_opener(
                     urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
                 )
-            opener = self._loopback_opener
+            opener = self._opener
         return opener.open(request, timeout=self._request_timeout())
 
     def _request_timeout(self) -> float:
