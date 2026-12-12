@@ -205,3 +205,13 @@ def test_keep_mine_with_a_blocking_difference_records_the_base_and_leaves_the_pa
     assert result["held"] == ["books"]
     books = pack_record.read(service.root).pack("reading-list").parts["books"]
     assert books.held is not None and books.base_version == "1.0.0"
+
+
+def test_a_held_part_too_long_to_compare_says_so_and_does_not_run_the_diff():
+    from evermatter.domain_packs import held
+
+    long = [f"line {number}" for number in range(held.DIFF_INPUT_LINES + 1)]
+
+    shown = held._diff(long, [*long, "more"], "reading")
+
+    assert shown["lines"] == [] and "too long to compare" in shown["unreadable"]

@@ -22,19 +22,44 @@ from .errors import PackError
 _PLAIN_VALUES = (str, int, float, bool, type(None), datetime.date, datetime.datetime)
 
 
-def expands(text: str, loader: type = yaml.SafeLoader) -> bool:
-    """Whether YAML ``text`` uses an anchor, an alias, a merge key or an explicit tag, read from ``loader``'s parser events.
+def expands(text: str, loader: type = yaml.SafeLoader) -> str | None:
+    """What in YAML ``text`` makes a loader build more than the text holds, read from ``loader``'s parser events; None when nothing does.
 
-    Each of these makes a loader build more than the text holds, and the merge key does it inside the loader, before any check of
-    the loaded value could run. A text that this parser cannot read raises ``yaml.YAMLError``: the caller decides what that means.
+    An anchor, an alias, a merge key and an explicit tag expand a value, and the merge key does it inside the loader, before any
+    check of the loaded value could run. Nesting deeper than a real pack, and a long number (built by repeated big-integer
+    arithmetic, or past Python's digit limit), cost more than their length. A text that this parser cannot read raises
+    ``yaml.YAMLError``: the caller decides what that means.
     """
+    depth = 0
     for event in yaml.parse(text, Loader=loader):
-        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None or getattr(event, "tag", None) is not None:
-            return True
-        # The merge key is the plain scalar `<<`; a quoted one is an ordinary string.
-        if isinstance(event, yaml.ScalarEvent) and event.value == "<<" and event.style is None:
-            return True
-    return False
+        if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            depth += 1
+            if depth > MAX_FLOW_DEPTH:
+                return f"nesting deeper than {MAX_FLOW_DEPTH} levels"  # Exact depth from the parse: a block sequence of sequences has no bracket to count.
+        elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+            depth -= 1
+        if isinstance(event, yaml.AliasEvent):
+            return "a YAML alias"
+        if getattr(event, "anchor", None) is not None:
+            return "a YAML anchor"
+        if getattr(event, "tag", None) is not None:
+            return "a YAML tag"
+        if isinstance(event, yaml.ScalarEvent) and not event.style:
+            # The merge key is the plain scalar `<<`; a quoted one is an ordinary string. libyaml reports a plain style as '', the pure parser as None.
+            if event.value == "<<":
+                return "a YAML merge key"
+            if len(event.value) > MAX_NUMBER_CHARS and _is_number(event.value):
+                return f"a number longer than {MAX_NUMBER_CHARS} characters"
+    return None
+
+
+def _is_number(value: str) -> bool:
+    return _RESOLVER.resolve(yaml.ScalarNode, value, (True, False)) in (_INT, _FLOAT)
+
+
+_RESOLVER = yaml.resolver.Resolver()
+_INT, _FLOAT = "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"
+MAX_NUMBER_CHARS = 64
 
 
 def refuse_expansion(text: str, *, where: str, code: str, **detail: Any) -> None:
@@ -45,13 +70,13 @@ def refuse_expansion(text: str, *, where: str, code: str, **detail: Any) -> None
     """
     require_shallow(text, where=where, code=code, **detail)
     try:
-        refused = any(expands(text, loader) for loader in (yaml.SafeLoader, vault.scalar_loader("")))
+        refused = next(filter(None, (expands(text, loader) for loader in (yaml.SafeLoader, vault.scalar_loader("")))), None)
     except yaml.YAMLError as error:
         raise PackError(code, f"{where} is not YAML that a pack may use ({type(error).__name__}).",
                         f"Write {where} with spaces and plain YAML.", **detail) from error
     if refused:
-        raise PackError(code, f"{where} uses a YAML anchor, alias, merge key or tag, which a pack does not allow.",
-                        f"Write each value out in {where} instead of reusing it.", **detail)
+        raise PackError(code, f"{where} uses {refused}, which a pack does not allow.",
+                        f"Write each value out in {where} without reusing a value, and keep it flat and short.", **detail)
 
 
 def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: Any) -> None:
@@ -70,8 +95,8 @@ def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: 
             except yaml.YAMLError:
                 continue  # The writer's own parser fails before it builds anything, and then writes the string quoted.
             if refused:
-                raise PackError(code, f"{where} holds a text that uses a YAML anchor, alias, merge key or tag.",
-                                f"Write each value out in {where} instead of reusing it.", **detail)
+                raise PackError(code, f"{where} holds a text that uses {refused}, which a pack does not allow.",
+                                f"Write each value out in {where} without reusing a value, and keep it flat and short.", **detail)
         elif isinstance(node, dict):
             stack.extend(node.values())
         elif isinstance(node, (list, tuple)):
@@ -84,10 +109,32 @@ _HIDDEN = re.compile("[\ufeff\U000e0000-\U000e007f\u061c\u200e\u200f\u202a-\u202
 # The readers of pack text cost more than its length on a few shapes: the wiki link scan reads to the end of a line from each `[[`, the
 # code-span mask backtracks over a run of backticks, and both YAML parsers recurse once per level of nesting. Each is bounded by shape.
 MAX_LINK_OPENINGS_PER_LINE = 10
+MAX_LINK_OPENINGS_PER_PART = 200
+MAX_LINK_LINE = 8000
 MAX_BACKTICK_RUN = 32
 MAX_FLOW_DEPTH = 32
 MAX_BLOCK_INDENT = 64
 _BACKTICKS = re.compile(f"`{{{MAX_BACKTICK_RUN + 1},}}")
+
+
+def _shape(text: str, *, where: str, code: str, **detail: Any) -> int:
+    """Refuse the reader-cost shapes in ``text``; return how many `[[` openings it holds."""
+    openings = 0
+    if "[[" in text:
+        for line in text.split("\n"):
+            count = line.count("[[")
+            if count > MAX_LINK_OPENINGS_PER_LINE or (count and len(line) > MAX_LINK_LINE):
+                raise PackError(code, f"{where} has a line with more than {MAX_LINK_OPENINGS_PER_LINE} link openings, or a long line with links.",
+                                f"Put the links of {where} on separate short lines.", **detail)
+            openings += count
+    if "`" * (MAX_BACKTICK_RUN + 1) in text and _BACKTICKS.search(text):
+        raise PackError(code, f"{where} has a run of more than {MAX_BACKTICK_RUN} backticks.", f"Shorten the run in {where}.", **detail)
+    return openings
+
+
+def _require_few_links(openings: int, *, where: str, code: str, **detail: Any) -> None:
+    if openings > MAX_LINK_OPENINGS_PER_PART:
+        raise PackError(code, f"{where} has more than {MAX_LINK_OPENINGS_PER_PART} links.", f"Use fewer links in {where}.", **detail)
 
 
 def require_plain_text(text: str, *, where: str, code: str, **detail: Any) -> None:
@@ -97,11 +144,25 @@ def require_plain_text(text: str, *, where: str, code: str, **detail: Any) -> No
         raise PackError(code, f"{where} holds the invisible character U+{ord(hidden.group()):04X}, which the owner cannot see in the preview.",
                         f"Remove it from {where}.", **detail)
     # Lines are cut at "\n" only, because the link scanner's pattern stops at nothing else.
-    if "[[" in text and any(line.count("[[") > MAX_LINK_OPENINGS_PER_LINE for line in text.split("\n")):
-        raise PackError(code, f"{where} has a line with more than {MAX_LINK_OPENINGS_PER_LINE} link openings.",
-                        f"Put the links of {where} on separate lines.", **detail)
-    if "`" * (MAX_BACKTICK_RUN + 1) in text and _BACKTICKS.search(text):
-        raise PackError(code, f"{where} has a run of more than {MAX_BACKTICK_RUN} backticks.", f"Shorten the run in {where}.", **detail)
+    _require_few_links(_shape(text, where=where, code=code, **detail), where=where, code=code, **detail)
+
+
+def require_decoded_shape(value: object, *, where: str, code: str, **detail: Any) -> None:
+    """The same shapes in each decoded string of loaded YAML: an escape such as ``"\\x5b"`` hides them from a check of the raw text.
+
+    The writers render the decoded strings, and the link scan and code-span mask read what they render.
+    """
+    openings = 0
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            openings += _shape(node, where=where, code=code, **detail)
+        elif isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+    _require_few_links(openings, where=where, code=code, **detail)
 
 
 def require_shallow(text: str, *, where: str, code: str, **detail: Any) -> None:
@@ -116,7 +177,17 @@ def require_shallow(text: str, *, where: str, code: str, **detail: Any) -> None:
             deepest = max(deepest, depth)
         elif character in "]}":
             depth = max(depth - 1, 0)
-    indent = max((len(line) - len(line.lstrip(" \t")) for line in text.split("\n") if line.strip()), default=0)
+    # Cut on every line break that YAML reads, so that a break the `\\n` split misses cannot hide the indent.
+    lines = [line for line in text.splitlines() if line.strip()]
+    indent = max((len(line) - len(line.lstrip(" \t")) for line in lines), default=0)
+    for line in lines:
+        # A compact block sequence nests with neither indent nor brackets: `- - - x`.
+        rest = line.lstrip(" \t")
+        chain = 0
+        while rest.startswith(("- ", "? ")):
+            chain += 1
+            rest = rest[2:].lstrip(" ")
+        deepest = max(deepest, chain)
     if deepest > MAX_FLOW_DEPTH or indent > MAX_BLOCK_INDENT:
         raise PackError(code, f"{where} nests deeper than a pack may ({MAX_FLOW_DEPTH} brackets or {MAX_BLOCK_INDENT} spaces of indent).",
                         f"Flatten {where}.", **detail)
@@ -183,6 +254,7 @@ def load(text: str, *, where: str, code: str, **detail: Any) -> Any:
     loaded = vault.yaml_safe_load(text)
     require_tree(loaded, where=where, code=code, **detail)
     require_writable(loaded, where=where, code=code, **detail)
+    require_decoded_shape(loaded, where=where, code=code, **detail)
     refuse_expanding_strings(loaded, where=where, code=code, **detail)
     return loaded
 
@@ -198,6 +270,7 @@ def frontmatter(text: str, *, strict: bool = False, where: str = "a page", pack:
     require_tree(front, where=where, **detail)
     if pack:
         require_writable(front, where=where, code="PACK_PART_INVALID", top_level_keys=True, **detail)
+        require_decoded_shape(front, where=where, code="PACK_PART_INVALID", **detail)
         refuse_expanding_strings(front, where=where, code="PACK_PART_INVALID", **detail)
     return front, body, block
 

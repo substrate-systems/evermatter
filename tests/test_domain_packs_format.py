@@ -323,13 +323,13 @@ def test_an_anchor_and_alias_in_a_part_file_is_refused_before_anything_expands_i
 
     error = refused(files)
 
-    assert error.code == "PACK_PART_INVALID" and "anchor, alias" in error.reason and error.details["part"] == "books"
+    assert error.code == "PACK_PART_INVALID" and ("YAML anchor" in error.reason or "YAML alias" in error.reason) and error.details["part"] == "books"
 
 
 def test_an_anchor_in_pack_yaml_is_refused():
     error = refused(edited(files_of(), "pack.yaml", "title: Reading list", "title: Reading list\nroot: &t [a, b]\nalso: *t"))
 
-    assert error.code == "PACK_MANIFEST_INVALID" and "anchor, alias" in error.reason
+    assert error.code == "PACK_MANIFEST_INVALID" and ("YAML anchor" in error.reason or "YAML alias" in error.reason)
 
 
 def test_a_value_written_twice_into_pack_text_comes_back_without_an_alias():
@@ -471,3 +471,32 @@ def test_a_value_that_is_not_a_finite_number_is_refused():
     error = refused(edited(files_of(), "collections/books.md", "lifecycle: active", "lifecycle: active\nscore: .nan"))
 
     assert error.code == "PACK_PART_INVALID"
+
+
+def test_a_block_sequence_of_sequences_is_refused_by_its_depth_not_its_brackets():
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", "lifecycle: active\nnotes:\n" + "- " * 5000 + "x")
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+@pytest.mark.parametrize("escaped", ['"' + "\\x5b\\x5bx\\x7d\\x7d" * 2000 + '"', '"' + "\\x60" * 5000 + '"'])
+def test_an_escape_cannot_hide_a_link_run_or_a_backtick_run_from_the_bound(escaped):
+    # The writers render the decoded string, so the bound reads the decoded string.
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", f"lifecycle: active\nnote: {escaped}")
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+@pytest.mark.parametrize("quote", ["", '"'])
+def test_a_very_long_number_is_refused_plain_or_quoted(quote):
+    # `1:1:1` reads as a base-60 integer, built by repeated big-integer arithmetic; a long digit run fails at Python's digit limit.
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", f"lifecycle: active\nnote: {quote}{':'.join(['1'] * 20000)}{quote}")
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_many_links_in_one_part_are_refused():
+    files = edited(files_of(), "skills/reading/SKILL.md", "description:", "description:")
+    files["skills/reading/SKILL.md"] += ("\n" + "\n".join("[[@books]] " * 8 for _ in range(40))).encode()
+
+    assert refused(files).code == "PACK_PART_INVALID"

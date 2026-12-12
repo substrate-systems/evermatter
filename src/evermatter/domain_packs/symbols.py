@@ -91,12 +91,16 @@ def prose_targets(text: str) -> list[tuple[str, tuple[int, int]]]:
 
 def resolve_prose(text: str, links: Mapping[str, str]) -> str:
     """``text`` with each ``[[@id]]`` link target replaced by ``links[id]``; the anchor and the alias stay."""
-    for match in reversed(vault.find_body_wikilinks(text)):
+    pieces: list[str] = []
+    at = 0
+    for match in vault.find_body_wikilinks(text):  # one pass: rebuilding the text for each link costs the text's length per link
         page, anchor = vault.split_wikilink_target(match.group(1))
         if is_symbol(page) and part_id_of(page) in links:
             start, end = match.span(1)
-            text = f"{text[:start]}{links[part_id_of(page)]}{anchor}{text[end:]}"
-    return text
+            pieces.extend((text[at:start], links[part_id_of(page)], anchor))
+            at = end
+    pieces.append(text[at:])
+    return "".join(pieces)
 
 
 def symbolise_prose(text: str, part_of: Callable[[str], str | None]) -> tuple[str, list[tuple[int, str]]]:

@@ -49,6 +49,7 @@ NOT_COVERED = (
     "a folder path inside the vault is found only when it starts with the managed root's name, so a vault without one has none found",
     "a collection part is checked for the relations its link fields use, and for no other vocabulary key",
     "a rule that withholds a part from an audience is not read; only the part's own sensitivity mark is listed",
+    "a name written with a letter that has no accent decomposition (such as ł, ø or đ) in its plain-letter spelling, a name in a script without spaces, and a name in reversed order ('Smith, Alice') are not matched",
     "a name with an invisible character inside it, such as a soft hyphen, is not matched",
     "the owner's one-word name or alias is matched in the case it is registered in, and a name of two words or more in any case",
     "a collection identity is found only in references.collection, and a page link only in a body",

@@ -31,6 +31,7 @@ from .source import read_kept_version
 
 #: A diff that the item carries is cut here and says so, so one large manifest cannot fill the queue.
 DIFF_LINES = 40
+DIFF_INPUT_LINES = 2000
 
 
 def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod.PackRecord) -> dict[str, Any]:
@@ -342,5 +343,8 @@ def _diff(old: list[str] | None, new: list[str] | None, new_name: str, *sources:
     if old is None or new is None:
         remedies = dict.fromkeys(source.fix for source in sources if isinstance(source, PackError))
         return {"lines": [], "cut": 0, "unreadable": " ".join((f"{new_name} or the kept source could not be read.", *remedies))}
+    if max(len(old), len(new)) > DIFF_INPUT_LINES:
+        # The diff costs the product of the two lengths; DIFF_LINES bounds the output only.
+        return {"lines": [], "cut": 0, "unreadable": f"{new_name} is too long to compare here (over {DIFF_INPUT_LINES} lines); read both versions in full."}
     lines = list(difflib.unified_diff(old, new, "base", "other", n=1, lineterm=""))
     return {"lines": lines[:DIFF_LINES], "cut": max(0, len(lines) - DIFF_LINES)}

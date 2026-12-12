@@ -54,6 +54,9 @@ def run(
         if writer_lease.active_mutation_committed():
             return _stopped(action, error)
         raise _refusal(error) from error
+    except RecursionError as error:
+        # A text that nests deeper than Python recurses: the gate bounds the depth it can see, and this names the fix for the rest.
+        raise _refusal(PackError("PACK_SOURCE_INVALID", "a pack text nests too deeply to read.", "Flatten the nested lists and mappings of the pack.")) from error
 
 
 def _dispatch(
