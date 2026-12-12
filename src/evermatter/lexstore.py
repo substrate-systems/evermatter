@@ -14103,17 +14103,20 @@ class LexicalStore:
             # nothing ranks on the catalogue, and every other request filters
             # and ranks on what it admits, so a withheld page neither takes a
             # row nor moves a score.
-            current_paths = self._request_admitted_paths(conn, query_context, scope)
+            with call_spans.span("lexical.query.admission", {}) as stage:
+                current_paths = self._request_admitted_paths(conn, query_context, scope)
+                stage[call_spans.ADMITTED_PAGES] = len(current_paths)
             admitted_paths = None if query_context.complete else current_paths
             if callable(k):
                 k = k(len(current_paths))
         if callable(k):
             raise ValueError("a row limit sized on admitted pages needs the request's query context")
-        admitted_entry, admitted_generation = (
-            self._admitted_corpus_statistics(conn, scope, admitted_paths)
-            if admitted_paths is not None
-            else (None, None)
-        )
+        admitted_entry, admitted_generation = None, None
+        if admitted_paths is not None:
+            with call_spans.span("lexical.query.statistics"):
+                admitted_entry, admitted_generation = self._admitted_corpus_statistics(
+                    conn, scope, admitted_paths
+                )
         admitted = admitted_entry.statistics if admitted_entry is not None else None
         counted = query_units
         if term_budget is not None and query_units is not None:
@@ -14127,7 +14130,8 @@ class LexicalStore:
                 )
             ]
             if admitted is None:
-                frequencies, pages = self._catalogue_term_frequencies(conn, measured, scope)
+                with call_spans.span("lexical.query.statistics"):
+                    frequencies, pages = self._catalogue_term_frequencies(conn, measured, scope)
             else:
                 frequencies = {
                     token: admitted.document_frequency.get(token, 0) for token in measured
@@ -14265,48 +14269,61 @@ class LexicalStore:
             if owns_snapshot:
                 conn.execute("BEGIN")
             try:
-                postings = (
-                    None
-                    if admitted_entry.postings is None or self._snapshot_generation(conn) != admitted_generation
-                    else self._admitted_postings(
-                        conn, admitted_entry, col, admitted_paths,
-                        bm25_words(
-                            tokens, term_units=term_units,
-                            corroboration_tokens=corroboration_tokens, corroboration_groups=groups,
-                        ),
-                    )
-                )
-                pages = None if postings is None or excluded_clause else self._stored_page_rows(conn)
-                if pages is not None:
-                    # The pool holds admitted pages alone, so no other page's row can match.
-                    pool = self._pool_rowids(
-                        pages, col,
-                        admitted_paths if allowed_paths is None
-                        else (path for path in allowed_paths if path in admitted_paths),
-                    )
-                    paths = [
-                        pool[rowid]
-                        for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
-                    ]
+                postings = None
+                if admitted_entry.postings is not None and self._snapshot_generation(conn) == admitted_generation:
+                    with call_spans.span("lexical.query.postings"):
+                        postings = self._admitted_postings(
+                            conn, admitted_entry, col, admitted_paths,
+                            bm25_words(
+                                tokens, term_units=term_units,
+                                corroboration_tokens=corroboration_tokens, corroboration_groups=groups,
+                            ),
+                        )
+                pool = None
+                if postings is not None and not excluded_clause:
+                    with call_spans.span("lexical.query.catalogue_rows"):
+                        pages = self._stored_page_rows(conn)
+                        if pages is not None:
+                            # The pool holds admitted pages alone, so no other page's row can match.
+                            pool = self._pool_rowids(
+                                pages, col,
+                                admitted_paths if allowed_paths is None
+                                else (path for path in allowed_paths if path in admitted_paths),
+                            )
+                if pool is not None:
+                    with call_spans.span("lexical.query.match", {}) as stage:
+                        paths = [
+                            pool[rowid]
+                            for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
+                        ]
+                        stage[call_spans.CANDIDATES] = len(paths)
                     call_spans.measure(call_spans.CANDIDATES, len(paths))
-                    return admitted.score_counts(
-                        admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
-                    )
+                    with call_spans.span("lexical.query.scoring"):
+                        return admitted.score_counts(
+                            admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                        )
                 columns = "p.path, fts.stemmed" if postings is None else "p.path"
                 rows = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
                 try:
-                    if postings is None:
-                        # Unproved postings retain text scoring, over admitted matches alone.
-                        candidates = {
-                            path: stemmed.split() for path, stemmed in rows if admitted_candidate(path)
-                        }
-                        call_spans.measure(call_spans.CANDIDATES, len(candidates))
-                        return admitted.score(candidates, tokens, k, **filters)
-                    paths = [path for (path,) in rows if admitted_candidate(path)]
-                    call_spans.measure(call_spans.CANDIDATES, len(paths))
-                    return admitted.score_counts(
-                        admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
-                    )
+                    # The statement runs as the rows are read, so the match is timed through the read.
+                    with call_spans.span("lexical.query.match", {}) as stage:
+                        if postings is None:
+                            # Unproved postings retain text scoring, over admitted matches alone.
+                            candidates = {
+                                path: stemmed.split() for path, stemmed in rows if admitted_candidate(path)
+                            }
+                            found = len(candidates)
+                        else:
+                            paths = [path for (path,) in rows if admitted_candidate(path)]
+                            found = len(paths)
+                        stage[call_spans.CANDIDATES] = found
+                    call_spans.measure(call_spans.CANDIDATES, found)
+                    with call_spans.span("lexical.query.scoring"):
+                        if postings is None:
+                            return admitted.score(candidates, tokens, k, **filters)
+                        return admitted.score_counts(
+                            admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                        )
                 finally:
                     rows.close()
             finally:
@@ -14318,34 +14335,42 @@ class LexicalStore:
             # path and exclusion filters, then run the corroboration test on
             # those rows in rank order, stopping once `k` qualify. No row is
             # left out, so the result is the one-statement query's.
-            return self._corroborated_in_rank_order(
-                conn,
-                f"SELECT p.path, fts.rowid, bm25(fts) FROM {_fts_pages(conn)} "
-                f"WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
-                + excluded_clause + " ORDER BY bm25(fts), p.path",
-                [*params[:corroboration_at], *params[corroboration_end:]],
-                corroborated,
-                params[corroboration_at:corroboration_end],
-                k,
-            )
-        pages = None if allowed_paths is None or excluded_clause else self._stored_page_rows(conn)
-        if pages is not None:
+            # The catalogue's own statement matches, ranks and tests the rows in one pass: all of it is the match.
+            with call_spans.span("lexical.query.match"):
+                return self._corroborated_in_rank_order(
+                    conn,
+                    f"SELECT p.path, fts.rowid, bm25(fts) FROM {_fts_pages(conn)} "
+                    f"WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
+                    + excluded_clause + " ORDER BY bm25(fts), p.path",
+                    [*params[:corroboration_at], *params[corroboration_end:]],
+                    corroborated,
+                    params[corroboration_at:corroboration_end],
+                    k,
+                )
+        pool = None
+        if allowed_paths is not None and not excluded_clause:
+            with call_spans.span("lexical.query.catalogue_rows"):
+                pages = self._stored_page_rows(conn)
+                if pages is not None:
+                    pool = self._pool_rowids(pages, col, allowed_paths)
+        if pool is not None:
             # The statement below, for a store's pool of paths: its rows, scores and order. The
             # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
             # binary collation is Python's string order.
-            pool = self._pool_rowids(pages, col, allowed_paths)
-            ranked = sorted(
-                (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
-            )
+            with call_spans.span("lexical.query.match"):
+                ranked = sorted(
+                    (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
+                )
             return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
         params.append(k)
-        rows = conn.execute(
-            "SELECT p.path, -bm25(fts) AS score "
-            f"FROM {_fts_pages(conn)} "
-            f"WHERE fts MATCH ? AND p.{col} = 1" + allowed_clause + " "
-            "ORDER BY bm25(fts), p.path LIMIT ?",
-            params,
-        ).fetchall()
+        with call_spans.span("lexical.query.match"):
+            rows = conn.execute(
+                "SELECT p.path, -bm25(fts) AS score "
+                f"FROM {_fts_pages(conn)} "
+                f"WHERE fts MATCH ? AND p.{col} = 1" + allowed_clause + " "
+                "ORDER BY bm25(fts), p.path LIMIT ?",
+                params,
+            ).fetchall()
         return [(p, float(s)) for p, s in rows]
 
     @staticmethod
