@@ -2404,8 +2404,8 @@ def _loose_body_group(
     (`_SENTENCE_BREAK`, which also splits lines), so a page that holds the two
     words on unrelated lines is dropped. The turn keeps its tight window: a
     speaker says a name as a phrase, while a note writes the same two words
-    anywhere in one sentence ("Prospective buyer: the neighbour who asked about
-    the marnok"). A phrase that a note hard-wraps across two lines is two
+    anywhere in one sentence ("Keen buyer: a rowing club member who asked twice
+    after the quillet"). A phrase that a note hard-wraps across two lines is two
     sentences, so that page does not lead; that is the known limit. A pair with
     a numeric stem never counts: a number in a body is a coincidence unless a
     complete title states it, which is the numeric rule of `carry_named_groups`.
