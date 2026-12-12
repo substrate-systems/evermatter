@@ -945,18 +945,36 @@ its identity differs or no store contains every head, keep writes closed.
 Recover the missing history under the previous deployment before retrying.
 A fresh coordinator and `adopt-local` cannot recover a missing transaction.
 
+**Choose where OAuth state lives.** The HA Worker can serve both the
+connector and the shared state API. The direct service has no `/v1/state`
+route. Once the stable hostname moves to the service, an
+`EVERMATTER_OAUTH_STORAGE_URL` on that hostname stops working.
+
+If shared storage already has an independent endpoint, keep its URL,
+namespace and credentials. If you need to keep existing shared sessions,
+make the same state available at an independent endpoint before switching.
+Set `EVERMATTER_OAUTH_STORAGE_URL` to that endpoint and verify access to the
+same namespace while the old route still works.
+
+To use local storage instead, preserve the shared store for rollback and
+remove `EVERMATTER_OAUTH_STORAGE_*` from the owner's service environment.
+Local storage does not import the shared sessions. Each client must
+authorise again through its existing connector after the switch.
+
 **Switch the service and connector.**
 
 1. On the verified owner, configure the [single-host writer lease](#single-host-writer-lease) with the existing state root.
-2. Preserve the stable base URL, OAuth identity, signing key and any explicit shared OAuth storage settings.
+2. Preserve the stable base URL, OAuth identity, signing key and FastMCP home.
 3. If the coordinator database lives on this machine, reuse its path for `__COORDINATOR_DATABASE__`.
 4. Start the loopback coordinator and the owner's service with client traffic still paused.
-5. If startup reports `COLLECTION_STORE_ADOPTION_REQUIRED`, follow the offline procedure below before restarting the service.
-6. Verify that the service reads the latest acknowledged changes through the owner's direct endpoint.
-7. If a legacy HA Worker owns the stable hostname, detach its route before pointing DNS at the owner's tunnel.
-8. Verify OAuth discovery and reconnect through the existing connector on the stable hostname.
-9. Verify an authenticated read and a governed write through that connector.
-10. Reopen traffic only to the owner, leaving the other services disabled.
+5. If the vault has a collection store, read a known stored collection through the owner's direct endpoint.
+6. If startup or that read reports `COLLECTION_STORE_ADOPTION_REQUIRED`, stop the service and follow the offline procedure below.
+7. After any adoption, restart the service and repeat the collection read.
+8. Verify that the owner serves the latest acknowledged changes.
+9. If a legacy HA Worker owns the stable hostname, detach its route before pointing DNS at the owner's tunnel.
+10. Verify OAuth discovery and reconnect through the existing connector on the stable hostname.
+11. Verify an authenticated read and a governed write through that connector.
+12. Reopen traffic only to the owner, leaving the other services disabled.
 
 **Offline adoption.** A new coordinator has no record of the existing store.
 With the service stopped, use the operator credential and preview
