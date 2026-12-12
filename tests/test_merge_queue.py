@@ -562,6 +562,11 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     assert [job["name"] for job in title["jobs"].values()] == [queue.TITLE_CHECK]
     # PyYAML reads the bare `on` key as True. The controller wakes when either required check finishes.
     assert controller[True]["workflow_run"]["workflows"] == [workflow["name"], title["name"]]
+    # A renamed export would silently restore the workflow bypass even with the App installed.
+    advance = next(
+        step for step in controller["jobs"]["advance"]["steps"] if step.get("run") == "python3 scripts/merge_queue.py advance"
+    )
+    assert queue.PUSHES_WORKFLOWS in advance["env"]
     # Failure attribution reads these names back: a rename must fail this test, not the queue.
     assert workflow["jobs"]["merge-queue-verdict"]["name"] == queue.VERDICT_JOB
     assert workflow["jobs"]["core-tests"]["name"].startswith(queue.CORE_JOB)
@@ -572,6 +577,27 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
             step.get("uses", "").startswith("actions/upload-artifact") and step["with"]["name"].endswith(queue.JUNIT_SUFFIX)
             for step in steps
         )
+
+
+def test_push_workflows_skip_merge_queue_branches():
+    """Catches an App candidate push starting workflows outside the queue's CI dispatch."""
+    import yaml
+
+    for path in sorted((ROOT / ".github/workflows").iterdir()):
+        if path.suffix not in {".yml", ".yaml"}:
+            continue
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        events = workflow.get(True, workflow.get("on", {}))
+        if isinstance(events, str):
+            events = [events]
+        if "push" not in events:
+            continue
+        push = (events["push"] or {}) if isinstance(events, dict) else {}
+        branch_filters = {"branches", "branches-ignore"} & push.keys()
+        tag_only = not branch_filters and bool({"tags", "tags-ignore"} & push.keys())
+        assert (
+            push.get("branches") == ["main"] or f"{queue.BRANCH_PREFIX}**" in push.get("branches-ignore", []) or tag_only
+        ), f"{path.name}: restrict push branches to main or exclude {queue.BRANCH_PREFIX}**"
 
 
 def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_path, monkeypatch):
@@ -596,9 +622,8 @@ def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_pat
     assert queue.fixes_main(filled[0], frozenset({("tests.test_x", "test_y")}))
 
 
-def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks(monkeypatch):
-    # A head with more than 100 checks put the queue's own status on page two;
-    # read from page one only, the controller saw no running batch and kept starting new ones.
+def test_open_pulls_reads_queue_status_by_name_and_checks_across_pages(monkeypatch):
+    # The named status survives a changing rollup. Required checks can still be on a later page.
     head = "f" * 40
     first = {
         "pageInfo": {"hasNextPage": True, "endCursor": "page-2"},
@@ -615,29 +640,31 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
                 "__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS",
                 "checkSuite": {"createdAt": "2026-11-23T10:50:00Z", "workflowRun": {"workflow": {"name": "PR title"}}},
             },
-            {
-                "__typename": "StatusContext",
-                "context": queue.CONTEXT,
+        ],
+    }
+    commit = {
+        "oid": head,
+        "status": {
+            "context": {
                 "state": "PENDING",
                 "description": f"{queue.TESTING} on main abc1234 alone",
                 "createdAt": "2026-11-23T11:50:00Z",
                 "targetUrl": "https://example.invalid/runs/7",
             },
-        ],
+        },
+        "statusCheckRollup": {"contexts": first},
     }
     pull = {
         "number": 7, "title": "fix: a change", "isDraft": False, "isCrossRepository": False,
         "headRefOid": head, "headRefName": "fix/a-change", "labels": {"nodes": []},
         "autoMergeRequest": {"enabledAt": "2026-11-23T11:00:00Z"},
-        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": first}}}]},
+        "commits": {"nodes": [{"commit": commit}]},
     }
-    asked = []
-
     def gh(*args):
-        asked.append(args)
-        if any(arg == "contexts=page-2" for arg in args):
+        if "contexts=page-2" in args:
             assert f"oid={head}" in args
             return json.dumps({"data": {"repository": {"object": {"statusCheckRollup": {"contexts": second}}}}})
+        assert f"queueContext={queue.CONTEXT}" in args
         page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [pull]}
         return json.dumps({"data": {"repository": {"ref": {"target": {"oid": "a" * 40}}, "pullRequests": page}}})
 
@@ -646,7 +673,6 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
 
     _, pulls = queue.open_pulls()
 
-    assert len(asked) == 2
     assert pulls[0].checks_passed
     assert pulls[0].queue.state == "pending" and pulls[0].queue.description.startswith(queue.TESTING)
     assert queue.busy(pulls, NOW) == "#7 is in a queue run"
