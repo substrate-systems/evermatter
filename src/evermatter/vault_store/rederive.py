@@ -31,7 +31,8 @@ from sqlite3 import Connection
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
 from ..governance import scope_sets
 from ..kbdir import managed_join
-from . import block_names, derive, mode, name_mention_pass, referrer_review
+from . import block_names, derive, mode, name_mention_pass, referrer_review, resident_catalogue
+from .read import vault_triple
 
 _log = logging.getLogger(__name__)
 
@@ -408,11 +409,14 @@ def settle(root: Path, writer) -> str:
                 (found, BATCH_PAGES),
             )
         ]
-        if paths:
-            derive.rederive_pages(tx, root, paths)
+        revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
+        # The batch starts from the catalogue resolver that the last batch or commit left (one per pass,
+        # not one per batch) when the store still stands at that triple, and builds one when it does not.
+        before = vault_triple(tx, revision)
+        delta = derive.rederive_pages(tx, root, paths, before=before) if paths else None
         # A batch changes derived rows, and the last one the registry state, with no page commit.
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
-        tx.execute("UPDATE store_mode SET revision = revision + 1 WHERE id = 1")
+        tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
         if len(paths) < BATCH_PAGES:
             _set(tx, REGISTRY_REVISION, str(target))
             overlay = tx.execute(
@@ -428,9 +432,18 @@ def settle(root: Path, writer) -> str:
                 epistemic_graph.stamp_unit_links_generation(tx)
             _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
             tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
-            return DONE
-        _set(tx, PASS, json.dumps({"target": target, "after": paths[-1], **_generation()}))
-        return ADVANCED
+            outcome = DONE
+        else:
+            _set(tx, PASS, json.dumps({"target": target, "after": paths[-1], **_generation()}))
+            outcome = ADVANCED
+        after = vault_triple(tx, revision + 1)
+    # After the commit, as a drain does: a rolled-back batch leaves the catalogue where it stood. A batch
+    # with no page writes no catalogue row, so its resolver only moves to the new triple.
+    if delta is None:
+        resident_catalogue.advance(root, before, after)
+    else:
+        resident_catalogue.remember(root, after, delta.catalogue)
+    return outcome
 
 
 def _create_owner_objects(tx: Connection, root: Path) -> None:

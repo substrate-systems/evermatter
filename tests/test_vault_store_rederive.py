@@ -44,11 +44,23 @@ from evermatter import (
     writer_lease,
 )
 from evermatter import find as find_module
+from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview, runtime, schema
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import connector_boundary
-from evermatter.vault_store import derive, migrate, mode, projection, read, rederive, verify, write
+from evermatter.vault_store import (
+    derivation,
+    derive,
+    migrate,
+    mode,
+    projection,
+    read,
+    rederive,
+    resident_catalogue,
+    verify,
+    write,
+)
 from evermatter.vocabulary import instances
 
 POLICY = "Knowledge Base/_access.yaml"
@@ -723,6 +735,105 @@ def test_a_second_overlay_commit_during_a_pass_restarts_it_at_the_new_target(
     assert_cold_derivation(stored, tmp_path)
 
 
+BULK = "Knowledge Base/Notes/Bulk"
+
+
+def commit_bulk_pages(bound, root, count):
+    """``count`` linked notes in one commit, written to disk and derived, so a pass has several batches."""
+    puts = tuple(
+        write.PagePut(
+            f"{BULK}/Page {number:03d}.md",
+            f"---\ntitle: Bulk {number:03d}\ntype: note\n---\n# Bulk {number:03d}\n\nSee [[Bulk {number + 1:03d}]].\n".encode(),
+        )
+        for number in range(count)
+    )
+    write.commit(bound, write.StoreChange(write.Origin.GOVERNED, "bulk notes", puts=puts))
+    project(bound, root)
+    derivation.drain(root, bound)
+
+
+def resident_rows(root):
+    """The catalogue rows that the resident resolver stands over now, or None when none stands at the store's triple."""
+    with read.snapshot(root) as view:
+        held = resident_catalogue.held(root, read.vault_triple(view.connection, view.revision))
+    return None if held is None else held[0]
+
+
+@pytest.mark.parametrize(
+    ("resident", "builds"), [("warm", 0), ("cold", 1)], ids=["current-resolver-reused", "built-once"],
+)
+def test_a_pass_builds_the_graph_resolver_once_not_once_per_batch(
+    stored, writer, monkeypatch, resident, builds  # noqa: F811
+):
+    """Defect that this guards: every batch read every page's path and title and built the resolver
+    over them, so a pass over a big vault did one full build per batch. A pass builds at most one: none
+    when the catalogue resolver that the last commit left still stands at the store's triple."""
+    commit_bulk_pages(writer, stored, 200)
+    commit_policy(writer, stored, READ_ONLY_NOTES)
+    project(writer, stored)
+    if resident == "cold":
+        resident_catalogue.forget(stored)
+    else:
+        assert resident_rows(stored) is not None, "the commits left no resolver, so this proved nothing"
+    from_entries = vault_module.WikilinkResolver.from_entries
+    built = []
+
+    def counted(vault_root, entries):
+        built.append(vault_root)
+        return from_entries(vault_root, entries)
+
+    monkeypatch.setattr(vault_module.WikilinkResolver, "from_entries", staticmethod(counted))
+
+    outcomes = settle_to_the_end(stored, writer)
+
+    assert outcomes[-1] == rederive.DONE and len(outcomes) > 3, "the pass must span several batches"
+    assert len(built) == builds
+
+
+def test_a_page_committed_between_two_batches_resolves_for_the_batches_that_follow(
+    stored, writer, tmp_path, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a resolver carried from one batch to the next that misses a commit
+    between them, so a later batch derives a link to the new page as unresolved. The new page sorts
+    inside the first batch's range, so no later batch derives it and only the commit's own delta
+    can tell the carried resolver about it."""
+    linker = "Knowledge Base/Notes/zz-linker.md"
+    arrival = "Knowledge Base/Notes/Late Arrival.md"
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "linker",
+            puts=(write.PagePut(linker, b"---\ntitle: Linker\ntype: note\n---\n# Linker\n\nSee [[Late Arrival]].\n"),),
+        ),
+    )
+    commit_policy(writer, stored, READ_ONLY_NOTES)
+    project(writer, stored)
+    first_batch = [path for (path,) in rows(stored, "SELECT path FROM store_pages WHERE path < ? ORDER BY path", linker)]
+    assert arrival < first_batch[-1]
+    monkeypatch.setattr(rederive, "BATCH_PAGES", len(first_batch))
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    assert resident_rows(stored) is not None, "the first batch left no resolver, so this proved nothing"
+
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "arrival",
+            puts=(write.PagePut(arrival, b"---\ntitle: Late Arrival\ntype: note\n---\n# Late Arrival\n"),),
+        ),
+    )
+    project(writer, stored)
+    settle_to_the_end(stored, writer)
+
+    resolved = rows(stored, "SELECT dst_key FROM graph_edges WHERE source_path = ? AND raw_target = ?", linker, "Late Arrival")
+    assert resolved == [(f"file:{arrival}",)]
+    assert_cold_derivation(stored, tmp_path)
+    assert resident_rows(stored) == {
+        path: title for path, title in rows(stored, "SELECT path, title FROM pages WHERE in_vault = 1")
+    }
+
+
 def test_the_store_threads_tick_derives_one_batch_per_call_and_asks_to_come_back_at_once_until_done(
     stored, writer, monkeypatch  # noqa: F811
 ):
@@ -825,18 +936,23 @@ def test_a_failure_in_a_batch_rolls_back_its_rows_and_its_cursor(
     real = derive.rederive_pages
     calls = []
 
-    def failing(tx, root, paths):
-        real(tx, root, paths)
+    def failing(tx, root, paths, **keywords):
+        delta = real(tx, root, paths, **keywords)
         calls.append(paths)
         if len(calls) == 2:
             raise RuntimeError("the batch failed after its rows were written")
+        return delta
 
     monkeypatch.setattr(derive, "rederive_pages", failing)
     assert rederive.settle(stored, writer) == rederive.ADVANCED
     cursor = rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)
+    resident = resident_rows(stored)
+    assert resident is not None, "the first batch left no resolver, so this proved nothing"
     with pytest.raises(RuntimeError, match="the batch failed"):
         rederive.settle(stored, writer)
     assert rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS) == cursor
+    # The failed batch derived on forks, so the resolver that the next batch reuses is untouched.
+    assert resident_rows(stored) == resident
     assert mode.status(stored)["registry"] == rederive.REBUILDING
 
 
