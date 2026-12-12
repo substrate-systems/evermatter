@@ -54,6 +54,16 @@ def _require_target(operation, declaration: collections.ReferenceDeclaration) ->
     target = None if row is None else _readable(operation, cid)
     if target is None:
         raise generic
+    require_target_shape(target, derived=bool(row[0]), field=field)
+
+
+def require_target_shape(target: collections.CollectionManifest, *, derived: bool, field: str) -> None:
+    """Refuse a target that a reference cannot resolve through, by its manifest alone.
+
+    A reference matches one text value, so the target keeps one natural-key field typed string, date
+    or datetime, and is not derived. Create calls this for a stored target and pack preview calls it
+    for a pack part's own manifest, so preview refuses every target that create would.
+    """
     key = target.schema.natural_key
     unsupported = {"field": field, "expected": "a collection whose natural key is one field of type "
                    f"{', '.join(collections.REFERENCE_KEY_TYPES[:-1])} or {collections.REFERENCE_KEY_TYPES[-1]}",
@@ -71,7 +81,7 @@ def _require_target(operation, declaration: collections.ReferenceDeclaration) ->
             "a reference matches text, so the target's natural-key field must be a string, date or datetime",
             {**unsupported, "received": key_type},
         )
-    if row[0]:
+    if derived:
         raise collections.CollectionError(
             "UNSUPPORTED_REFERENCE_TARGET",
             "a derived collection keeps its rows outside the store, so a reference cannot resolve through it",

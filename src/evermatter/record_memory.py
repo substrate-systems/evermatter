@@ -23,6 +23,7 @@ from . import (
     records,
     request_budget,
     structured_collections,
+    vault,
     writer_lease,
 )
 from .cli_ops import OpError, action_argument_contract
@@ -703,7 +704,7 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
 
 
 def _current_manifest(
-    vault_root: Path, collection: Any, action: str
+    vault_root: Path, collection: Any, action: str,
 ) -> tuple[structured_collections.CollectionManifest, str, bool | None]:
     """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
 
@@ -719,6 +720,63 @@ def _current_manifest(
         record_governance.resolve_collection_for_mutation(vault_root, collection), action
     )
     return manifest, records.manifest_text(vault_root, manifest), None
+
+
+def collection_manifest(
+    vault_root: Path, collection: Any,
+) -> tuple[structured_collections.CollectionManifest, str]:
+    """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
+
+    A store collection's file is a projection that can lag its revision, so a reader of the current manifest asks here.
+    """
+    manifest, text, _created_automatically = _current_manifest(vault_root, collection, "inspect")
+    return manifest, text
+
+
+def collection_manifests_for_export(vault_root: Path, selectors: list[str], *, proof, limit: int):
+    """Read selected store manifests together. File selectors must name one exact file or its published identity."""
+    from . import memory_refs
+    from .collection_store import preview
+
+    entries = [proof.selected(vault_root, selector) for selector in selectors]
+    ids = sorted({entry["collection_id"] for entry in entries if entry is not None})
+    stored = preview.export_manifests(vault_root, proof, ids, limit=limit)
+    identities = [memory_refs.parse_memory_ref(value) or memory_refs.normalize_id(value) for value in selectors]
+    files = {identity for identity, entry in zip(identities, entries, strict=True) if identity and entry is None}
+    owners = memory_refs.owners_by_id_without_walk(vault_root, files) or {}
+    result = []
+    for value, identity, entry in zip(selectors, identities, entries, strict=True):
+        if entry is not None:
+            manifest, text = stored[entry["collection_id"]]
+        else:
+            if identity:
+                candidates = owners.get(identity, ())
+                if len(candidates) != 1:
+                    raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+                value = candidates[0]
+            manifest, text = bounded_file_manifest(vault_root, value, limit)
+        if identity and manifest.collection_id != identity:
+            raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+        result.append((record_governance.require_records_profile(manifest, "inspect"), text))
+    return result
+
+
+def bounded_file_manifest(vault_root: Path, collection: str, limit: int):
+    from .governance import egress
+
+    path = structured_collections._reference_key(vault_root, collection)  # noqa: SLF001 - the same exact path spelling as Records
+    if path is None or Path(path).name != structured_collections.MANIFEST_FILENAME:
+        raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    try:
+        raw, _guard = vault.read_bounded_guarded_bytes(vault_root, path, limit=limit)
+    except vault.PathGuardError as error:
+        # Without the retained bytes, the exporter cannot prove the file's release or report its size.
+        raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection could not be read") from error
+    # Release, identity and schema all describe these same retained bytes.
+    level = egress.release_level_for(vault_root, path, page_snapshot=raw, require_unstripped=True, record=False)
+    if level != egress.LEVEL_FULL:
+        raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    return structured_collections.parse_manifest_bytes(vault_root, path, raw), raw.decode("utf-8")
 
 
 def _field_revision(

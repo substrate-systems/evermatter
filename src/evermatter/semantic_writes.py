@@ -6501,6 +6501,11 @@ def commit_creations(
     return tuple(outcomes)
 
 
+def require_committable(preflight: CreationPreflight) -> None:
+    """Raise what the commit of this creation would raise, for a caller that previews with ``validate_only`` and must not approve a refused page."""
+    _refuse_blocked_creation(preflight)
+
+
 def _refuse_blocked_creation(preflight: CreationPreflight) -> None:
     if preflight.left_out:
         # The writer renders the page again without the edges a leave-out judgement found; a draft

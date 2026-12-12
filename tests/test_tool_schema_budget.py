@@ -149,7 +149,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
 # `save_source.options` names `link` (add-link-capture-local-file), so an agent that holds the person's own media
 # file can attach its provider record; the total and the save_source ceiling round the merged wire up to 10.
-TOTAL_BUDGET = 37_820
+# The domain pack operations share the existing read and write doors (add-domain-packs).
+# Discovery measures 38,010 B including the cursor for held pack reviews.
+TOTAL_BUDGET = 38_010
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -170,14 +172,17 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2440,
-    "list_review_items": 750,
+    # `pack.list` and `pack.preview` share the read door (add-domain-packs).
+    "inspect_memory": 2460,
+    "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
     # `maintenance.collections` joined the write door (make-vault-store-canonical D16): 2,761 B.
     # `maintenance.rewrite_identity` and `maintenance.rollback_identity` joined it
     # (rename-stored-identifiers-to-evermatter): 2,824 B.
-    "manage_memory": 2830,
+    # `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` joined the write door
+    # (add-domain-packs): 2,897 B.
+    "manage_memory": 2900,
     "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

@@ -114,6 +114,10 @@ SAMPLES = {
     "list_trash": {},
     "memory_settings": {},
     "manage_faces:status": {"action": "status"},
+    # A pack preview names a stored zip; this one is absent, so both modes prove the same refusal. The preview's reads
+    # of a real pack through the store are proved by test_domain_packs_surface.
+    "manage_packs:list": {"action": "list"},
+    "manage_packs:preview": {"action": "preview", "source": {"zip": "Knowledge Base/Evidence/packs/absent.zip"}},
     "list_inbound_links": {"target": CLAIM},
     "schema_memory:infer": {"operation": "infer", "subject": "categories"},
     "schema_memory:validate": {"operation": "validate", "subject": "categories"},
@@ -311,6 +315,7 @@ PATH_POLICY_SAMPLES = frozenset({
 # store-routed collections and the vocabulary authority answer with their refusal here.
 # Every caller may see the untagged CSV dataset collection; structured-files refuses it as non-Markdown storage.
 OWNER_REFUSALS = {
+    "manage_packs:preview": "PACK_SOURCE_NOT_FOUND:",
     "get_video_frames": "NOT_A_VIDEO:",
     "read_media": "NOT_A_VIDEO:",
     "adoption_studio:status": "RUN_NOT_FOUND:",

@@ -760,6 +760,8 @@
             "files.move",
             "files.classify",
             "faces.status",
+            "pack.list",
+            "pack.preview",
             "episodes.material",
             "episodes.inspect",
             "episodes.candidates",
@@ -845,6 +847,10 @@
           "type": "array",
           "description": "Keep only these kinds of item."
         },
+        "continuation": {
+          "type": "string",
+          "description": "Held packs only. Pass meta.continuation."
+        },
         "limit": {
           "type": "integer"
         }
@@ -910,6 +916,11 @@
             "faces.set",
             "faces.name",
             "faces.delete",
+            "pack.install",
+            "pack.upgrade",
+            "pack.disable",
+            "pack.enable",
+            "pack.export",
             "episodes.input",
             "episodes.prepare",
             "episodes.disposition",

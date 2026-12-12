@@ -783,12 +783,13 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
 
 
-def manifest_catalogue(operation, collection_ids, *, store_id, check):
+def manifest_catalogue(operation, collection_ids, *, store_id, check, text_limit=None):
     """Read the manifest subjects and exact declaration bytes in one bounded catalogue batch."""
     rows = operation.conn.execute(
-        f"SELECT c.collection_id,m.manifest_text,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
+        "SELECT c.collection_id,CASE WHEN ? IS NULL OR length(CAST(m.manifest_text AS BLOB)) <= ? "
+        f"THEN m.manifest_text END,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
         "WHERE c.collection_id IN (SELECT value FROM json_each(?)) ORDER BY c.collection_id",
-        (_json(collection_ids),),
+        (text_limit, text_limit, _json(collection_ids)),
     )
     remaining = set(collection_ids)
     logical_vault_id = operation.logical_vault_id
@@ -1865,6 +1866,33 @@ class OperationAuthorization:
                 self.points[identity] = subject
         return self.membership(subject) if subject else None
 
+    def released_manifests(self, collection_ids, *, store_id, limit: int):
+        """Bound the selected declaration bytes and apply their release checks in this operation's snapshot."""
+        from .. import request_budget
+
+        found = {}
+        self._load_grants()
+        for subject, _, text, _ in manifest_catalogue(
+            self, collection_ids, store_id=store_id, check=request_budget.checkpoint, text_limit=limit,
+        ):
+            cid = subject.collection_id
+            connection.track_release_collection(self.conn, cid)
+            decision = self.decision(subject, mutation=False)
+            if decision.level < egress.LEVEL_FULL or decision.release_strip:
+                self.refuse()
+            if text is None:
+                raise collections.CollectionError(collections.MANIFEST_READ_REFUSED, "the manifest exceeds the requested byte limit")
+            manifest = collections.parse_manifest_bytes(
+                self.root, subject.basis.identity, text.encode(), planning_values=PlanningValues(self.root, server_side=True),
+            )
+            declared = types.type_for_manifest(manifest)
+            if (manifest.collection_id != cid or manifest.manifest_version.hash != subject.basis.manifest_hash
+                    or (declared.name, declared.version) != (subject.basis.type_name, subject.basis.type_version)
+                    or not self.holds_every_field(manifest)):
+                self.refuse()
+            found[cid] = manifest, text
+        return found
+
     def _load_grants(self):
         if self.grants_loaded:
             return
@@ -2471,7 +2499,7 @@ class OperationAuthorization:
         try:
             found = self.conn.execute("SELECT manifest_path FROM collections WHERE collection_id=?", (cid,)).fetchone()
             subject = None if found is None else next(
-                iter(subjects(self.conn, cid, self.logical_vault_id, identity=found[0])))
+                iter_subjects(self.conn, cid, self.logical_vault_id, identity=found[0]))
             self._load_grants()
         except (ValueError, TypeError, StopIteration, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):

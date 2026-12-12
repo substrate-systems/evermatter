@@ -198,6 +198,11 @@ def _field_spec(field_type: str | Mapping[str, Any], required: bool) -> dict[str
     return {**spec, **({"required": True} if required else {})}
 
 
+def storage_block(strategy: str) -> dict[str, Any]:
+    """The `storage` declaration of a new collection that keeps its rows under `strategy`."""
+    return {"strategy": strategy, "source": _ROWS_SOURCE, "format_version": collections.STORAGE_FORMAT_VERSION}
+
+
 def _minimal_front(
     title: str, collection_id: str, storage: str, natural_key: Sequence[str],
     fields: Mapping[str, str | Mapping[str, Any]], imports: Mapping[str, Any] | None = None,
@@ -211,7 +216,7 @@ def _minimal_front(
         "collection_version": collections.COLLECTION_VERSION,
         "schema_version": 1,
         "lifecycle": "active",
-        "storage": {"strategy": storage, "source": _ROWS_SOURCE, "format_version": collections.STORAGE_FORMAT_VERSION},
+        "storage": storage_block(storage),
         "item_schema": {
             "natural_key": list(natural_key),
             "fields": {name: _field_spec(field_type, name in natural_key) for name, field_type in fields.items()},

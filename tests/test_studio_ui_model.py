@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[1]
-MODEL = ROOT / "src/evermatter/studio/model.v2.js"
+MODEL = ROOT / "src/evermatter/studio/model.v3.js"
 STATE = ROOT / "src/evermatter/studio/state.v2.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
@@ -48,6 +48,7 @@ def test_worklist_model_preserves_server_order_filters_and_honest_counts() -> No
         filtered: visibleItems(report, 'relation_debt').map((item) => item.ref),
         categories: categoriesFor(report),
         status: reportStatus(report, visibleItems(report).length),
+        partialStatus: reportStatus({{total: null, truncated: null}}, 1),
       }}));
     """
 
@@ -68,6 +69,22 @@ def test_worklist_model_preserves_server_order_filters_and_honest_counts() -> No
     assert result["status"] == (
         "3 shown · 8 in this server view · 3 omitted by the requested limit · "
         "2 capped upstream"
+    )
+    assert result["partialStatus"] == "1 shown · total unknown"
+
+
+def test_held_pack_diff_preserves_both_versions_and_the_response_bound() -> None:
+    item = {"reasons": [{"meta": {"diff": {
+        "base_to_yours": {"lines": ["+Keep the local note."], "cut": 2},
+        "base_to_pack": {"lines": [], "cut": 0, "unreadable": "The kept source could not be read"},
+    }}}]}
+    source = f"""
+      import {{heldPackDiff}} from {MODEL.as_uri()!r};
+      console.log(JSON.stringify(heldPackDiff({json.dumps(item)})));
+    """
+    assert _node(source) == (
+        "Base to your version\n+Keep the local note.\n2 more lines omitted.\n\n"
+        "Base to pack version\nThe kept source could not be read"
     )
 
 

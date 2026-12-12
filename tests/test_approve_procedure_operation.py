@@ -306,6 +306,17 @@ def test_every_route_refuses_an_input_that_no_action_accepts(vault, capsys, argu
     assert not (vault / KB / "_Approvals").exists()
 
 
+@pytest.mark.parametrize("ref", ["Knowledge Base/Skills/reading/SKILL.md", "Skills/reading/SKILL", "SKILL.md"])
+def test_a_skill_page_path_is_refused_with_the_two_ways_to_switch_a_skill_off(ref) -> None:
+    """An agent that wants a skill off tries revoke with the page's path; the file name alone tells the refusal what to say."""
+    with pytest.raises(OpError) as refused:
+        procedure_approval_operation.check_arguments("revoke", ref, None)
+
+    assert refused.value.code == "APPROVE_PROCEDURE_INVALID"
+    assert "does not switch a skill off" in refused.value.message
+    assert "status whose class is not live" in refused.value.remediation and "pack.disable" in refused.value.remediation
+
+
 def test_the_shared_check_refuses_an_action_that_is_not_an_approval_action() -> None:
     with pytest.raises(OpError) as refused:
         procedure_approval_operation.check_arguments("bogus", None, None)

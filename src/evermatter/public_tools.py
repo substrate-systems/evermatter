@@ -1305,21 +1305,25 @@ REVIEW_QUEUES: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed queue
 class ListReviewItems(Wire):
     queue: Literal[*REVIEW_QUEUES] | None = Field(default=None, description="One queue; due items by default.")
     categories: list[str] | None = Field(default=None, description="Keep only these kinds of item.")
+    continuation: str | None = Field(default=None, description="Held packs only. Pass meta.continuation.")
     limit: int | None = None
 
 
 def _spell_review_queue(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     """The wire call of one review mode: the mode's queue name, and the limits the wire takes."""
     queue = next((name for name, mode in REVIEW_QUEUES.items() if mode == arguments.get("mode")), None)
-    if queue is None or set(arguments) - {"mode", "categories", "limit"}:
+    if "continuation" in arguments and queue != "due":
+        return None
+    if queue is None or set(arguments) - {"mode", "categories", "limit", "continuation"}:
         return None  # Another field means another operation: a meaning question names a path and a family.
     return _given({"queue": None if queue == "due" else queue, "categories": arguments.get("categories"),
-                   "limit": arguments.get("limit")})
+                   "limit": arguments.get("limit"), "continuation": arguments.get("continuation")})
 
 
 def _list_review_items(wire: dict[str, Any], ctx: Context) -> Translated:
     return "review_memory", {"mode": REVIEW_QUEUES[wire.get("queue") or "due"],
-                             **_given({"categories": wire.get("categories"), "limit": wire.get("limit")})}
+                             **_given({"categories": wire.get("categories"), "limit": wire.get("limit"),
+                                       "continuation": wire.get("continuation")})}
 
 
 Decision = Literal["accept", "dismiss", "snooze", "reopen", "competing", "settle"]

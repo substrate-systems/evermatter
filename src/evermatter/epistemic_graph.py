@@ -2976,6 +2976,36 @@ def _indexed_entity_name_spellings(conn: sqlite3.Connection) -> dict[str, frozen
     }
 
 
+def published_entity_name_index(
+    vault_root: Path, paths: Collection[str], types: entity_types.EntityTypeRegistry,
+) -> name_mentions.NameIndex | None:
+    """Read the name facts for the candidates a bounded lookup found."""
+    graph = EpistemicGraphIndex(vault_root)
+    conn = graph._open_read_snapshot(prove=False, live_only=True)
+    if conn is None:
+        return None
+    try:
+        # Every candidate is a node primary-key lookup in the published snapshot.
+        rows = conn.execute(
+            "SELECT path, json_extract(metadata, ?), json_extract(metadata, '$.entity_type_raw') "
+            "FROM "
+            f"{trusted_source(conn, 'graph_node_rows')} "
+            "WHERE node_key IN (SELECT value FROM json_each(?))",
+            (
+                f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}",
+                json.dumps([_file_key(path) for path in paths]),
+            ),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return name_mentions.index_spellings(
+        (path, json.loads(spellings)) for path, spellings, kind in rows
+        if spellings is not None and types.carries_self_mark(str(kind or ""))
+    )
+
+
 def _refresh_entity_name_spellings(
     root: Path,
     conn: sqlite3.Connection,

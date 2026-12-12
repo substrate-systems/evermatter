@@ -451,7 +451,11 @@ def _served_view(
     visible: Callable[[Mapping[str, Any]], bool] | None,
 ) -> dict[str, Any] | None:
     from . import review_state
-    from .vocabulary_notifications import origin_review_binding, origin_review_status, review_families
+    from .vocabulary_notifications import (
+        origin_review_binding,
+        origin_review_status,
+        review_families,
+    )
 
     dispositions = {}
     for family in review_families(str(view["family"]), str(view["signal"])):

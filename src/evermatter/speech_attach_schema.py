@@ -8,10 +8,10 @@ It also holds the schema of a track declaration, which `media.process` and `medi
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NotRequired
 
 from pydantic import ConfigDict, Field, StringConstraints
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from .speaker_names import MAX_NAME_CHARS
 from .speech_tracks import MAX_TRACKS

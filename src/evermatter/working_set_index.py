@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import logging
 import os
 import re
@@ -37,7 +38,7 @@ import time
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2860,6 +2861,52 @@ class WorkingSetIndex:
             for name, path in rows:
                 out.setdefault(str(name), []).append(str(path))
         return {name: tuple(paths) for name, paths in out.items()}
+
+    def paths_for_name_prefixes(
+        self, prefixes: Iterable[str], *, stamp: str, conventions_hash: str, limit: int,
+    ) -> tuple[set[str], bool]:
+        """Read bounded hints from one already published name map."""
+        paths: set[str] = set()
+        if not stamp or disabled() or not self.path.is_file():
+            return paths, False
+        try:
+            with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
+                conn.execute("BEGIN")
+                if conn.execute("SELECT value FROM index_meta WHERE key = 'freshness_key'").fetchone() != (stamp,):
+                    return paths, False
+                if conn.execute("SELECT value FROM meta WHERE key = 'conventions_hash'").fetchone() != (conventions_hash,):
+                    return paths, False
+                complete = True
+                # Seek exact names and names followed by whitespace, skipping paths and longer words.
+                # NFKC folds the other Unicode space characters to ASCII space.
+                bounds = [
+                    interval
+                    for prefix in sorted(prefixes)
+                    for interval in (
+                        (prefix, prefix + "!"),
+                        *((prefix + chr(mark), prefix + chr(mark + 1)) for mark in (0x85, 0x1680, 0x2028, 0x2029)),
+                    )
+                ]
+                for (encoded,) in conn.execute(
+                    """
+                    SELECT (
+                        SELECT json_group_array(path) FROM (
+                            SELECT path FROM page_names
+                            WHERE name >= json_extract(wanted.value, '$[0]')
+                              AND name < json_extract(wanted.value, '$[1]')
+                            LIMIT ?
+                        )
+                    )
+                    FROM json_each(?) AS wanted
+                    """,
+                    (limit + 1, json.dumps(bounds)),
+                ):
+                    rows = json.loads(encoded)
+                    complete = complete and len(rows) <= limit
+                    paths.update(rows[:limit])
+        except sqlite3.Error:
+            return set(), False
+        return paths, complete
 
     def anchors(self) -> tuple[AnchorRow, ...]:
         """Every anchor row, copy-on-write cached on the sidecar's write token."""

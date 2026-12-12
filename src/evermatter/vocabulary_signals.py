@@ -11,8 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import relation_registry
-from . import context_refs
+from . import context_refs, relation_registry
 from .vocabulary_workflow import (
     PROJECTION_STATUSES,
     REVIEW_NAMESPACE,

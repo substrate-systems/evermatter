@@ -45,8 +45,15 @@ from . import (
 )
 from .kbdir import managed_root, managed_root_label, outside_managed_root
 from .vault import (
-    FrontmatterError, MISSING_CONTENT_HASH, PathGuard, PathGuardError, PlannedWrite,
-    VAULT_SCAN_SKIP_DIRS, in_append_only_tree, post_commit_batch_fanout, read_frontmatter_header,
+    MISSING_CONTENT_HASH,
+    VAULT_SCAN_SKIP_DIRS,
+    FrontmatterError,
+    PathGuard,
+    PathGuardError,
+    PlannedWrite,
+    in_append_only_tree,
+    post_commit_batch_fanout,
+    read_frontmatter_header,
     read_guarded_text,
 )
 

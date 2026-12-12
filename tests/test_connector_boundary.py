@@ -88,6 +88,34 @@ def configured_boundary(vault, tmp_path, monkeypatch):
     return config, authenticate
 
 
+def test_a_scoped_owner_cannot_read_or_manage_whole_vault_packs(configured_boundary, vault):
+    from evermatter import attention, commands, knowledge_packs
+    from evermatter.cli_ops import OpError
+    from evermatter.domain_packs import held, pack_list, record
+    from evermatter.governance import raw_protection
+
+    with principal.library_scope():
+        stored = record.read(vault, "notes")
+        pack = record.PackRecord("notes", "1.0.0", record.INSTALLED, "", {}, [], "unused.zip")
+        pack.parts["notes"] = record.PartRecord("notes", "collection", record.CREATED, PUBLIC, held={"reason": "edited_by_you"})
+        stored.entry = pack
+        record.write(vault, stored)
+    selection = knowledge_packs.selected_pack_state(vault)
+    _, authenticate = configured_boundary
+    owner = authenticate("limited")
+
+    with principal.request_scope(owner):
+        assert raw_protection.has_unrestricted_access(vault, owner)
+        with pytest.raises(OpError) as refused:
+            commands.op_manage_packs(vault, action="preview", source={"zip": "Evidence/not-visible.zip"})
+        assert refused.value.code == "PACK_OWNER_ONLY"
+        assert not attention.attention(vault, categories=[held.CATEGORY]).items
+        with pytest.raises(ValueError, match="REVIEW_ITEM_NOT_FOUND"):
+            commands.op_review_item_context(vault, "evermatter://review/pack/notes/notes")
+        shown = pack_list.bootstrap_list(vault, selection, owner, selected_only=True)
+        assert all(item["kind"] != pack_list.DOMAIN for item in shown["packs"])
+
+
 @pytest.fixture
 def sources_inbox_writer(configured_boundary, vault):
     """`configured_boundary`, with `limited` also given an inbox under the Sources tree.

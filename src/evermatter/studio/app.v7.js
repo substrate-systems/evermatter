@@ -1,13 +1,14 @@
 import {ApiError, command, setStoredKey, storedKey} from "/studio/assets/api.v1.js";
 import {
   categoriesFor,
+  heldPackDiff,
   relationQueueModel,
   relationQueueStatus,
   reportStatus,
   sectionState,
   visibleItems,
   worklistFiltersVisible,
-} from "/studio/assets/model.v2.js";
+} from "/studio/assets/model.v3.js";
 import {readRoute, routePatch, writeRoute} from "/studio/assets/state.v2.js";
 import * as adoption from "/studio/assets/adoption.v1.js";
 
@@ -20,6 +21,7 @@ const workspaceError = byId("workspace-error");
 const dialog = byId("action-dialog");
 let route = readRoute();
 let report = null;
+let packPage = null;
 let context = null;
 let queue = null;
 let dialogAction = null;
@@ -125,6 +127,7 @@ function showAuth(error = null) {
 
 async function authenticate(key = "") {
   byId("auth-error").hidden = true;
+  packPage = null;
   try {
     // A cheap review_memory call is the shared auth probe for both views.
     const data = await command("review_memory", {mode: route.mode, state: route.state, limit: 50}, {key});
@@ -149,16 +152,21 @@ async function authenticate(key = "") {
   }
 }
 
-async function loadWorklist({focusRef = ""} = {}) {
+async function loadWorklist({focusRef = "", packs = null} = {}) {
+  byId("pack-pages").hidden = true;
+  packPage = packs;
   if (route.mode === "relation-queue") return loadRelationQueue();
   byId("relation-queue-panel").hidden = true;
   status.textContent = route.mode === "activation" ? "Measuring corpus activation…" : "Loading Inbox…";
   try {
-    report = await command("review_memory", {mode: route.mode, state: route.state, limit: 50});
+    const data = await command("review_memory", {mode: route.mode, state: route.state, limit: 50, ...packs});
+    if (packPage !== packs) return;
+    report = data;
     renderWorklist();
     if (route.ref) await restoreSelection();
     if (focusRef) focusItem(focusRef);
   } catch (error) {
+    if (packPage !== packs) return;
     if (error instanceof ApiError && (error.status === 401 || error.code === "REST_DISABLED")) {
       showAuth(error);
       return;
@@ -167,6 +175,27 @@ async function loadWorklist({focusRef = ""} = {}) {
     replaceChildren(reviewList);
     status.textContent = `Worklist unavailable: ${errorMessage(error)}`;
   }
+}
+
+function showPackPage(packs) {
+  route = routePatch(route, {ref: "", category: ""});
+  writeRoute(route, {replace: true});
+  replaceChildren(reviewList);
+  context = null;
+  workspaceError.hidden = true;
+  byId("workspace-content").hidden = true;
+  byId("workspace-empty").hidden = false;
+  return loadWorklist({packs});
+}
+
+function worklistStatus() {
+  const counts = reportStatus(report, visibleItems(report, route.category).length);
+  const category = report?.meta?.pack_worklist || packPage?.categories[0];
+  if (!category) return report?.note ? `${counts} · ${report.note}` : counts;
+  if (report.meta?.coverage?.[category] === "unknown") {
+    return `${counts} · Unreadable pack records. Restore from backup and refresh.`;
+  }
+  return counts;
 }
 
 function renderWorklist() {
@@ -181,17 +210,28 @@ function renderWorklist() {
   renderCategoryOptions();
   renderCoverage();
   const items = visibleItems(report, route.category);
-  status.textContent = reportStatus(report, items.length);
-  if (report?.note) status.textContent += ` · ${report.note}`;
+  status.textContent = worklistStatus();
+  const start = report?.meta?.pack_worklist;
+  byId("pack-pages").hidden = !packPage && !start;
+  byId("pack-back").hidden = !packPage;
+  byId("pack-next").hidden = !start && !report?.meta?.continuation;
+  byId("pack-next").textContent = start ? "Show held parts" : "Next pack page";
   replaceChildren(reviewList, items.map(renderReviewItem));
   if (!items.length) {
-    const empty = element("li", activation ? "No activation findings in this view." : "Nothing needs attention in this view.", "section-note empty");
+    const emptyText = report?.total == null ? "No items shown." :
+      activation ? "No activation findings in this view." : "Nothing needs attention in this view.";
+    const empty = element("li", emptyText, "section-note empty");
     reviewList.append(empty);
   }
 }
 
 function renderCategoryOptions() {
   const select = byId("category-filter");
+  select.disabled = Boolean(packPage);
+  if (packPage) {
+    replaceChildren(select, [new Option("Held pack parts", "")]);
+    return;
+  }
   const options = [new Option("All categories", "")];
   for (const category of categoriesFor(report)) options.push(new Option(label(category), category));
   replaceChildren(select, options);
@@ -240,6 +280,9 @@ function renderReviewItem(item) {
 
 async function selectItem(item, {push = true} = {}) {
   route = routePatch(route, {ref: item.ref});
+  // Every navigation replaces the route, even a return to the same ref with a new fingerprint.
+  const selection = route;
+  context = null;
   if (push) writeRoute(route);
   for (const card of document.querySelectorAll(".review-card")) {
     card.setAttribute("aria-current", String(card.dataset.ref === item.ref));
@@ -250,10 +293,13 @@ async function selectItem(item, {push = true} = {}) {
   workspaceError.textContent = "";
   status.textContent = "Loading bounded review context…";
   try {
-    context = await command("review_item_context", {ref: item.ref, expected_fingerprint: item.fingerprint});
+    const data = await command("review_item_context", {ref: item.ref, expected_fingerprint: item.fingerprint});
+    if (route !== selection) return;
+    context = data;
     renderContext(context);
-    status.textContent = reportStatus(report, visibleItems(report, route.category).length);
+    status.textContent = worklistStatus();
   } catch (error) {
+    if (route !== selection) return;
     if (error instanceof ApiError && error.code === "REVIEW_ITEM_CHANGED") {
       route = routePatch(route, {ref: ""});
       writeRoute(route, {replace: true});
@@ -273,7 +319,7 @@ async function restoreSelection() {
     writeRoute(route, {replace: true});
     byId("workspace-content").hidden = true;
     byId("workspace-empty").hidden = false;
-    status.textContent = `${reportStatus(report, visibleItems(report, route.category).length)} · Prior selection is no longer in this view.`;
+    status.textContent = `${worklistStatus()} · Prior selection is no longer in this view.`;
     return;
   }
   await selectItem(item, {push: false});
@@ -282,22 +328,25 @@ async function restoreSelection() {
 function renderContext(data) {
   const item = data.item || {};
   const target = data.target || {};
+  const packDiff = heldPackDiff(item);
   byId("item-state").textContent = `State: ${label(item.state)}`;
-  byId("item-title").textContent = target.title || target.path || "Review item";
+  byId("item-title").textContent = target.title || target.path || item.path || "Review item";
   byId("item-path").textContent = target.ref ? `${target.path} · ${target.ref}` : target.path || "";
   replaceChildren(byId("item-reasons"), (item.reasons || []).map((reason) => {
     const node = element("div", reason.detail || label(reason.category), "reason");
     if (reason.category) node.prepend(element("strong", `${label(reason.category)} · `));
     return node;
   }));
-  byId("target-body").textContent = target.body || "No readable body was returned.";
+  byId("target-heading").textContent = packDiff ? "Pack changes" : "Target";
+  byId("target-body").textContent = packDiff || target.body || "No readable body was returned.";
+  for (const control of document.querySelectorAll("[data-page-context]")) control.hidden = Boolean(packDiff);
   if (target.body_truncated) byId("target-body").append("\n\nTarget body was truncated by the requested bound.");
   renderRelated(data.related);
   renderProvenance(data.provenance);
   renderGraph(data.graph);
   renderHistory(data.history);
   renderEvolution(data.evolution);
-  setPanel(route.panel);
+  setPanel(packDiff ? "context" : route.panel);
   byId("workspace-empty").hidden = true;
   byId("workspace-content").hidden = false;
   byId("workspace").focus();
@@ -409,11 +458,13 @@ function focusItem(ref) {
 
 function openTriage(action) {
   if (!context) return;
-  dialogAction = {kind: "triage", action};
-  restoreRef = context.item.ref;
+  const {ref, fingerprint} = context.item;
+  dialogAction = {kind: "triage", action, target: {ref, expected_fingerprint: fingerprint}};
+  restoreRef = ref;
   byId("dialog-kicker").textContent = "Governed triage";
   byId("dialog-title").textContent = `${label(action)} this review signal?`;
-  byId("dialog-description").textContent = `${context.target.title || context.target.path} · ${context.item.ref}`;
+  const target = context.target?.title || context.target?.path || context.item.path;
+  byId("dialog-description").textContent = target ? `${target} · ${ref}` : ref;
   const fields = [];
   if (action === "snooze") {
     const labelNode = element("label", "Snooze through");
@@ -448,7 +499,7 @@ function inputField(labelText, name, value = "", {required = false, multiline = 
 }
 
 async function openProposal(kind) {
-  if (!context) return;
+  if (!context?.target?.path) return;
   restoreRef = context.item.ref;
   workspaceError.hidden = true;
   byId("dialog-error").hidden = true;
@@ -547,7 +598,7 @@ function prepareReplacePreview() {
 async function submitDialog(event) {
   event.preventDefault();
   if (!dialogAction) return;
-  if (dialogAction.kind === "triage") await submitTriage();
+  if (dialogAction.kind === "triage") return submitTriage();
   if (dialogAction.kind === "relation") await submitRelation();
   if (dialogAction.kind === "relation-accept") await submitRelationAccept();
   if (dialogAction.kind === "relation-choose") await submitRelationChoose();
@@ -557,17 +608,17 @@ async function submitDialog(event) {
 }
 
 async function submitTriage() {
+  const {target, action} = dialogAction;
   const confirm = byId("dialog-confirm");
   confirm.disabled = true;
   const data = new FormData(byId("dialog-form"));
   try {
-    await command("review_item_context", {ref: context.item.ref, expected_fingerprint: context.item.fingerprint});
+    await command("review_item_context", target);
     await command("triage_memory", {
-      ref: context.item.ref,
-      action: dialogAction.action,
+      ...target,
+      action,
       until: data.get("until") || null,
       why: data.get("why") || null,
-      expected_fingerprint: context.item.fingerprint,
     });
     dialog.close();
     context = null;
@@ -575,7 +626,7 @@ async function submitTriage() {
     writeRoute(route, {replace: true});
     byId("workspace-content").hidden = true;
     byId("workspace-empty").hidden = false;
-    await loadWorklist({focusRef: restoreRef});
+    await loadWorklist({focusRef: target.ref, packs: packPage});
   } catch (error) {
     if (error instanceof ApiError && error.code === "REVIEW_ITEM_CHANGED") {
       showError(byId("dialog-error"), new ApiError("The review signal changed. Nothing was written; refresh and inspect the current context."));
@@ -968,7 +1019,12 @@ function wireEvents() {
     authenticate(byId("api-key").value);
   });
   byId("access-connect").addEventListener("click", () => authenticate(""));
-  byId("refresh").addEventListener("click", () => loadWorklist({focusRef: route.ref}));
+  byId("refresh").addEventListener("click", () => loadWorklist({focusRef: route.ref, packs: packPage}));
+  byId("pack-back").addEventListener("click", () => showPackPage(null));
+  byId("pack-next").addEventListener("click", () => {
+    const {pack_worklist, continuation} = report.meta;
+    return showPackPage(pack_worklist ? {categories: [pack_worklist]} : {...packPage, continuation});
+  });
   for (const tab of document.querySelectorAll("[data-mode]")) {
     tab.addEventListener("click", async () => {
       route = routePatch(route, {mode: tab.dataset.mode, category: "", ref: ""});

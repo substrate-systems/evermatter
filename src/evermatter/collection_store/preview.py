@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache, wraps
@@ -838,6 +838,44 @@ def read_keyed_row(vault_root: Path, collection: str, item_key: str, *, profile:
         return False, None
     with ownership.read_scope(vault_root, finalize=True), writer.read_snapshot():
         return read(writer, collection, item_key, profile=profile, columns=columns)
+
+
+def review_manifest(root: Path, proof, identity: str, *, limit: int):
+    """Read the current declaration even when the owner opens a review outside the store thread."""
+    if bound_writer(root) is not None:
+        return export_manifests(root, proof, [identity], limit=limit)[identity]
+    from . import capability, governance, ownership
+
+    # A projected file can lag the revision or carry a pending edit. Compare only the released canonical bytes.
+    with ownership.read_snapshot(root) as (conn, current):
+        if identity not in current.admitted:
+            raise ownership.unavailable()
+        with closing(governance.OperationAuthorization(root, conn, mutation=False, ownership_proof=current)) as operation:
+            manifest, text = operation.released_manifests([identity], store_id=current.marker["store_id"], limit=limit)[identity]
+            if not capability.summary_route_open(root, manifest):
+                raise ownership.unavailable()
+            return manifest, text
+
+
+def export_manifests(vault_root, proof, collection_ids, *, limit):
+    """Use the same ownership proof for selection and the capability check of each released manifest."""
+    if not collection_ids:
+        return {}
+    binding = _BOUND.get()
+    writer = bound_writer(vault_root)
+    if writer is None or binding is None:
+        raise CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", UNSERVED)
+
+    def prove():
+        return proof
+
+    for cid in collection_ids:
+        if selected_writer(vault_root, cid, prove=prove) is None:
+            raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    found = writer.manifests_for_export(collection_ids, store_id=proof.marker["store_id"], limit=limit)
+    for cid, (manifest, _) in found.items():
+        _dispatch_arguments(vault_root, binding, "manifest_text", {"collection": cid}, prove, released_manifest=manifest)
+    return found
 
 
 def dispatch(

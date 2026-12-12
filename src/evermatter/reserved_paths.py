@@ -2629,13 +2629,16 @@ def publish_generic_bytes(
     expected_identity: held_fs.StableIdentity | None,
     expected_sha256: str | None = None,
     identities: IdentityCatalogue | None = None,
+    before_install: Callable[[], None] | None = None,
+    exact_leaf: bool = False,
 ) -> held_fs.StableIdentity:
-    """Publish one ordinary file through a retained parent and exact leaf CAS.
+    """Publish one ordinary file through a retained parent and leaf CAS.
 
     ``expected_identity=None`` is create-only.  Callers replacing a file must
     first acquire it through :func:`inspect_generic_file` and provide that
-    exact identity; an appearance, disappearance, alias, or link-count change
-    between planning and publication is refused.
+    exact identity. With ``exact_leaf``, replacement also requires the stored
+    name to match the requested leaf, even where lookups ignore case. The
+    name and identity are checked again after the publication fence.
     """
 
     if not isinstance(data, bytes):
@@ -2662,26 +2665,40 @@ def publish_generic_bytes(
                 raise ReservedPathLeafError(code)
             with parent_result.require() as parent:
                 _refuse_private_identity(parent.identity, current)
-                _require_current_generic_directory(filesystem, parent)
-                existing = filesystem.file(parent, leaf)
-                if existing.ok:
-                    with existing.require() as file:
-                        _refuse_private_identity(file.identity, current)
-                        if (
-                            expected_identity is None
-                            or file.identity != expected_identity
-                        ):
-                            raise ReservedPathLeafError("IDENTITY_CHANGED")
-                elif existing.error is None or existing.error.code != "MISSING":
-                    code = (
-                        existing.error.code
-                        if existing.error is not None
-                        else "IO_REFUSED"
-                    )
-                    raise ReservedPathLeafError(code)
-                elif expected_identity is not None:
-                    raise ReservedPathLeafError("IDENTITY_CHANGED")
 
+                def check_destination() -> None:
+                    _require_current_generic_directory(filesystem, parent)
+                    existing = filesystem.file(parent, leaf)
+                    if existing.ok:
+                        with existing.require() as file:
+                            _refuse_private_identity(file.identity, current)
+                            if file.identity != expected_identity:
+                                raise ReservedPathLeafError("IDENTITY_CHANGED")
+                            if exact_leaf:
+                                observed = filesystem.relative_spelling(file)
+                                if not observed.ok:
+                                    code = observed.error.code if observed.error is not None else "IO_REFUSED"
+                                    raise ReservedPathLeafError(code)
+                                if observed.require().rpartition("/")[2] != leaf:
+                                    raise ReservedPathLeafError("DESTINATION_ALIAS")
+                    elif existing.error is None or existing.error.code != "MISSING":
+                        code = existing.error.code if existing.error is not None else "IO_REFUSED"
+                        raise ReservedPathLeafError(code)
+                    elif expected_identity is not None:
+                        raise ReservedPathLeafError("IDENTITY_CHANGED")
+
+                def fence_and_check_destination() -> None:
+                    if before_install is not None:
+                        before_install()
+                    try:
+                        check_destination()
+                    except ReservedPathLeafError as error:
+                        if error.code == "DESTINATION_ALIAS":
+                            raise
+                        # The native install has yet to run, so report a definite refusal.
+                        raise ReservedPathLeafError("DESTINATION_CHANGED") from error
+
+                check_destination()
                 _require_current_generic_directory(filesystem, parent)
                 published = held_fs.publish_bytes(
                     filesystem,
@@ -2690,6 +2707,7 @@ def publish_generic_bytes(
                     data,
                     expected_identity=expected_identity,
                     expected_sha256=expected_sha256,
+                    before_install=fence_and_check_destination if exact_leaf else before_install,
                 )
                 if not published.ok:
                     code = (

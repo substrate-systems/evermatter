@@ -1,0 +1,17 @@
+pack_format: 1
+id: reading-list
+version: 1.0.0
+title: Reading list
+description: Track the books you read, your reading sessions and what you thought of each book.
+parts:
+  - {id: books, kind: collection, file: collections/books.md, path: Records/Reading/Books}
+  - {id: sessions, kind: collection, file: collections/sessions.md, path: Records/Reading/Sessions}
+  - {id: opinions, kind: collection, file: collections/opinions.md, path: Records/Reading/Opinions}
+  - {id: reading, kind: skill, file: skills/reading/SKILL.md, path: Skills/reading-list}
+  - {id: relations, kind: vocabulary, registry: relations, file: vocabulary/relations.yaml}
+capabilities:
+  - id: reading-history
+    description: An e-reader or library service that reports what you read.
+    optional: true
+    used_by: [reading]
+    without_it: Reading sessions come only from what you tell the assistant.

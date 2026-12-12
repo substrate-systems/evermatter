@@ -23,6 +23,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input, OptionList, Static
 
+from ...domain_packs import HOLD_REVIEW_CATEGORY
 from ..backend import BackendError
 from ..format import fit, truncate_path, wrap
 from ..theme import Skin
@@ -169,6 +170,18 @@ def context_lines(item: dict, context: dict, skin: Skin, budget: int) -> Text:
     if measured:
         field("measured", measured[:10])
 
+    detail_item = context.get("item") or {}
+    reasons = detail_item.get("reasons") or []
+    pack_diff = next((diff for reason in reasons if (diff := (reason.get("meta") or {}).get("diff"))), None)
+    if pack_diff:
+        for key, label in (("base_to_yours", "your diff"), ("base_to_pack", "pack diff")):
+            side = pack_diff[key]
+            lines = [side["unreadable"]] if side.get("unreadable") else list(side["lines"]) or ["No changes."]
+            if side["cut"]:
+                lines.append(f"{side['cut']} more lines omitted.")
+            for index, line in enumerate(lines):
+                prose(label if index == 0 else "", line)
+
     text.append(skin.g("hrule") * max(8, min(budget, 52)), style=skin.dim)
     text.append("\n")
     prose(
@@ -176,11 +189,13 @@ def context_lines(item: dict, context: dict, skin: Skin, budget: int) -> Text:
         f"d dismiss {skin.g('bullet')} s snooze — bound to the fingerprint",
         style_value=skin.secondary,
     )
-    prose(
-        "studio",
-        f"supersede or reconcile {skin.g('arrow')} evermatter --transport http, then /studio/",
-        style_value=skin.secondary,
-    )
+    # A held pack item's proposed_fix is the agent's call recipe; a screen shows labels and numbers, so it never prints it.
+    if not pack_diff:
+        prose(
+            "studio",
+            f"supersede or reconcile {skin.g('arrow')} evermatter --transport http, then /studio/",
+            style_value=skin.secondary,
+        )
     return text
 
 
@@ -261,6 +276,7 @@ class ReviewScreen(EvermatterScreen):
         Binding("s", "triage('snooze')", "snooze"),
         Binding("o", "triage('reopen')", "reopen"),
         Binding("v", "cycle_state", "view"),
+        Binding("n", "pack_page", "show held parts or next pack page"),
     ]
 
     def __init__(self) -> None:
@@ -269,6 +285,8 @@ class ReviewScreen(EvermatterScreen):
         self._state_view = "open"
         self._triaged: dict[str, str] = {}
         self._payload: dict = {}
+        self._pack_category: str | None = None
+        self._pack_action = ""
 
     def compose(self) -> ComposeResult:
         yield AppHeader(self.SCREEN_TITLE)
@@ -297,16 +315,31 @@ class ReviewScreen(EvermatterScreen):
         self.refresh_data()
 
     # ------------------------------------------------------------------ #
-    def refresh_data(self) -> None:
+    def action_pack_page(self) -> None:
+        meta = self._payload.get("meta") or {}
+        if category := meta.get("pack_worklist"):
+            self.refresh_data(category)
+        elif self._pack_category and meta.get("continuation"):
+            self.refresh_data(self._pack_category, meta["continuation"])
+
+    def refresh_data(self, category: str | None = None, continuation: str | None = None) -> None:
         backend = self.app.backend
         skin = self.app.skin
+        self._pack_category = category
+        self._payload = {}
+        self._items = []
+        self.supersede("review-context")
+        self.query_one("#review-list", BarOptionList).display = False
+        self._show_detail(None)
         self.query_one("#review-recovery", RecoveryPanel).hide()
         self.query_one("#review-view", Static).update(
             Text(f"  {skin.g('working')} measuring the queue", style=skin.dim)
         )
         state = self._state_view
         self.run_backend(
-            lambda: backend.attention(limit=50, state=state),
+            lambda: backend.attention(
+                limit=50, state=state, categories=[category] if category else None, continuation=continuation,
+            ),
             self._on_queue,
             self._on_error,
             group="review-load",
@@ -321,8 +354,8 @@ class ReviewScreen(EvermatterScreen):
         skin = self.app.skin
         budget = self.content_budget()
         shown = self._payload.get("shown", len(self._items))
-        total = self._payload.get("total", len(self._items))
-        detail = f"{shown} of {total} shown"
+        total = self._payload.get("total")
+        detail = f"{shown} shown, total unknown" if total is None else f"{shown} of {total} shown"
         if self._triaged:
             detail += f" {skin.g('bullet')} {len(self._triaged)} triaged this session"
         line = Text(no_wrap=True)
@@ -334,11 +367,23 @@ class ReviewScreen(EvermatterScreen):
         line.append(right, style=skin.dim)
         block = Text("  ")
         block.append_text(line)
+        meta = self._payload.get("meta") or {}
+        if (meta.get("coverage") or {}).get(HOLD_REVIEW_CATEGORY) == "unknown":
+            block.append("\n  Unreadable pack records. Restore from backup and refresh.", style=skin.warn)
+        actions = []
+        if self._pack_category:
+            actions.extend(["held parts", "u back to queue"])
+        if self._pack_action:
+            actions.append(f"n {self._pack_action.lower()}")
+        if actions:
+            block.append("\n  " + f" {skin.g('bullet')} ".join(actions), style=skin.secondary)
         self.query_one("#review-view", Static).update(block)
 
     def _on_queue(self, payload: dict) -> None:
         self._payload = payload
         self._items = list(payload.get("items") or [])
+        meta = payload.get("meta") or {}
+        self._pack_action = "Show held parts" if meta.get("pack_worklist") else "Next pack page" if meta.get("continuation") else ""
         self._render_view_line()
         options = self.query_one("#review-list", BarOptionList)
         recovery = self.query_one("#review-recovery", RecoveryPanel)
@@ -352,13 +397,16 @@ class ReviewScreen(EvermatterScreen):
             self.set_footer(list(self.FOOTER_KEYS))
         else:
             options.display = False
+            partial = payload.get("total") is None
+            actions = [("packs", self._pack_action, "")] if self._pack_action else []
             recovery.show(
-                state="ok",
-                word="clear",
-                what="nothing needs attention",
-                facts=wrap(EMPTY_DOCTRINE, budget - 3),
+                state="warn" if partial else "ok",
+                word="incomplete" if partial else "clear",
+                what="no review items shown" if partial else "nothing needs attention",
+                facts=[] if partial else wrap(EMPTY_DOCTRINE, budget - 3),
                 options=[
-                    ("refresh", "Re-measure now", "u does the same thing"),
+                    *actions,
+                    ("refresh", "Back to queue" if self._pack_category else "Re-measure now", "u does the same thing"),
                     ("cycle", "Show snoozed and dismissed items", "v cycles the view"),
                 ],
                 budget=budget,
@@ -385,6 +433,8 @@ class ReviewScreen(EvermatterScreen):
         event.stop()
         if event.action == "refresh":
             self.refresh_data()
+        elif event.action == "packs":
+            self.action_pack_page()
         elif event.action == "cycle":
             self.action_cycle_state()
         elif event.action == "status":

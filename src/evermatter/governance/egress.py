@@ -2307,6 +2307,13 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
     return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
 
 
+def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
+    """Whether `who` may read the files a domain pack operation keeps; only whole-corpus access may (design D11)."""
+    from ..domain_packs import record as pack_record
+
+    return not pack_record.is_pack_state_path(path) or unrestricted_content_access(vault_root, who)
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
@@ -2314,6 +2321,8 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
+        return False
+    if not _pack_state_permitted(vault_root, path, who):
         return False
     with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
         if snapshot is None and artifact_copy is None and not derived:
@@ -2882,7 +2891,8 @@ def _decide_path(
                 return None
     if live_content_hash is None and authorization_context is not None:
         try:
-            live_content_hash = hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
+            grant_bytes = page_snapshot if page_snapshot is not None else _page_bytes(vault_root, rel_path)
+            live_content_hash = hashlib.sha256(grant_bytes).hexdigest()
         except OSError:
             return None
 
@@ -7765,6 +7775,8 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Owner-only face operations: the leaf refuses every caller without unrestricted
         # content authority before it reads anything, so no path it names is withheld from its caller.
         "manage_faces",
+        # Owner-only pack operations: the leaf refuses every caller without unrestricted content authority before it reads anything.
+        "manage_packs",
         "process_media",
         "transfer_artifact",
         "adopt_vault",
@@ -7907,6 +7919,15 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "set": "mutation",
         "name": "mutation",
         "delete": "mutation",
+    },
+    ("manage_packs", "action"): {
+        "list": "structure",
+        "preview": "structure",
+        "install": "mutation",
+        "upgrade": "mutation",
+        "disable": "mutation",
+        "enable": "mutation",
+        "export": "mutation",
     },
     ("configure_memory", "action"): {
         "inspect": "structure",
@@ -8447,6 +8468,7 @@ def release_level_for(
     policy: Policy | None = None,
     tombstones: frozenset[str] | None = None,
     page_snapshot: bytes | None = None,
+    require_unstripped: bool = False,
 ) -> int | None:
     """The disclosure ceiling for one item, or `None` when it cannot be decided.
 
@@ -8458,6 +8480,8 @@ def release_level_for(
 
     `record=False` decides without leaving a release receipt, for a caller that only asks what it
     may show and hands nothing from the item itself to anyone.
+
+    Whole-document consumers can require an unstripped decision on the very bytes they retained.
     """
     vault_root = Path(vault_root)
     if (lifecycle.is_tombstoned(vault_root, rel_path) if tombstones is None
@@ -8496,6 +8520,8 @@ def release_level_for(
         page_snapshot=page_snapshot,
     )
     level = None if decision is None else decision.level
+    if require_unstripped and decision is not None and decision.release_strip:
+        level = DISCLOSURE_MIN
     if not record:
         return level
     _outcome_for_decision(
@@ -11285,6 +11311,11 @@ def _reconcile_attention_counts(payload: Any) -> Any:
         if isinstance(state, str):
             states[state] = states.get(state, 0) + 1
     out = dict(payload)
+    if payload["total"] is None:
+        # A filtered partial queue still has unseen candidates. Keep its missing totals and its coverage note.
+        out["shown"] = len(items)
+        out["summary"] = {key: count for key, count in summary.items() if key in (payload.get("summary") or {})}
+        return out
     out.update(
         {
             "summary": summary,

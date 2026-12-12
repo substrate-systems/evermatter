@@ -17,7 +17,7 @@ import threading
 import unicodedata
 from bisect import bisect_right
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -204,16 +204,31 @@ def candidate_terms(body: str, *, regions: ProseRegions | None = None) -> str:
         words = _visible_words(body, (regions if regions is not None else prose_regions(body)).mask)
     except markdown_regions.MarkdownPositionError:
         return ""
-    separated = _dash_words(body, words)
-    terms: set[str] = set()
-    for word in {body[start:end] for start, end in (*words, *separated)}:
+    return " ".join(sorted({
+        _candidate_term(part)
+        for word in _lookup_words(body, words)
+        for part in entity_recurrence.identity_key(word).split()
+    }))
+
+
+def lookup_words(text: str) -> Iterator[str]:
+    """Spellings that could start a name. The matcher's exact pass decides which names occur."""
+    yield from _lookup_words(text, _visible_words(text, ()))
+
+
+def _lookup_words(text: str, words: Sequence[Span]) -> Iterator[str]:
+    separated = _dash_words(text, words)
+    seen: set[str] = set()
+    for start, end in (*words, *separated):
+        word = text[start:end]
+        if word in seen:
+            continue
+        seen.add(word)
         trails = _trims(word, trailing=True)
         for lead in _trims(word):
             for trail in trails:
                 if lead + trail < len(word):
-                    key = entity_recurrence.identity_key(word[lead:len(word) - trail])
-                    terms.update(_candidate_term(part) for part in key.split())
-    return " ".join(sorted(terms))
+                    yield word[lead:len(word) - trail]
 
 
 #: Pages whose prose regions stay cached, so that the lexical rows, the name-candidate check and

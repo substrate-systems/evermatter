@@ -1110,6 +1110,15 @@ def test_simple_maintain_reconcile_forwards_the_graph_reset_flag(
         main_module._simple_maintain_main(["--rebuild-graph"])
 
 
+def test_partial_review_human_output_shows_unknown_total(capsys) -> None:
+    from evermatter import __main__ as main_module
+
+    main_module._print_review_human({"items": [], "shown": 0, "total": None, "truncated": None, "note": "More items remain."})
+    output = capsys.readouterr().out
+    assert "0 shown, total unknown" in output and "More items remain." in output
+    assert "Nothing needs attention" not in output
+
+
 def test_simple_review_human_output_and_triage(vault: Path, capsys) -> None:
     code, out, err = _run(["review", "--limit", "1"], capsys)
     assert code == 0, err

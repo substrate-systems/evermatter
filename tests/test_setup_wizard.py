@@ -37,6 +37,7 @@ from evermatter.__main__ import main
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability
 from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.domain_packs import record
 from evermatter.vault import read_guarded_text
 from evermatter.vault_store import default_migration, read
 from evermatter.vault_store import mode as store_mode
@@ -473,6 +474,39 @@ def test_interactive_setup_can_select_multiple_packs(tmp_path: Path) -> None:
     assert selected["selected_pack_ids"] == ["technical", "creative"]
     assert "Choose starter knowledge packs" in "\n".join(lines)
     assert "Selected packs: Technical, Creative" in "\n".join(lines)
+
+
+def test_setup_lists_an_installed_domain_pack_beside_the_guidance_packs_and_leaves_it_alone(tmp_path: Path, monkeypatch) -> None:
+    vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    # A pack can only be installed into a vault that setup has already prepared.
+    assert _setup(vault, home, Recorder())[0] == 0
+    monkeypatch.setattr(record, "PAGE_SIZE", 1)
+    before = {}
+    for key, dropped in (("reading-list", None), ("reading-log", "install")):
+        held = record.read(vault, key)
+        held.entry = record.PackRecord(
+            id=key, version="1.0.0", state=record.DISABLED, plan_id="p" * 64, plan={"parts": []},
+            capabilities=[], source=record.source_rel(key, "1.0.0"), dropped=dropped,
+        )
+        record.write(vault, held)
+        path = vault / record.record_rel(key)
+        before[path] = path.read_bytes()
+    answers = iter([">", "technical", "n"])
+    lines: list[str] = []
+
+    code = setup_wizard.run_setup(
+        vault=str(vault), yes=False, profile="lean", with_hooks=False, skip_claude_register=True, scope="user",
+        learning_instruction=False, input_fn=lambda prompt="": next(answers), run_fn=Recorder(), which_fn=lambda name: None,
+        home=home, codex_home=tmp_path / "codex", environ={}, project_dir=tmp_path,
+        persist_profile_fn=lambda _profile: None, print_fn=lines.append,
+    )
+
+    assert code == 0
+    output = "\n".join(lines)
+    assert "1 shown · total unknown · > next page" in output and "pack.list" not in output
+    assert "reading-list 1.0.0 - domain pack, disabled" in output
+    assert "reading-log 1.0.0 - domain pack, disabled, incomplete install" in output
+    assert all(path.read_bytes() == data for path, data in before.items())
 
 
 def _start_registered_server(registration_env: dict[str, str], shell: dict[str, str]):

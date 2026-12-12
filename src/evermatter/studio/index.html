@@ -68,6 +68,10 @@
           <select id="category-filter" name="category"><option value="">All categories</option></select>
         </form>
         <p id="worklist-status" class="status" role="status">Waiting to connect.</p>
+        <div id="pack-pages" class="actions" hidden>
+          <button type="button" class="secondary" id="pack-back">Back to inbox</button>
+          <button type="button" id="pack-next"></button>
+        </div>
         <dl id="coverage" class="coverage" hidden></dl>
         <ol id="review-list" class="review-list" aria-label="Review items"></ol>
       </aside>
@@ -88,21 +92,21 @@
               <button type="button" data-triage="dismiss">Dismiss</button>
               <button type="button" data-triage="snooze">Snooze</button>
               <button type="button" data-triage="reopen">Reopen</button>
-              <button type="button" data-proposal="relation">Suggest relation</button>
-              <button type="button" data-proposal="compile">Compile source</button>
-              <button type="button" data-proposal="replace">Replace conclusion</button>
+              <button type="button" data-proposal="relation" data-page-context>Suggest relation</button>
+              <button type="button" data-proposal="compile" data-page-context>Compile source</button>
+              <button type="button" data-proposal="replace" data-page-context>Replace conclusion</button>
             </div>
           </header>
-          <nav class="workspace-tabs" aria-label="Review context">
+          <nav class="workspace-tabs" aria-label="Review context" data-page-context>
             <button type="button" data-panel="context" aria-pressed="true">Context</button>
             <button type="button" data-panel="evolution" aria-pressed="false">Evolution</button>
           </nav>
           <div id="context-panel">
             <section aria-labelledby="target-heading"><h3 id="target-heading">Target</h3><pre id="target-body" class="note-body"></pre></section>
-            <section aria-labelledby="related-heading"><h3 id="related-heading">Related pages</h3><div id="related-pages"></div></section>
-            <section aria-labelledby="evidence-heading"><h3 id="evidence-heading">Provenance and evidence</h3><div id="evidence"></div></section>
-            <section aria-labelledby="graph-heading"><h3 id="graph-heading">Graph neighborhood</h3><div id="graph"></div></section>
-            <section aria-labelledby="history-heading"><h3 id="history-heading">Recorded history</h3><div id="history"></div></section>
+            <section aria-labelledby="related-heading" data-page-context><h3 id="related-heading">Related pages</h3><div id="related-pages"></div></section>
+            <section aria-labelledby="evidence-heading" data-page-context><h3 id="evidence-heading">Provenance and evidence</h3><div id="evidence"></div></section>
+            <section aria-labelledby="graph-heading" data-page-context><h3 id="graph-heading">Graph neighborhood</h3><div id="graph"></div></section>
+            <section aria-labelledby="history-heading" data-page-context><h3 id="history-heading">Recorded history</h3><div id="history"></div></section>
           </div>
           <section id="evolution-panel" hidden aria-labelledby="evolution-heading">
             <h3 id="evolution-heading">Recorded belief evolution</h3>
@@ -304,6 +308,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="/studio/assets/app.v6.js"></script>
+  <script type="module" src="/studio/assets/app.v7.js"></script>
 </body>
 </html>

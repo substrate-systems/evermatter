@@ -16,7 +16,15 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import fold_leaf, move_file, page_fields, path_mentions, pointer_write, semantic_writes, vault
+from . import (
+    fold_leaf,
+    move_file,
+    page_fields,
+    path_mentions,
+    pointer_write,
+    semantic_writes,
+    vault,
+)
 from .semantic_writes import rewrite_wikilinks_for_move
 
 #: The call a refusal names as the one whose approval covers the repoints: the plan approval.

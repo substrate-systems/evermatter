@@ -9168,15 +9168,19 @@ def _format_yaml_line(key: str, value: Any) -> str:
     return f"{key}: {_yaml_scalar(value)}"
 
 
+def scalar_loader(text: str) -> type:
+    """The loader that ``yaml_scalar`` reads a string with, so a check of what that read builds uses the same parser."""
+    # libyaml accepts tabs in plain scalars that the Python parser rejects.
+    # Keep the existing quoting for those strings and reuse the hot loader
+    # everywhere else, without retaining any rendered text.
+    return yaml.SafeLoader if "\t" in text else _YAML_SAFE_LOADER
+
+
 def yaml_scalar(value: Any) -> str:
     """Render a scalar, quoting if it contains YAML-special chars."""
     s = str(value)
     try:
-        # libyaml accepts tabs in plain scalars that the Python parser rejects.
-        # Keep the existing quoting for those strings and reuse the hot loader
-        # everywhere else, without retaining any rendered text.
-        loader = yaml.SafeLoader if "\t" in s else _YAML_SAFE_LOADER
-        parsed = yaml.load(s, Loader=loader)  # noqa: S506 - safe schema only
+        parsed = yaml.load(s, Loader=scalar_loader(s))  # noqa: S506 - safe schema only
     except (yaml.YAMLError, UnicodeError):
         parsed = None
     needs_quote = (

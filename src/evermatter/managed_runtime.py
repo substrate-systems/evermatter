@@ -67,7 +67,9 @@ def launcher_expected_placement(runtime: Path) -> tuple[Path, Path] | None:
 
 def runtime_dir(unit: Path | None = None) -> Path | None:
     """The runtime directory the managed unit passes its supervisor, or None when there is no such unit."""
-    from .env_compat import is_module_command  # not at module level: service-transition-receipt.py runs this file standalone (runpy)
+    from .env_compat import (
+        is_module_command,  # not at module level: service-transition-receipt.py runs this file standalone (runpy)
+    )
 
     try:
         text = (unit or default_unit_path()).read_text(encoding="utf-8")

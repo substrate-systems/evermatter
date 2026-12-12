@@ -378,7 +378,7 @@ class CollectionWriter:
         if manifest.derived:
             raise timeline.unavailable() if timeline_given else derived_rows.refused(action)
 
-    def _collection_manifest(self, row):
+    def _collection_manifest(self, row, *, text: str | None = None):
         self._require_operation_context()
         cache = self.handle.release_cache
         cache.check()
@@ -387,10 +387,11 @@ class CollectionWriter:
         if key in cache.contracts:
             manifest, declared = cache.contracts[key]
             return replace(manifest, audit_head=row["audit_head"], item_key_scheme=row["item_key_scheme"]), declared
-        text = self.connection.execute(
-            "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
-            (row["collection_id"], row["manifest_version"]),
-        ).fetchone()[0]
+        if text is None:
+            text = self.connection.execute(
+                "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+                (row["collection_id"], row["manifest_version"]),
+            ).fetchone()[0]
         # Canonical reconstruction cannot re-enter the release check that needs this manifest.
         manifest = collections.parse_manifest_bytes(
             self.root, row["manifest_path"], text.encode(),
@@ -3799,6 +3800,11 @@ class CollectionWriter:
                 (row["collection_id"], row["manifest_version"]),
             ).fetchone()
             return current, text
+
+    def manifests_for_export(self, collection_ids, *, store_id, limit: int):
+        """Read the selected declarations under one release snapshot, without inspecting row subjects."""
+        with self.read_snapshot():
+            return self._operation.released_manifests(collection_ids, store_id=store_id, limit=limit)
 
     def validate_revision(self, collection, *, manifest_text):
         """Return current guards for a valid proposal without writer admission or side effects."""

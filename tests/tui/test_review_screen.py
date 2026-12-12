@@ -10,6 +10,8 @@ pytest.importorskip("textual")
 
 from _fake import FakeBackend  # noqa: E402
 
+from evermatter.domain_packs import HOLD_REVIEW_CATEGORY  # noqa: E402
+
 pytestmark = pytest.mark.anyio
 
 
@@ -49,6 +51,71 @@ async def test_queue_leads_with_the_measured_reason(make_app):
         view = _text(app, "#review-view")
         assert view.startswith("  view open")
         assert "2 of 2 shown" in view and "v cycles" in view
+
+
+@pytest.mark.parametrize("shown", [0, 1])
+async def test_partial_review_shows_the_count_as_unknown(make_app, fake_backend, shown):
+    fake_backend.attention_payload = {
+        "items": fake_backend.attention_payload["items"][:shown], "shown": shown, "total": None, "truncated": None,
+        "note": "The pack record could not be read.",
+        "meta": {"coverage": {HOLD_REVIEW_CATEGORY: "unknown"}},
+    }
+    app = make_app()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(app, pilot)
+        assert "queue total unknown" in _text(app, "#home-now-body")
+        await _open(app, pilot)
+        assert f"{shown} shown, total unknown" in _text(app, "#review-view")
+        assert "Unreadable pack" in _text(app, "#review-view")
+        if not shown:
+            recovery = " ".join(str(widget.render()) for widget in app.screen.query("#review-recovery Static"))
+            assert "no review items shown" in recovery
+
+
+async def test_review_opens_the_first_pack_page_then_continues_past_no_matching_holds(make_app, fake_backend):
+    app = make_app()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _open(app, pilot)
+        partial = {"total": None, "note": "Use list_review_items for the paged worklist."}
+        fake_backend.attention_payload = {
+            **partial, "items": fake_backend.attention_payload["items"], "meta": {"pack_worklist": HOLD_REVIEW_CATEGORY},
+        }
+        await pilot.press("v")
+        await _settle(app, pilot)
+        assert "n show held parts" in _text(app, "#review-view")
+        fake_backend.attention_payload = {**partial, "items": [], "meta": {"continuation": "more"}}
+        await pilot.press("n")
+        await _settle(app, pilot)
+        assert "0 shown, total unknown" in _text(app, "#review-view")
+        assert "n next pack page" in _text(app, "#review-view")
+        assert "list_review_items" not in " ".join(str(widget.render()) for widget in app.screen.query("Static"))
+        fake_backend.attention_payload = {**partial, "items": [{"reasons": [{"detail": "A later held part"}]}]}
+        await pilot.press("enter")
+        await _settle(app, pilot)
+        assert "A later held part" in _rows(app) and "next pack page" not in _text(app, "#review-view")
+        pages = [args for name, args in fake_backend.calls if name == "attention" and args.get("categories")]
+        assert [(p["state"], p["categories"], p["continuation"]) for p in pages] == [
+            ("snoozed", [HOLD_REVIEW_CATEGORY], None), ("snoozed", [HOLD_REVIEW_CATEGORY], "more"),
+        ]
+
+
+async def test_review_context_shows_the_diffs_of_a_held_part(make_app, fake_backend, monkeypatch):
+    def held_item_context(_ref):
+        return {"item": {"reasons": [{"meta": {"diff": {
+            "base_to_yours": {"lines": ["+Keep the local note."], "cut": 0},
+            "base_to_pack": {"lines": ["+Record the short note."], "cut": 2},
+        }}}], "proposed_fix": "Preview the pack to resolve the hold."}}
+
+    monkeypatch.setattr(fake_backend, "item_context", held_item_context)
+    app = make_app()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _open(app, pilot)
+        await pilot.press("enter")
+        await _settle(app, pilot)
+        detail = _text(app, "#review-detail-body")
+        assert "Keep the local note." in detail and "Record the short note." in detail
+        # The held part's call recipe is for the agent; the screen shows the diffs and their counts only.
+        assert "2 more lines omitted." in detail and "Preview the pack" not in detail
 
 
 async def test_studio_is_a_pointer_not_an_affordance(make_app):
