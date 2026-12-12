@@ -6,7 +6,7 @@
   2. `detect_scenes` cuts a boundary when the average-hash distance exceeds 10 of 64 bits or the histogram distance exceeds 0.35. Boundaries closer than 4 s merge. Above the keyframe cap, the weakest boundaries merge first.
   3. `_decode_frames_at` decodes one full-size frame per scene. The worker holds every decoded frame through the picture-search encode, the face scan (when faces are on) and the JPEG encode.
 - **Keyframe cap.** `MAX_VIDEO_KEYFRAMES` is 40. `EVERMATTER_MAX_VIDEO_KEYFRAMES` overrides it for both samplers, with no bound on the commit hold.
-- **Frames.** Each frame is `<video>.frames/scene-NNN-t<ms>ms.jpg` with a page that holds `parent_media`, `frame_ts` and the video's content hash (`governance_parent_sha256`). The name holds the scene's index and time. Code reads only the time back (`parse_frame_ts`). The image path OCRs the page. The video owns one picture vector per scene, at the frame's time.
+- **Frames.** Each frame is `<video>.frames/scene-NNN-t<ms>ms.jpg` with a page that holds `parent_media`, `frame_ts` and the video's content hash (`governance_companion.parent_sha256`). The name holds the scene's index and time. Code reads only the time back (`parse_frame_ts`). The image path OCRs the page. The video owns one picture vector per scene, at the frame's time.
 - **Commit hold.** The frame set commits in one batch under the vault boundary. `keep-derivation-out-of-media-holds` measured that hold growing faster than the frame count. It names a linear recheck schedule as a separate follow-up, which has no change yet.
 - **Replacement.** On a vault that is not exact-v4, `commit_scene_frames` clears the stored set and then writes the new set, in one hold.
   - `clear_scene_frames` unlinks the files. Nothing goes to the trash.
@@ -126,12 +126,12 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 
 **D5. Frames commit in bounded batches.**
 - Outside an exact-v4 vault, the worker commits a video's frames in batches of at most 40, today's default keyframe cap. Each batch takes its own hold of the vault boundary. A foreground save then waits behind at most one batch.
-- **Add, never clear.** When stored frames name the video's current bytes (`governance_parent_sha256`), a commit adds a frame for each picture-vector time that no stored frame has. It removes no stored frame of those bytes. Only D6 removes one.
+- **Add, never clear.** When stored frames name the video's current bytes (`governance_companion.parent_sha256`), a commit adds a frame for each picture-vector time that no stored frame has. It removes no stored frame of those bytes. Only D6 removes one.
 - **Changed bytes.** Frames that name other bytes belong to a changed video. The worker removes them, with their index rows, in holds of at most 40 removals, before the first new batch. A stop part way leaves frames of other bytes, so the next run clears the rest first.
-- **Frames without a hash.** Frame pages written before frames recorded the video hash carry no `governance_parent_sha256`. Backfill, completion and D6 count such a frame as a frame of the current bytes, so they never remove it as a replacement.
-  - Only a job queued for new bytes of the video, by an upload or a replacement, treats it as old. That job knows the bytes changed, and today it clears every frame.
-  - Current code hashes every frame it writes, so a frame without a hash always predates this change.
-  - A stopped replacement of such a set can leave frames that look current. D6 trashes the unmatched, unlinked ones.
+- **Frames without a hash.** Frame pages written before frames recorded the video hash carry no `parent_sha256`. Every job counts such a frame as a frame of the current bytes and never removes it as a replacement.
+  - No job can tell new bytes from a touch, a move or a restart: `MediaJob` records no changed-bytes marker, and every path queues the same job. So the rule needs no marker.
+  - Every new frame carries the hash: `preserve._render_sidecar` refuses a scene-frame page without one. A frame without a hash therefore predates that check.
+  - Trade-off: a replaced video whose frames predate the hash keeps them, and hits may attach them, until the owner re-detects it. D6 then trashes the unmatched, unlinked ones. No owner edit is lost.
 - **One time list.** The worker stores a video's picture vectors before its first frame batch, as `_run_clip` does today. The frames then follow the stored vector times.
 - Times compare in milliseconds: `frame_timestamp_ms` of each vector time against the time in each frame name.
 - Outside exact-v4, a batch passes no picture samples to `prepare_scene_frames`, which requires them to match the frames it writes.
@@ -153,7 +153,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - A stored frame matches a detected scene when its time equals the scene's frame time. The job compares times, not names, because a name holds the scene's index and one new early slide shifts every later index.
 - The job runs these steps:
   1. Run the metrics pass and `detect_scenes` with the current settings and budget. Hold no boundary.
-  2. If any stored frame names other bytes of the video (`governance_parent_sha256`), remove those frames by D5's changed-bytes rule and report `replaced`. This finishes a stopped replacement, also in inline store mode.
+  2. If any stored frame names other bytes of the video (`governance_companion.parent_sha256`), remove those frames by D5's changed-bytes rule and report `replaced`. This finishes a stopped replacement, also in inline store mode.
   3. If the stored times equal the detected times, write nothing and report `unchanged`.
   4. Run the picture-search step with the detected scenes, as a new upload does. It replaces the video's picture vectors, and the job commits the frames itself.
   5. Commit the missing frames by D5's add rule, in D5's batches. Queue OCR for each new frame.

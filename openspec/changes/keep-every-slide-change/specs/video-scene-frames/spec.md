@@ -48,8 +48,8 @@ The system SHALL persist a representative JPEG per detected scene, at a bounded 
 #### Scenario: Re-processing replaces owned frames
 
 - **WHEN** a video's bytes change and it is re-processed (re-upload or backfill)
-- **THEN** the frames that name the earlier bytes, and on a re-upload also frames without a video
-  hash, are removed with their sidecars before the new set is written, and removed sidecars are purged from the text index
+- **THEN** the frames that name the earlier bytes are removed with their sidecars before the new
+  set is written, frames without a video hash stay, and removed sidecars are purged from the text index
 
 #### Scenario: Processing again keeps frames of the current bytes
 
@@ -83,8 +83,8 @@ With scene frames enabled, `backfill-media` SHALL regenerate scene frames and sc
 
 #### Scenario: An old frame set without video hashes is kept
 
-- **WHEN** a video's stored frames carry no video hash and `backfill-media` runs with scene frames enabled
-- **THEN** those frames stay as frames of the current bytes, and backfill only adds frames at stored vector times without one
+- **WHEN** a video's stored frames carry no video hash, and `backfill-media`, a startup scan or a job for a touched file processes it
+- **THEN** those frames stay as frames of the current bytes, and the job only adds frames at stored vector times without one
 
 #### Scenario: A partial frame set is completed
 
