@@ -310,7 +310,8 @@ def projection_blocks(tx: Connection, frontmatter: dict[str, str | None]) -> dic
         else:
             lines.append("- The relations file carries more relationship groups.")
     if blocks:
-        for path, anchor, kind, incoming, target, fragment in store.projection_samples(tx, pages, 12):
+        grouped = {path: pages[path] for path in blocks}
+        for path, anchor, kind, incoming, target, fragment in store.projection_samples(tx, grouped, 12):
             blocks[path].append(_sample_line(anchor, kind, incoming, target, fragment))
     return blocks
 

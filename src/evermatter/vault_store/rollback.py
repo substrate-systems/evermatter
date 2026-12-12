@@ -313,8 +313,11 @@ def dry_run(vault_root: Path) -> dict:
             "interrupted_rollback": True,
             "note": "the store is already in file mode; the apply step drops the recorded id and rebuilds the sidecars",
         }
-    reader, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
-    with closing(reader):
+    path = connection.store_path(root)
+    reader, _ = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
+    with closing(reader), connection.pinned_read(path, "store-mode rollback preview"):
+        # A concurrent save must not change the pages or their relationship samples halfway through inspection.
+        reader.execute("BEGIN")
         found = inspect(root, reader)
     return {
         "status": "dry-run",
