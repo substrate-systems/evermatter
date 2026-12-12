@@ -87,6 +87,8 @@ PREVIEW_JOB_MODES = JOB_MODES - {"collections-store"}  # nosemgrep: ep-word-set 
 #: Marks a preview in a row's flags. It is a flag, not a column, because the dedupe key already includes
 #: the flags (an identical running preview joins, a write never does) and the store needs no migration.
 _PREVIEW_FLAG = "preview"
+# Keep operator jobs apart from public jobs. A write records its preview run ID here for safe retries.
+_OPERATOR_REQUEST = "operator_request"
 MODE_STATUS = "maintenance-job"
 MODE_CANCEL = "maintenance-job-cancel"
 # Internal job mode. Access is bound to the Source preview admission proof.
@@ -556,6 +558,7 @@ def _view(
     }
     flags = json.loads(row["flags"])
     preview = bool(flags.pop(_PREVIEW_FLAG, False))
+    flags.pop(_OPERATOR_REQUEST, None)
     view: dict[str, Any] = {
         "run_id": row["run_id"],
         "mode": row["mode"],
@@ -845,7 +848,9 @@ def source_preview_held_evidence(
     return held
 
 
-def start_leaf(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Callable[..., Any]:
+def start_leaf(
+    command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any], *, preview_run_id: str | None = None,
+) -> Callable[..., Any]:
     """The leaf that replaces a plan-bound command's own on a request-bound surface.
 
     Captures the caller at admission, so the job runs as the principal that was
@@ -860,7 +865,12 @@ def start_leaf(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any
     arguments = dict(kwargs)
 
     def start(*_ignored: Any, **_also_ignored: Any) -> dict[str, Any]:
-        return _start(command, injected, arguments, principal, admitted_surface)
+        from . import identity_rewrite
+
+        if arguments.get("mode") == identity_rewrite.REWRITE_MODE and is_job_write(arguments):
+            # Admission must run before deduplication can return another caller's write handle.
+            identity_rewrite.require_operator_start()
+        return _start(command, injected, arguments, principal, admitted_surface, preview_run_id)
 
     return start
 
@@ -871,8 +881,9 @@ def _start(
     kwargs: dict[str, Any],
     principal: Any,
     admitted_surface: Any,
+    preview_run_id: str | None,
 ) -> dict[str, Any]:
-    from . import capabilities
+    from . import capabilities, identity_rewrite
 
     vault_root = Path(injected[0])
     mode = str(kwargs["mode"])
@@ -881,6 +892,9 @@ def _start(
     flags = {name: kwargs[name] for name in JOB_FLAGS[mode] if kwargs.get(name) is not None}
     if preview:
         flags[_PREVIEW_FLAG] = True
+    surface = admitted_surface.surface if admitted_surface is not None else SURFACE
+    if surface == identity_rewrite.CLOUD_OPERATOR_SURFACE:
+        flags[_OPERATOR_REQUEST] = preview_run_id or ""
     job, started = _claim(
         vault_root,
         mode=mode,
@@ -888,7 +902,7 @@ def _start(
         # A preview has no plan_id until it ends and takes no why; the store needs a value in both columns.
         plan_id="" if preview else str(kwargs["plan_id"]),
         why="" if preview else str(kwargs["why"]),
-        surface=admitted_surface.surface if admitted_surface is not None else SURFACE,
+        surface=surface,
         audience=principal.audience_id,
         launch=lambda live: _launch(live, command, injected, kwargs, principal, admitted_surface),
     )
@@ -939,6 +953,15 @@ def _claim(
         conn.execute("BEGIN IMMEDIATE")
         try:
             _record_orphans(conn)
+            if flags.get(_OPERATOR_REQUEST):
+                # The client may lose a start reply even after this transaction commits.
+                previous = conn.execute(
+                    "SELECT * FROM jobs WHERE mode = ? AND flags = ? AND plan_id = ? AND surface = ? "
+                    "ORDER BY seq DESC LIMIT 1", (mode, flags_json, plan_id, surface),
+                ).fetchone()
+                if previous is not None:
+                    conn.commit()
+                    return _job_view(conn, previous, full=False), False
             if source_preview:
                 previous = conn.execute(
                     "SELECT run_id, state FROM jobs "

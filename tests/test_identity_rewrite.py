@@ -7,7 +7,12 @@ stored, spelled out literally.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
+import json
+import socket
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -232,7 +237,11 @@ def test_a_note_edited_while_the_rewrite_waits_keeps_its_edit_and_the_next_run_r
     assert edited.read_text(encoding="utf-8").endswith(edit)
 
 
-def test_the_rollback_skips_and_lists_a_note_edited_since_the_rewrite(door, vault) -> None:
+def test_the_rollback_skips_and_lists_a_note_edited_since_the_rewrite(door, vault, monkeypatch) -> None:
+    from evermatter import server_runtime
+
+    # Startup can update the sidecar's media state after the rewrite, making it another edited page.
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault_root: None)
     notes = _Vault(vault)
     _session(door, lambda client: _preview_then_apply(client, REWRITE))
     edit = "\nAn edit after the rewrite.\n"
@@ -369,6 +378,112 @@ def test_a_cloud_vault_previews_and_rolls_back_but_does_not_start_the_rewrite(
     assert "Do not retry" in refused.value.remediation
     assert (vault / rel).read_bytes() == original
     assert commands.op_maintain_memory(vault, mode=ROLLBACK, dry_run=False)["updated"] == []
+
+
+@pytest.mark.skipif(not hasattr(socket, "SO_PEERCRED"), reason="Cloud uses Linux peer credentials")
+def test_cell_local_control_starts_only_the_reviewed_plan_for_its_writable_cell(door, vault, monkeypatch) -> None:
+    from evermatter import media_brakes
+    from evermatter.cloud_identity_operator import _address, identity_rewrite_listener
+
+    cell_id = "a" * 16
+    identity = memory_refs.new_id()
+    rel = _write_note(vault, "cloud-note", f"{LEGACY}: {identity}")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", cell_id)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "test-cell-bearer-" + "x" * 32)
+    # This host has no Cloud cell cgroup. Exercise the job with the cell's normal memory budget available.
+    monkeypatch.setattr(media_brakes, "pressure_exceeded", lambda *_: False)
+
+    @asynccontextmanager
+    async def serving(_server):
+        yield
+
+    async def request(operation: str, *, target: str = cell_id, **kwargs):
+        reader, writer = await asyncio.open_unix_connection(_address(cell_id))
+        try:
+            writer.write(json.dumps({"operation": operation, "cell_id": target, **kwargs}).encode() + b"\n")
+            await writer.drain()
+            return json.loads(await asyncio.wait_for(reader.readline(), timeout=6))
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def terminal(handle):
+        async with asyncio.timeout(30):
+            while True:
+                result = await request("status", run_id=handle["run_id"])
+                if result["state"] != "running":
+                    return result
+                await asyncio.sleep(0.05)
+
+    async def scenario(client):
+        async with identity_rewrite_listener(serving, vault, cell_id)(door):
+            wrong_cell = await request("preview", target="b" * 16, mode=REWRITE)
+            assert wrong_cell == {"error": "WRONG_CELL"}
+
+            plan = identity_rewrite._plan
+            planning, release = threading.Event(), threading.Event()
+
+            def slow_plan(*args):
+                planning.set()
+                assert release.wait(10)
+                return plan(*args)
+
+            with monkeypatch.context() as paused:
+                paused.setattr(identity_rewrite, "_plan", slow_plan)
+                public = await _call(client, "check_memory", {"kind": REWRITE})
+                try:
+                    assert await asyncio.to_thread(planning.wait, 6), public
+                    assert await request("preview", mode=REWRITE) == {"error": "MAINTENANCE_JOB_ACTIVE"}
+                finally:
+                    release.set()
+                assert (await _until_terminal(client, public["run_id"]))["state"] == "completed"
+            assert await request("status", run_id=public["run_id"]) == {"error": "NOT_FOUND"}
+
+            first = await terminal(await request("preview", mode=REWRITE))
+            assert first["state"] == "completed" and first["planned"] == 1, first
+            assert first["skipped"] == 0
+            assert first["mode"] == REWRITE and first["preview"] is True
+            refused = await request("start", mode=ROLLBACK, run_id=first["run_id"], why="complete the reviewed rename")
+            assert refused == {"error": "MAINTENANCE_MODE_MISMATCH"}
+            monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
+            refused = await request("start", mode=REWRITE, run_id=first["run_id"], why="complete the reviewed rename")
+            assert refused == {"error": "CLOUD_CELL_READ_ONLY"}
+            monkeypatch.delenv("EVERMATTER_CLOUD_READ_ONLY")
+
+            _append(vault / rel, "\nAn edit after preview.\n")
+            original = (vault / rel).read_bytes()
+            stale = await terminal(await request(
+                "start", mode=REWRITE, run_id=first["run_id"], why="complete the reviewed rename",
+            ))
+            assert stale["error_code"] == "STALE_MAINTENANCE_PLAN"
+            assert (vault / rel).read_bytes() == original
+
+            preview = await terminal(await request("preview", mode=REWRITE))
+            approved = {"mode": REWRITE, "run_id": preview["run_id"], "why": "complete the reviewed rename"}
+            inspected = await _call(client, "check_memory", {"kind": "maintenance-job", "run_id": preview["run_id"]})
+            with _boundary_held(vault):
+                started = await request("start", **approved)
+                refused = await _call(client, "repair_memory", {
+                    "kind": REWRITE, "dry_run": False, "why": approved["why"],
+                    "plan_id": inspected["receipt"]["result"]["plan_id"],
+                })
+                assert refused["error"]["code"] == "IDENTITY_REWRITE_OPERATOR_ONLY", refused
+            written = await terminal(started)
+            assert written["state"] == "completed" and written["committed"] == 1
+            assert written["preview"] is False
+            retried = await request("start", **approved)
+            assert retried == {"run_id": written["run_id"], "state": "completed", "started": False}
+            assert _keys(vault, rel) == {CURRENT: identity}
+
+            undo = await terminal(await request("preview", mode=ROLLBACK))
+            restored = await terminal(await request(
+                "start", mode=ROLLBACK, run_id=undo["run_id"], why="undo the reviewed rename",
+            ))
+            assert restored["state"] == "completed" and restored["committed"] == 1
+            assert (vault / rel).read_bytes() == original
+
+    _session(door, scenario)
 
 
 def test_notes_that_share_an_id_are_listed_and_neither_job_changes_them(vault) -> None:

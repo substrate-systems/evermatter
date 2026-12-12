@@ -64,6 +64,8 @@ The rewrite follows the shape of the existing `backfill-ids` job and commits thr
 
 A personal vault runs the job when its owner asks. On Cloud, the operator's run is the request: the operator runs the job after the Cloud host move, one cell at a time, under a production grant, after a notice to that cell's users. The order gives users one disruption at a time.
 
+A break-glass exec in the serving pod calls a cell-local socket as the serving user. The socket checks the peer's user ID and the request's cell ID. It starts the existing maintenance job in the serving process, where the writer lease and read-only guard apply. A start takes a completed preview from the same cell and direction. The operator reads progress and totals. The operator command returns no paths, note content or detailed job errors. The vault's public tools still refuse a Cloud rewrite start.
+
 ### D4. The reference scheme: emit the new one, resolve both forever
 
 New references use `evermatter://`. The resolver accepts both schemes with no end date, because references live in places we never rewrite: users' notes, other agents' memories and ledgers. A tool result emits references in the new scheme, except where it echoes the caller's input unchanged. The MCP server registers its resources under both schemes, including the adoption run resources and the artifact-recovery prefix.

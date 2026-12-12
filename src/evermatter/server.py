@@ -1249,10 +1249,13 @@ def build_server(
         # under its custody home (/data/host) and outside the vault, so no vault
         # listing or export holds them.
         from . import cell_traffic, state_paths
+        from .cloud_identity_operator import identity_rewrite_listener
         from .cloud_import_reply import ServingImportRegistration
 
         traffic = cell_traffic.CellTraffic(state_paths.state_store_root() / cell_traffic.FILE_NAME)
         lifespan = cell_traffic.shutdown_lifespan(lifespan, traffic)
+        if http_host is not None:
+            lifespan = identity_rewrite_listener(lifespan, runtime.vault_root, credentials.cell_id)
         if cloud_origin.verification_enabled():
             import_registration = ServingImportRegistration.from_env()
             if import_registration is not None:
