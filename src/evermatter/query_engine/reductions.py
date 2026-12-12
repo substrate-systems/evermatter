@@ -371,11 +371,17 @@ def scan_parts(
     if not allow_row_fallback:
         raise RecordVisitLimit
 
+    if layout is None:
+        # The scan restricts i.collection_id to this admission. Reuse its proof for the bounded blob read.
+        def decode_json(cells):
+            return session._selected_json_values(cells[0], selection, max_bytes=_MAX_DECODE_BYTES, check=session.check)
+
+        return ["i.row_id"], "items i", decode_json, 1
+
     def decode(cells):
         return session.selected_values(cells[0], layout, fields, max_bytes=_MAX_DECODE_BYTES, check=session.check)
 
-    items = "items" if layout is None else layout.items  # a derived collection's rows are in its file
-    return ["i.row_id"], f"{items} i", decode, 1
+    return ["i.row_id"], f"{layout.items} i", decode, 1
 
 
 def _iter_rows(session, collection_id: str, shape: _Shape, layout, predicate: str):

@@ -56,11 +56,19 @@ _AREA_FORBIDDEN = frozenset({"status", "priority", "commitment", "horizon", "are
 #: The fields the narrow `triage` transition may change; plan_memory's triage action fixes them.
 # nosemgrep: ep-word-set -- The plan_memory triage action accepts exactly these fields.
 TRIAGE_FIELDS = frozenset({"kind", "status", "priority", "commitment", "horizon", "area", "parent"})
+#: Planning's own window fields: when an item is meant to happen. The agenda dates a plan by them unless its
+#: manifest declares `dated` (`default_dated`), and a write that sets either adds both (`plan_memory`).
+WINDOW_START = "window_start"
+WINDOW_END = "window_end"
+WINDOW_FIELDS = (WINDOW_START, WINDOW_END)
+#: The fields that every plan item carries and the agenda reads: its status and its title.
+STATUS_FIELD = "status"
+TITLE_FIELD = "title"
 _OPTIONAL = frozenset(
     {
         "health",
-        "window_start",
-        "window_end",
+        WINDOW_START,
+        WINDOW_END,
         "area",
         "parent",
         "progress_evidence",
@@ -74,6 +82,103 @@ _OPTIONAL = frozenset(
 _MAX_RESULTS = 16
 #: The refusal of a value that only vault Planning values this caller cannot read could define.
 _VALUES_UNAVAILABLE = "PLANNING_VALUES_UNAVAILABLE"
+
+
+def default_dated(schema: collections.ItemSchema) -> collections.DatedDeclaration | None:
+    """The dates a plan declares by default: its window start, and its window end when its schema has one."""
+    if WINDOW_START not in schema.fields:
+        return None
+    return collections.DatedDeclaration(
+        starts=WINDOW_START, ends=WINDOW_END if WINDOW_END in schema.fields else None
+    )
+
+
+#: The one type of both window fields: `_date` reads them as calendar dates, so a plan that lacks them gains this.
+WINDOW_FIELD_TYPE = "date"
+
+
+def window_fields_to_add(schema: collections.ItemSchema, supplied: Mapping[str, Any]) -> tuple[str, ...]:
+    """The window fields a write adds to ``schema``: both, when it sets either and the plan lacks one of them.
+
+    The pair is fixed and optional in Planning, so adding it is purely additive; any other undeclared field stays
+    refused. A value that is None clears a field, so it sets nothing.
+    """
+    if all(supplied.get(name) is None for name in WINDOW_FIELDS):
+        return ()
+    return tuple(name for name in WINDOW_FIELDS if name not in schema.fields)
+
+
+def require_valid_window(supplied: Mapping[str, Any]) -> None:
+    """Refuse a bad window value before a write adds the fields that would carry it."""
+    _validate_optional(
+        {name: supplied[name] for name in WINDOW_FIELDS if supplied.get(name) is not None},
+        validate_motivation=False,
+    )
+
+
+def require_valid_item(
+    vault_root: Path,
+    manifest: collections.CollectionManifest,
+    action: str,
+    supplied: Mapping[str, Any],
+    *,
+    stored: Mapping[str, Any] | None = None,
+    body: str | None = None,
+) -> None:
+    """Raise the refusal that an add or an update gives its item's own values under ``manifest``.
+
+    It runs those writes' checks in their order, short of the guards and the plan's other items: an add's whole
+    item, or an update's item as ``stored`` holds it with the changes applied. Without ``stored``, an update's
+    changes are judged field by field (`supplied_value_refusal`). `plan_memory` runs it under the manifest that the
+    window fields will give the plan, before it declares them, so a write that would be refused changes nothing.
+    """
+    if body is not None:
+        _validate_public_text(body, "body")
+    if action == "add":
+        values, _ = _checked_new_item(vault_root, manifest, supplied)
+        records.validate_new_row(manifest, values, body=body)
+        return
+    if stored is None:
+        supplied, _ = coerce_supplied(manifest, supplied)
+        _normalize_changes(manifest, supplied)
+        refusal = supplied_value_refusal(vault_root, manifest, supplied)
+    else:
+        final, changed, _, _ = _merged_item(manifest, stored, supplied)
+        _check_final_item(vault_root, manifest, stored, final)
+        refusal = records.supplied_value_refusal(manifest, changed)
+    if refusal is not None:
+        raise refusal
+
+
+def _checked_new_item(
+    vault_root: Path, manifest: collections.CollectionManifest, item: Mapping[str, Any]
+) -> tuple[dict[str, Any], Any]:
+    """An add's item as stored, after the checks that `add` and `require_valid_item` share."""
+    item, coerced = coerce_supplied(manifest, item)
+    values = normalize_item(item, vault_root=vault_root, validate_motivation=motivation_is_governed(manifest))
+    _validate_declared_text(manifest, values)
+    return values, coerced
+
+
+def _merged_item(
+    manifest: collections.CollectionManifest, stored: Mapping[str, Any], changes: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any], tuple[str, ...], Any]:
+    """An update's final item, its normalized changes, its deleted fields and what was coerced."""
+    changes, coerced = coerce_supplied(manifest, changes)
+    changed, deleted = _normalize_changes(manifest, changes)
+    final = {name: value for name, value in stored.items() if name not in deleted}
+    final.update(changed)
+    return final, changed, deleted, coerced
+
+
+def _check_final_item(
+    vault_root: Path, manifest: collections.CollectionManifest, stored: Mapping[str, Any], final: dict[str, Any]
+) -> None:
+    """The checks that every write and `require_valid_item` run on an item's final values, in their order."""
+    _require_same_area_side(stored, final)
+    normalize_item(final, vault_root=vault_root, stored=stored, apply_defaults=False,
+                   validate_motivation=motivation_is_governed(manifest))
+    _validate_declared_text(manifest, final)
 
 
 @dataclass(frozen=True, slots=True)
@@ -602,11 +707,7 @@ def add(
     record_governance.require_mutation_visibility(vault_root, manifest)
     _validate_public_text(why, "why")
     _validate_public_text(body, "body")
-    item, coerced = coerce_supplied(manifest, item)
-    values = normalize_item(
-        item, vault_root=vault_root, validate_motivation=motivation_is_governed(manifest)
-    )
-    _validate_declared_text(manifest, values)
+    values, coerced = _checked_new_item(vault_root, manifest, item)
     snapshot = record_formats.load_adapter(
         vault_root,
         manifest,
@@ -636,6 +737,18 @@ def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate
     def stop(value):
         raise _NativePrepared(value)
 
+    supplied = args.get("item") if action == "add" else args.get("changes") if action == "update" else None
+    if isinstance(supplied, Mapping) and any(supplied.get(name) is not None for name in WINDOW_FIELDS):
+        # A sealed step binds the plan's container hash and manifest, so declaring the fields here or at apply
+        # would break its own seal: the step names the remedy instead of refusing the dates as undeclared.
+        manifest, _ = plan_memory._current_manifest(vault_root, args.get("collection"), action)  # noqa: SLF001
+        if added := window_fields_to_add(manifest.schema, supplied):
+            raise CollectionError(
+                "INVALID_PLAN",
+                "this plan declares no " + " and no ".join(added) + ", and a curation step cannot add fields to a "
+                "plan; save this item with add_plan_item or edit_plan_item, which add them, or revise the plan to "
+                f"declare {' and '.join(WINDOW_FIELDS)} as date fields first",
+            )
     with vocabulary_gate.preparation_context(vault_root):
         try:
             plan_memory._write(vault_root, action, args, _prepare=stop, _validate_inputs=_validate_inputs)  # noqa: SLF001
@@ -1740,25 +1853,12 @@ def update(
         if matches:
             raise CollectionError("AMBIGUOUS_RECORD", "plan identity is ambiguous")
         raise CollectionError("PLAN_NOT_FOUND", "plan was not found")
-    changes, coerced = coerce_supplied(manifest, changes)
-    changed, deleted = _normalize_changes(manifest, changes)
-    final = dict(matches[0].values)
-    for name in deleted:
-        final.pop(name, None)
-    final.update(changed)
+    final, changed, deleted, coerced = _merged_item(manifest, matches[0].values, changes)
     # A ref that an earlier release stored in the other scheme is no change either.
     unchanged = context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values))
     if unchanged and (body is None or body == matches[0].body):
         raise CollectionError("INVALID_PLAN", "Planning update does not change authored state")
-    _require_same_area_side(matches[0].values, final)
-    normalize_item(
-        final,
-        vault_root=vault_root,
-        stored=matches[0].values,
-        apply_defaults=False,
-        validate_motivation=motivation_is_governed(manifest),
-    )
-    _validate_declared_text(manifest, final)
+    _check_final_item(vault_root, manifest, matches[0].values, final)
     _validate_relationships(vault_root, manifest, snapshot.records, plan_id, final)
     result = records.update_record(
         vault_root,
@@ -1823,15 +1923,7 @@ def triage(
             final[name] = value
     if context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values)):
         raise CollectionError("INVALID_PLAN", "Planning triage does not change authored state")
-    _require_same_area_side(matches[0].values, final)
-    normalize_item(
-        final,
-        vault_root=vault_root,
-        stored=matches[0].values,
-        apply_defaults=False,
-        validate_motivation=motivation_is_governed(manifest),
-    )
-    _validate_declared_text(manifest, final)
+    _check_final_item(vault_root, manifest, matches[0].values, final)
     _validate_relationships(vault_root, manifest, snapshot.records, plan_id, final)
     result = records.update_record(
         vault_root,
@@ -2275,8 +2367,8 @@ def relation_refusal_message(error: CollectionError) -> str:
 
 
 def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool = True) -> None:
-    start = _date(values.get("window_start"), "window_start") if "window_start" in values else None
-    end = _date(values.get("window_end"), "window_end") if "window_end" in values else None
+    start = _date(values.get(WINDOW_START), WINDOW_START) if WINDOW_START in values else None
+    end = _date(values.get(WINDOW_END), WINDOW_END) if WINDOW_END in values else None
     if start is not None and end is not None and start > end:
         _invalid("window_start must not be after window_end")
     for name in ("area", "parent"):

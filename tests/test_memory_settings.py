@@ -72,7 +72,7 @@ def test_a_bare_call_shows_the_settings_and_the_state(principal, vault):
     names = [item["name"] for item in show["settings"]]
     assert names == [
         "involvement", "notices", "saving_without_asking",
-        "link_suggestions", "structure_suggestions",
+        "link_suggestions", "structure_suggestions", "time_zone",
     ]
     involvement = _setting(show, "involvement")
     assert involvement["value"] in memory_settings.INVOLVEMENT_MEANING
@@ -503,3 +503,34 @@ def test_the_shown_guard_is_bounded():
     assert len(memory_settings._SHOWN) == memory_settings._SHOWN_LIMIT
     assert "s-0" not in memory_settings._SHOWN
     assert "s-1030" in memory_settings._SHOWN
+
+
+def test_time_zone_is_saved_for_the_owner_refused_when_unknown_and_removed_by_reset(principal, vault):
+    """The agenda reads the owner's day in this zone: a bad name saved would silently shift every day."""
+    from evermatter import time_zone_setting
+
+    with request_scope(principal):
+        shown = _invoke(vault)
+        assert _setting(shown, "time_zone")["value"] is None
+        assert time_zone_setting.current(vault).name is None
+        with pytest.raises(OpError, match="Europe/Athens"):
+            _invoke(vault, change={"time_zone": "Mars/Olympus"})
+        assert time_zone_setting.current(vault).name is None
+        reply = _invoke(vault, change={"time_zone": "Europe/Athens"})
+        assert _setting(reply, "time_zone")["value"] == "Europe/Athens"
+        assert time_zone_setting.current(vault).name == "Europe/Athens"
+        reply = _invoke(vault, reset=["time_zone"])
+        assert _setting(reply, "time_zone")["value"] is None
+        assert time_zone_setting.current(vault) == time_zone_setting.Zone(None, "no time zone is set")
+
+
+def test_a_time_zone_belongs_to_the_identity_that_set_it(vault):
+    """A second identity that read the first one's zone would show its own agenda in the wrong day."""
+    from evermatter import time_zone_setting
+
+    with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
+        time_zone_setting.set_zone(vault, "America/New_York")
+    with request_scope(RequestPrincipal("principal:bob", surface="mcp")):
+        assert time_zone_setting.current(vault).name is None
+    with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
+        assert time_zone_setting.current(vault).name == "America/New_York"

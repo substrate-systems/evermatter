@@ -2,7 +2,7 @@
 name: evermatter-curate
 description: 'Improve how Evermatter is organised: links, topics, titles, structure, and moving or splitting pages, through previewed plans. Use when the user asks to clean up, organise, link, restructure, rename or file notes.'
 metadata:
-  skill_contract: 969a904216f670c3f4ec9773adc22e6fc8f4f2105ba8a19a25dda01f909de212
+  skill_contract: fc307832ca821c74c7b1d4554a4493a2909869ad672298ec58589c67964412b3
   version: "0.2.0"
 ---
 
@@ -30,7 +30,8 @@ The user asks to clean up, organise, link better, restructure, rename or file no
 6. Show the preview from `inspect_memory(operation="curation.preview", arguments={"run_id": ...})`: its actions, blockers and fingerprint. Proposing and previewing are `structural_suggestions`; running the plan is `restructure_execution`, so get one explicit confirmation for that exact fingerprint. A request to inspect or improve notes is not that confirmation.
 7. Run it with `manage_memory(operation="curation.apply", arguments={"run_id": ..., "plan_id": ..., "expected_plan_fingerprint": ..., "why": ...})`. While the reply's `next_action` is `resume`, continue with `manage_memory(operation="curation.resume", arguments={...})` without asking again; on `partial` or `blocked` without `resume`, stop and report.
 8. To undo, derive a new plan with `manage_memory(operation="curation.propose_compensation", arguments={...})`, preview it and get a fresh confirmation before `manage_memory(operation="curation.apply_compensation", arguments={...})`. An explicit undo request may use `manage_memory(operation="curation.revert", arguments={...})`.
-9. Promote a relation label that recurs unregistered (`inspect_memory(operation="maintenance.audit", arguments={"categories": ["unregistered_relation"]})`) with `inspect_memory(operation="schema.propose_relation", arguments={...})`, then `manage_memory(operation="schema.save_relations", arguments={...})`.
+9. To put dates where the owner's agenda reads them, find commitments whose dates sit only in note text (an appointment, a trip, a deadline, something awaited). Propose the plan item or row for each: a day or period in `window_start` and `window_end`, a deadline in the plan's `due` field when the plan declares one, otherwise in `window_end` alone, or a booked event in its dated Records collection. Write each item the owner confirms with `add_plan_item` or `edit_plan_item`, and each row with `add_record` or `edit_record`, not as a curation plan. A proposal is not an edit: write nothing before the owner's yes.
+10. Promote a relation label that recurs unregistered (`inspect_memory(operation="maintenance.audit", arguments={"categories": ["unregistered_relation"]})`) with `inspect_memory(operation="schema.propose_relation", arguments={...})`, then `manage_memory(operation="schema.save_relations", arguments={...})`.
 
 ## Output contract
 What changed, the plan fingerprint that was confirmed, and anything left blocked or proposed.

@@ -685,6 +685,9 @@ def test_a_revision_13_store_upgrades_its_derived_collection_as_hashed_without_t
         # The timeline schema added its fact tables, the span index and the transaction marker.
         for table in ("version_effective", "timeline_points", "field_span_state", "field_spans"):
             raw.execute(f"DROP TABLE {table}")
+        # Schema 24 added the dated-row index.
+        for table in ("item_dates", "item_date_state"):
+            raw.execute(f"DROP TABLE {table}")
         raw.execute("ALTER TABLE txns DROP COLUMN timeline_version")
         raw.execute("UPDATE store_meta SET value='13' WHERE key=?", (schema.META_SCHEMA_VERSION,))
         raw.execute("UPDATE alembic_version SET version_num='13'")

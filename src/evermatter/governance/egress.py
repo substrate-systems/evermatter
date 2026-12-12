@@ -7482,6 +7482,10 @@ def _postfilter(
     ):
         cleaned.pop("evidence_version", None)
     if command_name == "activate_context" and isinstance(cleaned, dict):
+        if "agenda" in cleaned:
+            # Moved first here so that the `positions` move below leaves it second: the day's commitments are read
+            # right after the person's own stance, ahead of every other block.
+            cleaned = {"agenda": cleaned.pop("agenda"), **cleaned}
         if "positions" in cleaned:
             # The block leads the response. Real-model replays of two incident conversations, on a leading yes/no
             # question that presupposes a default cause: mid-packet, the block was passed over, and last it opened

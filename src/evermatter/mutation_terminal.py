@@ -127,6 +127,8 @@ _PLAN_RECEIPT_FIELDS = (
     "audit_correlation",
     # Each supplied value that the write stored in its field's type (`records.with_coerced`).
     "coerced",
+    # Only a write that added the plan's window fields carries this: the owner reviews the schema change.
+    "added_fields",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -2629,6 +2631,15 @@ def _user_summary(
     return _lead(head, names) + _capture_clauses(result, head, verb)
 
 
+def _plan_fields_added(leaf: Any) -> list[str]:
+    """The window fields that a plan write declared on its plan, as its receipt names them."""
+    from . import planning
+
+    if not valid_planning_receipt(leaf) or not isinstance(leaf.get("added_fields"), list):
+        return []
+    return [name for name in planning.WINDOW_FIELDS if name in leaf["added_fields"]]
+
+
 def _capture_clauses(result: Mapping[str, Any], head: str, verb: OutcomeVerb | None) -> str:
     """What a fresh Source save stored, said after the files it names; a reuse stored nothing, so it says nothing.
 
@@ -2813,6 +2824,11 @@ def project_terminal(
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+        if added := _plan_fields_added(leaf):
+            # The person hears of the schema change that the write made to their plan, not only the agent.
+            # Plain words, since the agent repeats this to the person; Planning fixes the two window fields.
+            words = {("window_start",): "a start date field", ("window_end",): "an end date field"}
+            compact["user_summary"] += f". This plan now has {words.get(tuple(added), 'start and end date fields')}"
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"
