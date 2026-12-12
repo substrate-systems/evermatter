@@ -157,7 +157,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from decimal import Decimal
 from functools import partial
@@ -321,6 +321,7 @@ CASE_KEYS = {
     "store",
     "git",
     "embeddings",
+    "semantic_segments",
 }
 
 
@@ -438,6 +439,10 @@ def validate_case(case: dict) -> None:
         )
     if "embeddings" in case and not isinstance(case["embeddings"], bool):
         raise SystemExit(f"case {case['id']}: `embeddings` is a boolean")
+    if "semantic_segments" in case and (
+        not isinstance(case["semantic_segments"], bool) or not case.get("embeddings")
+    ):
+        raise SystemExit(f"case {case['id']}: `semantic_segments` is a boolean of an `embeddings` case")
     seed_dir = case.get("seed_dir")
     if seed_dir is not None and (
         "seed" in case
@@ -1659,6 +1664,8 @@ def seed_unit(
         built = arm_side("build_embeddings", str(vault))
         record["embeddings"] = True
         record["embedding_vectors"] = built["vectors"]
+        if case.get("semantic_segments"):
+            record["semantic_segments"] = True
         if not built["vectors"]:
             # The seed produced nothing the index holds: the unit proves nothing.
             raise RuntimeError("the embedding index built zero vectors on an `embeddings` case")
@@ -1723,6 +1730,11 @@ def minter(arm: Path, root: Path, arm_env: Mapping[str, str] | None) -> Callable
         return run_arm_side(arm, root, "mint", stdin=json.dumps(session), arm_env=arm_env)["token"]
 
     return mint
+
+
+def warm_search(case: dict, server: dict) -> Callable[[], Awaitable[object]] | None:
+    """The warm-up's one search for an ``embeddings`` case, which loads the corpus matrix as a used service has it."""
+    return warmup.search_over(server) if case.get("embeddings") else None
 
 
 def play_claude(
@@ -1837,7 +1849,7 @@ def play_claude(
             # warm one, and the follow-up session meets the same server. A stdio server is started by Claude
             # Code itself and cannot be warmed beforehand.
             try:
-                asyncio.run(warmup.await_warm(warmup.ask_over(server), record))
+                asyncio.run(warmup.await_warm(warmup.ask_over(server), record, search=warm_search(case, server)))
             except warmup.StillWarming as error:
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
@@ -2016,7 +2028,7 @@ def play_skills_client(
     ):
         if http:
             try:
-                asyncio.run(warmup.await_warm(warmup.ask_over(server), record))
+                asyncio.run(warmup.await_warm(warmup.ask_over(server), record, search=warm_search(case, server)))
             except warmup.StillWarming as error:
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
@@ -2206,6 +2218,13 @@ def run_unit(
         # The unit serves semantic search: the empty string is the only way to spell "enabled"
         # through the env seam that the runner's isolation pins (it is a truthiness check).
         arm_env = {**(arm_env or {}), "EVERMATTER_DISABLE_EMBEDDINGS": ""}
+        # The personal service loads its encoder at worker start. A lazy load leaves recall's dense reading
+        # cold for the whole session, because recall never loads a model itself, and users never meet that.
+        arm_env = {**arm_env, "EVERMATTER_PRELOAD_MODELS": "1"}
+    if case.get("semantic_segments"):
+        # Production cuts a timed recording into transcript segments only under this setting (it defaults
+        # off), and a case about a passage inside a recording must be chunked as production chunks it.
+        arm_env = {**(arm_env or {}), "EVERMATTER_SEMANTIC_SEGMENTS": "1"}
     with store_unit(root, arm, arm_env) if case.get("store") else nullcontext() as store:
         return play_unit(
             case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, **session
