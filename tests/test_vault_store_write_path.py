@@ -1145,6 +1145,33 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served, writer):  
     assert rows == [("Knowledge Base/Notes/Stored Only/Epsilon.md",)]
 
 
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(served, writer):  # noqa: F811
+    """Defect: each move opened `Stored Only/Trip/` beside the rest of `stored only/Trip/`, which the case check
+    refused as a new split, so only a subfolder's last file moved and the merge never finished."""
+    from evermatter import path_variants
+
+    _store_pages(served, "Knowledge Base/Notes/Stored Only", ["Gamma", "Delta"])
+    trip = [f"Knowledge Base/Notes/stored only/Trip/{stem}.md" for stem in ("Epsilon", "Zeta")]
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside edit that splits a folder",
+            puts=tuple(write.PagePut(rel, GAMMA_TEXT.encode()) for rel in trip),
+        ),
+    )
+
+    preview = path_variants.preview(served)
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the stored split")
+
+    assert (preview["split_count"], preview["move_count"]) == (1, 2)
+    assert (result["outcome"], result["moved_count"], result["skipped"]) == ("committed", 2, [])
+    rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ? ORDER BY path", "Knowledge Base/Notes/%/Trip/%")
+    assert rows == [(rel.replace("stored only", "Stored Only"),) for rel in trip]
+    assert path_variants.preview(served)["split_count"] == 0
+
+
 def _store_pages(root, folder, stems):
     for stem in stems:
         vault_module.batch_atomic_write(

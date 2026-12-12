@@ -10189,6 +10189,7 @@ def op_capture_source(
     import_identity: str | None = None,
     sensitivity: list[str] | None = None,
     link: dict[str, Any] | None = None,
+    discussion: str | None = None,
     transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
     fetch_link: bool = False,
 ) -> dict:
@@ -10226,6 +10227,8 @@ def op_capture_source(
         link: Where files saved from a link came from, with files: provider, provider_id, url (the page's canonical
             address; it becomes the Source url), published (YYYY-MM-DD), uploader, title and description. The
             description is kept as inert text.
+        discussion: With files, the vault path of the Evidence page that keeps the post's comments, as `evermatter save`
+            files it. The Source records it as its `discussion` pointer.
         transcriptions: With files, {file_id, text} for a file whose text you already hold.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
@@ -10260,6 +10263,11 @@ def op_capture_source(
             link = {**link, "description": redaction.text}
             if redaction.removed:
                 link_warnings.append(capture_redaction.warning("description", redaction.removed))
+    discussion_page: str | None = None
+    if discussion is not None:
+        if not files or adoption is not None or correction is not None or passages is not None:
+            raise ValueError("INVALID_DISCUSSION: send `discussion` with the files it belongs to, and without adoption, correction or passages")
+        discussion_page = link_record.discussion_link(vault_root, discussion)
     if transcriptions and not files:
         raise ValueError("INVALID_TRANSCRIPTIONS: send transcriptions with the files they transcribe")
     import_key = None
@@ -10362,6 +10370,7 @@ def op_capture_source(
             "expected_sha256": expected_sha256, "document_form": document_form,
             "custody_only": custody_only, "sensitivity": sensitivity,
             **({"link": link} if link else {}),
+            **({"discussion": discussion_page} if discussion_page else {}),
         }
         if metadata_only:
             captured = client_artifacts.capture_source_correction(
@@ -16592,15 +16601,18 @@ def op_inspect_captured_sources(
 def op_inspect_source_url(
     vault_root: Path,
     url: Annotated[str, Field(min_length=1, max_length=2048)],
+    sha256: Annotated[str | None, Field(min_length=64, max_length=64)] = None,
 ) -> dict:
     """List the Sources you may read that hold one web address, at most five, and the largest file the service accepts.
 
     Read-only. state is found, none or unknown (the index could not answer, which is not none). The owner also
-    sees raw-protected Sources. The address is compared in its canonical form.
+    sees raw-protected Sources. The address is compared in its canonical form. Each Source says whether it
+    keeps_original. The reply carries the discussion settings. With sha256, same_bytes says whether an unprotected
+    Source already keeps a file with those bytes.
     """
     from . import sources_by_url
 
-    return sources_by_url.lookup(vault_root, url)
+    return sources_by_url.lookup(vault_root, url, sha256)
 
 
 def op_inspect_name_drift(

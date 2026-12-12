@@ -367,7 +367,7 @@ class StoreSnapshot:
                         continue
                     parent, slash, leaf = path.rpartition("/")
                     folder = parent + slash
-                    counted = leaf.endswith(".md") and leaf != "index.md"
+                    counted = ownership.is_markdown(leaf) and leaf != "index.md"
                     counts[folder] = counts.get(folder, 0) + counted
                 if len(rows) < KEYS_PER_QUERY:
                     break

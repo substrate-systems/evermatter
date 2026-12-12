@@ -10,11 +10,16 @@ and a commit that moves both spellings of a pair, as a folder's trash or recover
 them the commit's own rows would hide that a spelling is new. ``verify`` runs after them, with the commit's own
 rows and its vacated paths gone, so a case-only rename of a page or a folder passes. Each query seeks the key
 index, so the work depends on the commit's size and on the depth of its paths, never on the store's size.
+
+A new folder spelling inside a folder pair that the store already holds as a split is no new twin when it differs
+from the other spelling only in that pair (``_inside_split``): a merge of the split moves one file at a time into
+folders that only the other spelling holds yet. Only then does a check read past the first twin row, over the rows
+of the other spelling below the new folder.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from sqlite3 import Connection
 from typing import TYPE_CHECKING
@@ -115,14 +120,46 @@ def file_twin(conn: Connection, rel: str, vacated: str | None = None) -> str | N
     return next((path for path in _spellings(conn, rel) if path != vacated), None)
 
 
-def folder_twin(conn: Connection, folder: str, vacated: str | None = None) -> str | None:
+def folder_twin(conn: Connection, folder: str, new: Collection[str], vacated: str | None = None) -> str | None:
     """The stored spelling of ``folder`` that a new spelling of it differs from only by case, or None.
 
     A row outside ``folder/`` in its key range names the existing spelling. The row of ``vacated``, the
-    path that the caller's own move leaves, names none.
+    path that the caller's own move leaves, names none, and neither does a spelling inside a split that the
+    store already holds (``_inside_split``, with ``new`` the folders that the caller's write opens).
     """
-    path = next((path for path in _beside(conn, folder) if path != vacated), None)
-    return None if path is None else _spelling_at(path, folder)
+    return next((twin for path, twin in _twins(conn, folder, new) if path != vacated), None)
+
+
+def _twins(conn: Connection, folder: str, new: Collection[str]) -> Iterator[tuple[str, str]]:
+    """Each stored path beside the new folder spelling ``folder`` (``_beside``), with the spelling that it gives
+    the folder, except the paths whose spelling lies inside a split that the store held (``_inside_split``)."""
+    inside: set[str] = set()
+    for path in _beside(conn, folder):
+        twin = _spelling_at(path, folder)
+        if twin in inside:
+            continue
+        if _inside_split(folder, twin, new):
+            inside.add(twin)
+            continue
+        yield path, twin
+
+
+def _inside_split(folder: str, twin: str, new: Collection[str]) -> bool:
+    """Whether the new folder spelling ``folder`` differs from its twin ``twin`` only inside a split that the store held.
+
+    The split is the pair of spellings at the deepest name where the two differ. It lies inside the store when that
+    name is above ``folder``'s own and neither spelling of the pair is a folder that the write opens (``new``):
+    both held a row before the write. A twin that differs in a name that the write opens is a new split.
+    """
+    mine, theirs = folder.split("/"), twin.split("/")
+    if len(mine) != len(theirs):
+        return False
+    differ = [index for index, (own, other) in enumerate(zip(mine, theirs, strict=True)) if own != other]
+    if not differ or differ[-1] == len(mine) - 1:
+        return False
+    # The held split already blocks an export and a merge folds both of its spellings: no new split.
+    depth = differ[-1] + 1
+    return "/".join(mine[:depth]) not in new and "/".join(theirs[:depth]) not in new
 
 
 def twin_of(conn: Connection, rel: str, vacated: str | None = None) -> str | None:
@@ -138,8 +175,9 @@ def twin_of(conn: Connection, rel: str, vacated: str | None = None) -> str | Non
     twin = file_twin(conn, rel, vacated)
     if twin is not None:
         return twin
-    for folder in new_folders(conn, (rel,)):
-        existing = folder_twin(conn, folder, vacated)
+    folders = new_folders(conn, (rel,))
+    for folder in folders:
+        existing = folder_twin(conn, folder, folders, vacated)
         if existing is not None:
             return f"{existing}/"
     return None
@@ -152,18 +190,20 @@ def verify(tx: Connection, plan: Plan) -> None:
     spelling, or for a new folder spelling, a row in its key range outside that spelling. Rows below the new
     spelling are the commit's own, because the store held none before it, so the scan stays as small as the commit.
     A twin that the commit's own moves carry from a pair the store held, as a folder's trash or recovery
-    carries one, is no new twin (``_carried``).
+    carries one, is no new twin (``_carried``). Neither is one inside a split that the store held
+    (``_inside_split``), whose rows the scan reads past.
     """
     for rel in plan.paths:
         depth = rel.count("/") + 1
         for twin in _spellings(tx, rel):
             if not _carried(tx, _source(plan.moved, rel, depth), _source(plan.moved, twin, depth), folder=False):
                 raise refusal(rel, twin)
+    opened = frozenset(plan.folders)
     for folder in plan.folders:
         depth = folder.count("/") + 1
         mine: set[str] | None = None
         carried: set[str] = set()
-        for path in _beside(tx, folder):
+        for path, spelling in _twins(tx, folder, opened):
             theirs = _source(plan.moved, path, depth)
             if theirs in carried:
                 continue
@@ -171,7 +211,7 @@ def verify(tx: Connection, plan: Plan) -> None:
                 own = f"{folder}/"
                 mine = {source for dst in plan.moved if dst.startswith(own) and (source := _source(plan.moved, dst, depth))}
             if not any(_carried(tx, source, theirs, folder=True) for source in mine):
-                raise refusal(f"{folder}/", f"{_spelling_at(path, folder)}/")
+                raise refusal(f"{folder}/", f"{spelling}/")
             carried.add(theirs)
 
 
