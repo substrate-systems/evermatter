@@ -7,9 +7,9 @@ A store writer in a process of its own, with a separate worker for derivation an
 ## What Changes
 
 - **Spike 2 compares three store shapes.** Arm A is today's store thread. Arm B runs today's store code in a Python store process, and Arm C is a Rust store process. In Arms B and C, a Python worker process runs derivation and view ticks. The spike's code stays on a branch that never merges.
-- **Arms A and B run after the in-process levers.** They run once the bounded derivation slices and the disk code levers have shipped, because Arm A's baseline must include them.
-- **Arm C waits for S2.** It runs only after `keep-saves-off-the-store-thread` decides its S2 and ships it. If keep-saves closes S2, this change runs Arms A and B only. Every save then runs whole as Python save code, so a Rust writer cannot win.
-- **What this change decides.** Spike 2 decides whether the store stays in the serving process, moves to a Python store process, or moves to a Rust store process. The production store follows from that verdict. The design lists what the spike and the production store must settle.
+- **Arms A and B run after the in-process levers.** They run once the bounded derivation slices and the disk code levers have shipped, because Arm A's baseline must include them. Before S2 ships, they judge on the whole mix alone, and that verdict stays provisional.
+- **Arm C waits for S2.** It runs only after `keep-saves-off-the-store-thread` ships its S2. If keep-saves closes S2, this change runs Arms A and B only. Every save then runs whole as Python save code, so a Rust writer cannot win.
+- **What this change decides.** Spike 2 decides whether the store stays in the serving process, moves to a Python store process, or moves to a Rust store process. No production work and no archive start before the final verdict, from the last run that the triggers allow. The production store follows from it. The design lists what the spike and the production store must settle.
 
 ## Capabilities
 
@@ -24,4 +24,4 @@ None yet, for the same reason.
 ## Impact
 
 - **Code.** Nothing on main changes before spike 2's verdict. The spike runs on a branch that never merges, on scratch vaults with no other reader.
-- **Related changes.** `move-store-hot-paths-to-rust` moved this work here (its D1 and D6). `keep-saves-off-the-store-thread` owns the S2 split, and its decision gates Arm C. `make-vault-store-canonical` owns the store schema and store mode, and its D14 drop rule binds kept view decisions. A separate change ships the bounded derivation slices.
+- **Related changes.** `move-store-hot-paths-to-rust` moved this work here (its D1 and D6). `keep-saves-off-the-store-thread` owns the S2 split, and Arm C waits until it ships S2. `make-vault-store-canonical` owns the store schema and store mode, and its D14 drop rule binds kept view decisions. A separate change ships the bounded derivation slices.

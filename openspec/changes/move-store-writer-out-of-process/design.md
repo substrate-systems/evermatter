@@ -13,7 +13,7 @@ The store code is large. `collection_store/` and `vault_store/` hold about 81,00
 **Goals**
 - Measure whether a Python store process with a worker cuts the save acknowledgement's p95 against today's store thread.
 - Measure whether a Rust writer adds enough over the same shape in Python.
-- Specify the production store only after spike 2's verdict, and cover every item below.
+- Specify the production store only after spike 2's final verdict, and cover every item below.
 
 **Non-Goals**
 - No native module in the serving process opens a SQLite file (`move-store-hot-paths-to-rust` D1).
@@ -25,14 +25,16 @@ The store code is large. `collection_store/` and `vault_store/` hold about 81,00
 
 ### D1. Arms A and B run after the in-process levers, and Arm C after S2
 
-**Arms A and B.** They run once the bounded derivation slices and the disk code levers have shipped. Those levers are cheaper, act inside the serving process and cut the same waits. Arm A's baseline must include them. Otherwise spike 2 would credit the store process with their gain. Arm B's question does not depend on S2: both save mixes can answer it (spike item 12).
+**Arms A and B.** They run once the bounded derivation slices and the disk code levers have shipped. Those levers are cheaper, act inside the serving process and cut the same waits. Arm A's baseline must include them. Otherwise spike 2 would credit the store process with their gain. Before S2 ships, every save runs whole, so this early run judges on the whole mix alone (spike item 12).
 
-**Arm C.** It waits for `keep-saves-off-the-store-thread` to decide S2. Until then, the verdict needs both save mixes to agree (spike item 12). In the whole mix, every save runs today's Python save code, under a lent lock or on Arm A's store thread. So the whole mix can never give Arm C a win, and an earlier run cannot answer the Rust question. When S2 ships, all three arms run, and the stamped mix gives the verdict.
+**Arm C.** It waits until `keep-saves-off-the-store-thread` ships S2. Before then, only the whole mix can run, because the stamp ships with S2. In the whole mix, every save runs today's Python save code, under a lent lock or on Arm A's store thread. So the whole mix can never give Arm C a win, and an earlier run cannot answer the Rust question. When S2 ships, all three arms run, and the stamped mix gives the verdict.
+
+**The final verdict.** The early run's verdict is provisional, and an early Arm B result guides preparation only. The final verdict comes from the last run that the triggers allow. That is task 3.4 once S2 ships. If keep-saves closes S2, task 3.1 records it, and the early run's verdict becomes final. No production task starts and no archive happens before the final verdict.
 
 **When keep-saves closes S2.** Every save then runs whole, so the whole mix is the only mix. This change then runs Arms A and B only. Arm C cannot win then. Its saves run the same Python save code under a lend, with the same disk syncs, as Arm B's. A Rust writer would change only the applies and checkpoints that a save waits behind. That is mostly SQLite and disk work, which the writer's language does not move.
 
 Alternatives considered:
-- **One trigger for all three arms at S2.** Rejected: Arm B's question does not depend on S2, so waiting delays its answer.
+- **One trigger for all three arms at S2.** Rejected: the whole mix answers Arm B's question for today's saves, so waiting delays the preparation that it guides.
 - **Run Arms A and B before the bounded slices and the disk code levers ship.** Rejected: Arm A's baseline would lack them, and Arm B would win on their gain.
 
 ## Spike 2's shape
@@ -43,6 +45,10 @@ Three arms run the same turn mix on a synthetic vault from the store load drill.
 - Arm C is a Rust store process with one tokio writer task and one rusqlite write connection.
 
 In Arms B and C, one Python worker process runs derivation and view ticks. Each ratio compares acknowledgement p95 over the median of five repeats, and spike item 12 holds the verdict. The spike's code stays on a branch that never merges, and its runs use scratch vaults with no other reader.
+
+Alternatives considered:
+- **Derivation inside Arm B's writer.** Rejected: Arm C would then win on topology, not on the writer's language.
+- **Derivation in Rust.** Rejected: derivation parsing stays in Python with the vocabulary registries.
 
 ## What spike 2 must settle
 
@@ -62,19 +68,19 @@ In Arms B and C, one Python worker process runs derivation and view ticks. Each 
    - A notice carries the touched identities apart from the view-only collections, and the history reselections with their new-row flags.
    - The cache applies them as `ReleaseCache.finish` applies its own commit. It skips the notices of the holder's own commits.
    - The report counts collection-state rebuilds per arm.
-6. **Arm A's stamped mix.** Arm A runs the stamped mix with the same off-thread decision as the process arms. Otherwise the stamped mix judges only once S2 is in Arm A's build.
-7. **Two triggers.** Arms A and B run once the bounded derivation slices and the disk code levers have shipped. Arm C runs only after keep-saves ships S2 (D1).
+6. **The stamped mix needs S2.** Its validity stamp and the off-thread decision ship with S2 (keep-saves task 3.6). The stamped mix therefore runs only with S2 in every arm's build. The spike builds no stand-in for them.
+7. **Two triggers.** Arms A and B run once the bounded derivation slices and the disk code levers have shipped. Arm C runs only after keep-saves ships S2. The final verdict waits for the last run that the triggers allow (D1).
 8. **View freshness.** Each arm reports view lag, pending views and history-sweep progress. A seeded collection whose history spans more than 64 pages completes its sweep under the upload load. The run states its repeat length. It invalidates that history during the run, by a save to the collection or a change of release inputs. A process arm whose views fall behind Arm A's cannot win.
 9. **Couplings in the spike.** The store process sends a notice for each commit, and the serving process runs `find.on_store_commit` from it. Each reply carries its commit revision, and an own-write read waits for it. A derivation apply carries each page's revision in `store_derivation_queue`. The store refuses the apply as retryable when a revision has moved.
 10. **The same disk and durability settings.** Every arm runs on one build after the disk code levers ship. Every arm opens the store with `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `wal_autocheckpoint=0` and one `journal_size_limit`. A check reads them from each arm's connection. Arm C uses rusqlite on the existing schema. With redb, every store file would need a migration, and a rollback a reverse one.
 11. **Transport and crashes.** Commands travel as length-prefixed frames over a Unix domain socket on Linux and a named pipe on Windows. The design rejects gRPC, which would add a code generator and an HTTP/2 stack for one local client. A panic or an abort stops only the store process.
 12. **Mixes, verdict and metrics.**
-   - **The whole mix.** Every save runs whole under a lent lock, as every save would if keep-saves closes S2.
+   - **The whole mix.** Every save runs whole under a lent lock. Every save runs this way before S2 ships, and would if keep-saves closes S2.
    - **Arm A's whole saves.** In Arm A, a whole or stampless save runs on the store thread, as it does today.
    - **The stamped mix.** One save in five is stampless: a restricted caller, unmatched status dependencies or a stale definitions witness. The other saves carry keep-saves' validity stamp, which the store checks.
    - **The stampless share.** One in five is a stress choice with no measured source, which makes lends frequent enough to price. When keep-saves reports the live share of saves that ran whole, the stamped mix uses it.
    - **Dominates.** Queue wait dominates when it takes more than half of the acknowledgement p95.
-   - **Verdict.** The verdict uses the mix that matches keep-saves' S2 decision. While S2 is undecided, an outcome holds only when both mixes give it. When the mixes differ, the verdict takes the later outcome in this list:
+   - **Verdict.** Each run judges on the mix that matches S2 at that time. Before S2 ships, the whole mix judges, and its verdict stays provisional (D1). Once S2 ships, the stamped mix judges. The verdict takes the first outcome in this list that holds:
      1. Arm C wins at 0.7 times both other arms, with no more refusals than Arm B, and its queue wait does not dominate.
      2. Arm B wins at 0.7 times Arm A, and its queue wait does not dominate.
      3. Arm A wins in every other case, and the store stays in the serving process.
@@ -115,4 +121,4 @@ In Arms B and C, one Python worker process runs derivation and view ticks. Each 
 
 ## Open Questions
 
-None before the spike runs. Task 1.1 covers each item above, and spike 2's verdict decides which production items apply.
+None before the spike runs. Tasks 1.1 and 1.2 cover each item above, and spike 2's final verdict decides which production items apply.

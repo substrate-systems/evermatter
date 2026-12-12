@@ -159,7 +159,7 @@ Alternatives considered:
 
 This change keeps one Rust spike on the lexical stage, measured before and after on the same workload with concurrent uploads. That is spike 1 (D2) and, when it passes, group 2. Spike 2 compares today's store thread with a Python and a Rust store process. `move-store-writer-out-of-process` holds spike 2, the production store and every point that this design found about them.
 
-That change starts in two parts (its D1). Its Python arms wait for the bounded derivation slices and the disk code levers, which move today's baseline. Its Rust arm waits for keep-saves' S2 decision, because a Rust writer cannot win while every save may run whole. The production store follows only from spike 2's verdict.
+That change starts in two parts (its D1). Its Python arms wait for the bounded derivation slices and the disk code levers, which move today's baseline. Its Rust arm waits until keep-saves ships S2, because a Rust writer cannot win while every save runs whole. The production store follows only from spike 2's verdict.
 
 Alternatives considered:
 - **Keep spike 2 in this change.** Rejected: neither of its parts can start on this change's schedule, so this change would stay open for them.
