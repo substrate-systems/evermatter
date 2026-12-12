@@ -6,8 +6,8 @@ tests and the guard modules, and a change can still break a test it never
 touched. The queue runs every shard on the exact tree main will have, before
 main has it.
 
-A pull request joins the queue when auto-merge is enabled on it and its own
-required checks passed. The `merge queue` commit status on its head is the
+A pull request joins the queue when auto-merge was enabled on its current head
+and its own required checks passed. The `merge queue` commit status on its head is the
 queue's whole state, and main's branch protection requires it:
 
 1. `advance` (merge-queue.yml) squashes the queued pull requests onto main in
@@ -184,7 +184,7 @@ class PullRequest:
     queue: Status | None
     files: tuple[str, ...] = ()  # filled from git, and only while main is red (with_changed_files)
     labels: tuple[str, ...] = ()
-    # When GitHub first ran checks on this head: the push time, by GitHub's clock. None before any check runs.
+    # When this head last entered the pull request, by GitHub's clock. None before its CI starts.
     head_since: datetime | None = None
 
 
@@ -265,8 +265,14 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
                 c = statuses[0]
                 queue = Status(c["state"].lower(), c.get("description") or "", _time(c["createdAt"]), c.get("targetUrl") or "")
             auto = node["autoMergeRequest"]
-            # A commit date comes from the committer's clock; a check suite's creation time is GitHub's.
-            suites = [_time(c["checkSuite"]["createdAt"]) for c in contexts if (c.get("checkSuite") or {}).get("createdAt")]
+            # ci.yml starts a new check suite each time a head enters the pull request, and a rerun keeps
+            # its suite. The newest gate suite dates the latest push, even of a commit pushed before;
+            # the earliest suite of any app dates only the commit's first push anywhere.
+            suites = [
+                _time(c["checkSuite"]["createdAt"])
+                for c in contexts
+                if c.get("name") == PR_GATE and (c.get("checkSuite") or {}).get("createdAt")
+            ]
             pulls.append(
                 PullRequest(
                     number=node["number"],
@@ -279,7 +285,7 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
                     checks_passed={PR_GATE, TITLE_CHECK} <= passed,
                     queue=queue,
                     labels=tuple(label["name"] for label in node["labels"]["nodes"]),
-                    head_since=min(suites) if suites else None,
+                    head_since=max(suites) if suites else None,
                 )
             )
         if not page["pageInfo"]["hasNextPage"]:
@@ -698,7 +704,7 @@ def advance() -> int:
         set_status(pull.head, "pending", f"{QUEUED}: it passed but did not land in time")
         print(f"#{pull.number} is queued again: it passed but did not land in time.")
     for pull in stale_arms(pulls):
-        set_status(pull.head, "failure", f"{FAILED}: auto-merge was enabled before this head; get this head reviewed, then enable auto-merge again")
+        set_status(pull.head, "failure", f"{FAILED}: auto-merge was enabled before this head; get this head reviewed, then disable and enable auto-merge again")
         print(f"#{pull.number}: auto-merge predates its head and needs enabling again after review.")
     for pull in forks(pulls):
         set_status(pull.head, "failure", f"{FAILED}: a fork cannot join the queue; push the branch to this repository")

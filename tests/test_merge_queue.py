@@ -641,8 +641,8 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
     assert pulls[0].checks_passed
     assert pulls[0].queue.state == "pending" and pulls[0].queue.description.startswith(queue.TESTING)
     assert queue.busy(pulls, NOW) == "#7 is in a queue run"
-    # The earliest check suite on the head dates its push.
-    assert pulls[0].head_since == datetime(2026, 11, 23, 10, 30, tzinfo=timezone.utc)
+    # The gate's check suite dates the head's push.
+    assert pulls[0].head_since == datetime(2026, 11, 23, 10, 40, tzinfo=timezone.utc)
 
 
 def test_a_head_pushed_after_auto_merge_was_enabled_waits_for_auto_merge_again(monkeypatch):
@@ -650,9 +650,9 @@ def test_a_head_pushed_after_auto_merge_was_enabled_waits_for_auto_merge_again(m
     # queue tested the new head before its review came back. Only the merge guard
     # checks a review, when auto-merge is enabled, so the queue takes only a head
     # that auto-merge was enabled on.
-    armed = NOW - timedelta(hours=20)
-    pushed = NOW - timedelta(minutes=80)
-    moved = replace(_pull(3977), auto_merge=armed, head_since=pushed)
+    armed = NOW - timedelta(hours=3)
+    pushed = NOW - timedelta(minutes=40)
+    moved = replace(_pull(5), auto_merge=armed, head_since=pushed)
     ready = replace(_pull(12), auto_merge=pushed + timedelta(minutes=30), head_since=pushed)
     assert queue.plan([moved, ready], NOW).members == (ready,)
 
@@ -669,3 +669,39 @@ def test_a_head_pushed_after_auto_merge_was_enabled_waits_for_auto_merge_again(m
     assert queue.stale_arms([told]) == []
     enabled_again = replace(told, auto_merge=NOW)
     assert queue.plan([enabled_again], NOW).members == (enabled_again,)
+
+
+def test_a_branch_moved_back_to_an_older_commit_is_dated_by_its_latest_push(monkeypatch):
+    # A commit first pushed before auto-merge was enabled and pushed again after it
+    # (a force-push back to it) has its own early check suites; only the gate's
+    # newest suite shows that it entered the pull request after the review's check.
+    head = "c" * 40
+
+    def run_at(name, created):
+        return {"__typename": "CheckRun", "name": name, "conclusion": "SUCCESS", "checkSuite": {"createdAt": created}}
+
+    contexts = {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [
+            run_at("secret scan", "2026-11-23T08:00:00Z"),
+            run_at(queue.TITLE_CHECK, "2026-11-23T08:00:00Z"),
+            run_at(queue.PR_GATE, "2026-11-23T08:00:00Z"),
+            run_at(queue.PR_GATE, "2026-11-23T11:00:00Z"),
+        ],
+    }
+    pull = {
+        "number": 7, "title": "fix: a change", "isDraft": False, "isCrossRepository": False,
+        "headRefOid": head, "headRefName": "fix/a-change", "labels": {"nodes": []},
+        "autoMergeRequest": {"enabledAt": "2026-11-23T10:00:00Z"},
+        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": contexts}}}]},
+    }
+    page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [pull]}
+    reply = {"data": {"repository": {"ref": {"target": {"oid": "a" * 40}}, "pullRequests": page}}}
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "run", lambda *args: json.dumps(reply))
+
+    _, pulls = queue.open_pulls()
+
+    assert pulls[0].head_since == datetime(2026, 11, 23, 11, 0, tzinfo=timezone.utc)
+    assert not queue.armed_on_head(pulls[0])
+    assert queue.plan(pulls, NOW).members == ()
