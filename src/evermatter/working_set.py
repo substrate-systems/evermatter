@@ -4255,7 +4255,9 @@ def _resident_vector_paths(
             proof = ChunkProof(embedding_index, (resident.epoch, resident.generation, resident.instance), resident.space)
             reading.update(
                 threshold=threshold, ranked=best,
-                outside=[] if threshold is None else _outside_rows(resident, scores, threshold, allowed, stale, proof, ChunkRef),
+                outside=[] if threshold is None else _guarded_outside_rows(
+                    resident, scores, threshold, allowed, stale, proof, ChunkRef,
+                ),
                 # The matrix is sorted by path, so the scorer finds each page's rows by bisection, never by a walk.
                 best_of=lambda pages: PageScorer(resident, frozenset()).best_scores(query / norm, pages),
             )
@@ -4264,6 +4266,15 @@ def _resident_vector_paths(
     except Exception:  # noqa: BLE001 - a failed dense reading leaves the keyword lanes standing
         log.debug("task-context dense reading unavailable", exc_info=True)
         return [], "lane_failed"
+
+
+def _guarded_outside_rows(*args: Any) -> list[tuple[str, float, Any]]:
+    """`_outside_rows`, or none when it fails: the optional recall step must not fail the dense lane's own leads."""
+    try:
+        return _outside_rows(*args)
+    except Exception:  # noqa: BLE001 - the lane's leads stand; the step then finds no qualifying recording
+        log.warning("cited recording rows unavailable", exc_info=True)
+        return []
 
 
 def _outside_rows(

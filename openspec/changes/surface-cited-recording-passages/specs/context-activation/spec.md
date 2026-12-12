@@ -31,11 +31,11 @@ When the dense reading scores the turn, recall SHALL test the rows of pages outs
 
 ### Requirement: A cited recording's passage rides the page that cites it
 
-Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible compiled page that lists it in `sources` by path. It SHALL take the best-scoring such recording. A citing lead SHALL carry the passage, or the selected method that serves that lead in its place. Otherwise the best-scoring citing page SHALL join the leads with it, in the last place of a full list. A call SHALL serve at most one passage, and a recording SHALL never be a lead.
+Recall SHALL serve a qualifying recording's passage only on a catalogue-eligible compiled page that lists it by path in a source field, as search reads one. It SHALL take the best-scoring such recording. A citing lead SHALL carry the passage, or the selected method that serves that lead in its place. Otherwise the best-scoring citing page SHALL join the leads with it, in the last place of a full list. A call SHALL serve at most one passage, and a recording SHALL never be a lead.
 
 #### Scenario: The citing page is a lead
 
-- **WHEN** a recording qualifies, and a lead lists it in `sources`
+- **WHEN** a recording qualifies, and a lead lists it in a source field
 - **THEN** that lead carries `recording_passage`, and the outcome is `attached`
 
 #### Scenario: The citing page fused past the lead limit

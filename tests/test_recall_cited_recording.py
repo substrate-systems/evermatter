@@ -224,6 +224,19 @@ def test_a_recording_that_does_not_qualify_serves_nothing_and_says_why(
     assert "barris" not in json.dumps(packet, ensure_ascii=False)
 
 
+def test_a_note_that_lists_its_recording_as_evidence_carries_the_passage(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a source field fixed in code: the registry binds more than one field to a relation that sources."""
+    note = _note().replace("sources:", "evidence:", 1)
+    assert "evidence:" in note
+    _vault(vault, monkeypatch, competitors=14, citing={NOTE: (note, 0.5)})
+    block = _activate(vault, turn=TURN, max_chars=8000)["task_context"]
+
+    assert _cited(block)["outcome"] == "brought_in"
+    assert [passage["source_ref"] for passage in _carried(block)] == [RECORDING]
+
+
 def test_a_restricted_caller_gets_its_leads_and_no_passage(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a passage on a restricted caller's reply, which egress refuses whole, as it refuses task links."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")

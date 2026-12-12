@@ -7236,10 +7236,10 @@ def _cites_source(vault_root: Path, page: ParsedPage, source_path: str) -> bool:
 
 
 def _listed_sources(page: ParsedPage) -> list[str]:
-    """The links that `page` lists in its `sources` field, as written."""
+    """The links that `page` lists in its source fields, as written (`epistemic_graph.source_fields`)."""
     from . import epistemic_graph
 
-    return epistemic_graph._frontmatter_links(page.frontmatter.get("sources"))
+    return epistemic_graph.source_links(page.frontmatter)
 
 
 #: The step that places a note's cited recording after it; `budget.skipped` names it on a deadline skip.
@@ -8519,7 +8519,7 @@ def _find_semantic(
                     hits.insert(position, candidate)
                     passage_preference = path
                 break
-        cited_outcome = placement = None
+        cited_outcome = placement = cited_displaced = None
         if cited_recording_skipped:
             cited_outcome = "skipped_deadline"
         elif prefer_source_passages:
@@ -8534,9 +8534,12 @@ def _find_semantic(
                     return None
                 return _listed_sources(note)
 
+            shown_before = [hit.path for hit in hits[:limit]]
             hits, cited_outcome, placement = _place_cited_recording(
                 hits, recordings, limit=limit, listed=listed_by,
             )
+            shown_after = {hit.path for hit in hits[:limit]}
+            cited_displaced = next((path for path in shown_before if path not in shown_after), None)
         final_hits = hits[:limit]
         if retrieval_trace is not None:
             retrieval_trace.record_page_candidates(
@@ -8554,6 +8557,7 @@ def _find_semantic(
                 )
             if cited_outcome is not None:
                 retrieval_trace.cited_recording_outcome = cited_outcome
+                retrieval_trace.cited_recording_displaced = cited_displaced
             if placement is not None:
                 note, recording = placement
                 retrieval_trace.evidence_by_id[recording]["ordering_path"].append(

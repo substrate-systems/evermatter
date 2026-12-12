@@ -22,8 +22,6 @@ log = logging.getLogger(__name__)
 
 #: The request-budget stage of the step. It is a discovery stage, so a stop in it reads as a deadline.
 STAGE = "working_set.task_context_cited_recording"
-#: The front-matter field whose path links name a page's sources, as search's step reads it (`find._listed_sources`).
-SOURCES_FIELD = "sources"
 #: The recording's front-matter fields that say how its transcript was made, served unchanged with the passage.
 # nosemgrep: ep-word-set -- field names that the media sidecar writer fixes (`preserve`, `extract`), not words
 TRANSCRIPT_FIELDS = ("extracted_by", "speaker_verification", "asr_language")
@@ -158,7 +156,9 @@ def _choose(
     if not qualified:
         choice.outcome = "none_qualified"
         return leads, []
-    citing = epistemic_graph.naming_in_field(vault_root, SOURCES_FIELD, [path for path, _score, _chunk in qualified])
+    citing = epistemic_graph.naming_in_fields(
+        vault_root, epistemic_graph.source_fields(), [path for path, _score, _chunk in qualified]
+    )
     if citing is None:
         raise _Unread("the graph cannot say which pages cite a recording")
     listed = {page for pages in citing.values() for page in pages if page in entries}
@@ -247,9 +247,14 @@ class Passage:
         text = preserve.extracted_text(str(public.get("body") or ""))
         title = frontmatter.get("title")
         withheld = provenance.withheld_spans(text, owner_path=recording)
+        # The window search shows never reaches past its passage bound around the chunk, so a long transcript is
+        # cut to that reach first: locating the chunk over the whole body costs time that grows with the recording.
+        lo, hi = _reach(text, chunk_text, find_parts.MAX_PASSAGE_CHARS)
         window = find_parts.passage_in(
-            text, number=1, base=0, chunk=chunk_text, title=title if isinstance(title, str) else None,
-            query_norm=turn.lower().strip(), withheld=withheld, whole_lines=True,
+            text[lo:hi], number=1, base=lo, chunk=chunk_text, title=title if isinstance(title, str) else None,
+            query_norm=turn.lower().strip(),
+            withheld=[(max(a, lo) - lo, min(b, hi) - lo) for a, b in withheld if a < hi and b > lo],
+            whole_lines=True,
         )
         if window is None or "transcript_ts" not in window:
             return None
@@ -294,6 +299,20 @@ class Passage:
                        for s, e in self.withheld if s < end and e > self.start]
             end = self.start + (find_parts._stored_position(len(shown) - 1, removed) + 1 if shown else 0)  # noqa: SLF001
         return {**self.fields, "text": shown, "offset": self.start, "length": end - self.start, "complete": complete}
+
+
+def _reach(text: str, chunk_text: str, bound: int) -> tuple[int, int]:
+    """Whole lines of `text` within `bound` characters of the segment's first timed line; all of it when not found."""
+    from . import transcript_passages
+
+    lines = transcript_passages.timed_lines(chunk_text)
+    first = chunk_text[lines[0][0] : lines[0][1]] if lines else ""
+    at = text.find(first) if first else -1
+    if at < 0:
+        return 0, len(text)
+    lo = text.rfind("\n", 0, max(0, at - bound)) + 1
+    hi = text.find("\n", min(len(text), at + len(chunk_text) + bound))
+    return lo, len(text) if hi < 0 else hi
 
 
 def line(passage: Mapping[str, Any]) -> str:

@@ -19478,6 +19478,42 @@ def named_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> se
     return None if naming is None else set(naming)
 
 
+def source_fields() -> tuple[str, ...]:
+    """The frontmatter fields in which a page lists its own sources, from the core relation registry.
+
+    A field counts when the relation it binds has the `sources` behaviour and the page is the edge's start, so
+    the field names the pages that this page draws on (such as `sources` or `evidence`).
+    """
+    registry = relation_registry.core_registry()
+    return tuple(
+        sorted(
+            field
+            for field, binding in registry.frontmatter_fields().items()
+            if binding.direction == "forward" and registry.has(binding.relation, "sources")
+        )
+    )
+
+
+def source_links(frontmatter: Mapping[str, Any]) -> list[str]:
+    """The links that a page's frontmatter lists in its source fields (`source_fields`), as written."""
+    return [link for field in source_fields() for link in _frontmatter_links(frontmatter.get(field))]
+
+
+def naming_in_fields(
+    vault_root: Path, fields: Iterable[str], rel_paths: Iterable[str]
+) -> dict[str, set[str]] | None:
+    """`naming_in_field` over several fields: the pages that name each of `rel_paths` in any of them."""
+    found: dict[str, set[str]] = {}
+    paths = list(rel_paths)
+    for field in fields:
+        naming = naming_in_field(vault_root, field, paths)
+        if naming is None:
+            return None
+        for named, declaring in naming.items():
+            found.setdefault(named, set()).update(declaring)
+    return found
+
+
 def naming_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> dict[str, set[str]] | None:
     """The pages that name each of `rel_paths` in their frontmatter `field`, by named page.
 

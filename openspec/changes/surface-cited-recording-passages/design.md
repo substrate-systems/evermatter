@@ -29,7 +29,7 @@ The step does not widen `transcript_passages.is_source`. That predicate has eigh
 
 A listed page qualifies only when its vector-lane rank is at most the call's `limit`. A vector-mode search with the same `limit` would return it. Presence among the lane's wider candidates is not enough, because that pool holds at least fifty pages.
 
-The step reads a note's `sources` field with `epistemic_graph._frontmatter_links` alone, through a helper that `_cites_source` now shares for its front-matter half. `_cites_source` also reads body wikilinks for the lift; the step does not. It matches the links with `transcript_passages.cites_path`. Links in the note's body do not count, because the `sources` field is where a note names its evidence. Only path-form links match: the vault path or the path under the managed root, with or without `.md`. The vault's link resolver could also match a bare file name. That resolver may need a build that reads every page, and it can be warming in a managed service, so the step does not use it.
+The step reads a note's source fields with `epistemic_graph.source_links`, which `_cites_source` now shares for its front-matter half. A source field is a front-matter field that the core relation registry binds, from the page, to a relation with the `sources` behaviour, such as `sources` or `evidence` (`epistemic_graph.source_fields`). No field name is fixed in code. `_cites_source` also reads body wikilinks for the lift; the step does not. It matches the links with `transcript_passages.cites_path`. Links in the note's body do not count, because the source fields are where a note names its evidence. Only path-form links match: the vault path or the path under the managed root, with or without `.md`. The vault's link resolver could also match a bare file name. That resolver may need a build that reads every page, and it can be warming in a managed service, so the step does not use it.
 
 The step adds no score, threshold, encoder call, lane candidate or index. It only reorders evidence that a vector-mode search would return. It can still lift a weak vector match that fusion ranked low. The goldens comparison therefore reports how often the step fires, beside what it changes.
 
@@ -68,7 +68,7 @@ When the step may run, `final_ordering.cited_recording.outcome` in the retrieval
 - `inserted`: a recording moved or entered the reply after its note, and that hit's ordering path names the step.
 - `already_shown`: a qualifying recording already ranks above its note or directly after it, so the order stays.
 - `cited_not_retrieved`: a candidate note lists pages, and none of them is a timed recording within the rank gate that search could show.
-- `none_listed`: no candidate note lists a page in its `sources` field. This depends only on the notes' own fields.
+- `none_listed`: no candidate note lists a page in a source field. This depends only on the notes' own fields.
 - `skipped_deadline`: the request deadline passed before the step's first read.
 
 The retrieval explanation exists only for a call with `explain`. Ordinary calls do not build it (`RetrievalTrace`), so the outcome is a diagnostic and never reaches an agent's ordinary reply.
@@ -99,7 +99,7 @@ A recording must also rank within the lead limit, as search's step requires a ve
 
 ### D9. Which page carries the passage
 
-The step takes the qualifying recordings in score order. It asks the epistemic graph which pages name them in their `sources` field: the front-matter edges with origin `frontmatter` and anchor `sources`. A new helper beside `named_in_field` reads them in one query. The graph keys a link target by its path under the managed root, with `.md` supplied (`_page_rel`). So one key per recording matches a link by its vault path or by its path under the managed root, as `transcript_passages.cites_path` does. A bare file name does not match, as in search (D2).
+The step takes the qualifying recordings in score order. It asks the epistemic graph which pages name them in a source field (D2): the front-matter edges with origin `frontmatter` and that field as anchor. A new helper beside `named_in_field` reads them, one query per source field. The graph keys a link target by its path under the managed root, with `.md` supplied (`_page_rel`). So one key per recording matches a link by its vault path or by its path under the managed root, as `transcript_passages.cites_path` does. A bare file name does not match, as in search (D2).
 
 A citing page counts only when it is in the allowed set, the turn slice does not serve it, and its page type ranks as compiled (`note_types.ranks_as_compiled`). That role covers compiled notes and entity pages. The step reads the page type from the stored ranking rows. The first recording with such a page wins, and a call serves at most one passage.
 
@@ -111,7 +111,7 @@ A long recording's stored text can split into part pages. The step does not map 
 
 ### D10. The passage and the room
 
-`compile_context` projects the recording with a light `project_source`, which applies the admission legs again and records its version. It reads the best row's segment text through the matrix's chunk proof, as search reads a selected chunk. That is a read of the vector store, not of the transcript. `find_parts.passage_in` with `whole_lines` then cuts the window once, from the projected body that the projection already read. It leaves out `provenance.withheld_spans`, as a search hit does. A window without a timed matched line gives no passage, and the outcome is `left_out`.
+`compile_context` projects the recording with a light `project_source`, which applies the admission legs again and records its version. It reads the best row's segment text through the matrix's chunk proof, as search reads a selected chunk. That is a read of the vector store, not of the transcript. `find_parts.passage_in` with `whole_lines` then cuts the window once, from the projected body that the projection already read. It reads only the whole lines within the passage bound around the segment's first timed line, because locating the segment over a whole long transcript costs time that grows with the recording. It leaves out `provenance.withheld_spans`, as a search hit does. A window without a timed matched line gives no passage, and the outcome is `left_out`.
 
 Recall serves that window from its matched line on. The lines before it belong to the previous segment, and the reply's room is better spent on the lines that matched. The carrier gets `recording_passage`:
 
@@ -155,7 +155,7 @@ The store target is 20,000 pages. The bar is the public MCP latency bar on the `
 
 A paired latency run, before and after, measures the cost on a reference where the step fires: notes that list timed recordings, with queries that reach them through the vector lane. A generated reference without cited timed recordings proves nothing about the step's cost. The goldens comparison reports how often the step fires.
 
-In recall, the step reuses the dense reading's scores and threshold. Listing the outside pages that clear the threshold costs one pass over the cleared rows. On most calls none clears, and the step reads nothing more. Otherwise it reads the stored ranking rows of at most the candidate depth of admitted outside pages that could rank within the lead limit, one graph query, the ranking rows of the allowed citing pages, one segment text, and the recording page for its projection. To choose among citing pages, it scores each citing page's rows, which bisection finds in the path-sorted matrix (`embedding_index.PageScorer`); it never walks the whole matrix. The passage is cut once from that projection. A paired latency run of `recall_context`, before and after, measures the step on a reference where it fires, including a recording with a 512 KB transcript.
+In recall, the step reuses the dense reading's scores and threshold. Listing the outside pages that clear the threshold costs one pass over the cleared rows. On most calls none clears, and the step reads nothing more. Otherwise it reads the stored ranking rows of at most the candidate depth of admitted outside pages that could rank within the lead limit, one graph query per source field, the ranking rows of the allowed citing pages, one segment text, and the recording page for its projection. To choose among citing pages, it scores each citing page's rows, which bisection finds in the path-sorted matrix (`embedding_index.PageScorer`); it never walks the whole matrix. The passage is cut once from that projection. A paired latency run of `recall_context`, before and after, measures the step on a reference where it fires, including a recording with a 512 KB transcript.
 
 ## Risks
 

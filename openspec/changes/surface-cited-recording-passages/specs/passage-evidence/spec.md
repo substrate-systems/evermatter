@@ -26,7 +26,7 @@ On an audio or video hit whose passage keeps whole timed lines, `transcript_matc
 
 ### Requirement: A note's cited recording appears beside it
 
-Wherever search may lift a verified transcript, it SHALL check the first three compiled hits among the returned positions before the last. A page that such a note lists in `sources` by path qualifies when it is an audio or video page whose passage keeps whole timed lines, and its vector-lane rank is at most the call's `limit`. Search SHALL place the first qualifying recording that ranks below its note directly after that note.
+Wherever search may lift a verified transcript, it SHALL check the first three compiled hits among the returned positions before the last. A page that such a note lists by path in a source field (one the relation registry binds to a sources relation) qualifies when it is an audio or video page whose passage keeps whole timed lines, and its vector-lane rank is at most the call's `limit`. Search SHALL place the first qualifying recording that ranks below its note directly after that note.
 
 #### Scenario: A recording holds what its note left out
 
@@ -93,7 +93,7 @@ When the step may run, the final ordering of the retrieval explanation SHALL nam
 
 #### Scenario: No candidate note lists a page
 
-- **WHEN** no candidate note lists a page in its `sources` field
+- **WHEN** no candidate note lists a page in a source field
 - **THEN** the explanation names the outcome `none_listed`
 
 #### Scenario: No listed recording qualifies
