@@ -299,7 +299,10 @@ class PlanningValues:
         """
         entries: Mapping[str, registry.Entry] = _pack()
         if self.root is not None:
-            snapshot = self._overlay()
+            try:
+                snapshot = self._overlay()
+            except (OSError, UnicodeError) as error:
+                raise Unavailable("status") from error
             if snapshot is None:
                 raise Unavailable("status")
             entries = snapshot.entries

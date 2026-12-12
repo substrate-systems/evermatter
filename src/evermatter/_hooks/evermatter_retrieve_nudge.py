@@ -3145,14 +3145,18 @@ def _agenda_row_text(row: dict) -> str:
     return f"{title}{place}" + (f" ({facts})" if facts else "") + (f" [{row['id']}]" if row.get("id") else "")
 
 
+def _agenda_tally(block: dict) -> str:
+    counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
+    return ", ".join(f"{counts[part]} {part.replace('_', ' ')}" for part in (*_AGENDA_PARTS, _AGENDA_ENDED)
+                     if counts.get(part))
+
+
 def _agenda_heading(block: dict, *, compact: bool = False) -> str:
     if block.get("available") is False:
         if compact:
             return "- agenda: unavailable."
         return _packet_line("agenda (unavailable)", str(block.get("reason") or "it could not be read"), "")
-    counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
-    tally = ", ".join(f"{counts[part]} {part.replace('_', ' ')}" for part in (*_AGENDA_PARTS, _AGENDA_ENDED)
-                      if counts.get(part))
+    tally = _agenda_tally(block)
     unchecked = block["unchecked"] if isinstance(block.get("unchecked"), dict) else {}
 
     def detail(found: list | int) -> str | int:
@@ -3164,7 +3168,7 @@ def _agenda_heading(block: dict, *, compact: bool = False) -> str:
     day = str(block.get("day") or "") if not compact else ""
     head = (f"{day}: " if day else "") + (tally or "no dated, waiting or overdue items found") + (
         f". Not fully checked: {checked}" if checked else "")
-    return _packet_line("agenda", head, "")
+    return _packet_line("agenda", head + ". File collections unchecked.", "")
 
 
 def _agenda_lines(block: dict) -> tuple[list[str], int]:
@@ -3196,12 +3200,19 @@ def _format_agenda_block(block: object, max_chars: int) -> str:
     def no_rows_shown(items: int) -> str:
         heading = _agenda_heading(block, compact=True)
         if items:
-            heading += f". {items} dated {'item' if items == 1 else 'items'} not shown."
+            counted = heading + f" {items} dated {'item' if items == 1 else 'items'} not shown."
+            if len(counted) <= max_chars:
+                return counted
         if len(heading) <= max_chars:
             return heading
-        if block.get("unchecked"):
-            return "- agenda: check incomplete."
-        return "- agenda: details did not fit."
+        if block.get("available") is False:
+            return "- agenda: unavailable."
+        tally = _agenda_tally(block)
+        if tally:
+            brief = f"- agenda: {tally}. Check incomplete."
+            if len(brief) <= max_chars:
+                return brief
+        return "- agenda: check incomplete."
 
     return _cut_whole_lines(lines, unlisted, max_chars, leading=1, none_shown=no_rows_shown)
 

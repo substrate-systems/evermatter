@@ -270,24 +270,15 @@ def _collections_listed(packet: Mapping[str, Any]) -> bool:
 
 
 def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
-    """The titles of the plan collections the agenda block read, which `limits` must not call unread.
-
-    None means every plan: the block gives their count in place of the names when it has no room for them. A block
-    with no `plans` read no plan, such as one whose only plan is still indexing its dates.
-    """
+    """The plans the agenda names. None means a compact block cannot prove which plans it read."""
     block = packet.get("agenda")
     if not isinstance(block, Mapping) or block.get("available", True) is False or "counts" not in block:
         return set()
     plans = block.get("plans")
     if isinstance(plans, list):
         return {str(name) for name in plans}
-    if not isinstance(plans, int) or isinstance(plans, bool) or plans <= 0:
-        return set()
-    # A count with names cut cannot say which plan a warming, busy or unavailable entry is, so no plan counts as
-    # read: calling a skipped plan read would hide its unread items.
-    unchecked = block.get("unchecked")
-    skipped = isinstance(unchecked, Mapping) and any(unchecked.get(name) for name in ("warming", "busy", "unavailable"))
-    return set() if skipped else None
+    # A missing or compressed list carries no plan identities.
+    return None
 
 
 def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]:
@@ -357,16 +348,17 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
     # in words that do not call the items it listed unread.
     read_by_agenda = _agenda_plans(packet)
 
-    def covered(item: Mapping[str, Any]) -> bool:
-        return read_by_agenda is None or _title(item) in read_by_agenda
-
-    planning = _collection_names([item for item in planning_items if not covered(item)], set())
-    agenda_planning = _collection_names([item for item in planning_items if covered(item)], set())
     planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
-    planning_sentence = " ".join(
-        sentence.replace("<names>", _join_names(names))
-        for sentence, names in ((_LIMIT_PLANNING_REACHED, planning), (_LIMIT_PLANNING_AGENDA, agenda_planning)) if names
-    )
+    if read_by_agenda is None:
+        names = _collection_names(planning_items, set())
+        planning_sentence = f"Agenda coverage for {_join_names(names)} is unclear." if names else ""
+    else:
+        planning = _collection_names([item for item in planning_items if _title(item) not in read_by_agenda], set())
+        covered = _collection_names([item for item in planning_items if _title(item) in read_by_agenda], set())
+        planning_sentence = " ".join(
+            sentence.replace("<names>", _join_names(names))
+            for sentence, names in ((_LIMIT_PLANNING_REACHED, planning), (_LIMIT_PLANNING_AGENDA, covered)) if names
+        )
     if planning_sentence and planning_tool:
         planning_sentence += _LIMIT_PLANNING_ROUTE.replace("<tool>", planning_tool)
     fired["collections_reached"] = bool(reached)

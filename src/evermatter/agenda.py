@@ -209,15 +209,7 @@ def _refusal_bucket(error: QueryError) -> str:
 
 def read(session, vault_root: Path, day: _Day) -> Reading:
     """Every list, from one store snapshot. A collection that cannot be read is named, never counted as empty."""
-    from . import record_governance
-    from .collection_store import ownership
-
     reading = Reading(day)
-    proof = ownership.current(vault_root, conn=session.connection)
-    file_manifests, unreadable = record_governance.visible_file_manifests(vault_root, proof)
-    reading.unavailable.extend(f"{manifest.title} (kept in files)" for manifest in file_manifests
-                               if manifest.storage.strategy != "sqlite" and date_index.effective(manifest) is not None)
-    reading.unavailable.extend(str(manifest.path) for manifest in unreadable)
     with closing(session.connection.execute(
             "SELECT collection_id,ready,cause FROM item_date_state ORDER BY collection_id")) as cursor:
         states = cursor.fetchall()
@@ -403,15 +395,13 @@ def counts_line(block: dict[str, Any]) -> str:
     unchecked = block.get("unchecked") or {}
     if moving:
         line = heading + ": " + ", ".join(moving) + "."
-    elif unchecked:
-        line = heading + ": no dated, waiting or overdue items found in the collections checked."
     else:
-        line = heading + ": nothing is dated for today, nothing is waiting or overdue."
+        line = heading + ": no dated, waiting or overdue items found in the collections checked."
     if unchecked:
         line += " Not fully checked: " + "; ".join(
             f"{found} {name.replace('_', ' ')}" if isinstance(found, int)
             else f"{name.replace('_', ' ')} {', '.join(found)}" for name, found in unchecked.items()) + "."
-    return line
+    return line + " File collections were not checked."
 
 
 def _row_body(row: _Row) -> dict[str, Any]:
@@ -445,8 +435,7 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
             block["day"] = reading.day.label()
         block["counts"] = {part: count for part, count in reading.counts.items() if count or shown["zeros"]}
         if reading.plans:
-            # When room is short the names become their count, which `recall_summary` reads as every plan read; an
-            # absent key means the reading covered no plan.
+            # The count keeps the number checked without claiming which plans those were.
             block["plans"] = sorted(reading.plans) if shown["names"] else len(reading.plans)
         if reading.closed:
             block["closed_left_out"] = reading.closed
@@ -485,6 +474,8 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         block = build()
         if "cut" in block and size(block) > cap:
             block["cut"] = {"rows": block["cut"]["rows"]}
+    if size(block) > cap:
+        block.pop("plans", None)  # Keep the counts, omitted rows and coverage before optional plan metadata.
     # The floor: counts and what went unchecked ride even past the cap, since a missing block reads as an empty day.
     return block
 

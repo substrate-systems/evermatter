@@ -70,11 +70,11 @@ empty list.
 
 #### Scenario: Some collections live in files
 - **WHEN** a store vault also holds a file-backed plan or a file-backed Records collection that declares `dated`
-- **THEN** the agenda names the file collections as unchecked and excludes them from its counts
+- **THEN** the agenda states that its counts cover the store and that it did not check file collections
 
 #### Scenario: The Planning status registry could not be read
 - **WHEN** the Planning status registry is unavailable
-- **THEN** the agenda names the affected plans as unchecked and excludes their rows from its counts
+- **THEN** the agenda names the affected plans as unchecked and still shows the Records it could read
 
 #### Scenario: A day with nothing dated
 - **WHEN** nothing is dated for the day and nothing is waiting or overdue
@@ -98,7 +98,8 @@ unchecked MAY exceed the cap, so the block never vanishes for lack of room.
 ### Requirement: The agenda is read first
 The agenda block SHALL follow `positions` and precede every other block. `user_summary` SHALL carry one line of
 the agenda's counts. The compact reply SHALL keep the agenda, including its warming and unavailable states.
-If collection names do not fit the hook's ceiling, the hook SHALL keep the unchecked state in a shorter heading.
+The hook SHALL shorten unchecked details before dropping known counts. If only a status line fits, the hook SHALL
+still say whether the agenda is incomplete or unavailable.
 
 #### Scenario: Order and summary
 - **WHEN** a recall carries positions, an agenda and a map
@@ -112,6 +113,10 @@ the route to its other items.
 #### Scenario: A plan the agenda read
 - **WHEN** the agenda read a plan collection and the packet body did not
 - **THEN** `limits` says the agenda shows only that plan's dated and waiting items, and names the tool for the rest
+
+#### Scenario: The agenda compresses its plan names
+- **WHEN** the agenda cannot name which reached plans it checked
+- **THEN** `limits` says their coverage is unclear and gives the route to read them
 
 ### Requirement: Hook sessions carry the agenda
 A client whose hook gives it recall context, and that skips `recall_context`, SHALL still receive the agenda's

@@ -45,7 +45,7 @@ It SHALL use `window_end` for its end when present and retain any declared `due`
 
 #### Scenario: A plan with a start only
 - **WHEN** a Planning collection's schema has `window_start` and no `window_end`
-- **THEN** its items are indexed with the start alone
+- **THEN** the default window indexes the start without an end, and an explicitly declared deadline still applies
 
 #### Scenario: A reading date does not join
 - **WHEN** a Records collection has a `measured_on` date field and declares no `dated`

@@ -139,7 +139,8 @@ def test_a_due_declaration_keeps_the_planning_window_default(vault):
     assert titles(block, "overdue") == ["File the return"]
 
 
-def test_an_unreadable_planning_registry_cannot_reopen_a_settled_item(vault):
+@pytest.mark.parametrize("bad_overlay", [b"entries: [", b"\xff"])
+def test_an_unreadable_planning_registry_cannot_reopen_a_settled_item(vault, bad_overlay):
     from evermatter.planning_values import registry_path
 
     root, writer = vault
@@ -148,7 +149,7 @@ def test_an_unreadable_planning_registry_cannot_reopen_a_settled_item(vault):
     plan(writer, 1, "Await the quote", status="waiting", kind="outcome", commitment="committed",
          window_start="2026-12-11")
     assert agenda.prepare(root, 6000)["counts"]["today"] == 0
-    overlay.write_text("entries: [", encoding="utf-8")
+    overlay.write_bytes(bad_overlay)
     visit(writer, 2, "Dentist", "2026-12-11T12:00:00Z")
 
     block = agenda.prepare(root, 6000)
@@ -158,7 +159,7 @@ def test_an_unreadable_planning_registry_cannot_reopen_a_settled_item(vault):
     assert any("could not read plan statuses" in text for text in block["unchecked"]["unavailable"])
 
 
-def test_a_mixed_vault_names_the_file_plan_it_cannot_check(vault):
+def test_a_mixed_vault_reports_that_file_plans_are_outside_agenda_coverage(vault):
     from test_planning_mutation import _manifest
 
     from evermatter import planning
@@ -177,8 +178,8 @@ def test_a_mixed_vault_names_the_file_plan_it_cannot_check(vault):
 
     block = agenda.prepare(root, 6000)
 
-    assert "Trips (kept in files)" in block["unchecked"]["unavailable"]
-    assert "Trips" not in block.get("plans", [])
+    assert "no dated, waiting or overdue items found in the collections checked" in agenda.counts_line(block)
+    assert "File collections were not checked" in agenda.counts_line(block)
 
 
 def test_a_start_with_no_end_is_on_its_day_and_never_ended(vault):
@@ -267,6 +268,21 @@ def test_counts_that_overrun_a_tiny_cap_still_ride_rather_than_the_block_vanishi
 
     assert block["counts"] == {"today": 3, "waiting": 2, "overdue": 4, "next_days": 9, "ended_open": 5}
     assert block["unchecked"] == {"no_dates": 8} and block["cut"]["rows"] == 18
+
+
+def test_a_tiny_budget_keeps_all_counts_and_coverage_before_plan_names():
+    day = agenda._Day(dt.date(2026, 12, 11), dt.UTC, None, "no time zone is set")
+    reading = agenda.Reading(day)
+    reading.counts.update(today=100, waiting=100, overdue=100, next_days=100, ended_open=100)
+    reading.plans = ["Campsite bookings"]
+    reading.per = {"Campsite bookings": 400}
+
+    block = agenda.block_for(reading, 125)
+
+    assert agenda.size(block) <= 125
+    assert block["counts"] == reading.counts
+    assert block["cut"]["rows"] == 400
+    assert "File collections were not checked" in agenda.counts_line(block)
 
 
 def test_a_caller_who_is_not_the_owner_gets_no_block(vault):
