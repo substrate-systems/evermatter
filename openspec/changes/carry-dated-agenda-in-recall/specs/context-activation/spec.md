@@ -81,11 +81,10 @@ empty list.
 - **THEN** the agenda says so plainly, still names what it could not check, and invents nothing
 
 ### Requirement: The agenda takes reserved, bounded room
-The agenda's room SHALL be reserved before the packet body, capped at a quarter of `limit_chars` in serialized
-JSON, and it SHALL hold at most 12 rows. Rows SHALL be kept in the order today, waiting,
-overdue, next days, so next days is cut first. The block SHALL say how many rows were cut and in which
-collections. When room is short, each list of names SHALL collapse to a count. Only the counts and what went
-unchecked MAY exceed the cap, so the block never vanishes for lack of room.
+Recall SHALL reserve the agenda's serialized JSON size before building the reply, up to a quarter of `limit_chars`.
+The agenda SHALL keep up to 12 rows in order: today, waiting, overdue, next days.
+It SHALL report how many rows were cut and from which collections. Lists of names SHALL become counts when needed.
+Only per-part totals, separate closed and cut counts, and unchecked coverage MAY exceed the cap.
 
 #### Scenario: A full map still leaves the agenda its room
 - **WHEN** the turn's map would fill the whole reply
@@ -93,7 +92,7 @@ unchecked MAY exceed the cap, so the block never vanishes for lack of room.
 
 #### Scenario: The smallest budget
 - **WHEN** a recall asks for `max_chars` 500
-- **THEN** the agenda keeps its counts and says that rows were cut; nothing but its counts exceeds the cap
+- **THEN** the agenda keeps its exact counts, says how many rows were cut, and preserves unchecked coverage
 
 ### Requirement: The agenda is read first
 The agenda block SHALL follow `positions` and precede every other block. `user_summary` SHALL carry one line of

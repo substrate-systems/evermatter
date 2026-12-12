@@ -28,6 +28,7 @@ from typing import Any
 
 from . import page_ids, time_zone_setting
 from .collection_store import connection, date_index, tokens
+from .governance.principal import RequestPrincipal
 from .query_engine import reductions, runtime, typed_rows
 from .query_engine.errors import QueryError
 
@@ -54,14 +55,10 @@ _UNAVAILABLE_STORE = "The collection store could not be read this time."
 # --- who may read ---------------------------------------------------------------------------------------------
 
 
-def access(vault_root: Path) -> str | None:
-    """None for a caller that is not the owner (no block), else "" when the owner may read, else the reason it may not."""
+def _restricted_reason(vault_root: Path, who: RequestPrincipal) -> str:
+    """Return the reason an owner's agenda is withheld, or an empty string when it can be read."""
     from .governance import connector_boundary, raw_protection
-    from .governance.egress import effective_principal
 
-    who = effective_principal()
-    if not raw_protection.is_owner(who):
-        return None
     try:
         if not connector_boundary.unrestricted(vault_root, who, report_unreadable=True):
             return _UNAVAILABLE_CEILING
@@ -251,12 +248,14 @@ def read(session, vault_root: Path, day: _Day) -> Reading:
         declaration = date_index.effective(lookup.manifest)
         if declaration is None:
             continue
+        is_plan = date_index.family(lookup.manifest) == date_index.PLANNING
         # Date index entries hold raw fields, so the collection proof must cover the whole row and schema.
         if not lookup.uniform or not lookup.plan.owner:
-            reading.unavailable.append(title)
+            route = "query_plan_items" if is_plan else "query_records"
+            reading.unavailable.append(f"{title} (the full collection could not be released; use {route})")
         elif not ready:
             reading.warming.append(f"{title} ({date_index.cause_text(cause)})")
-        elif date_index.family(lookup.manifest) == date_index.PLANNING:
+        elif is_plan:
             plans[collection_id] = (lookup, declaration)
         else:
             records[collection_id] = (lookup, declaration)
@@ -425,7 +424,7 @@ def counts_line(block: dict[str, Any]) -> str:
         line += " Not fully checked: " + "; ".join(
             f"{found} {name.replace('_', ' ')}" if isinstance(found, int)
             else f"{name.replace('_', ' ')} {', '.join(found)}" for name, found in unchecked.items()) + "."
-    return line + " File collections were not checked."
+    return line + " File collections, if present, were unchecked."
 
 
 def _row_body(row: _Row) -> dict[str, Any]:
@@ -521,21 +520,25 @@ def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
     It reads the store before the packet body is built, so its characters come out of the body's budget and a
     full map cannot starve it. The caller attaches the result with `attach` after the body.
     """
+    from .collection_store import ownership
+    from .governance.egress import effective_principal
+    from .governance.raw_protection import is_owner
+
+    who = effective_principal()
+    if not is_owner(who):
+        return None
     try:
-        why_not = access(vault_root)
-        if why_not is None:
-            return None
-        if why_not:
-            return unavailable_block(why_not)
         root = Path(vault_root)
         store = connection.store_path(root)
-        if not store.exists():
-            from .collection_store import ownership
-
-            # A vault that keeps its collections in files has no date index, permanently: a block on every recall
-            # would spend each reply's room on a setting (the skill's planning reference says so once). A store
-            # vault whose store file is missing could not be read, and says so.
-            return None if ownership.file_only(root) else unavailable_block(_UNAVAILABLE_STORE)
+        store_exists = store.exists()
+        # A file-only vault has no agenda, even if the boundary would withhold one from a store vault.
+        if not store_exists and ownership.file_only(root):
+            return None
+        why_not = _restricted_reason(root, who)
+        if why_not:
+            return unavailable_block(why_not)
+        if not store_exists:
+            return unavailable_block(_UNAVAILABLE_STORE)
         cap = max(requested_chars // RESERVE_SHARE, 0)
         day = _day(root, _now())
         with runtime.read_session(root, store, limits=runtime.QueryLimits(profile="records")) as session:

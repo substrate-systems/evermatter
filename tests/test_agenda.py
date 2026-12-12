@@ -193,7 +193,7 @@ def test_a_mixed_vault_reports_that_file_plans_are_outside_agenda_coverage(vault
     block = agenda.prepare(root, 6000)
 
     assert "no dated, waiting or overdue items found in the collections checked" in agenda.counts_line(block)
-    assert "File collections were not checked" in agenda.counts_line(block)
+    assert "File collections, if present, were unchecked" in agenda.counts_line(block)
 
 
 def test_a_start_with_no_end_is_on_its_day_and_never_ended(vault):
@@ -296,7 +296,7 @@ def test_a_tiny_budget_keeps_all_counts_and_coverage_before_plan_names():
     assert agenda.size(block) <= 125
     assert block["counts"] == reading.counts
     assert block["cut"]["rows"] == 400
-    assert "File collections were not checked" in agenda.counts_line(block)
+    assert "File collections, if present, were unchecked" in agenda.counts_line(block)
 
 
 def test_a_caller_who_is_not_the_owner_gets_no_block(vault):
@@ -306,10 +306,15 @@ def test_a_caller_who_is_not_the_owner_gets_no_block(vault):
         assert agenda.prepare(root, 40000) is None
 
 
-def test_a_vault_whose_plans_live_in_files_spends_no_room_on_the_agenda(tmp_path):
+@pytest.mark.parametrize("connector_limited", [False, True])
+def test_a_vault_whose_plans_live_in_files_spends_no_room_on_the_agenda(tmp_path, monkeypatch, connector_limited):
     """A notice on every recall of a file vault pushed map entries and the next move out of small replies."""
     root = tmp_path / "files"
     init_vault(root)
+    if connector_limited:
+        from evermatter.governance import connector_boundary
+
+        monkeypatch.setattr(connector_boundary, "unrestricted", lambda *_args, **_kwargs: False)
     with request_scope(owner_principal(surface="mcp")):
         assert agenda.prepare(root, 40000) is None
 
