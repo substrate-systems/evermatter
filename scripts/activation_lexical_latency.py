@@ -59,7 +59,7 @@ A stage that a path does not run is `None`, never 0. `rss_peak_mib` is the proce
 resident set. Each condition's `window` holds its UTC start and end and the host's 1-minute load
 and CPU count at both: a number measured beside other work on the host says so. Native serve share and index update cost have no native path to measure today.
 
-The run builds its vault under `TMPDIR`. The optional Python audit reports the paths it
+Each arm starts in a fresh process without inherited Evermatter settings. It builds its vault under `TMPDIR`. The optional Python audit reports the paths it
 observes outside scratch under `outside_reads`. See `outside_reads_scope` for its limits.
 """
 
@@ -77,6 +77,7 @@ import os
 import random
 import socket
 import statistics
+import subprocess
 import sys
 import sysconfig
 import tempfile
@@ -401,12 +402,7 @@ def _settings(**values: str | None) -> Iterator[None]:
 @contextlib.contextmanager
 def _environment(base: Path) -> Iterator[None]:
     """Point every place the run could write or read config, logs or state into `base`, then restore."""
-    from evermatter import writer_lease
-
-    # File uploads also enter the writer guard. Neither arm may take the caller's lease.
-    authority = os.environ.keys() - writer_lease.without_lease_authority(os.environ).keys()
     values = {
-        **dict.fromkeys(authority),
         "EVERMATTER_VAULT_PATH": str(base / "vault"),
         "HOME": str(base / "home"),
         # Temp files and the per-user lock directory are made under the temp directory.
@@ -951,7 +947,21 @@ def _compare(
     }
 
 
-def run(
+def run(pages: int, turns: int, repeat: int, turn_words: int, seed: int, **options: Any) -> dict:
+    """Measure one arm in a fresh process, including when a test imports this module."""
+    from evermatter.env_compat import SETTING_PREFIXES
+
+    # Ctrl-C can interrupt any join. An upload thread must never share a process with the caller's lease.
+    env = {key: value for key, value in os.environ.items() if not key.startswith(SETTING_PREFIXES)}
+    settings = dict(pages=pages, turns=turns, repeat=repeat, turn_words=turn_words, seed=seed, **options)
+    child = subprocess.run(
+        [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--measure-arm"],
+        input=json.dumps(settings).encode(), env=env, stdout=subprocess.PIPE, check=True,
+    )
+    return json.loads(child.stdout)
+
+
+def _measure_arm(
     pages: int,
     turns: int,
     repeat: int,
@@ -964,15 +974,14 @@ def run(
     arm: str = "file",
     contentions: tuple[str, ...] = ("none",),
     pairs: int = 1,
-    audit: ReadAudit | None = None,
 ) -> dict:
     # One quiet pair unless asked: the command line asks for the measurement, five pairs under every condition.
     from evermatter import runtime_resources
 
     build = {"file": _file_arm, "store": _store_arm}[arm]
     with scratch_root.scratch_root("exomem-activation-lexical-") as base:
-        if audit is not None:
-            audit.confine(base)
+        audit = ReadAudit()
+        audit.confine(base)
         interval, home = sys.getswitchinterval(), os.getcwd()
         os.chdir(base)
         try:
@@ -994,8 +1003,7 @@ def run(
                 peak = _peak_rss_mib()
         finally:
             os.chdir(home)
-            if audit is not None:
-                audit.release()
+            audit.release()
     baseline = conditions.get("none") or next(iter(conditions.values()))
     report = {
         "arm": arm,
@@ -1020,8 +1028,8 @@ def run(
             for shape in SHAPES
         },
         "conditions": conditions,
-        "outside_reads": audit.report() if audit is not None else None,
-        "outside_reads_scope": audit.SCOPE if audit is not None else None,
+        "outside_reads": audit.report(),
+        "outside_reads_scope": audit.SCOPE,
     }
     return report
 
@@ -1104,7 +1112,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.pairs < 1:
         parser.error("--pairs must be at least one")
-    audit = ReadAudit()
     reports = {
         arm: run(
             args.pages,
@@ -1118,7 +1125,6 @@ def main(argv: list[str] | None = None) -> int:
             arm=arm,
             contentions=tuple(args.contention),
             pairs=args.pairs,
-            audit=audit,
         )
         for arm in (ARMS if args.arm == "both" else (args.arm,))
     }
@@ -1131,4 +1137,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if sys.argv[1:] == ["--measure-arm"]:
+        from evermatter.env_compat import SETTING_PREFIXES
+
+        # Apply the same isolation if the worker entry point is called directly.
+        for name in tuple(os.environ):
+            if name.startswith(SETTING_PREFIXES):
+                del os.environ[name]
+        print(json.dumps(_measure_arm(**json.load(sys.stdin))))
+    else:
+        raise SystemExit(main())
