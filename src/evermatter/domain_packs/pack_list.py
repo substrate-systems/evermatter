@@ -7,11 +7,11 @@ file or the record of installed packs.
 from __future__ import annotations
 
 import json
-import os
+import re
 from pathlib import Path
 from typing import Any
 
-from .. import knowledge_packs, vault
+from .. import knowledge_packs
 from ..governance import egress
 from ..governance.principal import RequestPrincipal
 from . import record as record_mod
@@ -31,30 +31,26 @@ def domain_state_label(entry: dict[str, Any]) -> str:
 
 
 def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
-    """Each installed domain pack as the record holds it, and a warning when the record does not read.
-
-    A record that does not read gives no packs and a warning, never an empty list that looks like "none installed".
-    """
+    """Setup requests every pack. Discard each plan as soon as its display fields are collected."""
+    entries, warnings = [], []
     try:
-        held = record_mod.read(Path(root))
+        for key in record_mod.keys(Path(root)):
+            try:
+                raw, _ = record_mod.read_document(Path(root), key)
+                pack = record_mod.parse(raw)
+            except PackError as error:
+                warnings.append(f"{error.reason} {error.fix}")
+                continue
+            entries.append({
+                **_summary(raw),
+                "held_parts": sum(1 for part in pack.parts.values() if part.held),
+                "capabilities": [
+                    {field: item[field] for field in ("id", "optional", "without_it") if field in item} for item in pack.capabilities
+                ],
+            })
     except PackError as error:
-        return [], [f"{error.reason} {error.fix}"]
-    entries = [
-        {
-            "kind": DOMAIN,
-            "id": pack.id,
-            "version": pack.version,
-            "state": pack.state,
-            **({"switch_pending": True} if pack.switch_pending else {}),
-            **({"incomplete": pack.dropped} if pack.dropped else {}),
-            "held_parts": sum(1 for part in pack.parts.values() if part.held),
-            "capabilities": [
-                {key: item[key] for key in ("id", "optional", "without_it") if key in item} for item in pack.capabilities
-            ],
-        }
-        for pack in held.packs.values()
-    ]
-    return sorted(entries, key=lambda entry: entry["id"]), []
+        warnings.append(f"{error.reason} {error.fix}")
+    return sorted(entries, key=lambda entry: entry["id"]), warnings
 
 
 def one_list(root: Path | str, *, selection: dict | None = None) -> dict[str, Any]:
@@ -84,30 +80,53 @@ def bootstrap_list(root: Path, selection: dict, principal: RequestPrincipal, *, 
         return {"packs": entries, "warnings": warnings}
     domain, complete = _domain_summary(root)
     if not complete:
-        warnings.append("The installed pack summary is incomplete. Open the pack list in Evermatter setup for details.")
+        warnings.append("The installed pack summary is incomplete. Call pack.list for the installed packs.")
     return {"packs": [*entries, *domain], "warnings": warnings}
 
 
+def _summary(raw: dict[str, Any]) -> dict[str, Any]:
+    entry = {"kind": DOMAIN, **{field: raw[field] for field in ("id", "version", "state")}}
+    if raw.get("switch_pending"):
+        entry["switch_pending"] = True
+    if raw.get("dropped"):
+        entry["incomplete"] = raw["dropped"]
+    return entry
+
+
 def _domain_summary(root: Path) -> tuple[list[dict[str, Any]], bool]:
-    rel = record_mod.record_rel()
-    if not os.path.lexists(root / rel):
-        return [], True
+    entries = []
+    remaining, size = _BOOTSTRAP_RECORD_BYTES, 0
     try:
-        raw, _ = vault.read_bounded_guarded_bytes(root, rel, limit=_BOOTSTRAP_RECORD_BYTES)
-        packs = record_mod.decode_packs(raw)
-        entries = []
-        size = 0
-        for key in sorted(packs):
-            pack = record_mod.pack_document(packs[key])
-            entry = {"kind": DOMAIN, **{field: pack[field] for field in ("id", "version", "state")}}
-            if packs[key].get("switch_pending"):
-                entry["switch_pending"] = True
-            if packs[key].get("dropped"):
-                entry["incomplete"] = pack["dropped"]
+        for key in record_mod.keys(root):
+            if remaining <= 0:
+                return entries, False
+            raw, guard = record_mod.read_document(root, key, limit=remaining)
+            remaining -= guard.expected_content_size if guard.expected_content_size is not None else remaining
+            entry = _summary(raw)
             size += len(json.dumps(entry)) + 2
             if size > _BOOTSTRAP_DOMAIN_BYTES:
                 return entries, False
             entries.append(entry)
-    except (OSError, ValueError, TypeError, KeyError, vault.VaultPathError):
-        return [], False
+    except PackError:
+        return entries, False
     return entries, True
+
+
+def page(root: Path, cursor: str | None) -> dict[str, Any]:
+    """The owner can continue past a short bootstrap summary without downloading plans or skill texts."""
+    if cursor is not None and (not isinstance(cursor, str) or not re.fullmatch("[0-9a-f]{64}", cursor)):
+        raise PackError("PACK_CURSOR_INVALID", "the pack list cursor is invalid.", "Start pack.list again without a cursor.")
+    entries, warnings = [], []
+    last = None
+    for index, key in enumerate(record_mod.keys(root, after=cursor or "")):
+        if index == 16:
+            return {"outcome": "More packs are available. Pass next_cursor as cursor to pack.list.",
+                    "packs": entries, "warnings": warnings, "next_cursor": last}
+        last = key
+        try:
+            raw, _ = record_mod.read_document(root, key)
+            entries.append(_summary(raw))
+        except PackError as error:
+            warnings.append(f"{error.reason} {error.fix}")
+    outcome = "Some installed packs could not be read." if warnings else "The installed pack list ends here."
+    return {"outcome": outcome, "packs": entries, "warnings": warnings, "next_cursor": None}

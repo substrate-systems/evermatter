@@ -1173,7 +1173,7 @@ def test_a_due_row_with_its_fingerprint_is_read_and_put_down_without_an_audit(
     make(vault)
     due_state_module.reconcile(vault, today=TODAY)
     row = _published(vault, category)
-    _write(vault, pack_record.record_rel(), pack_record.render({}))
+    (vault / pack_record.directory()).mkdir(parents=True, exist_ok=True)
     audits: list[object] = []
     real = audit_module.audit
     monkeypatch.setattr(

@@ -28,7 +28,7 @@ def enable(root: Path, pack_id: str) -> dict[str, Any]:
 
 
 def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
-    record = record_mod.read(root)
+    record = record_mod.read(root, pack_id)
     entry = _installed(record, pack_id, action)
     # An unfinished install or upgrade is the one state that disable also settles: it drops the unfinished plan, so a refusal that only the commit
     # makes never leaves a pack that nothing can move. Parts that landed stay; the skills go off.
@@ -48,7 +48,7 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
         entry.dropped = incomplete
         entry.completed.clear()
         record = record_mod.write(root, record)
-        entry = record.packs[pack_id]
+        entry = record.installed()
     try:
         summary = switch.apply(root, record, pack, pack_id=pack_id, why=f"pack {pack_id} {entry.version}: {action}", enabled=action == ENABLE)
     except Pause as pause:
@@ -68,11 +68,10 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
 
 
 def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_mod.PackRecord:
-    entry = record.pack(pack_id)
+    entry = record.entry
     if entry is None:
-        installed = ", ".join(sorted(record.packs)) or "none"
-        raise PackError("PACK_NOT_INSTALLED", f"no pack named {pack_id!r} is installed (installed: {installed}).",
-                        f"Pass the id of an installed pack to pack.{action}.", pack=pack_id)
+        raise PackError("PACK_NOT_INSTALLED", f"no pack named {pack_id!r} is installed.",
+                        f"Use pack.list to find the installed pack id for pack.{action}.", pack=pack_id)
     if action == DISABLE:
         return entry  # disable reads no pack text and writes only the retired status, so no pending step can make it unsafe
     if entry.switch_pending is not None and entry.switch_pending != action:

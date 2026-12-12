@@ -480,13 +480,13 @@ def test_setup_lists_an_installed_domain_pack_beside_the_guidance_packs_and_leav
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     # A pack can only be installed into a vault that setup has already prepared.
     assert _setup(vault, home, Recorder())[0] == 0
-    held = record.read(vault)
-    held.packs["reading-list"] = record.PackRecord(
+    held = record.read(vault, "reading-list")
+    held.entry = record.PackRecord(
         id="reading-list", version="1.0.0", state=record.DISABLED, plan_id="p" * 64, plan={"parts": []},
         capabilities=[], source=record.source_rel("reading-list", "1.0.0"),
     )
     record.write(vault, held)
-    before = (vault / record.record_rel()).read_bytes()
+    before = (vault / record.record_rel("reading-list")).read_bytes()
     answers = iter(["technical", "n"])
     lines: list[str] = []
 
@@ -499,7 +499,7 @@ def test_setup_lists_an_installed_domain_pack_beside_the_guidance_packs_and_leav
 
     assert code == 0
     assert "reading-list 1.0.0 - domain pack, disabled" in "\n".join(lines)
-    assert (vault / record.record_rel()).read_bytes() == before
+    assert (vault / record.record_rel("reading-list")).read_bytes() == before
 
 
 def _start_registered_server(registration_env: dict[str, str], shell: dict[str, str]):

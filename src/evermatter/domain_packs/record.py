@@ -1,9 +1,4 @@
-"""The record of installed domain packs: ``<managed root>/_Packs/installed-packs.json``.
-
-It lives in a file of its own, apart from the guidance-pack selection file, because ``write_selected_packs`` rebuilds that
-file whole on every setup write, so an older release would drop any key it does not know. Every write binds the bytes that
-the caller read, so two pack operations cannot overwrite each other.
-"""
+"""One guarded document per installed pack. Guidance selection can be rewritten without losing provenance."""
 
 from __future__ import annotations
 
@@ -11,14 +6,17 @@ import hashlib
 import io
 import json
 import os
+import re
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from .. import kbdir, knowledge_packs, vault
+from .. import held_fs, kbdir, knowledge_packs, vault
 from .errors import PackError
+from .format import KIND_COLLECTION, KIND_SKILL
 
-RECORD_FILE = "installed-packs.json"
+RECORDS_DIR = "installed"
 SOURCES_DIR = "sources"
 EXPORTS_DIR = "exports"
 RECORD_VERSION = 1
@@ -64,6 +62,8 @@ class PartRecord:
     switch_before_hash: str | None = None
     #: Vocabulary keys that this pack added, each with its canonical entry hash.
     keys: dict[str, str] = field(default_factory=dict)
+    #: A key the previous version offered may have been present before install, then deleted by the owner.
+    declared_keys: list[str] = field(default_factory=list)
     #: Why the part awaits review, or None. ``{"reason": ..., "differences": [...], "proposed": {...}}``.
     held: dict[str, Any] | None = None
     #: Differences the user accepted for a mapped collection, bound to both field definitions.
@@ -93,6 +93,9 @@ class PackRecord:
     #: Vault-relative path of the kept source zip.
     source: str
     parts: dict[str, PartRecord] = field(default_factory=dict)
+    #: Reserve identities before creating pages. A retry must distinguish our write from an identical owner page.
+    creation_ids: dict[str, str] = field(default_factory=dict)
+    initial_status: str | None = None
     #: The install or upgrade that settled the parts and still needs to finish switching skills.
     switch_pending: str | None = None
     #: "install" or "upgrade" when pack.disable dropped an unfinished one: the parts that landed stay, the pack is not complete, and pack.enable refuses.
@@ -126,18 +129,55 @@ class PackRecord:
 
 @dataclass(slots=True)
 class Record:
-    """The whole record as read, with the guard that makes a later write refuse if the bytes changed."""
+    """One pack, bound to its destination even when the file is absent."""
 
-    packs: dict[str, PackRecord]
+    id: str
+    entry: PackRecord | None
     guard: vault.PathGuard
-    sha256: str | None
 
-    def pack(self, pack_id: str) -> PackRecord | None:
-        return self.packs.get(pack_id)
+    def installed(self) -> PackRecord:
+        if self.entry is None:
+            raise unreadable(record_rel(self.id))
+        return self.entry
 
 
-def record_rel() -> str:
-    return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{RECORD_FILE}")
+def directory() -> str:
+    return kbdir.managed_join(f"{knowledge_packs.PACK_SELECTION_DIR}/{RECORDS_DIR}")
+
+
+def record_key(pack_id: str) -> str:
+    return hashlib.sha256(pack_id.encode()).hexdigest()
+
+
+def _relative(key: str) -> str:
+    # Two digest bytes spread records over small folders. A cursor can skip earlier folders without opening them.
+    return f"{directory()}/{key[:2]}/{key[2:4]}/{key[4:]}.json"
+
+
+def record_rel(pack_id: str) -> str:
+    return _relative(record_key(pack_id))
+
+
+def keys(root: Path, *, after: str = "") -> Iterator[str]:
+    """Visit records in digest order. A continuation never depends on local directory iteration order."""
+    if not os.path.lexists(root / directory()):
+        return
+
+    def visit(fs: held_fs.HeldFilesystem, relative: str, prefix: str) -> Iterator[str]:
+        with fs.parent(relative).require() as folder:
+            names = sorted(fs.iter_names(folder))
+        for name in names:
+            if len(prefix) == 4:
+                if re.fullmatch(r"[a-f0-9]{60}\.json", name) and (key := prefix + name[:-5]) > after:
+                    yield key
+            elif re.fullmatch("[a-f0-9]{2}", name) and (start := prefix + name) >= after[:len(prefix) + 2]:
+                yield from visit(fs, f"{relative}/{name}", start)
+
+    try:
+        with held_fs.acquire(root).require() as fs:
+            yield from visit(fs, directory(), "")
+    except (OSError, held_fs.HeldFsError) as error:
+        raise unreadable() from error
 
 
 def source_rel(pack_id: str, version: str) -> str:
@@ -165,46 +205,46 @@ def is_pack_state_path(rel: str) -> bool:
     if not folded.startswith(base):
         return False
     rest = folded[len(base):]
-    return rest == RECORD_FILE or rest.startswith((f"{SOURCES_DIR}/", f"{EXPORTS_DIR}/"))
+    return rest.startswith((f"{RECORDS_DIR}/", f"{SOURCES_DIR}/", f"{EXPORTS_DIR}/"))
 
 
-def read(root: Path) -> Record:
-    raw, guard = read_documents(root)
+def read(root: Path, pack_id: str) -> Record:
+    relative = record_rel(pack_id)
+    if not os.path.lexists(root / relative):
+        return Record(pack_id, None, vault.PathGuard.capture(root, relative, leaf_policy="absent"))
+    raw, guard = read_document(root, record_key(pack_id))
+    return Record(pack_id, parse(raw), guard)
+
+
+def parse(raw: dict[str, Any]) -> PackRecord:
     try:
-        packs = _parse_packs(raw)
+        return PackRecord.from_dict(raw)
     except (ValueError, KeyError, TypeError) as error:
         raise unreadable() from error
-    return Record(packs, guard, guard.expected_content_hash)
 
 
-def _parse_packs(documents: dict[str, Any]) -> dict[str, PackRecord]:
-    return {key: PackRecord.from_dict(value) for key, value in documents.items()}
-
-
-def read_documents(root: Path) -> tuple[dict[str, Any], vault.PathGuard]:
-    """Read the guarded record without materialising unrelated parts."""
-    path = Path(root) / record_rel()
-    if not os.path.lexists(path):
-        return {}, vault.PathGuard.capture(Path(root), record_rel(), leaf_policy="absent")
+def read_document(root: Path, key: str, *, limit: int | None = None) -> tuple[dict[str, Any], vault.PathGuard]:
+    """Read a single guarded document without constructing unrelated parts."""
+    relative = _relative(key)
     try:
-        data, guard = vault.read_guarded_bytes(Path(root), path)
-        return decode_packs(data), guard
-    except (ValueError, KeyError, TypeError, OSError, vault.VaultPathError) as error:
-        raise unreadable() from error
+        if limit is None:
+            data, guard = vault.read_guarded_bytes(root, root / relative)
+        else:
+            data, guard = vault.read_bounded_guarded_bytes(root, relative, limit=limit)
+        raw = json.loads(data)
+        if not isinstance(raw, dict) or raw.get("record_version") != RECORD_VERSION:
+            raise ValueError("unrecognised pack record version")
+        document = pack_document(raw["pack"])
+        if record_key(document["id"]) != key:
+            raise ValueError("the pack identity differs from its record path")
+        return document, guard
+    except (ValueError, KeyError, TypeError, RecursionError, OSError, vault.VaultPathError) as error:
+        raise unreadable(relative) from error
 
 
-def unreadable() -> PackError:
-    return PackError("PACK_RECORD_UNREADABLE", "the record of installed packs is not valid.",
-                     f"Restore {record_rel()} from a backup; no pack operation can run until it reads.")
-
-
-def decode_packs(data: bytes) -> dict[str, Any]:
-    """Read the pack map shared by the full record and the bounded startup summary."""
-    raw = json.loads(data.decode("utf-8"))
-    packs = raw.get("packs") if isinstance(raw, dict) else None
-    if not isinstance(packs, dict):
-        raise ValueError("packs must be keyed records")
-    return packs
+def unreadable(relative: str | None = None) -> PackError:
+    return PackError("PACK_RECORD_UNREADABLE", "an installed pack record is not valid.",
+                     f"Restore {relative or directory()} from a backup before using the affected pack.")
 
 
 def part_documents(pack: Any) -> dict[str, Any]:
@@ -222,8 +262,13 @@ def plan_fingerprint(document: dict[str, Any]) -> str:
 def pack_document(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict) or not all(isinstance(raw.get(key), str) for key in ("id", "version", "state", "plan_id", "source")):
         raise ValueError("a pack record must name its identity, state, plan and source")
+    if raw["state"] not in STATES or not isinstance(raw.get("capabilities"), list) or not all(isinstance(item, dict) for item in raw["capabilities"]):
+        raise ValueError("the pack must have a known state and a list of capabilities")
     if not isinstance(raw.get("plan"), dict) or not isinstance(raw.get("earlier_sources", {}), dict):
         raise ValueError("pack provenance must hold a plan and keyed source digests")
+    identities = raw.get("creation_ids", {})
+    if not isinstance(identities, dict) or not all(isinstance(value, str) and value for value in identities.values()):
+        raise ValueError("a creation identity must be text")
     completed = raw.get("completed", {})
     if not isinstance(completed, dict) or not all(isinstance(value, str) for value in completed.values()):
         raise ValueError("pack progress must contain the outcome of each completed part")
@@ -237,6 +282,9 @@ def pack_document(raw: Any) -> dict[str, Any]:
         raise ValueError("a dropped marker names the install or the upgrade")
     pending = raw.get("switch_pending")
     if raw["state"] in (INSTALLING, UPGRADING) or pending in ("install", "upgrade"):
+        if any(part["action"] == CREATE and part["kind"] in (KIND_SKILL, KIND_COLLECTION) and part["id"] not in identities
+               for part in parts):
+            raise ValueError("the confirmed page creation lacks its reserved identity")
         resolutions = plan.get("resolutions")
         if not (parts and isinstance(plan.get("strategy"), str) and isinstance(plan.get("source_digest"), str)
                 and isinstance(plan.get("observed_digest"), str) and isinstance(resolutions, dict)
@@ -259,12 +307,13 @@ def _valid_plan_part(part: Any) -> bool:
     )
 
 
-def render(packs: dict[str, PackRecord]) -> str:
-    documents = {key: pack.as_dict() for key, pack in packs.items()}
+def render(record: Record) -> str:
     try:
-        # Validate before a batch can publish the record or any source bytes that travel with it.
-        _parse_packs(documents)
-        return json.dumps({"record_version": RECORD_VERSION, "packs": documents}, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+        document = record.installed().as_dict()
+        if document["id"] != record.id:
+            raise ValueError("the destination belongs to another pack")
+        PackRecord.from_dict(document)
+        return json.dumps({"record_version": RECORD_VERSION, "pack": document}, ensure_ascii=False, sort_keys=True) + "\n"
     except (ValueError, KeyError, TypeError) as error:
         raise PackError("PACK_RECORD_UPDATE_INVALID", "the proposed pack record is invalid. The update was not written.",
                         "Report this operation and its error code to the Evermatter maintainer.") from error
@@ -272,7 +321,8 @@ def render(packs: dict[str, PackRecord]) -> str:
 
 def planned_write(root: Path, record: Record) -> vault.PlannedWrite:
     """The write of ``record`` as it now stands, bound to the bytes that ``read`` returned."""
-    return vault.PlannedWrite(Path(root) / record_rel(), render(record.packs), guard=record.guard)
+    path = Path(root) / record_rel(record.id)
+    return vault.PlannedWrite(path, render(record), guard=record.guard, ensure_directories=(path.parent,))
 
 
 # nosemgrep: ep-word-set -- the batch writer's own closed codes for bytes that moved under a guard
@@ -292,15 +342,14 @@ def write(root: Path, record: Record, *also: vault.PlannedWrite) -> Record:
             raise
         raise PackError("PACK_RECORD_CHANGED", "another pack operation changed the record of installed packs.",
                         "Run the operation again; it reads the record afresh.") from error
-    return read(root)
+    return read(root, record.id)
 
 
 def rebind_written(root: Path, record: Record) -> None:
     """Rebind a record committed alongside a governed skill status write."""
-    content = render(record.packs)
+    content = render(record)
     digest = vault.content_hash(content)
-    record.guard = vault.PathGuard.capture(root, record_rel(), leaf_policy="content", expected_content_hash=digest)
-    record.sha256 = digest
+    record.guard = vault.PathGuard.capture(root, record_rel(record.id), leaf_policy="content", expected_content_hash=digest)
 
 
 def source_write(root: Path, pack_id: str, version: str, data: bytes) -> vault.PlannedWrite:

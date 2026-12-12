@@ -45,6 +45,7 @@ has the same name as the write, call it first: it previews the write.
 | Open, check, rotate or close a governed session | `session.open`, `session.status`, `session.rotate`, `session.close` | [governance](governance.md) |
 | See who holds the writer | `inspect_memory(operation="writer.status")` | Read-only |
 | Assess an existing vault, or copy chosen files as Sources | `imports.scan`; then `imports.save_manifest`, `imports.copy_as_sources` or `imports.compile_selected` with `selected_paths` | Originals stay unchanged. A whole folder goes through [importing](importing.md) |
+| List installed domain packs | Call `inspect_memory(operation="pack.list")`. If the result has `next_cursor`, pass it as `cursor` for the next page. |
 | Install, upgrade, switch off or share a domain pack | `pack.preview`, then `pack.install` or `pack.upgrade`; `pack.disable`, `pack.enable`, `pack.export` | Owner only, and only when the owner asks. [Install a domain pack](#install-a-domain-pack) |
 
 ## Install a domain pack

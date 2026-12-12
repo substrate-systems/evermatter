@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -42,7 +43,7 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
         entry.plan, entry.plan_id = plan.record_form(), str(plan.plan_id)
         entry.switch_pending = "install"
         record = record_mod.write(root, record)
-        entry = record.packs[pack.id]
+        entry = record.installed()
     for item in plan.parts:
         if item.action != RESOLVE or item.id in entry.completed:
             continue
@@ -50,7 +51,7 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
         entry.completed[item.id] = resolve_part(root, pack, entry, entry.parts[item.id], plan.resolutions[item.id][0],
                                                 item.detail, page=item.page, why=f"pack {pack.id} {pack.version}")
         record = record_mod.write(root, record)
-        entry = record.packs[pack.id]
+        entry = record.installed()
     summary = switch.apply(root, record, pack, why=f"pack {pack.id} {pack.version}: resolve held parts")
     outcome = " ".join(entry.completed.values())
     entry.completed.clear()
@@ -158,8 +159,8 @@ def findings(vault_root: Path, *, limit: int = 0, select: Callable[[HeldPart], b
         return [], None
     found: list[AuditFinding] = []
     try:
-        packs, _guard = record_mod.read_documents(root)
-        for raw in packs.values():
+        for key in record_mod.keys(root):
+            raw, _guard = record_mod.read_document(root, key)
             parts = record_mod.part_documents(raw)
             for part_id, value in parts.items():
                 if not isinstance(value, dict):
@@ -223,11 +224,10 @@ def lookup(root: Path, ref: str) -> HeldPart:
     missing = "REVIEW_ITEM_NOT_FOUND: no current held part for this review item"
     if not egress.unrestricted_content_access(root, effective_principal()):
         raise ValueError(missing)
-    packs, _guard = record_mod.read_documents(root)
-    if pack_id not in packs:
+    if not os.path.lexists(root / record_mod.record_rel(pack_id)):
         raise ValueError(missing)
+    raw, _guard = record_mod.read_document(root, record_mod.record_key(pack_id))
     try:
-        raw = packs[pack_id]
         raw_parts = record_mod.part_documents(raw)
         entry = record_mod.PackRecord.from_dict(raw, part_id=part_id)
     except (ValueError, KeyError, TypeError) as error:

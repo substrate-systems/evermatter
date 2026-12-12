@@ -68,7 +68,7 @@ def test_a_dismissed_item_leaves_the_part_held_and_only_a_resolution_clears_it(s
 
     review_state.apply_for_item(service.root, report.items[0], action="dismiss", why="test")
 
-    assert pack_record.read(service.root).pack("reading-list").parts["books"].held is not None
+    assert pack_record.read(service.root, "reading-list").entry.parts["books"].held is not None
     assert len(held.findings(service.root)[0]) == 1
     confirmed_install(service, source, {"books": {"accept_differences": True}})
     assert held.findings(service.root) == ([], None)
@@ -85,14 +85,14 @@ def test_a_restricted_reader_cannot_open_an_owner_held_item(service, tmp_path): 
 
 
 def test_a_limited_worklist_and_keyed_context_build_only_the_selected_holds(vault, monkeypatch):
-    stored = pack_record.read(vault)
+    stored = pack_record.read(vault, "reading-list")
     entry = pack_record.PackRecord("reading-list", "1.0.0", pack_record.INSTALLED, "", {}, [],
                                    pack_record.source_rel("reading-list", "1.0.0"))
     for number in range(64):
         part = f"skill-{number:02}"
         entry.parts[part] = pack_record.PartRecord(part, "skill", pack_record.CREATED, f"Knowledge Base/Skills/{part}/SKILL.md",
                                                    held={"reason": "edited_by_you"})
-    stored.packs[entry.id] = entry
+    stored.entry = entry
     pack_record.write(vault, stored)
     built = []
     render = held._finding
@@ -131,7 +131,7 @@ def test_a_limited_worklist_and_keyed_context_build_only_the_selected_holds(vaul
 
 
 def test_an_unreadable_pack_record_keeps_review_totals_unknown(vault):
-    record_path = vault / pack_record.record_rel()
+    record_path = vault / pack_record.record_rel("reading-list")
     record_path.parent.mkdir(parents=True, exist_ok=True)
     record_path.write_text('{"packs": []}')
 
@@ -144,32 +144,32 @@ def test_an_unreadable_pack_record_keeps_review_totals_unknown(vault):
 
 def test_a_valid_hold_can_be_opened_when_its_sibling_is_unreadable(service, tmp_path, monkeypatch):  # noqa: F811
     held_mapped_books(service, tmp_path)
-    path = service.root / pack_record.record_rel()
+    path = service.root / pack_record.record_rel("reading-list")
     document = json.loads(path.read_text())
-    document["packs"]["reading-list"]["parts"]["unrelated"] = []
+    document["pack"]["parts"]["unrelated"] = []
     path.write_text(json.dumps(document))
     report = attention.attention(service.root, categories=[held.CATEGORY])
     assert report.total is None and report.shown == 1
     assert report.meta["coverage"][held.CATEGORY] == "unknown"
     reads = []
-    original = pack_record.read_documents
+    original = pack_record.read_document
 
-    def read(root):
-        reads.append(root)
-        return original(root)
+    def read(root, key):
+        reads.append(key)
+        return original(root, key)
 
-    monkeypatch.setattr(pack_record, "read_documents", read)
+    monkeypatch.setattr(pack_record, "read_document", read)
     item = report.items[0]
     opened = commands.op_review_item_context(service.root, item.ref, expected_fingerprint=item.fingerprint)
-    assert reads == [service.root]
+    assert reads == [pack_record.record_key("reading-list")]
     assert opened["item"]["reasons"][0]["meta"]["diff"]["base_to_yours"]["lines"]
 
 
 def test_a_malformed_confirmed_plan_reports_record_recovery(service, tmp_path):  # noqa: F811
     held_mapped_books(service, tmp_path)
-    path = service.root / pack_record.record_rel()
+    path = service.root / pack_record.record_rel("reading-list")
     data = json.loads(path.read_bytes())
-    data["packs"]["reading-list"]["plan"] = []
+    data["pack"]["plan"] = []
     path.write_text(json.dumps(data))
 
     with pytest.raises(PackError) as refused:
@@ -180,7 +180,7 @@ def test_a_malformed_confirmed_plan_reports_record_recovery(service, tmp_path): 
 
 def test_take_pack_adds_only_the_optional_fields_validate_accepts_and_holds_the_rest(service, tmp_path):  # noqa: F811
     source = held_mapped_books(service, tmp_path)
-    mine = pack_record.read(service.root).pack("reading-list").parts["books"].target
+    mine = pack_record.read(service.root, "reading-list").entry.parts["books"].target
     _manifest, before = manifest_of(service, mine)
 
     result = confirmed_install(service, source, {"books": {"take_pack": True}})
@@ -191,19 +191,19 @@ def test_take_pack_adds_only_the_optional_fields_validate_accepts_and_holds_the_
     assert "book_key: {type: string, required: true}" in after and "title: My books" in after
     # The reference field is no optional field validate accepts on its own, so only its difference stays held.
     assert result["held"] == ["books"]
-    assert pack_record.read(service.root).pack("reading-list").parts["books"].held["blocking"] == ["last_session:missing"]
+    assert pack_record.read(service.root, "reading-list").entry.parts["books"].held["blocking"] == ["last_session:missing"]
 
 
 def test_keep_mine_with_a_blocking_difference_records_the_base_and_leaves_the_part_held(service, tmp_path):  # noqa: F811
     source = held_mapped_books(service, tmp_path)
-    mine = pack_record.read(service.root).pack("reading-list").parts["books"].target
+    mine = pack_record.read(service.root, "reading-list").entry.parts["books"].target
     _manifest, before = manifest_of(service, mine)
 
     result = confirmed_install(service, source, {"books": {"keep_mine": True}})
 
     assert manifest_of(service, mine)[1] == before
     assert result["held"] == ["books"]
-    books = pack_record.read(service.root).pack("reading-list").parts["books"]
+    books = pack_record.read(service.root, "reading-list").entry.parts["books"]
     assert books.held is not None and books.base_version == "1.0.0"
 
 

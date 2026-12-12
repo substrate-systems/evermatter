@@ -30,8 +30,8 @@ def upgrade(root: Path, source: object, resolutions: object = None, plan_id: str
     """Apply the confirmed upgrade plan for ``source``, or finish the recorded one."""
     root = Path(root)
     opened = open_source(root, source, surface=surface)
-    record = record_mod.read(root)
-    require_upgradable(record.pack(opened.pack.id), opened.pack)
+    record = record_mod.read(root, opened.pack.id)
+    require_upgradable(record.entry, opened.pack)
     plan = plan_mod.build_plan(root, opened, resolutions, record=record)
     install.require_confirmed(plan, plan_id)
     return install.execute(root, opened, plan, record, run_class=_UpgradeRun)
@@ -175,10 +175,11 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     plan.record_extra = {"from_version": entry.version, "from_state": entry.state}
     entry, skill_hashes = _skill_locations(root, entry, pack)
     bindings = apply.bindings_from_record(root, pack, entry)
+    plan.identities.update(bindings.identities)
+    plan.methods.update(bindings.methods)
     inventory = collisions.Inventory(root)
     skills = collisions.live_skill_names(root, [plan_mod.skill_name(part) for part in pack.parts
-                                               if part.kind == KIND_SKILL and
-                                               (part.id not in entry.parts or not entry.parts[part.id].in_pack)])
+                                               if part.kind == KIND_SKILL])
     plan.observed["skill_names_checked"] = skills.checked
     kept: dict[str, Pack | None] = {}
     pages = entry.part_pages()
@@ -193,8 +194,6 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
         if landed.in_pack and pack.find(landed.id) is None:
             plan.parts.append(PartPlan(landed.id, landed.kind, GONE, landed.target, pages.get(landed.id),
                                        {"note": f"{pack.version} no longer carries it, so it stays in your vault as your own"}))
-    plan.identities.update(bindings.identities)
-    plan.methods.update(bindings.methods)
     plan_mod.assign_symbols(plan)
     # The record's own bindings win: an existing part keeps the identity and page it landed on.
     plan.identities.update(bindings.identities)
@@ -202,7 +201,7 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     plan.links.update(bindings.links)
     plan_mod.check_needs(plan)
     plan_mod.validate_collections(root, plan)
-    plan_mod.validate_skills(root, plan)
+    plan_mod.validate_skills(root, plan, skills)
     plan.notes.append("A collection change applies only where the collection accepts it with the rows it holds now; any other change is held for your review.")
     plan.notes.append("New skills start off. Collection changes pause managed skills until the upgrade finishes and collection holds clear.")
     plan_mod.digest(root, plan)
@@ -285,13 +284,15 @@ def hold_reason(landed: record_mod.PartRecord, current: str | None) -> tuple[str
 
 
 def _plan_vocabulary(root: Path, plan: Plan, landed: record_mod.PartRecord, part: Part, resolution: tuple[str, Any] | None) -> PartPlan:
-    """A vocabulary part only adds keys, so an upgrade adds the keys that the new version carries and the vault lacks."""
+    """Only a new declaration can add a missing key. Missing older keys stay deleted."""
     _refuse_resolution(landed, resolution, "a vocabulary part is never held")
     if landed.disposition == record_mod.SKIPPED:
         return PartPlan(part.id, part.kind, SKIP_ACTION, None, None, {"note": "you skipped it when the pack was installed, and it stays skipped"})
-    state = vocab.classify(root, part)
-    plan.observed[part.id] = {"adds": sorted(state.adds), "collides": sorted(state.collides)}
+    state = vocab.classify(root, part, previous=set(landed.declared_keys))
+    plan.observed[part.id] = {"adds": sorted(state.adds), "collides": sorted(state.collides), "deleted": sorted(state.deleted)}
     detail = {"registry": state.registry, "adds": sorted(state.adds), "present": sorted(state.present), "collides": sorted(state.collides)}
+    if state.deleted:
+        detail["left_deleted"] = sorted(state.deleted)
     if state.collides:
         detail["note"] = "the vault holds a different entry for these keys, and an upgrade keeps the vault's entry"
     return PartPlan(part.id, part.kind, compare.APPLY if state.adds else PRESENT, state.registry, None, detail)
@@ -344,12 +345,19 @@ class _UpgradeRun(install._Run):
         super().vocabulary()
         for item in self.plan.parts:
             landed = self.entry.parts.get(item.id)
-            if item.id in self.entry.completed or item.kind != KIND_VOCABULARY or landed is None or landed.disposition != record_mod.CREATED or item.action != compare.APPLY:
+            if (item.id in self.entry.completed or item.kind != KIND_VOCABULARY or landed is None
+                    or landed.disposition != record_mod.CREATED or item.action not in (compare.APPLY, PRESENT)):
                 continue
             part = self.pack.part(item.id)
+            declared = sorted(part.entries)
+            if item.action == PRESENT and declared == landed.declared_keys:
+                continue
             state, keys = self.apply_vocabulary(part, item, install.why_of(self.plan, f"upgrade {part.id}"))
-            landed.keys.update(keys)
-            landed.base_hash, landed.base_version = canonical.vocabulary(landed.keys), self.pack.version
+            landed.declared_keys = declared
+            # The prior source still documents the last keys written when only the declarations changed.
+            if keys:
+                landed.keys.update(keys)
+                landed.base_hash, landed.base_version = canonical.vocabulary(landed.keys), self.pack.version
             self.entry.completed[part.id] = f"added {len(state.adds)} key(s)"
             self.land(landed)
 

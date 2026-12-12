@@ -760,6 +760,7 @@
             "files.move",
             "files.classify",
             "faces.status",
+            "pack.list",
             "pack.preview",
             "episodes.material",
             "episodes.inspect",

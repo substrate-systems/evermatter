@@ -116,6 +116,7 @@ SAMPLES = {
     "manage_faces:status": {"action": "status"},
     # A pack preview names a stored zip; this one is absent, so both modes prove the same refusal. The preview's reads
     # of a real pack through the store are proved by test_domain_packs_surface.
+    "manage_packs:list": {"action": "list"},
     "manage_packs:preview": {"action": "preview", "source": {"zip": "Knowledge Base/Evidence/packs/absent.zip"}},
     "list_inbound_links": {"target": CLAIM},
     "schema_memory:infer": {"operation": "infer", "subject": "categories"},

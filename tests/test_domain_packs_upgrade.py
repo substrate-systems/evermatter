@@ -63,7 +63,7 @@ def confirmed_upgrade(service, source, resolutions=None):  # noqa: F811
 
 
 def entry_of(service):  # noqa: F811
-    return pack_record.read(service.root).pack("reading-list")
+    return pack_record.read(service.root, "reading-list").entry
 
 
 def collection_text(service, title: str) -> str:  # noqa: F811
@@ -321,13 +321,13 @@ def test_upgrade_refuses_a_pack_that_is_not_installed_and_names_pack_install(tmp
 @pytest.mark.parametrize("version", ["v1", "v2"])
 def test_upgrade_refuses_a_version_that_is_not_higher_and_names_the_installed_one(service, tmp_path, version):  # noqa: F811
     confirmed_install(service, write_folder(tmp_path, files_of("v2"), "installed"))
-    record_bytes = (service.root / pack_record.record_rel()).read_bytes()
+    record_bytes = (service.root / pack_record.record_rel("reading-list")).read_bytes()
 
     with pytest.raises(PackError) as refusal:
         upgrade(service, write_folder(tmp_path, files_of(version), "other"))
 
     assert refusal.value.code == "PACK_VERSION_NOT_HIGHER" and "1.1.0" in refusal.value.reason
-    assert (service.root / pack_record.record_rel()).read_bytes() == record_bytes
+    assert (service.root / pack_record.record_rel("reading-list")).read_bytes() == record_bytes
 
 
 def test_a_stop_between_two_collection_revisions_resumes_without_redoing_the_first(service, tmp_path):  # noqa: F811

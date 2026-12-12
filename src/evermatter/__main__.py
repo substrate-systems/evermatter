@@ -4415,11 +4415,11 @@ def _faces_main(argv: list[str]) -> int:
 
 
 def _pack_main(argv: list[str]) -> int:
-    """`evermatter pack preview|install|upgrade|disable|enable|export ...`: an alias over the registry command `manage_packs`."""
+    """`evermatter pack list|preview|install|upgrade|disable|enable|export ...`: an alias over the registry command `manage_packs`."""
     # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
     if not argv or argv[0] in {"-h", "--help"}:
         print(
-            "usage: evermatter pack {preview,install,upgrade,disable,enable,export} [SOURCE|PACK] ...\n\n"
+            "usage: evermatter pack {list,preview,install,upgrade,disable,enable,export} [SOURCE|PACK] ...\n\n"
             "Domain packs. `preview` shows what installing or upgrading SOURCE would do, with the plan_id that\n"
             "confirms it; `install` and `upgrade` take --plan-id. SOURCE is a pack folder or zip on this machine,\n"
             "or the vault path of a stored zip. `disable` and `enable` take the installed pack's id. `export` takes\n"

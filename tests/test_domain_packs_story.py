@@ -75,7 +75,7 @@ def test_a_pack_is_installed_edited_upgraded_switched_off_and_on_and_exported(se
 
     # Enable: both come back, and the person's edit is still in the skill.
     leaf(call(service, action="enable", pack="reading-list"))
-    assert pack_record.read(service.root).pack("reading-list").state == "installed"
+    assert pack_record.read(service.root, "reading-list").entry.state == "installed"
     assert {"reading", "shelf-review"} <= set(catalogue()) and method_served()
     assert "Say nothing." in page.read_text()
 

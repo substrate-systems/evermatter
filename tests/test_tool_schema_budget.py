@@ -149,9 +149,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
 # `save_source.options` names `link` (add-link-capture-local-file), so an agent that holds the person's own media
 # file can attach its provider record; the total and the save_source ceiling round the merged wire up to 10.
-# The six domain pack operations share the existing read and write doors (add-domain-packs).
-# Round the merged 37,908 B of discovery up to 10.
-TOTAL_BUDGET = 37_910
+# The domain pack operations share the existing read and write doors (add-domain-packs).
+# Discovery measures 37,920 B including the paged list.
+TOTAL_BUDGET = 37_920
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -172,8 +172,8 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    # `pack.preview` joined the read door (add-domain-packs): 2,448 B.
-    "inspect_memory": 2450,
+    # `pack.list` and `pack.preview` share the read door (add-domain-packs).
+    "inspect_memory": 2460,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).

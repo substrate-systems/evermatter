@@ -22,8 +22,8 @@ One limit stays outside this change. Real packs declare references between their
 ## What Changes
 
 - A **pack** is a declared bundle of ordinary Evermatter parts: collection manifests without rows, workflow skills, add-only vocabulary entries and declared optional capabilities. Saved views and capture-method links travel inside the manifests. Symbols (`@<part id>`) stand for identities that the target vault assigns at install.
-- Install copies each part into the vault, where it becomes ordinary user-owned content. A record of installed packs, `_Packs/installed-packs.json`, keeps per-part provenance: pack id, version, the part's target and the hash of the part as installed. Install keeps each applied source as a zip under `_Packs/sources/`, so a later review can show a part's base text.
-- One operation family, one call each: `pack.preview` on `inspect_memory`, and `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`. The CLI and REST reach the same leaf.
+- Install copies each part into the vault, where it becomes ordinary user-owned content. Each pack has a record under `_Packs/installed/`. It stores pack id, version, the part's target and the hash of the part as installed. Install keeps each applied source as a zip under `_Packs/sources/`, so a later review can show a part's base text.
+- One operation family, one call each: `pack.list` and `pack.preview` on `inspect_memory`, and `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`. The CLI and REST reach the same leaf.
 - Preview lists the pack parts, additions, capabilities, collisions, and preconditions. Install applies only the confirmed plan and can resume it after a stop. A new skill becomes available only after the pack's parts settle.
 - A collision resolves only by an explicit mapping onto an existing collection or skill, or by skipping the part. A title match is listed and never mapped. The owner confirms one set of optional fields before Records checks the revision against the rows. When it differs in a way that the pack's skill cannot write, the skills stay off until the user resolves it.
 - Upgrade compares each part three ways: the hash as installed, the user's current part and the new version. An untouched part updates. A part the user changed becomes a review item. A collection change applies only when the guarded revise's own dry run accepts it. The switch rule pauses managed skills during a collection change. A disabled pack stays disabled.
@@ -65,4 +65,4 @@ Nothing runs until a caller asks. Packs ship nowhere in the product release, and
 - Code: the command registry, the public surface operation enum, the setup wizard, the TUI pack list and bootstrap's pack section.
 - Docs: `docs/knowledge-packs.md` becomes the one pack document. The skill scaffold's tool reference documents the operations generically.
 - Tests: a generic reading-list pack under `tests/fixtures/`, never shipped.
-- Data: `_Packs/installed-packs.json` and `_Packs/sources/` are new. The selection file is unchanged. No upgrade barrier.
+- Data: `_Packs/installed/` and `_Packs/sources/` are new. The selection file is unchanged. No upgrade barrier.

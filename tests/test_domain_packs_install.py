@@ -129,7 +129,7 @@ def test_a_fresh_install_resolves_references_and_leaves_the_skill_on(service, tm
     assert [item.collection for item in collections.declared_references(manifest.schema)] == [found["Books"]["collection_id"]]
     assert manifest.capture_method == "[[Skills/reading-list/SKILL]]"
     assert not front_of(service.root, SKILL_PAGE).get("status")
-    held = pack_record.read(service.root).pack("reading-list")
+    held = pack_record.read(service.root, "reading-list").entry
     assert held.state == "installed" and (service.root / held.source).is_file()
 
 
@@ -141,7 +141,7 @@ def test_install_without_a_plan_id_writes_nothing_and_names_preview(service, tmp
 
     assert refusal.value.code == "PACK_PLAN_NOT_CONFIRMED"
     assert "pack.preview" in refusal.value.fix
-    assert pack_record.read(service.root).pack("reading-list") is None
+    assert pack_record.read(service.root, "reading-list").entry is None
     assert titles(service) == []
 
 
@@ -156,18 +156,18 @@ def test_a_vault_that_changed_after_preview_refuses_the_old_plan_id(service, tmp
         install(service, source, None, plan_id)
 
     assert refusal.value.code == "PACK_PLAN_CHANGED" and "pack.preview" in refusal.value.fix
-    assert pack_record.read(service.root).pack("reading-list") is None
+    assert pack_record.read(service.root, "reading-list").entry is None
 
 
 def test_installing_the_installed_version_again_changes_nothing(service, tmp_path):  # noqa: F811
     source = write_folder(tmp_path, files_of("v1"))
     confirmed_install(service, source)
-    record_bytes = (service.root / pack_record.record_rel()).read_bytes()
+    record_bytes = (service.root / pack_record.record_rel("reading-list")).read_bytes()
 
     again = install(service, source)
 
     assert "already installed" in again["outcome"]
-    assert (service.root / pack_record.record_rel()).read_bytes() == record_bytes
+    assert (service.root / pack_record.record_rel("reading-list")).read_bytes() == record_bytes
     assert titles(service) == sorted(THE_TITLES)
 
 
@@ -177,7 +177,7 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     with second_create_refused():
         paused_install(service, source, plan_id)
 
-    unfinished = pack_record.read(service.root).pack("reading-list")
+    unfinished = pack_record.read(service.root, "reading-list").entry
     assert unfinished.state == "installing" and unfinished.plan_id == plan_id
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
     assert len(titles(service)) == 1
@@ -189,31 +189,31 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     assert refusal.value.code == "PACK_SOURCE_CHANGED"
     assert preview(service, source)["plan_id"] == plan_id
 
-    record_path = service.root / pack_record.record_rel()
+    record_path = service.root / pack_record.record_rel("reading-list")
     original_record = record_path.read_bytes()
     malformed = json.loads(original_record)
-    del malformed["packs"]["reading-list"]["plan"]["parts"][0]["action"]
+    del malformed["pack"]["plan"]["parts"][0]["action"]
     record_path.write_text(json.dumps(malformed))
     with pytest.raises(PackError) as refusal:
         preview(service, source)
     assert refusal.value.code == "PACK_RECORD_UNREADABLE"
 
     unknown_action = json.loads(original_record)
-    unknown_action["packs"]["reading-list"]["plan"]["parts"][0]["action"] = "unknown-action"
+    unknown_action["pack"]["plan"]["parts"][0]["action"] = "unknown-action"
     record_path.write_text(json.dumps(unknown_action))
     with pytest.raises(PackError) as refusal:
         preview(service, source)
     assert refusal.value.code == "PACK_RECORD_UNREADABLE"
 
     incomplete = json.loads(original_record)
-    incomplete["packs"]["reading-list"]["plan"]["parts"].pop()
+    incomplete["pack"]["plan"]["parts"].pop()
     record_path.write_text(json.dumps(incomplete))
     with pytest.raises(PackError) as refusal:
         preview(service, source)
     assert refusal.value.code == "PACK_RECORD_UNREADABLE"
 
     retargeted = json.loads(original_record)
-    changed_part = next(part for part in retargeted["packs"]["reading-list"]["plan"]["parts"]
+    changed_part = next(part for part in retargeted["pack"]["plan"]["parts"]
                         if part["kind"] == "collection" and part["action"] == "create")
     changed_part["page"] = "Knowledge Base/Records/Unexpected/_collection.md"
     record_path.write_text(json.dumps(retargeted))
@@ -222,7 +222,7 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     assert refusal.value.code == "PACK_RECORD_UNREADABLE"
 
     unconfirmed_skip = json.loads(original_record)
-    changed_part = next(part for part in unconfirmed_skip["packs"]["reading-list"]["plan"]["parts"]
+    changed_part = next(part for part in unconfirmed_skip["pack"]["plan"]["parts"]
                         if part["kind"] == "collection" and part["action"] == "create")
     changed_part["action"] = "skip"
     record_path.write_text(json.dumps(unconfirmed_skip))
@@ -259,14 +259,14 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
         install(service, source, None, plan_id)
     assert refusal.value.code == "PACK_PLAN_INCOMPLETE"
     assert "The owner added this note." in manifest_of(service, first.target)[1]
-    assert pack_record.read(service.root).pack("reading-list").parts[first.id].base_hash == first.base_hash
+    assert pack_record.read(service.root, "reading-list").entry.parts[first.id].base_hash == first.base_hash
     in_store(service, lambda: revise_body(before))
 
     result = confirmed_install(service, source, plan_id=plan_id)
 
     assert result["outcome"].startswith("Installed Reading list 1.0.0")
     assert titles(service) == sorted(THE_TITLES)
-    assert pack_record.read(service.root).pack("reading-list").state == "installed"
+    assert pack_record.read(service.root, "reading-list").entry.state == "installed"
     assert not front_of(service.root, SKILL_PAGE).get("status")
 
 
@@ -276,8 +276,8 @@ def test_a_rerun_adopts_a_collection_that_landed_without_a_record_entry(service,
     with second_create_refused():
         paused_install(service, source, plan_id)
     # A crash between a create and the record write leaves the collection with no entry; drop the entry to leave exactly that.
-    record = pack_record.read(service.root)
-    entry = record.pack("reading-list")
+    record = pack_record.read(service.root, "reading-list")
+    entry = record.entry
     del entry.parts[next(key for key, part in entry.parts.items() if part.kind == "collection" and part.disposition == "created")]
     pack_record.write(service.root, record)
     assert len(titles(service)) == 1
@@ -300,7 +300,7 @@ def test_a_rerun_stops_at_a_target_that_holds_something_else_and_names_the_part(
     refusal = stopped.value if isinstance(stopped.value, PackError) else stopped.value.__cause__
     assert isinstance(refusal, PackError) and refusal.code == "PACK_RESUME_UNEXPECTED_TARGET"
     assert refusal.details["part"] == calls[1]
-    assert pack_record.read(service.root).pack("reading-list").state == "installing"
+    assert pack_record.read(service.root, "reading-list").entry.state == "installing"
 
 
 def test_a_mapped_collection_that_drifts_is_held_and_never_revised_and_the_skill_stays_off(service, tmp_path):  # noqa: F811
@@ -313,7 +313,7 @@ def test_a_mapped_collection_that_drifts_is_held_and_never_revised_and_the_skill
     assert result["held"] == ["books"]
     assert "skills stay off" in result["outcome"] and "books" in result["outcome"]
     assert manifest_of(service, mine)[1] == before
-    entry = pack_record.read(service.root).pack("reading-list")
+    entry = pack_record.read(service.root, "reading-list").entry
     assert entry.parts["books"].disposition == "mapped" and entry.parts["books"].held["proposed"]
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
     sessions = next(item for item in listed(service) if item["title"] == "Reading sessions")
@@ -325,12 +325,12 @@ def test_accepting_the_listed_differences_releases_the_part_and_switches_the_ski
     source = write_folder(tmp_path, files_of("v1"))
     mine = create_collection(service, BOOKS_PAGE, "My books", MY_BOOKS_FIELDS, "book_key")
     confirmed_install(service, source, {"books": {"map": mine}})
-    base = pack_record.read(service.root).pack("reading-list").parts["reading"].base_hash
+    base = pack_record.read(service.root, "reading-list").entry.parts["reading"].base_hash
 
     result = confirmed_install(service, source, {"books": {"accept_differences": True}})
 
     assert result["held"] == [] and "may fail to write" in result["outcome"]
-    entry = pack_record.read(service.root).pack("reading-list")
+    entry = pack_record.read(service.root, "reading-list").entry
     assert entry.parts["books"].held is None and entry.parts["books"].accepted_differences
     assert not front_of(service.root, SKILL_PAGE).get("status")
     # A status is no edit: the page hashes as the pack's text again after the switch wrote it.
@@ -343,8 +343,8 @@ def test_a_difference_outside_the_accepted_list_holds_the_part_again(service, tm
     mine = create_collection(service, BOOKS_PAGE, "My books", MY_BOOKS_FIELDS, "book_key")
     confirmed_install(service, source, {"books": {"map": mine}})
     confirmed_install(service, source, {"books": {"accept_differences": True}})
-    record = pack_record.read(service.root)
-    entry = record.pack("reading-list")
+    record = pack_record.read(service.root, "reading-list")
+    entry = record.entry
     entry.parts["books"].accepted_differences = [key for key in entry.parts["books"].accepted_differences if not key.startswith("author")]
 
     outcome = in_store(service, lambda: switch.apply(service.root, record, switch.kept_pack(service.root, entry), why="test"))
@@ -358,8 +358,8 @@ def test_a_status_the_user_set_by_hand_is_never_overwritten(service, tmp_path): 
     confirmed_install(service, source)
     page = service.root / SKILL_PAGE
     page.write_text(page.read_text().replace("\nname:", "\nstatus: mine\nname:", 1))
-    record = pack_record.read(service.root)
-    entry = record.pack("reading-list")
+    record = pack_record.read(service.root, "reading-list")
+    entry = record.entry
     entry.state = pack_record.DISABLED
 
     outcome = in_store(service, lambda: switch.apply(service.root, record, switch.kept_pack(service.root, entry), why="test"))
@@ -368,14 +368,63 @@ def test_a_status_the_user_set_by_hand_is_never_overwritten(service, tmp_path): 
     assert front_of(service.root, SKILL_PAGE)["status"] == "mine"
 
 
-def test_file_install_resumes_if_the_status_record_landed_before_the_skill(vault, tmp_path, monkeypatch):
-    source = write_folder(tmp_path, {
+def reading_skill(tmp_path):
+    return write_folder(tmp_path, {
         "pack.yaml": (
             b"pack_format: 1\nid: reading\nversion: 1.0.0\ntitle: Reading\ndescription: Helps with a reading log.\n"
             b"parts:\n  - {id: reading, kind: skill, file: SKILL.md, path: Skills/reading-list}\n"
         ),
         "SKILL.md": b"---\nname: reading\ndescription: Help log reading.\n---\n\nLog a session.\n",
     })
+
+
+def test_upgrading_a_retained_skill_cannot_take_another_live_name(vault, tmp_path):
+    from test_context_catalogue import _built
+
+    source = reading_skill(tmp_path)
+    plan_id = pack_plan.preview(vault, source, surface="local")["plan_id"]
+    pack_install.install(vault, source, plan_id=plan_id, surface="local")
+    other = vault / "Knowledge Base/Skills/other/SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("---\nname: reader\ndescription: Help choose a book.\n---\n\nChoose a book.\n")
+    _built(vault).close()
+    folder = Path(source["path"])
+    for filename, old, new in (("pack.yaml", "1.0.0", "1.1.0"), ("SKILL.md", "name: reading", "name: reader")):
+        path = folder / filename
+        path.write_text(path.read_text().replace(old, new))
+    shown = pack_plan.preview(vault, source, surface="local")
+    assert shown["plan_id"] is None and "reader" in shown["needs"][0]["problem"]
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_unreceipted_skill_never_claims_an_owner_copy_or_a_hand_set_status(vault, tmp_path, monkeypatch, replaced):
+    from evermatter import memory_refs
+
+    source = reading_skill(tmp_path)
+    plan_id = pack_plan.preview(vault, source, surface="local")["plan_id"]
+
+    def pause(*args):
+        raise OpError(BUSY_CODE, "stopped after creating the page")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(pack_install._Run, "land", pause)
+        assert pack_install.install(vault, source, plan_id=plan_id, surface="local")["paused"]
+
+    page = vault / SKILL_PAGE
+    text = page.read_text()
+    if replaced:
+        page.write_text(text.replace(memory_refs.identity_from_markdown(text), memory_refs.new_id()))
+        with pytest.raises(PackError, match="PACK_RESUME_UNEXPECTED_TARGET"):
+            pack_install.install(vault, source, plan_id=plan_id, surface="local")
+        assert front_of(vault, SKILL_PAGE)["status"] == switch.off_status()
+    else:
+        page.write_text(text.replace(switch.off_status(), "mine"))
+        pack_install.install(vault, source, plan_id=plan_id, surface="local")
+        assert front_of(vault, SKILL_PAGE)["status"] == "mine"
+
+
+def test_file_install_resumes_if_the_status_record_landed_before_the_skill(vault, tmp_path, monkeypatch):
+    source = reading_skill(tmp_path)
     plan_id = pack_plan.preview(vault, source, surface="local")["plan_id"]
 
     def interrupt(root, **arguments):
@@ -391,7 +440,7 @@ def test_file_install_resumes_if_the_status_record_landed_before_the_skill(vault
             pack_install.install(vault, source, plan_id=plan_id, surface="local")
 
     assert front_of(vault, SKILL_PAGE)["status"] == switch.off_status()
-    pending = pack_record.read(vault).pack("reading")
+    pending = pack_record.read(vault, "reading").entry
     assert pending.switch_pending == "install"
     # Older file batches could leave the record durable without the original archive.
     kept = vault / pending.source
@@ -401,4 +450,4 @@ def test_file_install_resumes_if_the_status_record_landed_before_the_skill(vault
 
     assert kept.read_bytes() == original
     assert not front_of(vault, SKILL_PAGE).get("status")
-    assert pack_record.read(vault).pack("reading").switch_pending is None
+    assert pack_record.read(vault, "reading").entry.switch_pending is None

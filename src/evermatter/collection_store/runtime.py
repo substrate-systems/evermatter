@@ -1298,7 +1298,7 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
 
         if store_mode.store_mode_active(root):
             return Routed(_store_mode_server(root), store_mode_write=True)
-    if command in _PACK_COMMANDS:
+    if command in _PACK_COMMANDS and arguments.get("action") != "list":
         return _pack_route(root)
     if command in _CURATION_COMMANDS:
         return Routed(_curation_route(command, root, arguments))

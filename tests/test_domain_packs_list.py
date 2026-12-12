@@ -15,13 +15,13 @@ CAPABILITY = {
 
 def install_record(vault, state=record.DISABLED):
     """A record that holds one installed pack, as an install leaves it."""
-    current = record.read(vault)
-    current.packs["reading-list"] = record.PackRecord(
+    current = record.read(vault, "reading-list")
+    current.entry = record.PackRecord(
         id="reading-list", version="1.0.0", state=state, plan_id="p" * 64, plan={"parts": []},
         capabilities=[CAPABILITY], source=record.source_rel("reading-list", "1.0.0"),
     )
     record.write(vault, current)
-    return (vault / record.record_rel()).read_bytes()
+    return (vault / record.record_rel("reading-list")).read_bytes()
 
 
 def test_bootstrap_lists_the_selected_guidance_pack_and_a_disabled_domain_pack_and_changes_neither(vault):
@@ -34,7 +34,7 @@ def test_bootstrap_lists_the_selected_guidance_pack_and_a_disabled_domain_pack_a
         {"kind": "guidance", "id": "personal-records", "name": "Personal records", "state": "selected"},
         {"kind": "domain", "id": "reading-list", "version": "1.0.0", "state": "disabled"},
     ]
-    assert (vault / record.record_rel()).read_bytes() == before
+    assert (vault / record.record_rel("reading-list")).read_bytes() == before
 
 
 def test_the_full_profile_lists_every_guidance_pack_with_whether_it_is_selected(vault):
@@ -48,7 +48,7 @@ def test_the_full_profile_lists_every_guidance_pack_with_whether_it_is_selected(
 
 
 def test_a_record_that_does_not_read_is_a_warning_not_an_empty_list_of_installed_packs(vault):
-    path = vault / record.record_rel()
+    path = vault / record.record_rel("reading-list")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{not json")
 
@@ -60,7 +60,7 @@ def test_a_record_that_does_not_read_is_a_warning_not_an_empty_list_of_installed
 
 
 def test_a_directory_at_the_pack_record_path_makes_bootstrap_incomplete(vault):
-    (vault / record.record_rel()).mkdir(parents=True)
+    (vault / record.record_rel("reading-list")).mkdir(parents=True)
 
     with request_scope(owner_principal(surface="mcp")):
         listing = commands.op_bootstrap(vault, section="all")["knowledge_packs"]["list"]
@@ -80,20 +80,27 @@ def test_full_bootstrap_keeps_installed_pack_ids_private(vault):
 def test_session_bootstrap_bounds_the_installed_pack_summary(vault):
     from evermatter import workflow_skills
 
-    current = record.read(vault)
-    for index in range(50):
-        key = f"pack-{index:02}"
-        current.packs[key] = record.PackRecord(
+    expected = {f"pack-{index:02}" for index in range(20)}
+    for key in expected:
+        current = record.read(vault, key)
+        current.entry = record.PackRecord(
             id=key, version="1.0.0", state=record.INSTALLED, plan_id="p" * 64, plan={"parts": []},
             capabilities=[CAPABILITY], source=record.source_rel(key, "1.0.0"),
         )
-    record.write(vault, current)
+        record.write(vault, current)
 
     with request_scope(owner_principal(surface="mcp")):
         listing = commands.op_bootstrap(vault, profile="session", skill_contract=workflow_skills.skill_contract())["knowledge_packs"]["list"]
 
+        page = commands.op_manage_packs(vault, action="list")
+        assert 0 < len(page["packs"]) < len(expected) and page["next_cursor"]
+        tail = commands.op_manage_packs(vault, action="list", cursor=page["next_cursor"])
+        assert tail["next_cursor"] is None
+        shown = [item["id"] for item in page["packs"] + tail["packs"]]
+        assert len(shown) == len(expected) and set(shown) == expected
+
     domains = [item for item in listing["packs"] if item["kind"] == "domain"]
-    assert 0 < len(domains) < len(current.packs)
+    assert 0 < len(domains) < len(expected)
     assert "installed pack summary is incomplete" in " ".join(listing["warnings"])
 
 

@@ -44,7 +44,7 @@ def test_install_adds_the_key_the_vault_lacks_and_records_it_with_its_hash(servi
     installed_reading_list(service, tmp_path)
 
     assert relations_part(before)["action"] == "create" and relations_part(before)["adds"] == [NEW_KEY]
-    entry = pack_record.read(service.root).pack("reading-list")
+    entry = pack_record.read(service.root, "reading-list").entry
     assert list(entry.parts["relations"].keys) == [NEW_KEY] and entry.parts["relations"].keys[NEW_KEY]
 
 
@@ -102,6 +102,19 @@ def test_resume_adds_only_the_keys_the_owner_confirmed(vault, tmp_path, monkeypa
     run(vault, candidate, plan_id=shown["plan_id"], surface="local")
 
     entries = registry.load(spec, vault).entries
-    keys = pack_record.read(vault).packs["notes"].parts["relations"].keys
+    keys = pack_record.read(vault, "notes").installed().parts["relations"].keys
     assert confirmed_key in entries and confirmed_key in keys
     assert NEW_KEY not in entries and NEW_KEY not in keys
+
+    # Neither a previously matching key nor a pack addition is new just because the owner removed it.
+    current = yaml.safe_load(overlay.read_bytes())
+    spec.adapter.remove(current, confirmed_key)
+    overlay.write_text(spec.adapter.render(current))
+    new_key = "vault.further_note"
+    next_version = source("next", "notes", "3.0.0", NEW_KEY, confirmed_key, new_key)
+    previewed = pack_plan.preview(vault, next_version, surface="local")
+    assert relations_part(previewed)["adds"] == [new_key]
+    assert set(relations_part(previewed)["left_deleted"]) == {NEW_KEY, confirmed_key}
+    pack_upgrade.upgrade(vault, next_version, plan_id=previewed["plan_id"], surface="local")
+    entries = registry.load(spec, vault).entries
+    assert new_key in entries and NEW_KEY not in entries and confirmed_key not in entries

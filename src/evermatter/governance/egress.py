@@ -7919,6 +7919,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "delete": "mutation",
     },
     ("manage_packs", "action"): {
+        "list": "structure",
         "preview": "structure",
         "install": "mutation",
         "upgrade": "mutation",

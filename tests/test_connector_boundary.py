@@ -95,10 +95,10 @@ def test_a_scoped_owner_cannot_read_or_manage_whole_vault_packs(configured_bound
     from evermatter.governance import raw_protection
 
     with principal.library_scope():
-        stored = record.read(vault)
+        stored = record.read(vault, "notes")
         pack = record.PackRecord("notes", "1.0.0", record.INSTALLED, "", {}, [], "unused.zip")
         pack.parts["notes"] = record.PartRecord("notes", "collection", record.CREATED, PUBLIC, held={"reason": "edited_by_you"})
-        stored.packs[pack.id] = pack
+        stored.entry = pack
         record.write(vault, stored)
     selection = knowledge_packs.selected_pack_state(vault)
     _, authenticate = configured_boundary

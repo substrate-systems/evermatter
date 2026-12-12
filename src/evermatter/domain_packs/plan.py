@@ -16,6 +16,7 @@ from typing import Any
 from .. import (
     automatic_collection,
     create_file,
+    memory_refs,
     record_memory,
     records,
     relation_registry,
@@ -82,6 +83,8 @@ class Plan:
     methods: dict[str, str] = field(default_factory=dict)
     links: dict[str, str] = field(default_factory=dict)
     observed: dict[str, Any] = field(default_factory=dict)
+    #: Defer the comparison until all targets, including later mappings, have bindings.
+    mapped_fronts: dict[str, Mapping[str, Any]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     plan_id: str | None = None
     observed_digest: str = ""
@@ -150,8 +153,8 @@ def build_plan(root: Path, opened: OpenedSource, resolutions: object, *, record:
     pack = opened.pack
     resolved = normalise(pack, resolutions)
     if record is None:
-        record = record_mod.read(root)
-    held = record.pack(pack.id)
+        record = record_mod.read(root, pack.id)
+    held = record.entry
     if held is not None and held.switch_pending in (record_mod.DISABLE_ACTION, record_mod.ENABLE_ACTION):
         raise PackError("PACK_NOT_SETTLED", f"{held.id} still needs to finish switching its skills.",
                         f"Run pack.{held.switch_pending} for {held.id}, then preview again.", pack=held.id)
@@ -265,7 +268,8 @@ def _matches_landed(root: Path, landed: record_mod.PartRecord, page: str) -> boo
     if landed.kind == KIND_SKILL:
         text = page_text(root, page)
         try:
-            return text is not None and canonical.skill(*build.page_parts(text)) == landed.base_hash
+            return (text is not None and memory_refs.identity_from_markdown(text) == landed.skill_identity
+                    and canonical.skill(*build.page_parts(text)) == landed.base_hash)
         except vault.FrontmatterError:
             return False
     try:
@@ -375,9 +379,9 @@ def _plan_collection(root: Path, plan: Plan, part: Part, resolution: tuple[str, 
         return PartPlan(part.id, part.kind, SKIP_ACTION, None, page, detail)
     if resolution is not None and resolution[0] == MAP:
         manifest, text = _mapped_manifest(inventory, part, resolution[1])
-        found = mapped.differences(part.frontmatter, _current_front(text))
+        plan.mapped_fronts[part.id] = _current_front(text)
         plan.observed[part.id] = {"mapped": manifest.collection_id, "sha256": hashlib.sha256(text.encode()).hexdigest()}
-        detail.update(differences=[item.as_dict() for item in found], possible_matches=[m for m in matches if m["collection_id"] != manifest.collection_id])
+        detail.update(possible_matches=[m for m in matches if m["collection_id"] != manifest.collection_id])
         return PartPlan(part.id, part.kind, MAP_ACTION, manifest.collection_id, manifest.path, detail)
     if resolution is not None:
         raise _verb_refused(part, resolution[0], COLLISION_VERBS)
@@ -443,6 +447,9 @@ def assign_symbols(plan: Plan) -> None:
 def check_needs(plan: Plan) -> None:
     """A skipped or open part that another part's symbol needs leaves the plan incomplete, naming the dependent part."""
     by_id = {item.id: item for item in plan.parts}
+    for part_id, current in plan.mapped_fronts.items():
+        front = build.resolved_front(plan.pack.part(part_id), plan.identities, plan.methods)
+        by_id[part_id].detail["differences"] = [item.as_dict() for item in mapped.differences(front, current)]
     for part in plan.pack.parts:
         for target in part.depends_on:
             other = by_id[target]
@@ -461,7 +468,7 @@ def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str, relations: Any
     return parse_manifest_bytes(root, build.manifest_page(part), text.encode("utf-8"))
 
 
-def validate_skills(root: Path, plan: Plan) -> None:
+def validate_skills(root: Path, plan: Plan, live: collisions.SkillNames | None = None) -> None:
     """Check planned skill names together and run the native creation checks on new pages."""
     names: dict[str, str] = {}
     for item in plan.parts:
@@ -473,13 +480,21 @@ def validate_skills(root: Path, plan: Plan) -> None:
                                "fix": f"Give {names[name]} and {item.id} different skill names, then preview again."})
         names[name] = item.id
         if item.action != CREATE:
+            if live is None:
+                live = collisions.live_skill_names(root, [skill_name(part) for part in plan.pack.parts if part.kind == KIND_SKILL])
+            conflict = next((path for path in live.names.get(name, ()) if path != item.target), None)
+            if conflict:
+                plan.needs.append({"part": item.id, "problem": f"a live skill named {name!r} exists at {conflict}",
+                                   "fix": "Give the skills different names, then preview again."})
+            elif not live.checked:
+                item.detail["name_check"] = "the catalogue could not complete its name check"
             continue
         front, body = build.skill_content(plan.pack.part(item.id), plan.links, status=None)
         yaml_text.require_rendered_shape(f"{vault.serialize_frontmatter(front)}\n{body}", where=plan.pack.part(item.id).file,
                                          code="PACK_PART_INVALID", part=item.id)
         try:
             preflight = create_file.create_file(root, path=str(item.page), content=body, frontmatter=front, validate_only=True,
-                                                _assign_identity=True)
+                                                _assign_identity=build.new_identity())
             # A dry run returns the blocking findings that the commit raises, so raise them here or install refuses what preview approved.
             semantic_writes.require_committable(preflight)
         except create_file.CreateFileError as error:
@@ -500,7 +515,7 @@ def validate_collections(root: Path, plan: Plan) -> None:
     # A part that needs a skipped or colliding part has no identity to resolve yet; the plan already says what completes it.
     open_parts = {item.id for item in plan.parts if item.action in (SKIP_ACTION, COLLISION)}
     for item in plan.parts:
-        if item.kind != KIND_COLLECTION or item.action not in (CREATE, PRESENT):
+        if item.kind != KIND_COLLECTION or item.action not in (CREATE, PRESENT, MAP_ACTION):
             continue
         part = plan.pack.part(item.id)
         if open_parts.intersection(part.depends_on):
@@ -521,7 +536,9 @@ def validate_collections(root: Path, plan: Plan) -> None:
             raise PackError(error.code, f"the part {part.id!r} is refused as a collection: {error.reason}.",
                             "Correct the part's manifest so that it passes, then preview again.", part=part.id,
                             **{key: value for key, value in error.details.items() if key in ("field", "expected", "example", "received")}) from error  # nosemgrep: ep-word-membership -- these named keys are collection validation diagnostics.
-        parsed[part.id] = manifest
+        # References target the owner's actual mapped schema, not the pack's candidate.
+        if item.action != MAP_ACTION:
+            parsed[part.id] = manifest
     for item in plan.parts:
         if item.kind != KIND_COLLECTION or item.action not in (CREATE, PRESENT):
             continue
@@ -583,6 +600,7 @@ def _plan_held(root: Path, plan: Plan, held: record_mod.PackRecord, resolved: di
         raise PackError("PACK_SOURCE_CHANGED", "this source differs from the installed pack.",
                         f"Use the installed source of {held.id} {held.version}, or upgrade to a higher version.")
     pages = held.part_pages()
+    plan.identities, plan.methods, plan.links = build.symbols_from_record(root, plan.pack, held)
     inventory = collisions.Inventory(root)
     for item in plan.pack.parts:
         landed = held.parts.get(item.id)
@@ -622,7 +640,8 @@ def resolution_detail(root: Path, plan: Plan, part: Part, landed: record_mod.Par
             before_hash = None
         else:
             before_hash = vault.content_hash(text)
-            hold, accepted = mapped.assessment(part.frontmatter, _current_front(text), landed.accepted_differences)
+            front = build.resolved_front(part, plan.identities, plan.methods)
+            hold, accepted = mapped.assessment(front, _current_front(text), landed.accepted_differences)
             detail["held"] = hold
             if verb == TAKE_PACK:
                 detail["optional_fields"] = list(hold["proposed"]) if hold else []

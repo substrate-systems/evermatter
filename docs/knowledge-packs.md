@@ -221,6 +221,7 @@ Every pack operation is owner-only, because an installed skill changes what ever
 
 | Operation | Door | What it does |
 | --- | --- | --- |
+| `pack.list` | `inspect_memory` | Lists installed domain packs. Pass `next_cursor` as `cursor` for the next page. |
 | `pack.preview` | `inspect_memory` | Shows what install or upgrade would do, with the `plan_id` that confirms it. Writes nothing. |
 | `pack.install` | `manage_memory` | Applies the previewed plan, or resumes an unfinished install. |
 | `pack.upgrade` | `manage_memory` | Applies a higher version of an installed pack. |
@@ -298,7 +299,7 @@ On a self-hosted vault, `/download?path=` serves the zip. The CLI also takes `--
 
 ## The record of installed packs
 
-The record is `Knowledge Base/_Packs/installed-packs.json`. It holds, for each pack, its id, version, state (`installing`, `installed`, `upgrading` or `disabled`), the confirmed plan and `plan_id`, and its capabilities. For each part it holds the target, whether it was created, mapped or skipped, the base hash and base version, and whether it is held.
+Each installed pack has its own file under `Knowledge Base/_Packs/installed/`. That file holds the pack’s id, version, state (`installing`, `installed`, `upgrading` or `disabled`), the confirmed plan and `plan_id`, and its capabilities. For each part it holds the target, whether it was created, mapped or skipped, the base hash and base version, and whether it is held.
 
 Install and upgrade keep each source they apply under `Knowledge Base/_Packs/sources/`. The installed-pack record gives the path of the source it applied. A kept source holds no `SKILL.md` page, so it exposes no skill. Evermatter keeps a source while any part's base names its version.
 
@@ -309,6 +310,6 @@ Every write to the record is guarded by its content hash, so two pack operations
 Setup, the TUI and the bootstrap pack section read the selection file, the shipped catalogue and the record, and show one list:
 
 - Each guidance pack shows whether it is selected.
-- An installed domain pack shows its version and state. Bootstrap gives the owner a bounded summary and flags an incomplete list. Use `pack.preview` with the source to read the pack's capabilities.
+- An installed domain pack shows its version and state. Bootstrap gives the owner a bounded summary and flags an incomplete list. Use `pack.list` to see all installed packs. Use `pack.preview` with the source to read the pack's capabilities.
 
 Reading the list never installs, enables or changes a pack. Setup and the TUI never change a domain pack or the record. Use the pack operations above for that.

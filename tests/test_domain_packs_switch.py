@@ -78,7 +78,7 @@ def status_of(vault_root: Path) -> str | None:
 
 
 def record_of(vault_root: Path):
-    return pack_record.read(vault_root).pack("note-pack")
+    return pack_record.read(vault_root, "note-pack").entry
 
 
 def test_disable_switches_the_skill_off_and_enable_restores_the_declared_status_and_no_data_moves(vault, tmp_path):
@@ -204,8 +204,8 @@ def test_an_unknown_or_unfinished_pack_is_refused_with_the_fix(vault, tmp_path):
     assert unknown.value.code == "PACK_NOT_INSTALLED" and "installed pack" in unknown.value.fix
 
     install(vault, tmp_path)
-    record = pack_record.read(vault)
-    record.packs["note-pack"].state = pack_record.INSTALLING
+    record = pack_record.read(vault, "note-pack")
+    record.installed().state = pack_record.INSTALLING
     pack_record.write(vault, record)
     with pytest.raises(PackError) as unfinished:
         pack_disable.enable(vault, "note-pack")
@@ -473,8 +473,8 @@ def test_a_hand_set_status_of_a_class_that_is_off_is_reported_as_off_not_on(vaul
 def test_disable_drops_an_unfinished_install_or_upgrade_that_a_rerun_cannot_finish(vault, tmp_path, state):
     # A refusal that only the commit makes would otherwise leave a pack that preview, upgrade and disable all refuse.
     install(vault, tmp_path)
-    record = pack_record.read(vault)
-    record.packs["note-pack"].state = state
+    record = pack_record.read(vault, "note-pack")
+    record.installed().state = state
     pack_record.write(vault, record)
 
     result = pack_disable.disable(vault, "note-pack")
@@ -486,8 +486,8 @@ def test_disable_drops_an_unfinished_install_or_upgrade_that_a_rerun_cannot_fini
 
 def test_a_pack_whose_unfinished_install_was_dropped_stays_off_until_a_higher_version_completes_it(vault, tmp_path):
     install(vault, tmp_path)
-    record = pack_record.read(vault)
-    record.packs["note-pack"].state = pack_record.INSTALLING
+    record = pack_record.read(vault, "note-pack")
+    record.installed().state = pack_record.INSTALLING
     pack_record.write(vault, record)
     pack_disable.disable(vault, "note-pack")
 

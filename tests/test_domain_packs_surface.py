@@ -69,6 +69,7 @@ def test_a_pack_installs_through_the_pipeline_and_its_skill_can_be_switched_off_
 
     assert installed["outcome"].startswith("Installed Reading list 1.0.0")
     assert len(titles(service)) == 3
+    assert call(service, action="list")["packs"][0]["id"] == "reading-list"
     off = leaf(call(service, action="disable", pack="reading-list"))
     assert off["outcome"] and front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
     leaf(call(service, action="enable", pack="reading-list"))
@@ -98,7 +99,7 @@ def test_enrolled_vault_refuses_cli_install_before_writes_when_no_service_serves
         assert cli.main(["pack", "install", folder, "--plan-id", plan_id, *args]) != 0
 
     assert "COLLECTION_STORE_UNAVAILABLE" in capsys.readouterr().out
-    assert pack_record.read(service.root).pack("reading-list") is None
+    assert pack_record.read(service.root, "reading-list").entry is None
     assert not (service.root / SKILL_PAGE).exists()
 
 
@@ -132,7 +133,7 @@ def test_activation_retry_switches_off_a_skill_it_landed_before_a_mapped_collect
         assert stopped["paused"] and "pack.install" in stopped["outcome"]
     else:
         assert stopped["stopped"] is True
-    entry = pack_record.read(service.root).pack("reading-list")
+    entry = pack_record.read(service.root, "reading-list").entry
     assert entry.state == "installed" and entry.switch_pending
     assert not front_of(service.root, SKILL_PAGE).get("status")
     assert front_of(service.root, SHELF_PAGE)["status"] == switch.off_status()
@@ -151,7 +152,7 @@ def test_activation_retry_switches_off_a_skill_it_landed_before_a_mapped_collect
     assert resumed["held"] == ["books"]
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
     assert front_of(service.root, SHELF_PAGE)["status"] == switch.off_status()
-    assert pack_record.read(service.root).pack("reading-list").switch_pending is None
+    assert pack_record.read(service.root, "reading-list").entry.switch_pending is None
 
 
 def test_a_refusal_before_any_write_leads_with_its_cause_and_names_the_fix(service):  # noqa: F811
@@ -160,7 +161,7 @@ def test_a_refusal_before_any_write_leads_with_its_cause_and_names_the_fix(servi
 
     assert refusal.value.code == "PACK_PLAN_NOT_CONFIRMED"
     assert "pack.preview" in refusal.value.remediation
-    assert pack_record.read(service.root).pack("reading-list") is None
+    assert pack_record.read(service.root, "reading-list").entry is None
 
 
 def test_preview_points_to_the_invalid_entry_in_a_capability(service):  # noqa: F811

@@ -108,9 +108,11 @@ Every `capture.method` symbol resolves to the path of a skill that the same plan
 
 ### D4. The record of installed packs and provenance
 
-Domain-pack provenance lives in its own file, `<managed root>/_Packs/installed-packs.json`. The selection file keeps its current schema and its current writers. This matters because `write_selected_packs` rebuilds the selection file on every setup or TUI write. An older release would drop any key that it does not know, and with it the provenance that keeps disabled skills recoverable.
+Each domain pack has one guarded file under `<managed root>/_Packs/installed/`. The key is the lowercase SHA-256 digest of the UTF-8 pack id. The first two pairs of digits name two nested directories. The remaining digits and `.json` name the file. The reader checks the stored id against this path. Install, a checkpoint, a status change and a held-item lookup read only the named record.
 
-The record holds one entry per domain pack: its id, its installed version, its state (`installing`, `installed`, `upgrading`, `disabled`), the confirmed plan and its `plan_id`, its capabilities, and per part:
+The selection file keeps its current schema and its current writers. This matters because `write_selected_packs` rebuilds the selection file on every setup or TUI write. An older release would drop any key that it does not know, and with it the provenance that keeps disabled skills recoverable.
+
+Each record holds the pack id, installed version, state (`installing`, `installed`, `upgrading`, `disabled`), the confirmed plan and its `plan_id`, its capabilities, and per part:
 
 - the part id and kind;
 - the target: a collection identity, a skill path or a registry key;
@@ -133,7 +135,9 @@ A part's canonical form is what the pack controls, with symbols in their resolve
 
 `status` is not part of a skill's canonical form. Only the switch rule (D10) writes it.
 
-The six shipped knowledge packs become guidance packs. Their only content is guidance, which the product ships and refreshes with its releases. Selecting one writes only the selection file. Setup and the TUI list both kinds of pack. Bootstrap gives the owner a bounded summary and reports when it could not list every installed pack. Preview shows a pack's capabilities. No separate list operation exists.
+The six shipped knowledge packs become guidance packs. Their only content is guidance, which the product ships and refreshes with its releases. Selecting one writes only the selection file. Setup and the TUI list both kinds of pack. Bootstrap gives the owner a bounded summary and reports when it could not list every installed pack. Preview shows a pack's capabilities.
+
+An owner can call `pack.list` from the connector. It returns up to 16 installed pack summaries, in digest order. Pass the last digest as `cursor` when the result has a `next_cursor`. The next page skips earlier folders. Each page reads only its own records, without a second index that a stopped file write could leave stale. A damaged record produces a warning and leaves the other packs accessible. The list is a live view. A pack installed before the cursor appears on a new traversal.
 
 The machinery lives in `src/evermatter/domain_packs/`, beside the `packs/` data directory and apart from it. "Pack" in this change means a domain or guidance pack. The vocabulary registries' own shipped entry files under `vocabulary/packs/` keep their code name, and this text calls them shipped entries.
 
@@ -160,7 +164,7 @@ Bindings to collections outside the pack are deferred. No acceptance case needs 
 
 ### D6. A mapped collection is never revised without review
 
-Install never revises a mapped collection. A mapped collection differs in a blocking way when the pack declares a field that the collection lacks or types differently, or when the collection requires a field that the pack does not declare. The pack's skill would then write rows that the collection refuses.
+Install never revises a mapped collection. A missing pack field or a different type blocks activation. So does a stricter destination constraint, including a required field, a narrower enum or a restriction inside an object or array. Records can refuse rows the pack accepts. Preview reports looser declarations, different reference targets and natural keys without blocking. A changed reference can leave a link unresolved even when Records accepts the row.
 
 Install holds a mapped part with blocking differences. D10 keeps pack-managed skills off. The item lists the differences and a candidate set of missing optional fields. A reference needs a target binding, so the owner settles it separately. The candidate excludes required fields, references and differences the owner already accepted.
 
@@ -171,7 +175,7 @@ The user need not reshape their own collection. The `accept_differences` resolut
 ### D7. Install is ordered, resumable and never half-live
 
 1. Keep the confirmed source at its source path (D4).
-2. Save the confirmed plan and its `plan_id` in the record with state `installing`. File-mode writes keep the source before publishing the plan that refers to it.
+2. Save the confirmed plan, its `plan_id`, a fresh identity per new page and the initial skill status before creating pages. The state is `installing`. File-mode writes keep the source before publishing the plan that refers to it.
 3. Add vocabulary entries through the registry save.
 4. Write each skill with the shipped status for the `retired` class, taken from `lifecycle_statuses.pack_status_for_class`. It is switched off from its first byte.
 5. Create each collection through the `records.create` path, with symbols resolved, then close any reference cycle by a guarded revise.
@@ -180,8 +184,8 @@ The user need not reshape their own collection. The `accept_differences` resolut
 
 A part-way stop leaves the record naming the confirmed plan and every landed part. Running install again with the same source resumes that recorded plan. Resume verifies the source against the recorded plan and recreates a missing archive from the confirmed input. It needs no new preview:
 
-- a part recorded as landed whose canonical hash still matches is skipped;
-- a target that holds the planned part with no record entry is adopted;
+- a recorded page must still match its identity and canonical hash.
+- a page without a landing receipt must match both the reserved identity and the planned content. Resume records the original off status as the last write. D10 preserves a status the owner set during the pause.
 - any other existing target stops the resume and names the part.
 
 A retry adds only the vocabulary keys in the confirmed plan. If a planned key already holds the confirmed entry, the retry can record it without rewriting it.
@@ -206,7 +210,7 @@ The review family ships with install, not with the deferrable upgrade, because i
 
 ### D9. Upgrade is a three-way comparison per part
 
-For each part, upgrade resolves the new version with the record's bindings. It compares three canonical hashes: B, the base as installed; C, the user's current part; N, the new version's part.
+For each collection and skill, upgrade resolves the new version with the record's bindings. It compares three canonical hashes: B, the base as installed; C, the user's current part; N, the new version's part.
 
 Preview verifies a file collection or installed skill at its recorded path. If it moved, the published identity index can supply the new path. For a skill, the resolved path enters the confirmed plan and its symbol bindings. Only a settled lookup can establish absence. A cold or ambiguous lookup leaves the plan open until the vault can verify the part.
 
@@ -223,6 +227,8 @@ The base retains the original dependency paths. A governed move can rewrite an i
 | Part new in N, including a part that previously left the pack | Use the install collision rules. |
 | Part gone from N | Leave it in place as user-owned content and mark it in the record as no longer in the pack. |
 | Part mapped | Never apply. Hold for review when N ≠ B. |
+
+A retained vocabulary part uses D2 per key. Record every declared key, including keys already present before install, and separately keep hashes for the additions. Upgrade adds only newly declared keys that the vault lacks. It reports previously declared missing keys as `left_deleted`. It reports conflicts, keeps the vault's definitions and adds unrelated new keys through one validated registry save. A registry refusal stops the save. Only the additions in the confirmed plan can land on retry.
 
 Revise's own dry run decides whether a collection change applies, not a classifier kept by hand. A change that the dry run refuses is held. That includes a new required field that existing rows lack, a presentation change outside `markdown-items` storage, and a change of natural key or storage. For the last two, the review item says that the pack version needs a new collection.
 
@@ -294,6 +300,7 @@ A pack kept in a vault is a zip, which is no `SKILL.md` page and exposes no skil
 
 | Operation | Door | Arguments | Result leads with |
 |---|---|---|---|
+| `pack.list` | `inspect_memory` | Optional `cursor` | Installed packs and a continuation when more remain |
 | `pack.preview` | `inspect_memory` | `source`, `resolutions` | What install would do, and what to resolve |
 | `pack.install` | `manage_memory` | `source`, `resolutions`, `plan_id` | What was installed or resolved |
 | `pack.upgrade` | `manage_memory` | `source`, `resolutions`, `plan_id` | What changed and what is held |
@@ -307,7 +314,7 @@ Every result leads with a short outcome that an agent can repeat to the user. Co
 
 ### D14. Confirm the change and resume from the record
 
-The plan binds the source digest, actions, destinations and observations. Preview shows each skill and affected manifest, including the values decoded from YAML. It reports the exact fields for a mapped revision (D6). Two skills resolving to the same live name would leave the owner unable to select one. Check names before writing. An author who meant to reuse a name must rename one or skip a part.
+The plan binds the source digest, actions, destinations and observations. Preview shows each skill and affected manifest, including the values decoded from YAML. It reports the exact fields for a mapped revision (D6). Two skills resolving to the same live name would leave the owner unable to select one. Check names on create, upgrade and resolution, excluding only the skill’s own verified path on replacement. An author who meant to reuse a name must rename one or skip a part.
 
 Pack files enter through the format reader (D2). Its YAML reader checks both parsers before construction and checks decoded values and the page writer's rendered form. The writer emits independent values. The format and page modules own system keys and lifecycle classes. The export result names the checks it cannot make (D11). These checks give the owner a reviewable source. Publication and a catalogue remain separate work.
 
@@ -317,7 +324,7 @@ Between durable writes, a caller near its request deadline receives the resume a
 
 ## Failure modes
 
-- **Partial install or upgrade.** The record binds the source and confirmed plan and names each landed part. A retry uses that plan, adopts a landed part that was not yet recorded, and stops at an unexpected target. The last step records the settled parts before it switches on their skills. Each status commit records its target status and the original skill hash. In file mode, a retry uses the original hash to recognise a record that landed before the skill.
+- **Partial install or upgrade.** The record binds the source and confirmed plan and names each landed part. A retry checks the reserved identity and content before it records a landed page. It stops at any other existing target. The last step records the settled parts before it switches on their skills. Each status commit records its target status and the original skill hash. In file mode, a retry uses the original hash to recognise a record that landed before the skill.
 - **Drift.** A vault changed after preview no longer matches `plan_id`, and install refuses. A part changed after install is held on upgrade, never overwritten.
 - **A mapped collection that the skill cannot write.** The skills stay switched off and the part stays held until the blocking-difference check passes, so no turn runs a workflow whose writes would fail.
 - **A kept base is missing or changed.** The comparison uses the base hash in the record. Skill edits use the confirmed field list, and the review item marks the archive text unavailable.
@@ -358,7 +365,7 @@ Scoped tests while building:
 
 ## Migration
 
-The change is additive. `_Packs/installed-packs.json` and `_Packs/sources/` are new, and the selection file is unchanged, so older releases read everything that they read today. No upgrade barrier. `docs/knowledge-packs.md` loses its deferral sentence and becomes the one pack document.
+The change is additive. `_Packs/installed/` and `_Packs/sources/` are new, and the selection file is unchanged, so older releases read everything that they read today. No upgrade barrier. `docs/knowledge-packs.md` loses its deferral sentence and becomes the one pack document.
 
 ## Risks / Trade-offs
 

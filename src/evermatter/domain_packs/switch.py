@@ -14,7 +14,7 @@ from .. import lifecycle_statuses, memory_refs, record_memory, skill_block, vaul
 from ..cli_ops import OpError
 from ..set_frontmatter_field import SetFrontmatterError, set_frontmatter_field
 from ..structured_collections import CollectionError
-from . import canonical, mapped, yaml_text
+from . import build, canonical, mapped, yaml_text
 from . import record as record_mod
 from .errors import PackError, checkpoint
 from .format import KIND_COLLECTION, KIND_SKILL, Pack
@@ -38,6 +38,7 @@ def kept_pack(root: Path, entry: record_mod.PackRecord) -> Pack:
 def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[str]:
     """Created collections keep their revision holds. Recheck mapped ones against the current manifest."""
     held: list[str] = []
+    identities, methods, _ = build.symbols_from_record(root, pack, entry)
     for part_record in entry.parts.values():
         if part_record.kind != KIND_COLLECTION or part_record.target is None or not part_record.in_pack:
             continue
@@ -53,7 +54,8 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
                                 "note": "the mapped collection no longer exists", "proposed": {}}
             held.append(part_record.id)
             continue
-        hold, _ = mapped.assessment(part.frontmatter, yaml_text.frontmatter(text, strict=False)[0], part_record.accepted_differences)
+        front = build.resolved_front(part, identities, methods)
+        hold, _ = mapped.assessment(front, yaml_text.frontmatter(text, strict=False)[0], part_record.accepted_differences)
         if hold or (part_record.held or {}).get("reason") == BLOCKING:
             part_record.held = hold
         if hold:
@@ -69,7 +71,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
     so a missing kept source never leaves a skill on.
     """
     root = Path(root)
-    entry = record.packs[pack.id if pack is not None else str(pack_id)]
+    entry = record.installed()
     if pack is None and enabled is not False:
         raise ValueError("a switch that reads no pack text can only switch off")
     held = [] if pack is None else refresh_holds(root, entry, pack)

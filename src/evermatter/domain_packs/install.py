@@ -29,8 +29,8 @@ def install(root: Path, source: object, resolutions: object = None, plan_id: str
     root = Path(root)
     opened = open_source(root, source, surface=surface)
     pack = opened.pack
-    record = record_mod.read(root)
-    entry = record.pack(pack.id)
+    record = record_mod.read(root, pack.id)
+    entry = record.entry
     plan = plan_mod.build_plan(root, opened, resolutions, record=record)
     if plan.mode == plan_mod.UPGRADE_MODE:
         if entry.version == pack.version:
@@ -84,7 +84,7 @@ def _run(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record
 
 def execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record, run_class: type[_Run] | None = None) -> dict[str, Any]:
     run = (run_class or _Run)(root, plan, opened)
-    existing = record.pack(plan.pack.id)
+    existing = record.entry
     try:
         if existing is not None and existing.switch_pending is not None:
             run.resume(record, existing)
@@ -128,7 +128,7 @@ class _Run:
     def begin(self, record: record_mod.Record) -> None:
         """Step 1 and 2: the confirmed plan and the kept source, written together before any part lands."""
         pack, plan = self.pack, self.plan
-        existing = record.pack(pack.id)
+        existing = record.entry
         if existing is not None and existing.state == self.STATE:
             self.resume(record, existing)
             return
@@ -148,10 +148,12 @@ class _Run:
         earlier = dict(existing.earlier_sources) if existing else {}
         if existing and (digest := existing.source_digest(existing.version)):
             earlier[existing.version] = digest
-        record.packs[pack.id] = record_mod.PackRecord(
+        record.entry = record_mod.PackRecord(
             pack.id, pack.version, self.STATE, plan.plan_id or "", plan.record_form(),
             [capability.as_dict() for capability in pack.capabilities], record_mod.source_rel(pack.id, pack.version), parts,
-            earlier_sources=earlier, title=pack.title)
+            creation_ids={item.id: build.new_identity() for item in plan.parts
+                          if item.action == CREATE and item.kind in (KIND_SKILL, KIND_COLLECTION)},
+            initial_status=switch.off_status(), earlier_sources=earlier, title=pack.title)
         self.record = record_mod.write(self.root, record, *self._kept_source())
         self._reload()
         self.identities = self._starting_identities()
@@ -180,7 +182,7 @@ class _Run:
         return identities
 
     def _reload(self) -> None:
-        self.entry = self.record.packs[self.pack.id]
+        self.entry = self.record.installed()
 
     def land(self, part_record: record_mod.PartRecord) -> None:
         self.entry.parts[part_record.id] = part_record
@@ -201,41 +203,41 @@ class _Run:
 
     def vocabulary(self) -> None:
         for item in self.plan.parts:
-            if item.kind != KIND_VOCABULARY or item.action != CREATE or item.id in self.entry.parts:
+            if item.kind != KIND_VOCABULARY or item.action not in (CREATE, PRESENT) or item.id in self.entry.parts:
                 continue
             part = self.pack.part(item.id)
             state, keys = self.apply_vocabulary(part, item, why_of(self.plan, "install"))
             self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, state.registry, base_hash=canonical.vocabulary(keys),
-                                            base_version=self.pack.version, keys=keys))
+                                            base_version=self.pack.version, keys=keys, declared_keys=sorted(part.entries)))
 
     # -- skills (step 4): written off from the first byte --
 
     def skills(self) -> None:
-        placeholder = switch.off_status()
+        placeholder = self.entry.initial_status
         for item in self.plan.parts:
             if item.kind != KIND_SKILL or item.action != CREATE or item.id in self.entry.parts:
                 continue
             part = self.pack.part(item.id)
             checkpoint()
             page = str(item.page)
-            current = _page_text(self.root, page)
-            if current is not None:
-                if canonical.skill(*build.page_parts(current)) not in build.skill_hashes(self.root, part, self.plan.links):
-                    raise _unexpected(part.id, f"{page} holds a page that is not this pack's skill")
-            else:
+            identity = self.entry.creation_ids[part.id]
+            if _page_text(self.root, page) is None:
                 front, body = build.skill_content(part, self.plan.links, status=placeholder)
                 try:
-                    create_file.create_file(self.root, path=page, content=body, frontmatter=front, _assign_identity=True)
+                    create_file.create_file(self.root, path=page, content=body, frontmatter=front, _assign_identity=identity)
                 except create_file.CreateFileError as error:
                     raise plan_mod.refused_skill(part.id, error) from error
             # The base is the page as the vault stored it, so an unedited page compares equal to it later.
-            source = _page_text(self.root, page) or ""
+            source = _page_text(self.root, page)
+            if source is None or memory_refs.identity_from_markdown(source) != identity:
+                raise _unexpected(part.id, f"{page} does not have the reserved identity")
             front, body = build.page_parts(source)
             stored = canonical.skill(front, body)
-            skill_identity = memory_refs.read_identity(front).id
+            if stored not in build.skill_hashes(self.root, part, self.plan.links):
+                raise _unexpected(part.id, f"{page} does not match the skill this install created")
             self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, page, base_hash=stored, base_version=self.pack.version,
-                                            declared_status=build.declared_status(part), written_status=switch.page_status(self.root, page),
-                                            skill_identity=skill_identity, skill_base_fields=build.skill_fields(part)))
+                                            declared_status=build.declared_status(part), written_status=placeholder,
+                                            skill_identity=identity, skill_base_fields=build.skill_fields(part)))
 
     # -- collections (step 5) --
 
@@ -270,12 +272,17 @@ class _Run:
     def _create(self, part: Any, page: str, leave_out: frozenset[str]) -> None:
         # Each create is one step of the install's mutation, so the lease sees them as separate writes.
         with writer_lease.mutation_step(f"pack:{self.pack.id}:{part.id}"):
-            result = record_memory.record_memory(self.root, action="create", manifest_path=page, manifest_text=self._text(part, None, leave_out),
+            result = record_memory.record_memory(self.root, action="create", manifest_path=page,
+                                                 manifest_text=self._text(part, self.entry.creation_ids[part.id], leave_out),
                                                  why=why_of(self.plan, f"install {part.id}"), scaffold=True)
+        if result["collection_id"] != self.entry.creation_ids[part.id]:
+            raise _unexpected(part.id, "Records returned a different identity for the created collection")
         self.identities[part.id] = result["collection_id"]
 
     def _adopt(self, part: Any, collection_id: str, leave_out: frozenset[str]) -> None:
-        """Adopt a target only if its declaration and prose match the confirmed pack."""
+        """Only this operation's collection can have landed without a receipt."""
+        if collection_id != self.entry.creation_ids[part.id]:
+            raise _unexpected(part.id, "another collection already exists at its target")
         _manifest, text = record_memory.collection_manifest(self.root, collection_id)
         have = canonical.collection(*build.page_parts(text))
         bodies = build.body_spellings(self.root, symbols.resolve_prose(part.body, self.plan.links))

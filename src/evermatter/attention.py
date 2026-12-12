@@ -512,7 +512,7 @@ def attention(
         from .governance import egress
 
         # A background pass has no serving principal and can outlive a resolved hold.
-        if HOLD_REVIEW_CATEGORY not in excluded and os.path.lexists(vault_root / pack_record.record_rel()):
+        if HOLD_REVIEW_CATEGORY not in excluded and os.path.lexists(vault_root / pack_record.directory()):
             pack_states = review_state_module.ReviewStateStore(vault_root)
             visible = egress.visible_page_filter(vault_root)
 

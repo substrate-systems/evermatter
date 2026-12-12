@@ -1,4 +1,4 @@
-"""The six pack operations behind one leaf: the grouped command, the CLI and REST all call ``run``.
+"""The pack operations behind one leaf: the grouped command, the CLI and REST all call ``run``.
 
 ``run`` owns what the surfaces share: the owner check, the surface a caller reaches the vault from, and the way a
 refusal reaches the caller. The operations themselves stay in their own modules.
@@ -34,7 +34,7 @@ _CLI_SURFACE = "cli"
 
 def run(
     vault_root: Path, action: str, *, source: object = None, resolutions: object = None, plan_id: str | None = None,
-    pack: str | None = None, selection: Mapping[str, Any] | None = None, accept: list[str] | None = None, to: str | None = None,
+    cursor: str | None = None, pack: str | None = None, selection: Mapping[str, Any] | None = None, accept: list[str] | None = None, to: str | None = None,
 ) -> dict[str, Any]:
     """Run one pack operation for the owner, and say what changed or what to change.
 
@@ -45,6 +45,10 @@ def run(
     root = Path(vault_root)
     try:
         _require_owner(root)
+        if action == "list":
+            from . import pack_list
+
+            return {"operation": OPERATION, **pack_list.page(root, cursor)}
         if action != "preview" and preview.bound_writer(root) is None:
             proof = ownership.current(root)
             if proof.marker is not None:
@@ -75,7 +79,7 @@ def _dispatch(
         return disable_mod.enable(root, _pack_id(pack, action))
     if action == "export":
         return _export(root, surface, pack, selection, accept, to)
-    raise PackError("PACK_ACTION_UNKNOWN", f"{action!r} is not a pack operation.", "Use one of preview, install, upgrade, disable, enable or export.")
+    raise PackError("PACK_ACTION_UNKNOWN", f"{action!r} is not a pack operation.", "Use list, preview, install, upgrade, disable, enable or export.")
 
 
 def _surface() -> str:

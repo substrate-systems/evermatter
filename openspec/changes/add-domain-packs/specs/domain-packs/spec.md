@@ -210,9 +210,11 @@ Install SHALL keep the source before publishing the confirmed plan. It SHALL add
 
 ### Requirement: Install resumes its recorded plan
 
-Running install again with the same source SHALL resume the recorded plan, checked against the recorded `plan_id`, without a new preview. It SHALL skip a landed part whose canonical hash matches, adopt a target that holds the planned part without a record entry, and stop at any other existing target, naming it. Each written part's history SHALL name the pack, its version and the operation.
+Install SHALL reserve each page identity and initial status before creation. A retry with the same source SHALL verify `plan_id` and resume without preview. It SHALL skip matching writes, recover pages only by reserved identity and content, preserve hand-set status, and stop at named conflicts. History SHALL name the pack, version and operation. Retries of install or upgrade SHALL add only confirmed vocabulary keys.
 
-An install or upgrade retry SHALL add only the vocabulary keys named in the confirmed plan.
+#### Scenario: An owner creates the same skill while install is paused
+- **WHEN** install resumes and finds the planned content with another identity
+- **THEN** it stops without claiming the page or changing its status
 
 #### Scenario: A stop between parts resumes
 - **WHEN** install stops after it created the Books collection and before Reading sessions, and the owner runs install again with the same source
@@ -244,7 +246,7 @@ Install of a pack at the version the vault holds SHALL change nothing, except th
 
 ### Requirement: The record of installed packs keeps provenance
 
-The record SHALL live at `<managed root>/_Packs/installed-packs.json`, apart from the selection file. For each pack it SHALL hold the id, version, state, confirmed plan, `plan_id` and capabilities. For each part it SHALL hold the id and kind, target, disposition (`created`, `mapped` or `skipped`), base hash and base version, whether it is held, and for a skill the status its pack file declares and the status a pack operation last wrote. Every write SHALL be guarded by the record's content hash.
+The system SHALL address one record per pack under `<managed root>/_Packs/installed/` by SHA-256 of its id. A held item SHALL read only that record. Hash-guarded writes SHALL keep id, version, state, confirmed plan, `plan_id` and capabilities. Each part SHALL keep id, kind, target, disposition (created, mapped or skipped), base hash, base version and hold. Skills SHALL keep declared and last written status.
 
 #### Scenario: Concurrent pack writes do not overwrite each other
 - **WHEN** two pack operations write the record at the same time
@@ -296,7 +298,11 @@ A request SHALL resolve each collision with `map`, naming an existing collection
 
 ### Requirement: A mapped collection is never revised without review
 
-Install and upgrade SHALL NOT revise a mapped collection without a review decision. Preview SHALL list every difference between the pack's manifest and a mapped collection. A field that the pack declares and the collection lacks or types differently, or a field that the collection requires and the pack lacks, SHALL be a blocking difference.
+Install and upgrade SHALL NOT revise a mapped collection without a review decision. Preview SHALL list every difference between the pack's manifest and a mapped collection. A missing pack field, a different type or a tighter destination constraint SHALL block activation. This includes nested fields and array elements. Preview SHALL report wider constraints without blocking.
+
+#### Scenario: An optional field becomes required in the destination
+- **WHEN** the pack allows an omitted author and the mapped collection requires one
+- **THEN** preview lists the difference and install holds the collection and keeps the pack-managed skills off
 
 #### Scenario: A drifted collection is mapped explicitly
 - **WHEN** the vault holds a Book opinions collection with a renamed field and an extra required field, and the request maps the pack's Book opinions part onto it
@@ -348,7 +354,11 @@ Install, upgrade, enable, disable and resolution SHALL restore each managed skil
 
 ### Requirement: Pack vocabulary parts only add keys
 
-Install SHALL apply a vocabulary part through the registry's save with `upsert` entries for keys that the vault's effective registry does not hold. A key that exists with an identical entry SHALL be skipped as present. A key that exists with a different entry SHALL be a collision, and the only resolution SHALL be `skip`, which keeps the vault's entry. A pack SHALL NOT alias, deprecate or remove a key. The registry's own validation and caps SHALL apply.
+Install SHALL use the registry's guarded `upsert` with its validation and caps to add missing keys. It SHALL skip identical entries and require `skip` for conflicts. A pack SHALL NOT alias, deprecate or remove a key. The record SHALL distinguish declarations from additions. Upgrade of a retained part SHALL preserve local deletions and conflicting entries while proposing independent new keys.
+
+#### Scenario: A new key and a local deletion
+- **WHEN** the owner removed a previously declared key and the next version also adds another key
+- **THEN** preview lists the deletion and the addition separately and upgrade writes only the addition
 
 #### Scenario: A new key is added
 - **WHEN** the vault's `relations` registry lacks the relation that the pack's vocabulary part adds for a `link` field
@@ -667,7 +677,13 @@ The six shipped knowledge packs SHALL be guidance packs: packs whose only conten
 
 ### Requirement: Pack operations sit on the two doors and are owner-only
 
-The system SHALL expose `pack.preview` on `inspect_memory`, and `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`. The CLI and REST SHALL reach the same leaf. Each operation SHALL require owner authority and whole-vault access under the connector ceiling.
+The system SHALL expose `pack.list` and `pack.preview` on `inspect_memory`, and `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`. The CLI and REST SHALL reach the same leaf. Each operation SHALL require owner authority and whole-vault access under the connector ceiling.
+
+The owner SHALL be able to page through installed packs with `pack.list`. Each page SHALL show state, identify incomplete results and provide a cursor when more entries remain.
+
+#### Scenario: More packs than bootstrap can show
+- **WHEN** bootstrap reports a partial list and the owner follows the connector's continuation
+- **THEN** the owner can discover every installed pack without opening setup or downloading a source
 
 #### Scenario: A guest cannot install
 - **WHEN** a principal that is not the owner calls `pack.install`

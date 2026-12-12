@@ -26,12 +26,14 @@ class VocabularyState:
     #: keys the vault holds differently.
     adds: dict[str, Any] = field(default_factory=dict)
     present: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
     collides: list[str] = field(default_factory=list)
     #: The overlay hash the classification read; the save is guarded by it.
     expected_hash: str = ""
 
 
-def classify(root: Path, part: Part, *, skipped: bool = False, confirmed: Collection[str] | None = None) -> VocabularyState:
+def classify(root: Path, part: Part, *, skipped: bool = False, confirmed: Collection[str] | None = None,
+             previous: Collection[str] = ()) -> VocabularyState:
     """Which of the part's keys install adds, finds present, or finds colliding, and the registry with the additions."""
     spec = _spec(part)
     snapshot = registry.load(spec, Path(root))
@@ -41,7 +43,10 @@ def classify(root: Path, part: Part, *, skipped: bool = False, confirmed: Collec
         if confirmed is not None and key not in confirmed:
             continue
         if snapshot.entries.get(key) is None:
-            state.adds[key] = raw
+            if key in previous:
+                state.deleted.append(key)
+            else:
+                state.adds[key] = raw
         else:
             held[key] = raw
     same = _already_hold(spec, snapshot, held, part)

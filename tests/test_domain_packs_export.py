@@ -801,7 +801,7 @@ def test_a_collection_that_references_another_and_a_vault_relation_exports_only_
     plan = in_store(service, lambda: pack_plan.preview(service.root, {"zip": READING_ZIP}, None, surface="local"))
     assert next(item for item in plan["parts"] if item["part"] == "relations")["action"] == "present"
 
-    collection = record.read(service.root).packs["reading-list"].parts["books"].target
+    collection = record.read(service.root, "reading-list").installed().parts["books"].target
     collection_ref = memory_refs.memory_ref(collection)
     skill = service.root / READING_SKILL
     skill.write_text(skill.read_text() + f"\nSee [[{collection_ref}]].\n")

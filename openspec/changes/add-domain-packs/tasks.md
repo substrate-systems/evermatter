@@ -3,7 +3,7 @@
 ## 1. Format and record
 
 - [x] 1.1 Add `src/evermatter/domain_packs/` and read pack format 1 from a folder or a zip: required keys, unknown keys refused, the three part kinds, symbols with literal identities and literal part links refused, `path` confinement, and capabilities as declared text. Reuse the `archive_members.py` member-name, symbolic-link and bounded-extraction checks, and add only the pack bounds. Unit tests cover each refusal and its fix text.
-- [x] 1.2 Add the record of installed packs at `_Packs/installed-packs.json`, guarded by content hash, with the per-part fields of the design. Leave the guidance-pack selection file and its writers unchanged.
+- [x] 1.2 Store each installed pack separately under `_Packs/installed/`, guarded by content hash, with the per-part fields of the design. Leave the guidance-pack selection file and its writers unchanged.
 - [x] 1.3 Compute each part's canonical hash: collection, skill without `status`, and vocabulary entry, with symbols in resolved form and system-written keys left out.
 - [x] 1.4 Add a generic reading-list pack under `tests/pack_fixtures/` in two versions, with a `relations` vocabulary part that a `link` field needs. v2 adds one saved view and changes one skill step. Keep it out of the wheel.
 
@@ -45,7 +45,7 @@
 
 ## 6. Surface, setup and docs
 
-- [x] 6.1 Add the pack grouped command: `pack.preview` on `inspect_memory`; `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`; the `evermatter pack` CLI; and REST. Make them owner-only, outcome first, with a diagnostics part. Regenerate the MCP schema baseline and the tool-surface fingerprint.
+- [x] 6.1 Add the pack grouped command: `pack.list` and `pack.preview` on `inspect_memory`; `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` on `manage_memory`; the `evermatter pack` CLI; and REST. Make them owner-only, outcome first, with a diagnostics part. Regenerate the MCP schema baseline and the tool-surface fingerprint.
 - [x] 6.2 Show guidance packs and installed domain packs in one list in setup, the TUI and bootstrap's pack section, read from the selection file and the record.
 - [x] 6.3 Make `docs/knowledge-packs.md` the one pack document: the format, the operations, the store precondition and guidance packs. Remove its deferral sentence.
 - [x] 6.4 Document the pack operations generically in the skill scaffold's tool reference and regenerate its derived copies. The scaffold leak test passes.

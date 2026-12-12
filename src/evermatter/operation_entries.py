@@ -1068,6 +1068,7 @@ _REMAINING = {
         _row("delete", "change_faces", (), destructive=True, verb="deleted", idempotent=True, queues_when_busy=False),
     )),
     "manage_packs": ("action", (
+        _row("list", "read_packs", ("cursor",)),
         _row("preview", "read_packs", ("source", "resolutions"), ("source",)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
         _row("install", "change_packs", ("source", "resolutions", "plan_id"), ("source",), verb="saved", queues_when_busy=False),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
         _row("upgrade", "change_packs", ("source", "resolutions", "plan_id"), ("source",), verb="updated", queues_when_busy=False),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
