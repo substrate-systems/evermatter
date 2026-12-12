@@ -854,7 +854,7 @@ class SaveSource(Wire):
     why: str | None = None
     document_form: str | None = Field(default=None, description="The form of this record of the work, as an open slug such as abstract.")
     sensitivity: list[str] | None = _SENSITIVITY
-    options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity.")
+    options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (the post's provider record).")
     detail: Detail | None = _DETAIL
 
 
