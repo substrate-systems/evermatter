@@ -573,7 +573,6 @@ def test_a_worker_without_a_supervisor_socket_arms_no_gate(monkeypatch) -> None:
         auth = None
 
     assert [m.cls for m in server.http_middleware(Fake())] == [
-        server.EdgeIngressMiddleware,
         server.AccessLogMiddleware,
         server.PrimeMcpSSEMiddleware,
     ]

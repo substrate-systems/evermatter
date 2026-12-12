@@ -4,12 +4,12 @@ Every export writes one member at the vault copy's path (``replica.replica_path`
 the live collection store taken under the export's quiescence, so a committed write that no publication has
 copied yet still travels, and an export never publishes the copy (OpenSpec make-vault-store-canonical, D17).
 
-The copy can hold rows that the live store lacks: another host's acknowledged writes under a multi-host lease,
-or rows newer than a restored state root. The export reads the copy's head from its ``store_meta`` before the
-snapshot and refuses unless the live store holds that head. It reads the head again afterwards, because another
-host may have published in between. A store-mode export's hand-back publishes the snapshot's own head, which
-is no change. Last, the member passes the check that a restore runs on it, so no export reports an archive
-that a restore refuses.
+The copy can hold rows that the live store lacks: writes that another state root published, on this machine or on
+the machine the vault moved from, or rows newer than a restored state root. The export reads the copy's head from
+its ``store_meta`` before the snapshot and refuses unless the live store holds that head. It reads the head again
+afterwards, because another state root may have published, or a sync delivered a newer copy, in between. A
+store-mode export's hand-back publishes the snapshot's own head, which is no change. Last, the member passes
+the check that a restore runs on it, so no export reports an archive that a restore refuses.
 """
 
 from __future__ import annotations

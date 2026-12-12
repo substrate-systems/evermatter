@@ -2992,6 +2992,7 @@ def _lease_replica_env(
 ) -> dict[str, str]:
     env = _clean_env(home, vault)
     env["EVERMATTER_REST_API_KEY"] = "e2e-rest-key"
+    env["EVERMATTER_WRITER_LEASE_TOPOLOGY"] = "single-host"
     env["EVERMATTER_WRITER_LEASE_URL"] = coord_url
     env["EVERMATTER_WRITER_LEASE_VAULT_ID"] = _LEASE_VAULT_ID
     env["EVERMATTER_WRITER_LEASE_REPLICA_ID"] = replica_id

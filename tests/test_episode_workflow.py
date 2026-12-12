@@ -1580,7 +1580,18 @@ def test_known_native_preservation_does_not_seal_an_inert_leaf(vault, owner, rou
     assert {path: path.read_bytes() for path in (vault / "Knowledge Base").rglob("*") if path.is_file()} == before
 
 
-def test_late_native_duplicate_proves_no_effect_and_retries_the_same_operation(vault, owner, enabled, monkeypatch):
+@pytest.fixture
+def publication_runtime(tmp_path, monkeypatch):
+    # Test the interruption protocol even on hosts without a private runtime mount.
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    monkeypatch.setattr(curation, "_publication_runtime", lambda *_: runtime)
+    return runtime
+
+
+def test_late_native_duplicate_proves_no_effect_and_retries_the_same_operation(
+    vault, owner, enabled, monkeypatch, publication_runtime,
+):
     """A collision after admission must not strand a verified zero-publication attempt."""
     original = commands.op_preserve_evidence(vault, scope="incoming", category="samples", filename="retry.bin", content="Retained retry bytes.")
     _record(vault)
@@ -1605,6 +1616,8 @@ def test_late_native_duplicate_proves_no_effect_and_retries_the_same_operation(v
     assert _candidate(refused, "retry")["leaves"][0]["outcome"] == "proven_uncommitted"
     terminal = curation.CurationStore(vault).reconstruct(leaf["run_id"])["receipts"][0]
     assert terminal["outcome"] == "definite-no-effect"
+    intent = json.loads(_publication_record(vault, leaf, 1).read_bytes())
+    assert intent["marker"] and not list(publication_runtime.rglob("*.unstarted"))
     assert not (vault / native["allocation"]["artifact"]).exists()
     destination.unlink()
     monkeypatch.setattr(curation, "_dispatch_step", dispatch)
@@ -1647,10 +1660,10 @@ def _routed_preservation(vault: Path, kind: str, filename: str) -> tuple[dict, d
     return original, leaf, native, disposed
 
 
-def _coordinate_writes(monkeypatch: pytest.MonkeyPatch, url: str, topology: str) -> None:
-    """Take the vault's writer lease from the coordinator at `url`, in a `topology` deployment."""
+def _coordinate_writes(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """Take the vault's writer lease from the single-host coordinator at `url`."""
     for name, value in {
-        "EVERMATTER_WRITER_LEASE_URL": url, "EVERMATTER_WRITER_LEASE_TOPOLOGY": topology,
+        "EVERMATTER_WRITER_LEASE_URL": url, "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "episode", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
     }.items():
@@ -1663,8 +1676,12 @@ def _publication_record(vault: Path, leaf: dict, attempt: int) -> Path:
     return curation.CurationStore(vault).publication_record_path(leaf["run_id"], invocation)
 
 
-@pytest.mark.parametrize("kind", ["capture-source", "preserve-evidence"])
-def test_moved_core_after_partial_native_publication_stays_uncertain(vault, owner, enabled, monkeypatch, kind):
+@pytest.mark.parametrize(("kind", "restore_intent"), [
+    ("capture-source", False), ("preserve-evidence", False), ("preserve-evidence", True),
+])
+def test_moved_core_after_partial_native_publication_stays_uncertain(
+    vault, owner, enabled, monkeypatch, kind, restore_intent, publication_runtime,
+):
     """An original that began publishing must never publish again after someone moves its installed core file."""
     from evermatter import vault as vault_writes
 
@@ -1688,13 +1705,19 @@ def test_moved_core_after_partial_native_publication_stays_uncertain(vault, owne
     elsewhere = vault / "Knowledge Base/Elsewhere" / moved.name
     elsewhere.parent.mkdir()
     os.rename(moved, elsewhere)
+    if restore_intent:
+        path = _publication_record(vault, leaf, 1)
+        started = json.loads(path.read_bytes())
+        path.write_bytes(curation.canonical_json_bytes({**started, "state": "intent"}))
     resumed = _resume_through_the_dispatcher(vault, _reviewed(vault))
 
     assert [item["leaf_id"] for item in resumed["blocked"]] == [leaf["leaf_id"]], resumed
     current = _candidate(_workflow(vault, action="candidates"), "stopped")["leaves"][0]
     assert (current["outcome"], current["attempts"]) == ("uncertain", 1)
     assert curation.CurationStore(vault).reconstruct(leaf["run_id"])["receipts"] == []
-    assert json.loads(_publication_record(vault, leaf, 1).read_bytes())["state"] == "started"
+    assert json.loads(_publication_record(vault, leaf, 1).read_bytes())["state"] == (
+        "intent" if restore_intent else "started"
+    )
     files = [path for path in vault.rglob("*") if path.is_file() and path != vault / original["path"]]
     if kind == "capture-source":
         [identity] = native["memory_ids"]
@@ -1706,7 +1729,9 @@ def test_moved_core_after_partial_native_publication_stays_uncertain(vault, owne
 
 
 @pytest.mark.parametrize("lease", ["uncoordinated", "single-host"])
-def test_native_attempt_stopped_before_first_install_retries_once(vault, owner, enabled, monkeypatch, request, lease):
+def test_native_attempt_stopped_before_first_install_retries_once(
+    vault, owner, enabled, monkeypatch, request, lease, publication_runtime,
+):
     """A preservation killed before it began publishing must retry once at its sealed allocation, not stay stuck.
 
     A single-host coordinator keeps writer authority on this host, so it proves as much as no coordinator.
@@ -1714,7 +1739,7 @@ def test_native_attempt_stopped_before_first_install_retries_once(vault, owner, 
     from evermatter import vault as vault_writes
 
     if lease == "single-host":
-        _coordinate_writes(monkeypatch, request.getfixturevalue("coordinator_url"), lease)
+        _coordinate_writes(monkeypatch, request.getfixturevalue("coordinator_url"))
     _original, leaf, native, disposed = _routed_preservation(vault, "preserve-evidence", "stopped.bin")
     log_before = (vault / "Knowledge Base/log.md").read_text(encoding="utf-8")
 
@@ -1784,34 +1809,41 @@ def test_failed_rollback_then_kill_keeps_native_attempt_uncertain(vault, owner, 
     assert json.loads(_publication_record(vault, leaf, 1).read_bytes())["state"] == "started"
 
 
-def test_native_attempt_under_a_multi_host_lease_stays_uncertain(vault, owner, enabled, monkeypatch, coordinator_url):
-    """An unstarted record proves nothing when another host can take writer authority before `started` reaches it."""
-    from evermatter import vault as vault_writes
+@pytest.mark.skipif(os.name == "nt", reason="Cloud cells run on Linux")
+def test_a_cloud_volume_clone_cannot_copy_the_unstarted_marker(vault, monkeypatch, tmp_path):
+    import tempfile
 
-    _coordinate_writes(monkeypatch, coordinator_url, "multi-host")
-    _original, leaf, native, disposed = _routed_preservation(vault, "preserve-evidence", "elsewhere.bin")
+    from evermatter import cloud_cell
 
-    def die_while_staging(*_args, **_kwargs):
-        raise ProcessDeath
-
-    with monkeypatch.context() as crash:
-        crash.setattr(vault_writes._BatchWorkspace, "create_stream_artifact", die_while_staging)
-        with pytest.raises(ProcessDeath):
-            _resume_through_the_dispatcher(vault, disposed["journal_digest"])
-    resumed = _resume_through_the_dispatcher(vault, _reviewed(vault))
-
-    assert [item["leaf_id"] for item in resumed["blocked"]] == [leaf["leaf_id"]], resumed
-    current = _candidate(_workflow(vault, action="candidates"), "stopped")["leaves"][0]
-    assert (current["outcome"], current["attempts"]) == ("uncertain", 1)
-    assert curation.CurationStore(vault).reconstruct(leaf["run_id"])["receipts"] == []
-    assert json.loads(_publication_record(vault, leaf, 1).read_bytes())["state"] == "intent"
-    assert not (vault / native["destination"]).exists()
+    # A volume clone includes the cell's normal temporary directory as well as the vault and host state.
+    scratch = tmp_path / "data" / "scratch" / "tmp"
+    scratch.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    marker = curation.CurationStore(vault).pending_publication({"invocation_id": "pending"})
+    if scratch.stat().st_dev == Path("/tmp").stat().st_dev:
+        assert marker is None
+    else:
+        assert marker is not None and marker.is_relative_to(Path("/tmp").resolve())
 
 
-def test_missing_publication_record_keeps_native_attempt_uncertain(vault, owner, enabled, monkeypatch):
+def test_publication_runtime_cannot_use_a_temporary_sibling_of_the_vault(tmp_path, monkeypatch):
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    directory = curation._publication_runtime(tmp_path / "vault", tmp_path / "state")
+    assert directory is None or directory.stat().st_dev != tmp_path.stat().st_dev
+
+
+@pytest.mark.parametrize("record", ["missing", "legacy", "transferred", "no-runtime"])
+def test_unproven_publication_record_keeps_native_attempt_uncertain(
+    vault, owner, enabled, monkeypatch, record, publication_runtime,
+):
     """An attempt without its publication record, as one from an earlier release, must never be proved unpublished."""
     from evermatter import vault as vault_writes
 
+    if record == "no-runtime":
+        monkeypatch.setattr(curation, "_publication_runtime", lambda *_: None)
     _original, leaf, native, disposed = _routed_preservation(vault, "preserve-evidence", "unrecorded.bin")
 
     def die_while_staging(*_args, **_kwargs):
@@ -1821,7 +1853,18 @@ def test_missing_publication_record_keeps_native_attempt_uncertain(vault, owner,
         crash.setattr(vault_writes._BatchWorkspace, "create_stream_artifact", die_while_staging)
         with pytest.raises(ProcessDeath):
             _resume_through_the_dispatcher(vault, disposed["journal_digest"])
-    _publication_record(vault, leaf, 1).unlink()
+    path = _publication_record(vault, leaf, 1)
+    if record == "missing":
+        path.unlink()
+    else:
+        intent = json.loads(path.read_bytes())
+        if record == "legacy":
+            intent["version"] = 1
+        elif record == "transferred":
+            curation.CurationStore(vault).pending_publication(intent).rmdir()
+        else:
+            assert intent["marker"] == ""
+        path.write_bytes(curation.canonical_json_bytes(intent))
     resumed = _resume_through_the_dispatcher(vault, _reviewed(vault))
 
     assert [item["leaf_id"] for item in resumed["blocked"]] == [leaf["leaf_id"]], resumed

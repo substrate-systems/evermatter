@@ -258,7 +258,8 @@ def _served_vault(tmp_path, monkeypatch, c_text=None):
         records.create_collection(root, path, manifest_text(profile).replace(CID, cid),
                                   why="file fixture", scaffold=True)
     for name, value in {
-        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
         "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
@@ -384,7 +385,8 @@ def test_first_offline_collection_creation_preserves_trashed_declarations(tmp_pa
     source = tmp_path / "manifest.md"
     source.write_bytes(original)
     for name, value in {
-        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease"),
     }.items():
@@ -409,7 +411,8 @@ def test_an_offline_create_after_a_retire_enrols_the_next_fence_generation(tmp_p
     source = tmp_path / "manifest.md"
     source.write_text(sqlite_text())
     for name, value in {
-        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease"),
     }.items():

@@ -1325,10 +1325,10 @@ def _clear_inherited_setgid(directory: Path, info: os.stat_result) -> os.stat_re
         raise VaultLockError("VAULT_LOCK_DIRECTORY", "lock directory is unreadable") from error
 
 
-def _private_lock_directory() -> Path:
+def _private_lock_directory(*, parent: Path | None = None) -> Path:
     owner = os.getuid() if hasattr(os, "getuid") else None
     suffix = str(owner) if owner is not None else os.environ.get("USERNAME", "user")
-    directory = Path(tempfile.gettempdir()).resolve() / f"exomem-locks-{suffix}"
+    directory = (parent or Path(tempfile.gettempdir())).resolve() / f"exomem-locks-{suffix}"
     try:
         info = directory.lstat()
     except FileNotFoundError:

@@ -268,9 +268,7 @@ def require(command: str, vault_root: Path) -> None:
             if declared.lease:
                 # Collection ownership needs the lease manager, so a terminal without the environment gets this line
                 # that names what to set, not an unavailable error from deep in the read.
-                from .. import writer_lease
-
-                availability.require_supported_lease(writer_lease.LeaseConfig.from_env())
+                availability.require_supported_lease()
             # Otherwise only the claim, not the lease environment: `import` and `package-skills` read nothing that
             # the lease guards, so a terminal without it must still run them. A displaced root would serve another
             # root's pages.

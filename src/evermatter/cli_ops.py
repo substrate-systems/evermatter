@@ -130,10 +130,6 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "Retry the mutation; the retry runs under whichever lease is current now, "
         "which may be this process's own renewed lease."
     ),
-    "INGRESS_BYPASSED": (
-        "Public traffic must enter via the HA edge hostname; check DNS, tunnel ingress, "
-        "and worker route coverage, or set EVERMATTER_EDGE_STAMP_ENFORCE=0 to break glass."
-    ),
     "MUTATION_BUSY": "Retry after the active vault mutation finishes.",
     "MUTATION_WARMING": "Retry after semantic corpus warm-up completes.",
     "RETRIEVAL_INDEX_WARMING": (
@@ -633,8 +629,6 @@ def http_status_for(code: str) -> int:
         return 409
     if code in _SERVICE_UNAVAILABLE_CODES:
         return 503
-    if code == "INGRESS_BYPASSED":
-        return 403
     return 400
 
 

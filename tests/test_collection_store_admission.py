@@ -15,6 +15,7 @@ import pytest
 from test_collection_store_runtime import runtime as runtime
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store
+from test_writer_lease import answer_coordinator_requests
 
 from evermatter import records
 from evermatter import structured_collections as collections
@@ -39,7 +40,7 @@ def producer(tmp_path, monkeypatch):
                                          headers=dict(request.header_items()))
             assert response.status_code == 200, response.text
             return BytesIO(response.content)
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        answer_coordinator_requests(monkeypatch, urlopen)
         with admission._isolated_session(tmp_path) as session:
             manager = LeaseManager(LeaseConfig(
                 url="http://localhost", vault_id="isolated", replica_id="producer", token="lease",
@@ -441,7 +442,7 @@ def _restart_child(session, config, operator_config, database, phase, sender):
                                          headers=dict(request.header_items()))
             assert response.status_code == 200, response.text
             return BytesIO(response.content)
-        patch.setattr("urllib.request.urlopen", urlopen)
+        answer_coordinator_requests(patch, urlopen)
 
         def interrupt(function):
             def call(*args, **kwargs):

@@ -745,26 +745,26 @@ the collection store. A copy of the vault alone does not carry them. The
 [personal vault backup](personal-vault-backup.md) snapshots the vault and
 exactly those files to a restic repository that you name.
 
-## Deploying on a second machine (multi-host)
+## Deploying on a second machine
 
-Each machine has its own Evermatter process and local vault replica. Replication moves
-files; it does not decide which process may write. Choose the operating model that
-fits the downtime, automation, and operational complexity you actually want:
+One machine owns each vault and runs its service. Other machines reach the vault
+through that machine's connector. Evermatter does not coordinate writers across
+machines: a service whose environment configures that refuses to start with
+`WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. Choose the operating model that fits the
+downtime you accept:
 
 | Model | Normal operation | What it gives you | Trade-off |
 |---|---|---|---|
 | Single host | One service and one public URL | Lowest operational overhead | The service is unavailable while that host is off or asleep. |
 | [Manual cold standby](runbooks/cold-standby.md) | Desktop normally active; laptop is demand-start and promoted by an explicit guarded command | One stable connector URL and a recoverable copy without an always-on lease/edge control plane | Planned handoff has bounded downtime; ambiguous/partitioned evidence refuses; forced recovery can lose or fork unreplicated state. |
-| Automatic writer-lease HA | Two replicas, coordinator/lease, and a stable edge route | Automatic active-writer selection and continued reads/failover under the documented HA contract | More moving parts: coordinator, lease, shared OAuth state, edge routing, and release-parity operations. |
 
-None is universally preferred. Choose single host when downtime is acceptable,
-manual cold standby when you prefer a deliberate recovery procedure, and automatic
-HA when its availability benefit is worth operating the coordination stack.
+Choose single host when downtime is acceptable, and manual cold standby when you
+want a recoverable copy that you promote deliberately.
 
 ### Independent second host with its own URL
 
-If the second machine is an independent deployment rather than manual cold standby
-or automatic HA, give it its own public hostname, OAuth app, `.env`, and connector.
+If the second machine is an independent deployment rather than manual cold standby,
+give it its own public hostname, OAuth app, `.env`, and connector.
 A GitHub OAuth App accepts one callback URL, so create a separate app whose callback
 is `https://<second-host>/auth/callback`; put that app's client ID and secret in the
 second host's `.env`. Set its own `EVERMATTER_BASE_URL` and `EVERMATTER_VAULT_PATH`, and add
@@ -776,9 +776,9 @@ Hybrid `find` also needs the embeddings stack on each host independently. Run
 For an RTX 50-series GPU, expect `True`, `sm_120`, and the startup log line saying
 the embedding model is ready on CUDA; otherwise `find` falls back to keyword/BM25.
 
-### Automatic single-writer lease and laptop takeover
+### Single-host writer lease
 
-One managed service can also use the included coordinator locally for collection
+One managed service can use the included coordinator locally for collection
 store admission. Set the explicit single-host topology in that service's
 environment:
 
@@ -790,9 +790,10 @@ EVERMATTER_WRITER_LEASE_REPLICA_ID=local
 EVERMATTER_WRITER_LEASE_TOKEN=<coordinator-writer-secret>
 ```
 
-Under this topology the service keeps the writer lease while it is idle: no other
-replica can reach a loopback coordinator, so an idle release would hand authority
-to nobody. Set `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` to a value of at least the TTL
+Under this topology the service keeps the writer lease while it is idle. Another
+service that shares the coordinator, such as one on a second state root, takes the
+lease when this one stops, so an idle release would only make the next request pay
+a takeover. Set `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` to a value of at least the TTL
 to release an idle lease anyway. Owner offline steps still need the service
 stopped first.
 
@@ -827,10 +828,13 @@ session identities. A false refusal delays setup for the deployment owner.
 
 The service keeps its existing durable sessions and FastMCP OAuth storage when
 `EVERMATTER_OAUTH_STORAGE_URL` is absent. Supplying that URL still selects shared
-storage and requires its existing credentials and namespace. Omitting the
-topology retains multi-host behavior and its shared OAuth requirement.
+storage and requires its existing credentials and namespace. A coordinator URL
+without the single-host topology, or the topology `multi-host`, stops the service
+at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. Before changing those settings,
+follow [Move to one owning machine](#move-to-one-owning-machine).
+
 `evermatter doctor --profile ha --probe` checks the local coordinator and lease
-configuration without requiring an HA edge or two replica origins. It checks
+configuration. It checks
 authenticated lease status and requires HTTP 401 for a credential-free status
 request. Other results fail the diagnostic, including unavailable transport.
 This detects missing bearer enforcement; a false refusal delays setup for the
@@ -847,75 +851,9 @@ reports the vault `blocked`. Every store step refuses with
 enrolment, a summary collection create, serving a store and adopt-local.
 File-mode Records and Planning collections are unaffected.
 
-The lease is replication-agnostic. It decides which replica may mutate; it does
-not copy vault files. This desktop/laptop example uses Syncthing, but self-hosters
-can use shared storage, Unison, rsync automation, Git-based replication, or another
-external mechanism. Followers can only serve content that mechanism has delivered,
-and its convergence/recovery behavior remains an operator concern.
-
-Network reachability is a third, separate layer. In a LAN-only Syncthing setup,
-an isolated laptop can take the lease and write its last local vault copy, but its
-changes do not reach the desktop until the machines share a network again. If
-takeover must work while the laptop is away from home, the coordinator must also
-be reachable from both networks (for example through public TLS, a small VPS, a
-managed linearizable service, or a private overlay network). Never put the only
-coordinator on the desktop whose shutdown is meant to trigger failover.
-
-Run one strongly consistent coordinator. The included reference service uses a
-transactional SQLite database on one always-on node:
-
-```powershell
-$env:EVERMATTER_LEASE_COORDINATOR_TOKEN = '<long-random-secret>'
-uv run python -m evermatter.lease_coordinator --host 0.0.0.0 --port 8770 `
-  --database C:\path\to\writer-leases.sqlite
-```
-
-Expose that service over private TLS or a protected tunnel. SQLite is consistent
-on a single coordinator node but not highly available; for HA, implement the same
-HTTP contract on a linearizable store such as a Durable Object, transactional SQL,
-Consul, or etcd.
-
-A reference Cloudflare edge worker for this shape used to ship in
-`deploy/cloudflare-ha/`. **It has been removed.** Leaving retired routing
-infrastructure deployed cost a total MCP outage: the worker had no way to
-represent a legitimate single-node deployment, so once the second replica was
-decommissioned it refused the only healthy origin on every request, and the
-origin never learned it was being refused (#581, #550). Recover it from git
-history if you genuinely run two replicas; do not resurrect it by default.
-
-Nothing about the contract above depends on that worker. The coordinator and
-state contracts are plain HTTP, so any reverse proxy, load balancer or edge that
-implements them will do.
-
-Configure both Evermatter hosts with the same vault ID and coordinator, but unique
-replica IDs. Desktop example:
-
-```dotenv
-EVERMATTER_WRITER_LEASE_URL=https://lease.example.com
-EVERMATTER_WRITER_LEASE_VAULT_ID=personal-main
-EVERMATTER_WRITER_LEASE_REPLICA_ID=desktop
-EVERMATTER_WRITER_LEASE_TOKEN=<long-random-secret>
-EVERMATTER_WRITER_LEASE_TTL=30
-EVERMATTER_WRITER_LEASE_PREFERRED=1
-
-# Required when both replicas serve one stable OAuth/MCP hostname.
-EVERMATTER_OAUTH_STORAGE_URL=https://evermatter.example.com
-EVERMATTER_OAUTH_STORAGE_NAMESPACE=personal-main
-EVERMATTER_OAUTH_STORAGE_TOKEN=<same-edge-secret>
-```
-
-The coordinator's `EVERMATTER_LEASE_COORDINATOR_TOKEN`, each replica's
-`EVERMATTER_WRITER_LEASE_TOKEN`, and `EVERMATTER_OAUTH_STORAGE_TOKEN` must be the same
-non-empty value. `evermatter doctor --profile ha --probe` proves that anonymous
-state reads receive `401` and an authenticated absent-key read succeeds; a
-coordinator that accepts anonymous state access is not safe for session authority.
-
-Laptop uses the same values except
-`EVERMATTER_WRITER_LEASE_REPLICA_ID=laptop` and omits the preferred flag. Both remain
-readable. The first write acquires the lease; the server renews it while alive.
-After a crash or sleep, another host can take over after the TTL. Writes fail closed
-with `WRITER_COORDINATOR_UNAVAILABLE` if authority cannot be confirmed, but reads
-continue locally. Check any replica with:
+Writes fail closed with `WRITER_COORDINATOR_UNAVAILABLE` if the service cannot
+confirm writer authority, but reads continue. After a crash, the restarted service
+takes the lease over once its TTL expires. Check the vault's coordination with:
 
 ```powershell
 uv run python -m evermatter coordination_status --json
@@ -927,8 +865,7 @@ diagnostics and `verified: true` when the runtime-state sidecar is bound to the
 current lock generation. `verified: false` means an external holder is real but
 its identity could not be safely attributed. Vault paths, content, credentials,
 and tenant identifiers are never included. This local boundary coordinates
-service and worker processes on one host; it does not replace the remote writer
-lease between replicas.
+service and worker processes on one host.
 
 REST callers should attach one stable `Idempotency-Key` to every mutation attempt;
 CLI callers can set `EVERMATTER_IDEMPOTENCY_KEY`. Exact same-key/same-payload retries
@@ -977,27 +914,167 @@ user maintenance quiescent with the service stopped; separate state directories 
 an ownership boundary, not permission to create two concurrent mutation locks for
 one vault.
 
-The reference Cloudflare edge therefore treats `tools/call` as an ambiguous
-side-effect boundary. `ORIGIN_TIMEOUT_MS` remains the short connectivity window
-for discovery/initialization traffic, while `MCP_TOOL_TIMEOUT_MS` defaults to 60
-seconds for actual tools. While a lease holder exists, a tool call is sent only
-to that replica and is never replayed to the passive origin after a timeout or
-5xx response. Once the lease expires, the edge probes both origins, chooses one
-runtime-compatible replica, and forwards the next tool call exactly once. Runtime
-admission uses the content-free `/health/ready` contract: supported behavioral
-contract, stateless HTTP transport, expected replica identity, healthy writer
-coordination, and takeover eligibility. Admission is cached in the Durable Object
-against the active lease holder and fencing token, so steady-state tool calls do
-not pay another origin probe. The active origin
-renews its lease independently while a long tool runs; correctness does not rely
-on ordering `MCP_TOOL_TIMEOUT_MS` against `EVERMATTER_WRITER_LEASE_TTL`.
+### Move to one owning machine
 
-Both replicas must also use the same stable `EVERMATTER_BASE_URL`, GitHub OAuth client
-ID/secret, `EVERMATTER_GITHUB_USERNAME`, `EVERMATTER_GITHUB_USER_ID`, and
-`EVERMATTER_JWT_SIGNING_KEY`. Durable session records are Fernet-encrypted on the
-replica before leaving it. Session and auth-generation reads are always direct to
-the coordinator: there is no read-through mirror or stale local fallback that
-could resurrect a revoked session.
+An old writer can acknowledge a collection transaction before publishing its
+replica. Even a clean service exit can leave the hand-back pending. File sync
+alone cannot prove that the owning machine has every acknowledged write.
+
+Use the previous release for the checks below. Keep writes closed during the
+switch. An older service could still write under the shared coordinator and
+fork the vault.
+
+1. Pause incoming writes and disable automatic restarts on every machine.
+2. Stop every writer, including the service on the intended owner.
+3. Back up the coordinator database, service settings, OAuth configuration, tunnel settings and routing configuration for rollback.
+4. If you use file sync, wait for the vault files to converge without conflicts.
+
+**Identify a legacy file-only deployment.** Some early coordinators predate
+collection stores. Check the deployed release and its route definitions.
+For that release only, confirm the absence of a store on every writer.
+Inspect each state root and vault for a local store, replica, marker,
+pending create, migration or export, and retired store files. With no
+store history, continue at **Choose where OAuth state lives**.
+
+For all other deployments, read the original coordinator's authenticated
+`GET /v1/vaults/{vault_id}/collection-store-fence` response. A missing
+route or failed request leaves the store history unknown. Keep writes
+closed until the previous deployment can establish the history.
+
+**Identify the store.** A vault with no enrolment and generation zero can
+skip the store checks. An active store needs the history checks below.
+An unenrolled fence with a positive generation can mean a completed reverse
+export. The lease response alone cannot confirm retirement.
+
+**Check a reverse export.**
+
+1. Read the previous coordinator's authenticated `GET /v1/vaults/{vault_id}/collection-store-fence/retired` response.
+2. Match its store ID and generation with the exported marker and the export's recorded fence.
+3. Verify that `mode.json.exported-<time>` and the replica `collections.sqlite.exported-<time>` share the export timestamp.
+4. Match the replica's `pending_collection_create` export intent to the same marker, timestamp and collection paths.
+5. Verify the retired head in the replica's history using the sequence and hash checks below.
+6. Check the exporter's retired local database for that same intent with `verified` set to true.
+7. Check every exported collection against the verified files and account for any later file edits.
+8. Confirm that no active marker or local store remains on any writer.
+
+The exporter copies the replica before it verifies the files. Only its
+local store records the verification. If that database is unavailable,
+use the matching successful export report with its verified `collections`
+results. Match the store ID, retirement generation and export timestamp.
+A resumed report without those results cannot establish file verification.
+
+Use the previous release's [reverse export procedure](#export-the-vault-to-files-before-a-downgrade)
+to finish an incomplete export, including local retirement on other machines.
+Only a verified completed export can continue with the files alone. Keep the
+original coordinator's retired fence and the export evidence through the move.
+
+**Collect the active store history.**
+
+1. For each writer, run `evermatter collections backup --vault <vault> --to <snapshot>` with its state root.
+2. Keep each snapshot separately outside the vault, together with the original state roots.
+3. Preserve a separate copy of the synced replica at `_Collections/collections.sqlite` under the managed root.
+4. Read the previous coordinator's authenticated `GET /v1/vaults/{vault_id}/lease` response.
+5. Keep its `collection_store_head` with the snapshots.
+
+**Check the committed history.** An unavailable coordinator or a missing
+expected store, replica or head leaves the history unverified. Keep writes
+closed until the previous deployment can account for each missing source.
+
+1. Open the snapshots and the replica copy read-only in SQLite.
+2. Compare their `store_id`, `commit_seq` and `store_head_hash` in `store_meta` with the coordinator's `store_id`, `commit_seq` and `head_hash`.
+3. Require the same store identity for every source.
+4. For each nonempty source, look up its last `commit_seq` in the owner's `txns` table.
+5. Check that the row's `store_head_hash` matches that source's hash, including the coordinator's recorded hash.
+6. For a source at sequence zero, verify that it has no head hash.
+
+A higher sequence alone proves nothing. Even identical local snapshots can
+lack a commit that the replica or the coordinator records. If publication
+failed, choose the machine and state root that contain every head. Repeat
+the checks there. If any identity or hash differs, or no store contains
+every head, keep writes closed. Recover the missing history under the
+previous deployment. A fresh coordinator and `adopt-local` cannot recover
+a missing transaction.
+
+For a store-mode vault, check the standing claim with `evermatter store-mode status`.
+Route reads and writes only to the state root holding that claim. A file-mode
+process can start while a replica is missing or unreadable. That start does
+not prove the files are current.
+
+An interrupted preservation can stay uncertain after an upgrade, restore
+or restart. A synced intent alone cannot show whether publication began.
+Automatic recovery needs the separate runtime marker from the same
+attempt. Linux uses an independent per-user memory filesystem or the
+Cloud pod's temporary volume. Other hosts can save normally. Check an
+uncertain attempt before submitting a replacement.
+
+**Choose where OAuth state lives.** The HA Worker can serve both the
+connector and the shared state API. The direct service has no `/v1/state`
+route. Once the stable hostname moves to the service, an
+`EVERMATTER_OAUTH_STORAGE_URL` on that hostname stops working.
+
+The coordinator can also serve `/v1/state`. A separate hostname can still
+reach that process. Check which process and database serve each endpoint.
+The bundled SQLite coordinator keeps shared sessions and leases in the
+same database. Protect every backup and copy accordingly.
+
+To keep existing sessions, preserve the service behind the state endpoint
+or move the same state to a service that survives the switch. Keep one
+active copy of that namespace. Set `EVERMATTER_OAUTH_STORAGE_URL` to the
+surviving endpoint and verify access before retiring any dependency.
+If the endpoint depends on the old coordinator, keep it running until its
+replacement serves that namespace. Keep the old lease route closed to writers.
+
+To use local storage instead, preserve the shared store for rollback and
+remove `EVERMATTER_OAUTH_STORAGE_*` from the owner's service environment.
+Local storage does not import the shared sessions. Each client must
+authorise again through its existing connector after the switch.
+
+**Switch the service and connector.**
+
+1. On the verified owner, configure the [single-host writer lease](#single-host-writer-lease) with the existing state root.
+2. Preserve the stable base URL, OAuth identity, signing key and FastMCP home.
+3. If no service depends on the previous coordinator, stop it after collecting its evidence.
+4. For a store-mode vault, preserve the coordinator database as described below.
+5. Start the loopback coordinator with client traffic still paused.
+6. If you kept shared sessions, verify the owner's access to the same OAuth namespace again.
+7. Start the owner's service.
+8. If the vault has a collection store, read a known stored collection through the owner's direct endpoint.
+9. If startup or that read reports `COLLECTION_STORE_ADOPTION_REQUIRED`, stop the service and follow the matching procedure below.
+10. Verify that the owner serves the latest acknowledged changes.
+11. If a legacy HA Worker owns the stable hostname, detach its route before pointing DNS at the owner's tunnel.
+12. Verify OAuth discovery and reconnect through the existing connector on the stable hostname.
+13. Verify an authenticated read and a governed write through that connector.
+14. Reopen traffic only to the owner, leaving the other writers disabled.
+
+**Store-mode vaults.** Keep the original coordinator's database, including
+the store enrolment and head. For a stopped local SQLite coordinator,
+reuse its path for `__COORDINATOR_DATABASE__`. Otherwise take a consistent
+SQLite backup with lease writes paused and configure the copy on the owner.
+If the original still serves OAuth, keep its namespace authoritative.
+Do not route OAuth traffic to the copy.
+Verify the fence and head against the original responses before starting
+the service. If adoption is required or the previous coordinator cannot
+supply a compatible database, keep traffic paused. Restore the original
+coordinator and resolve the missing state on the previous release.
+Store mode refuses `collections adopt-local`.
+
+**Offline adoption for file-mode vaults with a collection store.**
+A new coordinator has no record of the existing store.
+With the service stopped, use the operator credential and preview
+`evermatter collections adopt-local --vault <vault> --why "<reason>" --dry-run`.
+Check that the local head matches the verified snapshot. Apply that preview
+with `--preview-id <id>` in place of `--dry-run`. Preview again. If the next
+step is `reconcile`, inspect and apply that preview to hold the preserved
+foreign changes for review. Resolve skipped changes before reopening writes.
+If the command refuses, keep the snapshots and resolve the refusal before
+continuing. After adoption, restart the service and repeat the collection
+read before you resume the switch.
+
+If a connector check fails, keep traffic paused and preserve the owner's
+latest state, including any test write. Restore the saved route only after
+the previous deployment contains that history and its readiness checks pass.
+[Staged personal cutover](runbooks/cold-standby.md#staged-personal-cutover-from-automatic-ha)
+describes the tunnel checks and rollback for a legacy HA Worker.
 
 ### When files change before a migration finishes
 
@@ -1059,7 +1136,7 @@ SQLite collection store outside the vault. It holds large preserved exports,
 such as a health export, and answers daily count, sum and average queries
 from rollups. Existing Records and Planning collections stay in their files;
 a summary collection never migrates them. The store requires writer-lease
-coordination (see "Automatic single-writer lease and laptop takeover").
+coordination (see "Single-host writer lease").
 
 A summary collection whose derived rows are missing or were built under an
 earlier layout rebuilds them from its import log at the service's next start.
@@ -1473,58 +1550,7 @@ return `401 {"error":"unauthorized"}`, malformed bodies return `400
 {"error":"invalid request"}`, and unknown operations return `404
 {"error":"unknown operation"}`.
 
-With the edge deployment, clients register only the stable connector URL; the two
-origin hostnames are operational endpoints, not separate connectors. After editing
-`.env`, restart each service so it reloads the coordination settings. Automatic
-two-way failover requires the replication layer to accept changes from either
-host. For Syncthing that means **Send & Receive on both hosts**; users of other
-replication systems should apply their equivalent. The writer lease guards Evermatter
-mutations, not direct Obsidian/filesystem edits, so do not edit a follower manually.
-Before deliberately stopping the active writer, let replication reach **Up to
-Date**; on an unclean crash, the lease prevents concurrent Evermatter writers but cannot
-recover bytes the old writer had not replicated yet.
-
-Replica release drift remains deployment housekeeping, but runtime compatibility
-is now enforced independently. Before enabling the stable route—or after every
-release—check the repo, installed service environment, and readiness contract on
-**both** machines:
-
-On each machine, upgrade and self-verify in one step — it locates the service venv
-itself, so there is no path to get wrong and no version to eyeball:
-
-```powershell
-pwsh -File scripts/upgrade.ps1
-```
-
-Then confirm the pair from either box:
-
-```powershell
-curl.exe -fsS https://evermatter-desktop.example.com/health/ready
-curl.exe -fsS https://evermatter-laptop.example.com/health/ready
-```
-
-Then run the combined read-only diagnostic:
-
-```powershell
-uv run python -m evermatter doctor --profile ha --probe `
-  --replica-url https://evermatter-desktop.example.com `
-  --replica-url https://evermatter-laptop.example.com
-```
-
-Different package releases are allowed when they advertise a supported common
-runtime contract. A missing readiness route, unsupported contract, stateful
-transport, duplicate replica identity, unhealthy coordinator, or takeover
-ineligibility fails the HA gate. An old stateful laptop is therefore excluded
-even if its port answers.
-
-The Worker example sets `SUPPORTED_RUNTIME_CONTRACTS="1"`,
-`REQUIRED_RUNTIME_TRANSPORT="streamable-http-stateless"`, and
-`REQUIRE_COORDINATION="true"`. For an incompatible contract bump, first expand
-the accepted set (for example `"1,2"`), roll every replica, confirm doctor passes,
-then contract the set to the new version. The deployment platform owns immutable
-release pinning, rollout, and rollback. Evermatter deliberately has no cross-machine
-auto-updater, and the readiness contract is independent of Syncthing or any other
-replication product.
+After editing `.env`, restart the service so it reloads the coordination settings.
 
 ## Recall model and re-embedding
 

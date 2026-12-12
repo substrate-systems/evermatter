@@ -13,7 +13,7 @@ server.build_server). Re-running is always safe.
 The env-var contract is the source of truth in `server.build_server`
 (require_auth branch): EVERMATTER_BASE_URL, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET,
 EVERMATTER_GITHUB_USERNAME, EVERMATTER_GITHUB_USER_ID, EVERMATTER_JWT_SIGNING_KEY, plus
-EVERMATTER_VAULT_PATH and matching coordinator credentials when HA is configured.
+EVERMATTER_VAULT_PATH and matching coordinator credentials when shared session storage is configured.
 
 CLI-only by design: it writes `.env` (secrets), reloads the environment, and
 runs doctor's live probes. All side-effect seams (`input_fn`, `print_fn`,
@@ -468,8 +468,8 @@ def run_remote_setup(
         signing_key = generate_signing_key()
         report("signing_key", "[done] generated")
 
-    # Active/passive auth state and the writer lease share one authenticated
-    # coordinator. If HA is configured, converge all three credential views to
+    # Shared sign-in state lives in the writer lease's authenticated local
+    # coordinator. When it is configured, converge all three credential views to
     # one value. Reject conflicts before touching the environment file.
     writer_url = _existing("EVERMATTER_WRITER_LEASE_URL").strip()
     writer_vault_id = _existing("EVERMATTER_WRITER_LEASE_VAULT_ID").strip()
@@ -479,11 +479,11 @@ def run_remote_setup(
         _existing("EVERMATTER_OAUTH_STORAGE_NAMESPACE").strip()
         or writer_vault_id
     )
-    ha_enabled = any(
-        _existing(key).strip() for key in doctor_module.HA_AUTH_ENV_KEYS
+    shared_auth = any(
+        _existing(key).strip() for key in doctor_module.SHARED_AUTH_ENV_KEYS
     )
     storage_credential: str | None = None
-    if ha_enabled:
+    if shared_auth:
         missing_ha = [
             name
             for name, value in (
@@ -497,7 +497,7 @@ def run_remote_setup(
         ]
         if missing_ha:
             print_fn(
-                "setup --remote: HA durable sessions require "
+                "setup --remote: shared session storage requires "
                 f"{', '.join(missing_ha)}. No changes were written."
             )
             return 2
@@ -509,7 +509,7 @@ def run_remote_setup(
         configured = {value for key in token_keys if (value := _existing(key).strip())}
         if len(configured) > 1:
             print_fn(
-                "setup --remote: HA credential conflict; coordinator, writer lease, "
+                "setup --remote: shared session storage credential conflict; coordinator, writer lease, "
                 "and OAuth storage tokens must match. No changes were written."
             )
             return 2

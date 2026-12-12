@@ -913,17 +913,19 @@ def test_init_force_keeps_the_store_when_a_shipped_destination_cannot_be_held(st
     assert revision(stored) == before
 
 
-def test_init_force_refuses_a_migrated_store_with_multi_host_authority(stored, capsys, monkeypatch):
+def test_init_force_refuses_lease_settings_for_several_machines_before_it_writes(stored, capsys, monkeypatch):
     guidance = init_module.shipped_schema_target(stored) / "SKILL.md"
     guidance.parent.mkdir(parents=True, exist_ok=True)
     guidance.write_text("# Existing guidance\n", encoding="utf-8")
     before = revision(stored)
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "multi-host")
 
-    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored), "--force"]) == 1
+    # Scoped to the command: the fixture's teardown reads the lease settings too.
+    with pytest.MonkeyPatch.context() as retired:
+        retired.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "multi-host")
+        assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored), "--force"]) == 1
 
-    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in capsys.readouterr().err
+    assert "WRITER_LEASE_MULTI_HOST_UNSUPPORTED" in capsys.readouterr().err
     assert guidance.read_text(encoding="utf-8") == "# Existing guidance\n"
     assert revision(stored) == before
 

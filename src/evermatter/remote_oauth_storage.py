@@ -8,12 +8,23 @@ session collections bypass that cache and remain remote-canonical.
 from __future__ import annotations
 
 import contextvars
+import os
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, SupportsFloat
 
 import httpx
+
+
+def configured_storage_url() -> str:
+    """The shared storage URL that the environment sets, or "" when it sets none.
+
+    The URL alone selects shared storage: the service and doctor both read it here, so a namespace or
+    token without it keeps local storage in both.
+    """
+    return os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip()
+
 
 _COORDINATOR_USER_AGENT = (
     "Mozilla/5.0 (compatible; Exomem-Coordinator/1.0; +https://github.com/substrate-systems/evermatter)"

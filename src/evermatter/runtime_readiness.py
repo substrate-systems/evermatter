@@ -497,7 +497,7 @@ def build_runtime_readiness(
         # unmeasured lease is exactly what takeover must not be attempted on.
         # It says nothing about a standalone cell: with no coordinator there is
         # no lease to confirm, and the contract is that standalone stays ready
-        # without multi-host coordination.  `enabled` is safe to trust in the
+        # without writer-lease coordination.  `enabled` is safe to trust in the
         # timed-out payload because it is read from the environment rather than
         # from the probe that failed.
         if coordination.get("status_timed_out") is True:

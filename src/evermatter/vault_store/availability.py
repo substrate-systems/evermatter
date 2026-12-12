@@ -19,7 +19,6 @@ from . import mode
 
 log = logging.getLogger(__name__)
 
-MULTI_HOST = "VAULT_STORE_MULTI_HOST"
 NOT_SERVED = "VAULT_STORE_NOT_SERVED"
 OFF_THREAD = "VAULT_STORE_OFF_THREAD"
 SERVICE_REQUIRED = "VAULT_STORE_SERVICE_REQUIRED"
@@ -79,24 +78,23 @@ def elsewhere_error(order) -> connection.CollectionStoreError:
     )
 
 
-def require_supported_lease(config) -> None:
-    """Refuse a lease setup under which a store-mode vault could lose or fork its pages.
+def require_supported_lease() -> None:
+    """Refuse a lease setup under which a store-mode vault could lose its pages.
 
     The capability fence, the head exchange and takeover all live in the coordinator, so store mode
-    needs one. The store is one SQLite file that no replication copies between hosts, so authority
-    must stay on this host. A false refusal costs the owner a restart with the lease environment
-    set; the check lives here so activation and serving read one answer.
+    needs one, and its authority must stay on this host, which ``LeaseConfig.from_env`` enforces. A
+    false refusal costs the owner a restart with the lease environment set; the check lives here so
+    activation and serving read one answer.
     """
+    from .. import writer_lease
     from ..collection_store import admission
 
+    try:
+        config = writer_lease.LeaseConfig.from_env()
+    except writer_lease.LeaseSettingsRefused as refused:
+        raise connection.CollectionStoreError(refused.code, refused.reason) from None
     if not config.enabled:
         raise admission.coordination_required("store mode")
-    if config.coordinated_across_hosts:
-        raise connection.CollectionStoreError(
-            MULTI_HOST,
-            "this vault's pages live in the collection store, which nothing copies between hosts, so writer "
-            "authority must stay on this host: set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host with a loopback "
-            f"EVERMATTER_WRITER_LEASE_URL, or run {ROLLBACK} to return the pages to files")
 
 
 def require_no_governance_catalog(vault_root: Path) -> None:
@@ -162,9 +160,7 @@ def require_servable(vault_root: Path) -> None:
             log.warning("%s", inconsistency)
         require_no_store_elsewhere(vault_root)
         return
-    from .. import writer_lease
-
-    require_supported_lease(writer_lease.LeaseConfig.from_env())
+    require_supported_lease()
     if not capability.vault_store_enabled():
         raise connection.CollectionStoreError(
             NOT_SERVED,

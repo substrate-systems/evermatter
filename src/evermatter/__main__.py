@@ -2100,12 +2100,6 @@ def _doctor_main(argv: list[str]) -> int:
         "Default is fully offline.",
     )
     parser.add_argument(
-        "--replica-url",
-        action="append",
-        default=None,
-        help="with --profile ha --probe: replica origin to inspect; repeat once per replica",
-    )
-    parser.add_argument(
         "--canary-observes-another-service",
         action="store_true",
         help="this run checks a service other than the default one; the host's recall canary "
@@ -2123,7 +2117,6 @@ def _doctor_main(argv: list[str]) -> int:
         vault=args.vault,
         profile=args.profile,
         probe=args.probe,
-        replica_urls=args.replica_url,
         canary_observes_another_service=args.canary_observes_another_service,
     )
     if args.json:
@@ -2954,6 +2947,7 @@ def _collections_main(argv: list[str]) -> int:
         print("collections: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
         return 2
 
+    from . import writer_lease
     from .cli_ops import OpError
     from .collection_store import admission, owner
     from .collection_store.connection import CollectionStoreError
@@ -3027,7 +3021,7 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.adopt_local_route(Path(args.vault), why=args.why, preview_id=args.preview_id,
                                                      acknowledge_skipped=args.acknowledge_skipped)
             print(json.dumps(result, sort_keys=True))
-    except (CollectionError, CollectionStoreError, OpError, OSError) as error:
+    except (CollectionError, CollectionStoreError, OpError, OSError, writer_lease.LeaseSettingsRefused) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
         print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
         return 1
@@ -3299,7 +3293,12 @@ def _lease_main(argv: list[str]) -> int:
 
     from . import writer_lease
 
-    config = writer_lease.LeaseConfig.from_env()
+    try:
+        config = writer_lease.LeaseConfig.from_env()
+    except ValueError as exc:
+        # from_env refuses settings only through ValueError, and its message starts with the code.
+        _lease_print_error(str(exc), as_json=args.json)
+        return 1
     if not config.enabled:
         _lease_print_error(
             "writer-lease coordination is not configured (EVERMATTER_WRITER_LEASE_URL unset).",

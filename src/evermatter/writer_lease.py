@@ -1,8 +1,9 @@
-"""Single-writer lease coordination for replicated Evermatter vaults.
+"""Single-writer lease coordination on the one machine that owns an Evermatter vault.
 
 The coordinator carries identity and timing metadata only. Vault content never
-leaves the replica. Coordination is opt-in through ``EVERMATTER_WRITER_LEASE_URL``;
-without it the invocation path is the legacy standalone path.
+leaves the machine. Coordination is opt-in through ``EVERMATTER_WRITER_LEASE_URL``
+with ``EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host``; without it the invocation
+path is the legacy standalone path.
 """
 
 from __future__ import annotations
@@ -2363,62 +2364,25 @@ class LeaseConfig:
     # not widening the wait.
     mutation_timeout_seconds: float = 5.0
     # A non-preferred holder that has issued no mutation for this long hands
-    # writer authority back on its own, so a laptop that is powered on but
-    # not in use stops blocking the desktop indefinitely (design.md GAP A).
-    # `0` disables idle release entirely. A preferred replica is exempt —
-    # see writer_lease.py's `_maybe_idle_release` docstring for why.
+    # writer authority back on its own. `0` disables idle release entirely,
+    # which `from_env` selects unless EVERMATTER_WRITER_LEASE_IDLE_SECONDS is
+    # set. A preferred replica is exempt — see `_maybe_idle_release`.
     idle_release_seconds: float = 60.0
     # This is the binary's writer-side schema contract, not a caller-selected
     # view of the vault. Pre-v4 clients omit the field entirely; the external
     # coordinator interprets that released wire shape as schema 3.
     schema_version: int = 4
-    # These deployment modes are a closed protocol contract, not vault vocabulary.
-    topology: str = "multi-host"
-
-    def __post_init__(self) -> None:
-        if self.topology not in {"multi-host", "single-host"}:  # nosemgrep: ep-word-set -- Closed deployment modes select implemented auth boundaries.
-            raise ValueError(
-                "WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_TOPOLOGY must be multi-host or single-host"
-            )
-        if self.topology == "single-host":
-            # Local session identities are safe only while authority stays on this host.
-            try:
-                origin = urllib.parse.urlsplit(self.url or "")
-                address = ipaddress.ip_address(origin.hostname or "")
-                _ = origin.port  # Validate the URL parser's port field before using the origin.
-            except ValueError:
-                origin = None
-            if (
-                origin is None
-                or origin.scheme not in ("http", "https")
-                or not address.is_loopback
-                or getattr(address, "scope_id", None) is not None
-                or origin.username is not None
-                or origin.password is not None
-                or origin.path not in ("", "/")
-                or origin.query or origin.fragment
-                or self.url not in (f"{origin.scheme}://{origin.netloc}", f"{origin.scheme}://{origin.netloc}/")
-            ):
-                raise ValueError(
-                    "WRITER_LEASE_CONFIG: single-host requires EVERMATTER_WRITER_LEASE_URL "
-                    "to be a credential-free literal loopback HTTP origin"
-                )
-            object.__setattr__(self, "url", f"{origin.scheme}://{origin.netloc}")
 
     @property
     def enabled(self) -> bool:
         return bool(self.url)
 
-    @property
-    def coordinated_across_hosts(self) -> bool:
-        """Writer authority can move to another host: coordination is on in the multi-host topology."""
-        return self.enabled and self.topology == "multi-host"
-
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> LeaseConfig:
+        # The topology and origin checks live here, not in the dataclass: every service and command parses
+        # its settings here, and a config built in code is a test's in-process coordinator.
         values = os.environ if env is None else env
-        url = values.get("EVERMATTER_WRITER_LEASE_URL", "").strip() or None
-        topology = values.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip() or "multi-host"
+        url = _configured_origin(values)
         state_raw = values.get("EVERMATTER_WRITER_LEASE_STATE_DIR", "").strip()
         ttl_seconds = _positive_float(values, "EVERMATTER_WRITER_LEASE_TTL", 30.0)
         idle_raw = values.get("EVERMATTER_WRITER_LEASE_IDLE_SECONDS", "").strip()
@@ -2431,16 +2395,13 @@ class LeaseConfig:
                     "WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_IDLE_SECONDS must be 0 (disabled) "
                     "or >= EVERMATTER_WRITER_LEASE_TTL"
                 )
-        elif topology == "single-host":
-            # No other replica can reach a literal loopback coordinator, so an idle
-            # release hands authority to nobody and the next read pays a takeover.
-            idle_release_seconds = 0.0
         else:
-            # The default tracks the TTL so raising EVERMATTER_WRITER_LEASE_TTL
-            # alone can never trip the idle>=ttl validation and brick startup.
-            idle_release_seconds = max(60.0, ttl_seconds)
+            # Another service that shares the loopback coordinator, such as one on a second state
+            # root, takes the lease when this one stops, so an idle release only makes the next
+            # read pay a takeover.
+            idle_release_seconds = 0.0
         config = cls(
-            url=url if topology == "single-host" else (url.rstrip("/") if url else None),
+            url=url,
             vault_id=values.get("EVERMATTER_WRITER_LEASE_VAULT_ID", "").strip() or None,
             replica_id=values.get("EVERMATTER_WRITER_LEASE_REPLICA_ID", "").strip() or None,
             token=values.get("EVERMATTER_WRITER_LEASE_TOKEN", "").strip() or None,
@@ -2450,7 +2411,6 @@ class LeaseConfig:
             state_dir=Path(state_raw).expanduser() if state_raw else _default_state_dir(),
             mutation_timeout_seconds=_positive_float(values, "EVERMATTER_MUTATION_TIMEOUT", 5.0),
             idle_release_seconds=idle_release_seconds,
-            topology=topology,
         )
         if config.enabled and (not config.vault_id or not config.replica_id):
             raise ValueError(
@@ -2474,6 +2434,94 @@ def without_lease_authority(env: Mapping[str, str]) -> dict[str, str]:
         for name, value in env.items()
         if name == _LEASE_PLACEMENT or not name.startswith(_LEASE_AUTHORITY_PREFIXES)
     }
+
+
+#: The one deployment mode that the topology setting names: one machine owns the vault and its coordinator.
+SINGLE_HOST = "single-host"
+MULTI_HOST_UNSUPPORTED = "WRITER_LEASE_MULTI_HOST_UNSUPPORTED"
+
+
+class LeaseSettingsRefused(ValueError):
+    """A writer-lease setting that names a retired deployment; ``code`` and ``reason`` let a caller answer it."""
+
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(f"{code}: {reason}")
+        self.code = code
+        self.reason = reason
+
+
+def refuse_unsupported_settings() -> None:
+    """Raise the refusal that `LeaseConfig.from_env` would raise for the topology or the coordinator URL.
+
+    A process start calls this before any vault work. It reads only those two settings, so it needs no home
+    directory or state root, unlike `from_env`'s default state directory.
+    """
+    _configured_origin(os.environ)
+
+
+def _configured_origin(values: Mapping[str, str]) -> str | None:
+    return _single_host_origin(
+        values.get("EVERMATTER_WRITER_LEASE_URL", "").strip() or None,
+        values.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip(),
+    )
+
+
+def _single_host_origin(url: str | None, topology: str) -> str | None:
+    """The coordinator origin that the operator's settings name, or None when they name no coordinator.
+
+    Each vault is owned by one machine; other machines reach it through the connector. An unset topology
+    with a coordinator URL refuses like ``multi-host``, because unset meant multi-host before: read as
+    single-host, it would let a second machine that reaches the same coordinator take the vault.
+    """
+    if not url and not topology:
+        return None
+    if topology == SINGLE_HOST:
+        origin = _loopback_origin(url)
+        if origin is None:
+            raise ValueError(
+                "WRITER_LEASE_CONFIG: single-host requires EVERMATTER_WRITER_LEASE_URL "
+                "to be a credential-free literal loopback HTTP origin"
+            )
+        return origin
+    if topology and topology != "multi-host":
+        raise ValueError("WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_TOPOLOGY must be single-host")
+    # The steps keep their order: a machine on an older release keeps writing under the old shared
+    # coordinator while the owning machine writes under its new one, which forks a synced vault.
+    raise LeaseSettingsRefused(
+        MULTI_HOST_UNSUPPORTED,
+        "this environment configures writer-lease coordination across machines "
+        "(EVERMATTER_WRITER_LEASE_TOPOLOGY is unset or multi-host), and Evermatter no longer supports it. "
+        "Stop all writers and let file sync finish. Before switching, verify that the owning machine's "
+        "store contains every writer's committed history. File sync alone cannot prove this. "
+        "Follow 'Move to one owning machine' in docs/deployment.md to set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host "
+        "with a loopback EVERMATTER_WRITER_LEASE_URL and switch the connector for all other machines."
+    )
+
+
+def _loopback_origin(url: str | None) -> str | None:
+    """``url`` as ``scheme://host:port`` when it is a credential-free literal loopback HTTP origin, else None.
+
+    Local session identities are safe only while writer authority stays on this host, so a hostname alias,
+    a path or a credential refuses.
+    """
+    try:
+        origin = urllib.parse.urlsplit(url or "")
+        address = ipaddress.ip_address(origin.hostname or "")
+        _ = origin.port  # Validate the URL parser's port field before using the origin.
+    except ValueError:
+        return None
+    if (
+        origin.scheme not in ("http", "https")
+        or not address.is_loopback
+        or getattr(address, "scope_id", None) is not None
+        or origin.username is not None
+        or origin.password is not None
+        or origin.path not in ("", "/")
+        or origin.query or origin.fragment
+        or url not in (f"{origin.scheme}://{origin.netloc}", f"{origin.scheme}://{origin.netloc}/")
+    ):
+        return None
+    return f"{origin.scheme}://{origin.netloc}"
 
 
 def _positive_float(values: Mapping[str, str], name: str, default: float) -> float:
@@ -2899,7 +2947,8 @@ class LeaseCoordinatorClient:
         # Each thread keeps its own connection, so no request waits on another thread's.
         self._kept = threading.local()
         self._opener_lock = threading.Lock()
-        self._single_host_opener: urllib.request.OpenerDirector | None = None
+        self._loopback = _loopback_origin(config.url) is not None
+        self._opener: urllib.request.OpenerDirector | None = None
 
     def acquire(self, *, collection_store_capability: str | None = None) -> LeaseRecord:
         body = {
@@ -3188,15 +3237,14 @@ class LeaseCoordinatorClient:
             raise _coordinator_unavailable_error(exc) from None
 
     def _open_request(self, request: urllib.request.Request):
-        if self.config.topology != "single-host":
-            return urllib.request.urlopen(request, timeout=self._request_timeout())
         with self._opener_lock:
-            if self._single_host_opener is None:
-                # Reuse the TLS context across renewals and keep local authority off proxies and other origins.
-                self._single_host_opener = urllib.request.build_opener(
+            if self._opener is None:
+                # Reuse the TLS context across renewals, and keep the bearer off proxies and other origins
+                # for every origin: a plain urlopen follows a cross-origin redirect with the bearer.
+                self._opener = urllib.request.build_opener(
                     urllib.request.ProxyHandler({}), _SingleHostRedirectHandler()
                 )
-            opener = self._single_host_opener
+            opener = self._opener
         return opener.open(request, timeout=self._request_timeout())
 
     def _request_timeout(self) -> float:
@@ -3283,7 +3331,7 @@ class LeaseCoordinatorClient:
             data.extend(chunk)
 
     def _read_json(self, request: urllib.request.Request):
-        if request.get_method() == "GET" and self.config.topology == "single-host":
+        if request.get_method() == "GET" and self._loopback:
             return self._get_kept_alive(request)
         with self._open_request(request) as response:
             return json.loads(self._read_response(response).decode("utf-8"))
@@ -9878,12 +9926,10 @@ class LeaseManager:
 
         `start_server_lifecycle()` attempts acquisition once at startup and
         swallows the failure, reasoning that "mutations will retry
-        authoritatively". Under the HA edge that is false: the edge routes
-        mutation-capable requests to the current lease holder, so a follower is
-        never sent the mutation that would trigger a retry. Without this the
-        preferred replica loses one startup race and stays a follower for the
-        entire process lifetime — observed as a 15-hour outage on 2026-07-20
-        while reporting healthy and `takeover_eligible: true`.
+        authoritatively". A follower that receives no mutation never retries.
+        Without this the preferred replica loses one startup race and stays a
+        follower for the entire process lifetime, while it reports healthy and
+        `takeover_eligible: true`.
 
         This cannot displace a live holder. The coordinator grants acquisition
         only when the existing lease is absent or expired, so a refused attempt
@@ -9903,10 +9949,10 @@ class LeaseManager:
 
         A preferred replica is exempt — without the exemption it would
         acquire, sit idle, release, and reclaim on the very next renew tick
-        (via `_attempt_preferred_reclaim`), churning edge routing every
+        (via `_attempt_preferred_reclaim`), churning writer authority every
         interval for no benefit. Idle release exists to let a non-preferred
-        holder (e.g. a laptop that is powered on but unused) hand back to the
-        preferred replica on its own.
+        holder that is running but unused hand back to the preferred replica
+        on its own.
         """
         idle_seconds = self.config.idle_release_seconds
         if idle_seconds <= 0 or self.config.preferred_writer:
@@ -12059,8 +12105,13 @@ def hand_back_after_command() -> None:
     It assumes one command at a time in the process, as the CLI runs them: the close stops the
     manager's renewer, so a command that another thread runs on it keeps its lease only to its TTL.
     """
+    try:
+        config = LeaseConfig.from_env()
+    except ValueError:
+        # Settings that refuse build no manager, so no lease is held; the command already reported the refusal.
+        return
     with _MANAGERS_LOCK:
-        manager = _MANAGERS.get(LeaseConfig.from_env())
+        manager = _MANAGERS.get(config)
     if manager is None or not manager.config.enabled or manager._serves_collection_store:
         return
     with manager._lock:

@@ -14,8 +14,8 @@ rather than trigger a download) and the search is read-only (never mutates the
 sidecar).
 
 The one network exception is explicit opt-in: `--probe`. The remote profile
-verifies the live connector endpoints; the HA profile verifies explicit replica
-readiness origins. Without the flag, doctor performs zero network calls.
+verifies the live connector endpoints; the HA profile verifies the local writer-lease
+coordinator. Without the flag, doctor performs zero network calls.
 """
 
 from __future__ import annotations
@@ -29,20 +29,16 @@ import sqlite3
 import subprocess
 import sys
 import time
-import urllib.parse
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from . import __version__, cuda_containment, env_compat, install_info, media_types, process_memory
 from .cli_ops import OpError
 from .collection_store.ownership import reader as ownership_reader
 from .kbdir import managed_join, managed_root, managed_root_label
-
-if TYPE_CHECKING:
-    from .writer_lease import LeaseConfig
 
 Status = Literal["pass", "warn", "fail"]
 Profile = Literal["lean", "hybrid", "standard", "media", "remote", "ha"]
@@ -55,16 +51,12 @@ VALID_PROFILES: tuple[Profile, ...] = (
     "ha",
 )
 PROFILE_ENV = "EVERMATTER_PROFILE"
-HA_AUTH_ENV_KEYS = (
-    "EVERMATTER_WRITER_LEASE_URL",
-    "EVERMATTER_WRITER_LEASE_VAULT_ID",
-    "EVERMATTER_WRITER_LEASE_REPLICA_ID",
-    "EVERMATTER_WRITER_LEASE_TOKEN",
-    "EVERMATTER_LEASE_COORDINATOR_TOKEN",
+# Setup refuses an environment that sets one of these without the rest. Only the URL selects shared
+# sign-in state for the service and doctor (`remote_oauth_storage.configured_storage_url`).
+SHARED_AUTH_ENV_KEYS = (
     "EVERMATTER_OAUTH_STORAGE_URL",
     "EVERMATTER_OAUTH_STORAGE_NAMESPACE",
     "EVERMATTER_OAUTH_STORAGE_TOKEN",
-    "EVERMATTER_HA_REPLICA_URLS",
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -3519,11 +3511,10 @@ def _check_ha_env() -> list[DoctorCheck]:
 
     checks: list[DoctorCheck] = []
     try:
-        config = LeaseConfig.from_env()
+        LeaseConfig.from_env()
     except ValueError as error:
-        config = None
         checks.append(_check("ha.config", "fail", str(error), "Fix the writer-lease environment configuration."))
-    shared_auth = config is None or config.topology != "single-host" or bool(os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip())
+    shared_auth = _ha_auth_configured()
     required = {
         "EVERMATTER_BASE_URL": "Set the stable public OAuth origin.",
         "EVERMATTER_JWT_SIGNING_KEY": "Set the stable durable-session signing root.",
@@ -3589,206 +3580,12 @@ def _check_ha_env() -> list[DoctorCheck]:
         checks.append(_check(
             "ha.auth.credentials_match",
             "pass" if credentials_match else "fail",
-            "HA coordinator credentials are present and match."
+            "Coordinator credentials are present and match."
             if credentials_match
-            else "HA coordinator credentials are missing or do not match.",
+            else "Coordinator credentials are missing or do not match.",
             None if credentials_match else (
                 "Use one bearer value for writer lease, OAuth storage, and the coordinator."
             ),
-        ))
-    if config is not None and config.topology == "single-host":
-        return checks
-    raw_contracts = os.environ.get("EVERMATTER_HA_SUPPORTED_RUNTIME_CONTRACTS", "").strip()
-    try:
-        contracts = _parse_runtime_contracts(raw_contracts)
-    except ValueError as exc:
-        checks.append(_check(
-            "ha.supported_contracts",
-            "fail",
-            str(exc),
-            "Set EVERMATTER_HA_SUPPORTED_RUNTIME_CONTRACTS to comma-separated positive integers.",
-        ))
-    else:
-        checks.append(_check(
-            "ha.supported_contracts",
-            "pass",
-            f"Accepted runtime contracts: {', '.join(map(str, sorted(contracts)))}.",
-        ))
-    return checks
-
-
-def _parse_runtime_contracts(raw: str = "") -> set[int]:
-    from .runtime_readiness import RUNTIME_CONTRACT
-
-    if not raw:
-        return {RUNTIME_CONTRACT}
-    values: set[int] = set()
-    for part in raw.split(","):
-        text = part.strip()
-        if not text:
-            continue
-        try:
-            value = int(text)
-        except ValueError:
-            raise ValueError(f"Invalid HA runtime contract {text!r}.") from None
-        if value <= 0:
-            raise ValueError(f"Invalid HA runtime contract {text!r}.")
-        values.add(value)
-    if not values:
-        raise ValueError("No valid HA runtime contracts were configured.")
-    return values
-
-
-def _ha_replica_urls(explicit: list[str] | tuple[str, ...] | None) -> list[str]:
-    raw_values = list(explicit or ())
-    if not raw_values:
-        raw_values = os.environ.get("EVERMATTER_HA_REPLICA_URLS", "").split(",")
-    urls: list[str] = []
-    for raw in raw_values:
-        value = raw.strip().rstrip("/")
-        if not value:
-            continue
-        parsed = urllib.parse.urlsplit(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(f"Invalid HA replica URL {value!r}.")
-        if parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ValueError(f"HA replica URL must be a credential-free origin: {value!r}.")
-        if parsed.path not in {"", "/"}:
-            raise ValueError(f"HA replica URL must not include a path: {value!r}.")
-        origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
-        if origin not in urls:
-            urls.append(origin)
-    return urls
-
-
-def _evaluate_ha_readiness(
-    body: object, *, supported_contracts: set[int]
-) -> tuple[list[str], dict[str, object]]:
-    from .runtime_readiness import HTTP_TRANSPORT, SERVICE_NAMES
-
-    if not isinstance(body, dict):
-        return ["invalid readiness payload"], {}
-    reasons: list[str] = []
-    if body.get("status") != "ready" or body.get("service") not in SERVICE_NAMES:
-        reasons.append("runtime is not ready")
-    contract = body.get("runtime_contract")
-    if isinstance(contract, bool) or not isinstance(contract, int) or contract not in supported_contracts:
-        reasons.append("runtime contract is unsupported")
-    if body.get("transport") != HTTP_TRANSPORT:
-        reasons.append("HTTP transport is not stateless")
-    replica_id = body.get("replica_id")
-    if not isinstance(replica_id, str) or not replica_id:
-        reasons.append("replica identity is missing")
-    coordination = body.get("coordination")
-    if not isinstance(coordination, dict) or coordination.get("enabled") is not True:
-        reasons.append("writer coordination is disabled")
-    elif coordination.get("coordinator_healthy") is not True:
-        reasons.append("writer coordinator is unavailable")
-    if body.get("takeover_eligible") is not True:
-        reasons.append("replica is not takeover eligible")
-    release = body.get("release")
-    if not isinstance(release, str) or not release:
-        reasons.append("release identity is missing")
-    return reasons, {
-        "replica_id": replica_id,
-        "release": release,
-        "runtime_contract": contract,
-        "transport": body.get("transport"),
-    }
-
-
-def _check_ha_probes(replica_urls: list[str]) -> list[DoctorCheck]:
-    if len(replica_urls) < 2:
-        return [_check(
-            "ha.replica_urls",
-            "fail",
-            "HA probing requires at least two explicit replica origins.",
-            "Pass --replica-url once per replica or set EVERMATTER_HA_REPLICA_URLS.",
-        )]
-    try:
-        supported = _parse_runtime_contracts(
-            os.environ.get("EVERMATTER_HA_SUPPORTED_RUNTIME_CONTRACTS", "").strip()
-        )
-    except ValueError as exc:
-        return [_check("ha.compatibility", "fail", str(exc))]
-
-    checks: list[DoctorCheck] = []
-    identities: list[str] = []
-    releases: list[str] = []
-    failed = False
-    for index, origin in enumerate(replica_urls, start=1):
-        url = f"{origin}/health/ready"
-        try:
-            status, body = _probe_get(url)
-        except Exception as exc:  # noqa: BLE001 - network failure is a diagnostic result
-            checks.append(_check(
-                f"ha.replica.{index}",
-                "fail",
-                f"Could not reach runtime readiness at {origin}: {exc}",
-                "Start or upgrade the replica and verify its private/public origin routing.",
-            ))
-            failed = True
-            continue
-        reasons, details = _evaluate_ha_readiness(body, supported_contracts=supported)
-        if status != 200:
-            reasons.insert(0, f"readiness returned HTTP {status}")
-        if reasons:
-            checks.append(_check(
-                f"ha.replica.{index}",
-                "fail",
-                f"Replica {origin} is ineligible: {', '.join(reasons)}.",
-                "Upgrade or repair this replica before enabling HA failover.",
-                details=details,
-            ))
-            failed = True
-            continue
-        replica_id = str(details["replica_id"])
-        release = str(details["release"])
-        identities.append(replica_id)
-        releases.append(release)
-        checks.append(_check(
-            f"ha.replica.{index}",
-            "pass",
-            f"Replica {replica_id} at {origin} is runtime-compatible (release {release}).",
-            details=details,
-        ))
-
-    duplicates = len(identities) != len(set(identities))
-    if duplicates:
-        failed = True
-    checks.append(_check(
-        "ha.compatibility",
-        "fail" if failed else "pass",
-        (
-            "HA replicas are not safely compatible."
-            if failed
-            else "All HA replicas are compatible and have unique identities."
-        ),
-        (
-            "Fix failing replica checks and ensure every replica ID is unique."
-            if failed
-            else None
-        ),
-    ))
-    if duplicates:
-        checks.append(_check(
-            "ha.replica_identity",
-            "fail",
-            "Two or more ready replicas report the same replica identity.",
-            "Set a unique EVERMATTER_WRITER_LEASE_REPLICA_ID on every replica.",
-        ))
-    if len(set(releases)) > 1:
-        checks.append(_check(
-            "ha.release_drift",
-            "warn",
-            f"Compatible replicas run different releases: {', '.join(sorted(set(releases)))}.",
-            "Finish the rolling deployment when convenient; exact release equality is not required.",
-        ))
-    elif releases:
-        checks.append(_check(
-            "ha.release_drift",
-            "pass",
-            f"All ready replicas run release {releases[0]}.",
         ))
     return checks
 
@@ -3802,22 +3599,6 @@ def _probe_get(url: str) -> tuple[int, object]:
     import httpx
 
     resp = httpx.get(url, timeout=5.0, follow_redirects=False)
-    try:
-        body: object = resp.json()
-    except Exception:  # noqa: BLE001 — non-JSON bodies are fine for probes
-        body = resp.text
-    return resp.status_code, body
-
-
-def _probe_get_authorized(url: str, token: str) -> tuple[int, object]:
-    """Authenticated GET with a short timeout; returns (status, parsed-JSON-or-text).
-
-    Module-level seam so tests fake the transport, mirroring `_probe_get`.
-    """
-    import httpx
-
-    headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
-    resp = httpx.get(url, headers=headers, timeout=5.0, follow_redirects=False)
     try:
         body: object = resp.json()
     except Exception:  # noqa: BLE001 — non-JSON bodies are fine for probes
@@ -3932,19 +3713,10 @@ def _check_ha_auth_probes(*, prefix: str = "ha.auth") -> list[DoctorCheck]:
 
 
 def _ha_auth_configured() -> bool:
-    """Whether this environment declares any part of a replica/HA topology."""
-    from .writer_lease import LeaseConfig
+    """Whether the service shares sign-in state through the coordinator, by the rule the service applies."""
+    from .remote_oauth_storage import configured_storage_url
 
-    try:
-        config = LeaseConfig.from_env()
-    except ValueError:
-        return True  # The environment checks report the invalid configuration.
-    if config.topology == "single-host":
-        return bool(os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip())
-    return any(
-        os.environ.get(key, "").strip()
-        for key in HA_AUTH_ENV_KEYS
-    )
+    return bool(configured_storage_url())
 
 
 def _check_probe_local(port: int = 8765) -> DoctorCheck:
@@ -4169,153 +3941,6 @@ def _check_remote_probes() -> list[DoctorCheck]:
                 "Set EVERMATTER_BASE_URL to the public HTTPS origin, e.g. https://kb.example.com.",
             ))
     return checks
-
-
-_REPLICA_ORIGIN_VARS = {
-    "DESKTOP_REPLICA_ID": "DESKTOP_ORIGIN",
-    "LAPTOP_REPLICA_ID": "LAPTOP_ORIGIN",
-}
-
-
-def _check_edge_ingress_worker_fronting(base_url: str, vault_id: str) -> DoctorCheck:
-    """Unauthenticated GET on a coordinator path must return the worker's 401
-    shape — proves the worker (not a tunnel-direct origin) fronts the apex for
-    coordinator paths (design.md Decision 3, check 1)."""
-    url = f"{base_url}/v1/vaults/{urllib.parse.quote(vault_id, safe='')}/lease"
-    try:
-        status, body = _probe_get(url)
-    except Exception as e:  # noqa: BLE001 - network diagnostic boundary
-        return _check(
-            "edge_ingress.worker_fronting",
-            "fail",
-            f"Could not reach {url}: {e}",
-            "Check DNS binding, tunnel ingress hostname, and worker route coverage for "
-            "the public apex.",
-        )
-    if status == 401 and isinstance(body, dict) and body.get("error") == "unauthorized":
-        return _check(
-            "edge_ingress.worker_fronting",
-            "pass",
-            "Public apex answers the worker's unauthenticated 401 shape on the "
-            "coordinator path.",
-        )
-    return _check(
-        "edge_ingress.worker_fronting",
-        "fail",
-        f"{url} answered status={status} body={body!r}, expected the worker's "
-        "401 {'error': 'unauthorized'} shape.",
-        "The public apex may be served tunnel-direct instead of by the HA worker. Check "
-        "DNS binding, tunnel ingress hostname, and worker route coverage.",
-    )
-
-
-def _check_edge_ingress_provenance(base_url: str, config: LeaseConfig) -> DoctorCheck:
-    """Authenticated GET /__version must succeed and its `deployed_vars` must not
-    have drifted from this origin's expectations (design.md Decision 3, check 2)."""
-    url = f"{base_url}/__version"
-    try:
-        status, body = _probe_get_authorized(url, config.token or "")
-    except Exception as e:  # noqa: BLE001 - network diagnostic boundary
-        return _check(
-            "edge_ingress.provenance",
-            "fail",
-            f"Could not reach {url}: {e}",
-            "Check DNS binding, tunnel ingress hostname, and worker route coverage for "
-            "the public apex.",
-        )
-    if status != 200 or not isinstance(body, dict) or not isinstance(body.get("deployed_vars"), dict):
-        return _check(
-            "edge_ingress.provenance",
-            "fail",
-            f"{url} answered status={status}, expected an authenticated 200 with a "
-            "deployed_vars payload.",
-            "The public apex may not be served by the HA worker beyond /v1/*. Check "
-            "DNS binding, tunnel ingress hostname, and worker route coverage.",
-        )
-    deployed_vars = body["deployed_vars"]
-    drift: list[str] = []
-    timeout_ms = deployed_vars.get("MCP_TOOL_TIMEOUT_MS")
-    if not isinstance(timeout_ms, (int, float)) or isinstance(timeout_ms, bool) or timeout_ms < 60000:
-        drift.append(f"MCP_TOOL_TIMEOUT_MS={timeout_ms!r} is below the 60000ms floor")
-    if not deployed_vars.get("REQUIRE_COORDINATION"):
-        drift.append("REQUIRE_COORDINATION is not truthy")
-    replica_id = config.replica_id or ""
-    replica_configured = any(
-        deployed_vars.get(replica_var) == replica_id and deployed_vars.get(origin_var)
-        for replica_var, origin_var in _REPLICA_ORIGIN_VARS.items()
-    )
-    if not replica_configured:
-        drift.append(
-            f"this origin's replica id {replica_id!r} is not present among the worker's "
-            "replica-id vars with an origin configured"
-        )
-    git_sha = body.get("git_sha")
-    if git_sha == "unlabeled":
-        drift.append("worker was deployed without a labeled git_sha")
-    if drift:
-        return _check(
-            "edge_ingress.provenance",
-            "warn",
-            f"Worker deploy provenance drift: {'; '.join(drift)}.",
-            "Redeploy the worker with the deploy helper and verify MCP_TOOL_TIMEOUT_MS, "
-            "REQUIRE_COORDINATION, and the replica-id/origin vars.",
-            details={"git_sha": git_sha, "deployed_vars": deployed_vars},
-        )
-    return _check(
-        "edge_ingress.provenance",
-        "pass",
-        f"Worker deploy provenance is current (git_sha={git_sha!r}).",
-        details={"git_sha": git_sha},
-    )
-
-
-def _check_edge_ingress_read_routing(base_url: str, config: LeaseConfig) -> DoctorCheck:
-    """Public /health/ready must agree with the coordinator's current lease holder —
-    proves holder-first read routing is intact (design.md Decision 3, check 3)."""
-    from .writer_lease import LeaseCoordinatorClient
-
-    url = f"{base_url}/health/ready"
-    try:
-        status, body = _probe_get(url)
-    except Exception as e:  # noqa: BLE001 - network diagnostic boundary
-        return _check(
-            "edge_ingress.read_routing",
-            "fail",
-            f"Could not reach {url}: {e}",
-            "Check DNS binding, tunnel ingress hostname, and worker route coverage for "
-            "the public apex.",
-        )
-    if not isinstance(body, dict):
-        return _check(
-            "edge_ingress.read_routing",
-            "fail",
-            f"{url} answered status={status} with a non-JSON body.",
-        )
-    reported_replica = body.get("replica_id")
-    try:
-        record = LeaseCoordinatorClient(config).status()
-    except OpError as e:
-        return _check(
-            "edge_ingress.read_routing",
-            "fail",
-            f"Could not confirm the coordinator's current lease holder: {e}",
-            "Check the writer-lease coordinator URL, credentials, and health.",
-        )
-    if reported_replica == record.holder:
-        return _check(
-            "edge_ingress.read_routing",
-            "pass",
-            f"Public /health/ready replica ({reported_replica!r}) matches the "
-            "coordinator's current lease holder.",
-        )
-    return _check(
-        "edge_ingress.read_routing",
-        "fail",
-        f"Public /health/ready reports replica {reported_replica!r}, but the "
-        f"coordinator's current lease holder is {record.holder!r}.",
-        "Investigate holder-first read routing at the HA edge worker.",
-        details={"reported_replica": reported_replica, "lease_holder": record.holder},
-    )
 
 
 def _check_latency() -> DoctorCheck:
@@ -4875,20 +4500,20 @@ def _check_legacy_tool_references() -> DoctorCheck:
     )
 
 
-def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
-    """Doctor's `edge-ingress` section (design.md Decision 3): verifies the public
-    apex is fronted by the HA edge worker rather than tunnel-direct. Skipped
-    entirely when writer-lease coordination is disabled; single-host probes only its coordinator."""
+def _check_writer_lease(*, probe: bool) -> list[DoctorCheck]:
+    """Doctor's writer-lease section: the lease settings and, with --probe, the local coordinator.
+
+    Skipped entirely when writer-lease coordination is not configured."""
     if not (os.environ.get("EVERMATTER_WRITER_LEASE_URL", "").strip()
             or os.environ.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip()):
         return []
-    from .writer_lease import LeaseConfig
+    from .writer_lease import LeaseConfig, LeaseCoordinatorClient
 
     try:
         config = LeaseConfig.from_env()
     except ValueError as e:
         return [_check(
-            "edge_ingress.config",
+            "writer_lease.config",
             "fail",
             str(e),
             "Fix the writer-lease environment configuration.",
@@ -4899,7 +4524,7 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
     checks: list[DoctorCheck] = []
     if config.ttl_seconds < 30:
         checks.append(_check(
-            "edge_ingress.lease_ttl",
+            "writer_lease.lease_ttl",
             "warn",
             f"EVERMATTER_WRITER_LEASE_TTL is {config.ttl_seconds:g}s, below the supported "
             "floor of 30s.",
@@ -4907,7 +4532,7 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
         ))
     else:
         checks.append(_check(
-            "edge_ingress.lease_ttl",
+            "writer_lease.lease_ttl",
             "pass",
             f"EVERMATTER_WRITER_LEASE_TTL is {config.ttl_seconds:g}s (>= 30s floor).",
         ))
@@ -4915,45 +4540,27 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
     if not probe:
         return checks
 
-    if config.topology == "single-host":
-        from .writer_lease import LeaseCoordinatorClient
-
-        client = LeaseCoordinatorClient(config)
-        try:
-            client.status()
-        except OpError as error:
-            checks.append(_check("writer_lease.coordinator", "fail", str(error),
-                                 "Check the local coordinator service and writer credential."))
-        else:
-            checks.append(_check("writer_lease.coordinator", "pass", "The local coordinator answers the lease status request."))
-        # A reachable coordinator can still leave writer authority unauthenticated.
-        try:
-            status = client.anonymous_status_code()
-        except OpError as error:
-            checks.append(_check("writer_lease.anonymous_rejected", "fail", str(error),
-                                 "Check the local coordinator before verifying anonymous rejection."))
-        else:
-            checks.append(_check(
-                "writer_lease.anonymous_rejected", "pass" if status == 401 else "fail",
-                "The local coordinator rejects anonymous lease status requests (HTTP 401)."
-                if status == 401 else f"The local coordinator returned HTTP {status} for anonymous lease status; expected HTTP 401.",
-                None if status == 401 else "Require the writer bearer credential on the local coordinator.",
-            ))
-        return checks
-
-    base_url = os.environ.get("EVERMATTER_BASE_URL", "").strip().rstrip("/")
-    if not base_url:
+    client = LeaseCoordinatorClient(config)
+    try:
+        client.status()
+    except OpError as error:
+        checks.append(_check("writer_lease.coordinator", "fail", str(error),
+                             "Check the local coordinator service and writer credential."))
+    else:
+        checks.append(_check("writer_lease.coordinator", "pass", "The local coordinator answers the lease status request."))
+    # A reachable coordinator can still leave writer authority unauthenticated.
+    try:
+        status = client.anonymous_status_code()
+    except OpError as error:
+        checks.append(_check("writer_lease.anonymous_rejected", "fail", str(error),
+                             "Check the local coordinator before verifying anonymous rejection."))
+    else:
         checks.append(_check(
-            "edge_ingress.base_url",
-            "fail",
-            "EVERMATTER_BASE_URL is not set; cannot probe the public ingress.",
-            "Set EVERMATTER_BASE_URL to the public HTTPS origin.",
+            "writer_lease.anonymous_rejected", "pass" if status == 401 else "fail",
+            "The local coordinator rejects anonymous lease status requests (HTTP 401)."
+            if status == 401 else f"The local coordinator returned HTTP {status} for anonymous lease status; expected HTTP 401.",
+            None if status == 401 else "Require the writer bearer credential on the local coordinator.",
         ))
-        return checks
-
-    checks.append(_check_edge_ingress_worker_fronting(base_url, config.vault_id or ""))
-    checks.append(_check_edge_ingress_provenance(base_url, config))
-    checks.append(_check_edge_ingress_read_routing(base_url, config))
     return checks
 
 
@@ -5032,7 +4639,6 @@ def doctor(
     vault: str | None = None,
     profile: Profile | None = None,
     probe: bool = False,
-    replica_urls: list[str] | tuple[str, ...] | None = None,
     canary_observes_another_service: bool = False,
 ) -> DoctorReport:
     profile = resolve_profile(profile)
@@ -5045,7 +4651,6 @@ def doctor(
         vault_check,
         profile=profile,
         probe=probe,
-        replica_urls=replica_urls,
         canary_observes_another_service=canary_observes_another_service,
     )
 
@@ -5053,7 +4658,7 @@ def doctor(
 # The resolved vault must cover the complete report, including nested census reads.
 @ownership_reader
 def _doctor_report(
-    vault_root, vault_check, *, profile, probe, replica_urls, canary_observes_another_service=False
+    vault_root, vault_check, *, profile, probe, canary_observes_another_service=False
 ):
     lock_parity = _check_editable_lock_parity(profile)
     checks: list[DoctorCheck] = [
@@ -5171,27 +4776,10 @@ def _doctor_report(
         if probe:
             if _ha_auth_configured():
                 checks.extend(_check_ha_auth_probes())
-            from .writer_lease import LeaseConfig
-
-            try:
-                config = LeaseConfig.from_env()
-            except ValueError:
-                pass  # The environment and coordinator sections expose this failure.
-            else:
-                if config.topology != "single-host":
-                    try:
-                        urls = _ha_replica_urls(replica_urls)
-                    except ValueError as exc:
-                        checks.append(_check(
-                            "ha.replica_urls", "fail", str(exc),
-                            "Pass credential-free replica origins such as https://replica.example.com.",
-                        ))
-                    else:
-                        checks.extend(_check_ha_probes(urls))
 
     # Not profile-gated: any profile can run with writer-lease coordination
-    # enabled, and the section self-skips when it is not (design.md Decision 3).
-    checks.extend(_check_edge_ingress(probe=probe))
+    # enabled, and the section self-skips when it is not.
+    checks.extend(_check_writer_lease(probe=probe))
     checks.append(_check_observability())
     checks.append(_check_latency())
     checks.append(_check_mcp_clients())

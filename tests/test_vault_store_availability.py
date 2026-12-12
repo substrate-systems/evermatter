@@ -66,12 +66,11 @@ def _enter_store_mode(vault):
     return vault
 
 
-def _coordinator(monkeypatch, url, topology=None):
+def _coordinator(monkeypatch, url):
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", url)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "test-vault")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "test-replica")
-    if topology is not None:
-        monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", topology)
 
 
 def _record_divergence(vault, key, value):
@@ -100,20 +99,10 @@ def test_a_store_mode_vault_with_no_coordinator_refuses_to_start(store_mode_vaul
     assert refused.value.code == admission.COORDINATION_REQUIRED
 
 
-def test_a_store_mode_vault_under_the_default_multi_host_topology_refuses_to_start(
-        store_mode_vault, monkeypatch):
-    """Defect: a coordinator with no topology lets writer authority move to a host that holds no pages."""
-    _coordinator(monkeypatch, "https://lease.example.test")
-    with pytest.raises(CollectionStoreError) as refused:
-        availability.require_servable(store_mode_vault)
-    assert refused.value.code == availability.MULTI_HOST
-    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in refused.value.reason
-
-
 def test_startup_on_a_build_with_store_mode_disabled_names_the_rollback(store_mode_vault, monkeypatch):
     """Defect: a build that cannot serve the store's pages starts and answers from stale Markdown."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED - {capability.VAULT_STORE_V1})
-    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799")
     with pytest.raises(CollectionStoreError) as refused:
         server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
     assert refused.value.code == availability.NOT_SERVED
@@ -134,7 +123,7 @@ def test_a_store_mode_vault_with_an_enrolled_governance_catalog_is_not_served(
         activation_state_digest=enrolled.activation_state_digest,
         now=now,
     )
-    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799")
 
     with pytest.raises(CollectionStoreError) as refused:
         server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
@@ -155,7 +144,7 @@ def test_a_store_mode_vault_whose_governance_store_is_newer_than_this_build_is_n
     governance_store.open_connection(store_mode_vault).close()
     with sqlite3.connect(governance_store.sidecar_path(store_mode_vault)) as newer:
         newer.execute("PRAGMA user_version=5")
-    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799")
 
     with pytest.raises(CollectionStoreError) as refused:
         server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
@@ -172,7 +161,7 @@ def test_a_store_mode_vault_whose_governance_store_stays_locked_is_not_served(st
     from evermatter.governance import store as governance_store
 
     governance_store.open_connection(store_mode_vault).close()
-    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799")
     writer = sqlite3.connect(governance_store.sidecar_path(store_mode_vault), isolation_level=None)
     try:
         # The store is in WAL mode, where readers pass a plain writer; exclusive locking mode keeps them out.
@@ -193,7 +182,7 @@ def test_the_cli_and_the_terminal_ui_refuse_the_vault_that_the_service_refuses(
     """Defect: the service refuses a store-mode vault that this build cannot serve, while a CLI command
     or a terminal UI session starts on the same vault and serves it."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED - {capability.VAULT_STORE_V1})
-    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799")
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(store_mode_vault))
     if entry == "cli":
         assert cli.main(["bootstrap", "--json"]) == 1
@@ -247,7 +236,7 @@ def test_a_store_mode_vault_that_an_earlier_store_schema_wrote_starts_and_serves
                     (owned.rel, digest, len(body), mtime_ns),
                 )
         state_migration.record_vault_store_compatibility(vault, authority_check=lambda: True, active=True)
-    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799")
 
     started = server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
 
@@ -517,7 +506,7 @@ def test_a_subcommand_that_touches_pages_refuses_a_store_mode_vault_even_where_t
         store_mode_vault, monkeypatch, tmp_path, capsys, name):
     """Defect: a CLI subcommand that the dispatcher routes before the registry path reads or rewrites the
     Markdown, projections or file-mode indexes of a vault whose pages the released build serves."""
-    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799")
     availability.require_servable(store_mode_vault)
     if name == "warm":
         monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)  # `warm` skips the vault it has no model for
@@ -556,7 +545,7 @@ def test_the_store_route_and_a_fresh_vault_still_run_beside_the_fence(
         store_mode_vault, monkeypatch, tmp_path, capsys):
     """Defect: a fence that is too wide leaves the owner no command to read or leave store mode, or refuses a
     command that creates its vault, which a missing vault does not put in store mode."""
-    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+    _coordinator(monkeypatch, "http://127.0.0.1:8799")
 
     assert cli._dispatch_main(["store-mode", "status", "--vault", str(store_mode_vault)]) == 0
     assert json.loads(capsys.readouterr().out)["mode"] == "store"
