@@ -587,6 +587,69 @@ def test_the_compact_reply_keeps_the_records_blocks():
     assert compact["records"] == block and compact["subject_records"] == block
 
 
+def test_the_compact_reply_keeps_the_agenda_with_its_unchecked_states():
+    """A dropped agenda, or one stripped of its warming collections, would read as an empty day."""
+    block = {"available": True, "day": "2026-12-11 in Europe/Athens", "counts": {"today": 0},
+             "unchecked": {"warming": ["Visits"]}}
+    packet = _packet(agenda=block)
+    recall_summary.attach(packet)
+    compact = recall_summary.project(packet)
+    assert compact["agenda"] == block
+    assert "Agenda for 2026-12-11 in Europe/Athens" in compact["user_summary"]
+    assert "warming Visits" in compact["user_summary"]
+
+
+def test_limits_do_not_call_a_plan_unread_when_the_agenda_read_it():
+    """Limits that call a plan unread beside its agenda items, or drop the route to its undated items, mislead the agent."""
+    lead = {"kind": "collection", "collection_profile": "planning", "title": "Campsite bookings", "ref": "c1",
+            "collection_read_tool": "query_plan_items"}
+    unread = {"turn_slice": {"items": [lead]}}
+    recall_summary.attach(unread)
+    assert any("Campsite bookings" in limit for limit in unread["limits"])
+
+    covered = {"turn_slice": {"items": [lead]}, "agenda": {"available": True, "counts": {}, "plans": ["Campsite bookings"]}}
+    recall_summary.attach(covered)
+    assert not any("Planning items were not read" in limit for limit in covered.get("limits", []))
+    # The agenda lists only dated and waiting items, so the route to the plan's other items stays.
+    assert any("only the dated and waiting items of Campsite bookings" in limit and "query_plan_items" in limit
+               for limit in covered["limits"])
+
+    # A count has no membership, so an agent must check the named plan directly.
+    floor = {"turn_slice": {"items": [lead]}, "agenda": {"counts": {"today": 1}, "plans": 1}}
+    recall_summary.attach(floor)
+    assert any("Agenda coverage for Campsite bookings is unclear" in limit and "query_plan_items" in limit
+               for limit in floor["limits"])
+
+    # A warming collection does not identify which of the reached collections contributed to the count.
+    second = {**lead, "title": "Garden jobs", "ref": "c2"}
+    partly = {"turn_slice": {"items": [lead, second]},
+              "agenda": {"counts": {"today": 1}, "plans": 1, "unchecked": {"warming": 1}}}
+    recall_summary.attach(partly)
+    assert any("Agenda coverage for Campsite bookings and Garden jobs is unclear" in limit for limit in partly["limits"])
+
+
+def test_limits_keep_the_query_route_when_the_agenda_names_no_read_plan():
+    """A packet with no plan identities cannot claim which of the reached plans it read."""
+    lead = {"kind": "collection", "collection_profile": "planning", "title": "Campsite bookings", "ref": "c1",
+            "collection_read_tool": "query_plan_items"}
+    warming = {"turn_slice": {"items": [lead]},
+               "agenda": {"available": True, "counts": {"today": 0},
+                          "unchecked": {"warming": ["Campsite bookings (indexing its dates after an upgrade or restore)"]}}}
+    recall_summary.attach(warming)
+    assert any("Agenda coverage for Campsite bookings is unclear" in limit and "query_plan_items" in limit
+               for limit in warming["limits"])
+    assert not any("only the dated and waiting items" in limit for limit in warming["limits"])
+
+
+def test_a_recall_that_abstained_still_says_what_the_day_holds():
+    """An agent repeating only "memory did not search" would tell the person nothing about a day the agenda read."""
+    packet = _packet(abstained=True, abstention={"reason": "unresolved"},
+                     agenda={"available": True, "counts": {"today": 2, "overdue": 1}})
+    recall_summary.attach(packet)
+    assert packet["user_summary"].startswith("Memory did not search")
+    assert "2 today" in packet["user_summary"] and "1 overdue" in packet["user_summary"]
+
+
 def test_expand_round_trips_scalar_and_none_blocks():
     packet = _packet(positions=None, stance="paused")
     recall_summary.attach(packet)

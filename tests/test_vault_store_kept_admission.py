@@ -893,6 +893,8 @@ def test_the_service_read_beside_its_store_thread_serves_the_view_decisions_an_e
     # A newly opened store derives its scope rows in batches whose transactions name no collection, so each batch
     # drops every kept decision until the pass is done. The pass stays idle here.
     monkeypatch.setattr(runtime.StoreServer, "_scopes_tick", lambda server: runtime.SCOPES_IDLE_SECONDS)
+    # An adopted collection with rows builds its date index the same way, one committed batch at a time; it stays idle too.
+    monkeypatch.setattr(runtime.StoreServer, "_backfill_tick", lambda server: runtime.IMPORT_IDLE_SECONDS)
     with store_thread(stored):
         server = runtime._server(stored)
         reads = []

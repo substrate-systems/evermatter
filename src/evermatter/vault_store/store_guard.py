@@ -132,6 +132,7 @@ REGISTRY: dict[str, Mapped | Excluded] = {
         "query_cursor_state", "query_projection_mappings", "rollup_buckets", "rollup_definitions", "rollup_members",
         "field_spans", "field_span_state", "timeline_points", "typed_encoding_mappings", "typed_field_epochs",
         "typed_value_formats", "version_effective", "version_identity", "version_source_bindings",
+        "item_dates", "item_date_state",
     ),
 }
 

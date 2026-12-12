@@ -338,11 +338,13 @@ def admission_identity(root: Path, who: RequestPrincipal, compiled: policy.Polic
     return (current.denied_scopes(who), current.revision, assignment)
 
 
-def unrestricted(root: Path, who: RequestPrincipal) -> bool:
+def unrestricted(root: Path, who: RequestPrincipal, *, report_unreadable: bool = False) -> bool:
     try:
         current = snapshot(root)
         return current is None or not current.denied_scopes(who)
     except BoundaryUnavailable:
+        if report_unreadable:
+            raise
         return False
 
 

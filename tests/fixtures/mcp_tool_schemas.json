@@ -96,7 +96,7 @@
     }
   },
   "add_plan_item": {
-    "description": "Add an item to a plan the person owns.",
+    "description": "Add an item to a plan the person owns. A day or period sets window_start and window_end.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -613,7 +613,7 @@
     }
   },
   "edit_plan_item": {
-    "description": "Change one plan item, or move it to a new status with `status`.",
+    "description": "Change one plan item, or move it to a new status with `status`. A day or period goes in window_start and window_end.",
     "inputSchema": {
       "properties": {
         "collection": {

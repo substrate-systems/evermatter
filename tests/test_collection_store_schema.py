@@ -65,6 +65,8 @@ EXPECTED_TABLES = {
     "timeline_points",
     "field_span_state",
     "field_spans",
+    "item_dates",
+    "item_date_state",
     "store_mode",
     "store_mode_objects",
     "store_pages",

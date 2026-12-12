@@ -1212,6 +1212,16 @@ schema-23 store. Back up the store with the release that you run now before
 you upgrade. To go back, restore that backup, which loses later writes, or roll
 forward.
 
+Schema 24 adds the dated-row index that recall reads for the owner's agenda. It
+adds two derived tables: one holds the start, finish and due value and the status
+of each plan item and of each row in a collection that declares `dated`, and one
+holds the build state of each collection. The upgrade seeds a warming state for
+each collection that needs the index, and the serving store builds it in
+batches. It rewrites no existing row. A replica copies the index empty, so it
+builds again on first use. Every earlier release refuses a schema-24 store. Back
+up the store with the release that you run now before you upgrade. To go back,
+restore that backup, which loses later writes, or roll forward.
+
 If an earlier release refuses at startup with `STATE_MIGRATION_MANIFEST_INVALID`
 or `STATE_COMPATIBILITY_UNSUPPORTED` after a rollback, the vault holds state
 that the release cannot use. Roll forward to a release that supports it.

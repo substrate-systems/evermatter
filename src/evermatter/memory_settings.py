@@ -14,6 +14,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from . import time_zone_setting
 from .cli_ops import OpError
 
 #: The closed set of involvement levels and the one plain sentence each means.
@@ -81,7 +82,7 @@ _FOLLOWS: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed envelope prove
 }
 
 #: The setting names `change` and `reset` accept.
-SETTING_NAMES: tuple[str, ...] = ("involvement", "notices", *_ENVELOPE_SETTINGS)
+SETTING_NAMES: tuple[str, ...] = ("involvement", "notices", *_ENVELOPE_SETTINGS, time_zone_setting.SETTING)
 
 _REVISION = re.compile(r"(?:missing|[0-9a-f]{64})\Z")
 
@@ -131,6 +132,7 @@ def _fingerprint(vault_root: Path) -> str:
     values = {
         "involvement": {name: levels[name]["level"] for name in CONTEXTS},
         "notices": notices,
+        time_zone_setting.SETTING: time_zone_setting.current(vault_root).name,
     }
     for name, (klass, _meaning) in _ENVELOPE_SETTINGS.items():
         values[name] = classes[klass]["disposition"]
@@ -265,6 +267,20 @@ def _settings_view(vault_root: Path, applied: str) -> list[dict[str, Any]]:
                 "applies": "every context",
             }
         )
+    zone = time_zone_setting.current(vault_root)
+    view.append(
+        {
+            "name": time_zone_setting.SETTING,
+            "value": zone.name,
+            "meaning": (
+                f"Evermatter reads the agenda's days in {zone.name}."
+                if zone.name
+                else f"Evermatter reads the agenda's days by the UTC date, because {zone.why}."
+            ),
+            "choices": "any zone name from the IANA time zone database, such as Europe/Athens",
+            "applies": "every context",
+        }
+    )
     return view
 
 
@@ -456,6 +472,8 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                         "INVALID_SETTINGS_ARGUMENTS",
                         f"a notice family is one of {sorted(NOTICE_MEANING)}.",
                     )
+        elif name == time_zone_setting.SETTING:
+            time_zone_setting.validate(value)
         elif name in _ENVELOPE_SETTINGS:
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             if value not in envelope.RANGES[klass]:
@@ -487,6 +505,8 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                         "INVALID_SETTINGS_ARGUMENTS",
                         f"the notice change was refused ({str(error).split(':', 1)[0]}).",
                     ) from error
+        elif name == time_zone_setting.SETTING:
+            time_zone_setting.set_zone(vault_root, value)
         else:
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             try:
@@ -510,7 +530,7 @@ def _apply_reset(vault_root: Path, reset: list[Any], context: str | None, why: s
                     "resetting involvement returns a context to its default; "
                     "say which context with `context`.",
                 )
-        elif name not in ("notices", *_ENVELOPE_SETTINGS):
+        elif name not in ("notices", time_zone_setting.SETTING, *_ENVELOPE_SETTINGS):
             raise OpError(
                 "INVALID_SETTINGS_ARGUMENTS",
                 f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
@@ -539,6 +559,8 @@ def _apply_reset(vault_root: Path, reset: list[Any], context: str | None, why: s
                             "INVALID_SETTINGS_ARGUMENTS",
                             f"the notice reset was refused ({str(error).split(':', 1)[0]}).",
                         ) from error
+        elif name == time_zone_setting.SETTING:
+            time_zone_setting.reset(vault_root)
         else:
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             try:
@@ -656,7 +678,8 @@ def _prior_values(vault_root: Path, applied: str) -> dict[str, Any]:
         )
     except Exception:  # noqa: BLE001
         notices = {}
-    prior = {"involvement": level, "notices": notices}
+    prior = {"involvement": level, "notices": notices,
+             time_zone_setting.SETTING: time_zone_setting.current(vault_root).name}
     for name, (klass, _meanings) in _ENVELOPE_SETTINGS.items():
         prior[name] = (classes.get(klass) or {}).get("disposition")
     return prior

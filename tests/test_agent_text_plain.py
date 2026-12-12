@@ -22,7 +22,7 @@ import re
 import typing
 from typing import Any, Mapping
 
-from evermatter import public_surface, public_tools, read_next_action
+from evermatter import planning, public_surface, public_tools, read_next_action
 from evermatter import server as server_module
 from evermatter._hooks import evermatter_retrieve_nudge as nudge
 
@@ -109,6 +109,9 @@ def _tool_allowed(name: str, wire: public_tools.WireTool, commands) -> set[str]:
     allowed.update(public_surface.DOORS.values())
     allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
     allowed.update(REPLY_CONTRACT_KEYS)
+    if any(route.command == "plan_memory" for route in wire.routes):
+        # A plan write that sets a window field adds both to the plan's item schema, so they resolve on every plan tool.
+        allowed.update(planning.WINDOW_FIELDS)
     # Door operations resolve on every surface: any agent may call them through a door.
     for ops in commands["surface"].doors.values():
         allowed.update(ops)

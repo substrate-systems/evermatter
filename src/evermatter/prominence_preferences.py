@@ -6,16 +6,13 @@ import hashlib
 import json
 import os
 import re
-import stat
-import tempfile
 import uuid
 from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from . import prominence, state_paths
+from . import owner_state_files, prominence
 from .cli_ops import OpError
-from .governance import principal as principal_module
 
 _DIRECTORY = "prominence-preferences"
 #: Schema 1 held one identity-wide level. Schema 2 keeps that value and adds at
@@ -29,28 +26,13 @@ _LOCK_TIMEOUT = 5
 _REVISION = re.compile(r"(?:missing|[0-9a-f]{64})\Z")
 
 
-def _identity() -> str:
-    current = principal_module.effective_principal()
-    audience = str(current.audience_id or "").strip()
-    if not current.resolved or not audience or audience.startswith("\x00"):
-        raise OpError("PREFERENCE_IDENTITY_REQUIRED", "a verified principal is required")
-    return audience
+_identity = owner_state_files.identity
 
 
 def _preference_path(vault_root: Path, audience: str, *, create: bool = False) -> Path:
-    state_root = (
-        state_paths.ensure_vault_state_dir(vault_root)
-        if create
-        else state_paths.vault_state_dir(vault_root)
+    return owner_state_files.path(
+        vault_root, _DIRECTORY, audience, unavailable="preference state is unavailable", create=create
     )
-    directory = state_root / _DIRECTORY
-    if os.path.lexists(directory) and (directory.is_symlink() or not directory.is_dir()):
-        raise OpError("PREFERENCE_STATE_UNAVAILABLE", "preference state is unavailable")
-    if create:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(directory, stat.S_IRWXU)
-    digest = hashlib.sha256(audience.encode("utf-8")).hexdigest()
-    return directory / f"{digest}.json"
 
 
 def _unavailable() -> OpError:
@@ -147,19 +129,7 @@ def _write(path: Path, value: str | None, contexts: dict[str, str], change_id: s
         },
         separators=(",", ":"),
     )
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except Exception:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
+    owner_state_files.write(path, payload)
 
 
 def _require_revision(expected_revision: object) -> None:

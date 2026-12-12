@@ -213,7 +213,8 @@ def test_the_first_requests_map_does_not_pay_for_the_capture_rules_text(vault: P
     _world(vault, with_w=False)
     _built(vault).close()
     served = _activate(vault, turn="", max_chars=6000)
-    monkeypatch.setattr(prominence, "_CAPTURE_RULES", "More guidance. " * 200)
+    # Sized from the served text, so the heavier rules stay several times longer as the real rules grow.
+    monkeypatch.setattr(prominence, "_CAPTURE_RULES", "More guidance. " * len(served["capture_policy"]["rules"]))
 
     heavier = _activate(vault, turn="", max_chars=6000)
 

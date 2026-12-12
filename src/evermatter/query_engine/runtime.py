@@ -432,19 +432,23 @@ class ReadSession:
             raise QueryError("QUERY_FIELD_UNAVAILABLE")
         return selection
 
-    def selected_values(self, row_id, layout, fields, *, max_bytes, check):
-        """Selected top-level values of one admitted row under either encoding."""
+    def _selected_json_values(self, row_id, selection, *, max_bytes, check):
+        """Read a blob for a row whose collection the caller already established in this snapshot."""
         from .selected_values import read_selected_tree
 
+        # A blob handle needs the base table; ``items`` is a view, and the admitted row is current.
+        with self.connection.blobopen("item_rows", "values_json", row_id, readonly=True) as blob:
+            return read_selected_tree(blob, selection, max_bytes=max_bytes, check=check)
+
+    def selected_values(self, row_id, layout, fields, *, max_bytes, check):
+        """Selected top-level values of one admitted row under either encoding."""
         cid = layout.collection_id if layout is not None else self.connection.execute(
             "SELECT collection_id FROM items WHERE row_id=?", (row_id,)).fetchone()[0]
         fields = frozenset(fields)
         selection = self._selected_fields(cid, fields)
 
         if layout is None:
-            # A blob handle needs the base table; ``items`` is a view, and the admitted row is current.
-            with self.connection.blobopen("item_rows", "values_json", row_id, readonly=True) as blob:
-                return read_selected_tree(blob, selection, max_bytes=max_bytes, check=check)
+            return self._selected_json_values(row_id, selection, max_bytes=max_bytes, check=check)
         check()
         try:
             values = typed_storage.selected_current_values(self.connection, layout, row_id, selection,

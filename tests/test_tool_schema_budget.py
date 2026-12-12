@@ -149,14 +149,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
 # `save_source.options` names `link` (add-link-capture-local-file), so an agent that holds the person's own media
 # file can attach its provider record; the total and the save_source ceiling round the merged wire up to 10.
-# The domain pack operations share the existing read and write doors (add-domain-packs).
-# Discovery measures 38,010 B including the cursor for held pack reviews.
-TOTAL_BUDGET = 38_010
+# `add_plan_item` and `edit_plan_item` name window_start and window_end for a day or period, so the recall agenda can
+# list it (carry-dated-agenda-in-recall); the total and both ceilings round the measured wire up to 10.
+# Domain packs share the read and write tools. With the held review cursor, discovery measures 38,113 bytes.
+TOTAL_BUDGET = 38_120
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1980,
-    "add_plan_item": 500,
+    "add_plan_item": 550,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 1580,
@@ -167,7 +168,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
     "edit_note": 3760,
-    "edit_plan_item": 750,
+    "edit_plan_item": 780,
     "edit_record": 1040,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25

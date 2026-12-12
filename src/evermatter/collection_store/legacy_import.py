@@ -20,6 +20,7 @@ from .. import structured_collections as collections
 from . import (
     authority,
     chain,
+    date_index,
     governance,
     legacy_originals,
     log_view,
@@ -713,6 +714,8 @@ def assemble(conn, material, check):
         check()
         legacy_originals.put(conn, cid, kind, identity, path, raw, (envelope["transition_id"], checkpoint_hash))
     reference_index.seed_missing(conn)
+    # The imported plan or dated collection warms and builds its date index, as the reference index does.
+    date_index.seed_missing(conn)
     return LegacyImportResult(cid, len(material.items), len(material.envelopes) - 1, checkpoint,
                               envelope["transition_id"], checkpoint_hash, material.digest(check))
 
