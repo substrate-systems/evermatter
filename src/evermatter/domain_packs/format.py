@@ -42,7 +42,7 @@ MAX_PARTS = 64
 #: Each skill is one governed page write at install, enable and disable, and a write costs seconds; more skills than this are a second pack.
 MAX_SKILL_PARTS = 12
 #: A skill's frontmatter is a name, a description and a few fields: the page writer re-reads its bytes dozens of times per status write.
-MAX_SKILL_FRONTMATTER_BYTES = 16 * 1024
+MAX_SKILL_FRONTMATTER_BYTES = 4 * 1024
 MAX_PART_BYTES = 256 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024  # a pack is text; the YAML gate costs about a second per 256 KiB, and a route may read a pack more than once
 MAX_ENTRIES = 256
@@ -261,9 +261,13 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     _check_files(files, headers)
     parts = tuple(_read_part(header, files) for header in headers)
     _check_vocabulary_totals(parts)
+    links = sum(part.text.count("[[") for part in parts)
+    if links > yaml_text.MAX_LINK_OPENINGS_PER_PACK:
+        # Each link resolves through the vault's alias lookup at about 3 ms, in preview and again at install.
+        raise PackError("PACK_TOO_LARGE", f"the pack has {links} links; the limit is {yaml_text.MAX_LINK_OPENINGS_PER_PACK}.", "Link fewer pages in the pack.", key="parts")
     skills = sum(1 for part in parts if part.kind == KIND_SKILL)
     if skills > MAX_SKILL_PARTS:
-        raise PackError("PACK_TOO_LARGE", f"the pack has {skills} skills; the limit is {MAX_SKILL_PARTS}.", "Split the pack so that each holds fewer skills.", key="parts")
+        raise PackError("PACK_TOO_LARGE", f"the pack has {skills} skills; the limit is {MAX_SKILL_PARTS}.", "Merge workflows into fewer skills, or leave some out; format 1 holds at most that many skills.", key="parts")
     entries: dict[tuple[str | None, str], str] = {}
     for part in parts:
         for key in part.entries:

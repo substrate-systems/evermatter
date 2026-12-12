@@ -24,4 +24,4 @@ class PackError(ValueError):
 
 
 #: Said by every refusal of an unfinished install or upgrade: a rerun cannot finish what only the commit refuses.
-WAY_OUT = " If a rerun cannot finish it, call pack.disable to drop the unfinished operation."
+WAY_OUT = " If a rerun cannot finish it, call pack.disable to settle the unfinished operation."

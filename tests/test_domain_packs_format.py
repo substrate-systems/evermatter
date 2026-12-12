@@ -567,3 +567,10 @@ def test_a_pack_with_more_skills_than_the_limit_is_refused(monkeypatch):
     monkeypatch.setattr(pack_format, "MAX_SKILL_PARTS", 0)
 
     assert refused(files_of()).code == "PACK_TOO_LARGE"
+
+
+def test_a_pack_with_more_links_than_the_limit_is_refused(monkeypatch):
+    # Each link resolves through the vault's alias lookup at preview and again at install.
+    monkeypatch.setattr(yaml_text, "MAX_LINK_OPENINGS_PER_PACK", 0)
+
+    assert refused(files_of()).code == "PACK_TOO_LARGE"

@@ -196,7 +196,7 @@ capabilities:
 - A collection part is a manifest without rows, system-written keys or a `storage` block. A skill part is a `SKILL.md` page. A vocabulary part holds only `upsert` entries for one registry.
 - A part refers to another part of the pack as `@<part id>`, for example `references: {collection: '@books'}` or `capture: {method: '@reading'}`. Install replaces each symbol with the identity or path that it creates.
 - A capability is text for people and agents: what the pack can use, which skills use it, and what happens without it. Evermatter connects nothing.
-- A pack holds at most 64 parts, 256 KiB a part, 4 MiB in all and 256 zip entries.
+- A pack holds at most 64 parts, 12 of them skills, 256 KiB a part, 1 MiB in all, 256 zip entries and 200 links. A skill's frontmatter is at most 4 KiB, and no value holds a tab. A frontmatter or manifest holds at most 3,000 YAML values, and `pack.yaml` or a vocabulary part 8,000.
 
 ## What a domain pack needs
 

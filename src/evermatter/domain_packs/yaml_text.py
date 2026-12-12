@@ -116,6 +116,7 @@ _HIDDEN = re.compile("[\ufeff\U000e0000-\U000e007f\u061c\u200e\u200f\u202a-\u202
 # code-span mask backtracks over a run of backticks, and both YAML parsers recurse once per level of nesting. Each is bounded by shape.
 MAX_LINK_OPENINGS_PER_LINE = 10
 MAX_LINK_OPENINGS_PER_PART = 200
+MAX_LINK_OPENINGS_PER_PACK = 200
 MAX_LINK_LINE = 8000
 MAX_BACKTICK_RUN = 32
 MAX_FLOW_DEPTH = 32

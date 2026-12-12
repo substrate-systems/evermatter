@@ -52,7 +52,8 @@ def require_upgradable(entry: record_mod.PackRecord | None, pack: Pack) -> None:
         return
     if not is_higher(pack.version, entry.version):
         raise PackError("PACK_VERSION_NOT_HIGHER", f"the vault holds {pack.id} {entry.version}, and this source is {pack.version}, which is not higher.",
-                        f"Use a source of a version higher than {entry.version}. pack.install resolves the held parts of {entry.version}.",
+                        f"Use a source of a version higher than {entry.version}. "
+                        + ("The pack is not complete, so only a higher version completes it." if entry.dropped else f"pack.install resolves the held parts of {entry.version}."),
                         installed=entry.version, source=pack.version)
 
 

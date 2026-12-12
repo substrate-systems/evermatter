@@ -50,7 +50,7 @@ A symbol `@<part id>` SHALL name a part of a fitting kind. A manifest field that
 
 ### Requirement: A pack holds only its parts, within bounds
 
-A pack SHALL hold no rows, no `SKILL.md` outside a skill part, no nested archives and no file that its parts do not name, except a `README.md`. A pack SHALL hold at most 64 parts, 256 KiB per part file and 1 MiB in all, and a zip SHALL hold at most 256 entries. A zip SHALL pass the shared archive checks for member names, symbolic links and bounded extraction before any entry is read.
+A pack SHALL hold no rows, no `SKILL.md` outside a skill part, no nested archives and no file that its parts do not name, except a `README.md`. A pack SHALL hold at most 64 parts, of which at most 12 skills, 256 KiB per part file, 1 MiB in all and 200 links, and a zip SHALL hold at most 256 entries. A zip SHALL pass the shared archive checks for member names, symbolic links and bounded extraction before any entry is read.
 
 A `README.md` SHALL be UTF-8 text without binary control characters.
 
@@ -61,6 +61,14 @@ A `README.md` SHALL be UTF-8 text without binary control characters.
 #### Scenario: A pack with rows is refused
 - **WHEN** a collection part's file holds item rows
 - **THEN** preview refuses and says that a pack carries manifests without rows
+
+### Requirement: A skill's frontmatter is short and holds no tab
+
+A skill part's frontmatter SHALL be at most 4 KiB, and no frontmatter value of a pack SHALL hold a tab, because the page writer re-reads a page's frontmatter many times per status write and reads a tab through its slowest parser.
+
+#### Scenario: A long skill frontmatter is refused
+- **WHEN** a skill part's frontmatter is longer than 4 KiB
+- **THEN** preview refuses the part and tells the author to move the instructions into the body
 
 ### Requirement: A capability is declared text
 
