@@ -1,4 +1,4 @@
 ---
-title: Reminders on your computer follow the involvement level you saved
+title: Reminders follow your saved level
 ---
-When your assistant's reminders run in MCP activation mode, they now follow the involvement level you saved in Evermatter instead of your computer's own setting.
+Your assistant's reminders on your computer now follow the involvement level you saved in Evermatter, instead of a separate setting on that computer.

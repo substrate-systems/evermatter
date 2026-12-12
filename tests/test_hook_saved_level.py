@@ -306,3 +306,19 @@ def test_a_stored_level_no_fetch_has_renewed_for_a_day_stops_outranking_the_conf
     )
 
     assert _both_levels(env) == ("light", "light")
+
+
+def test_the_first_prompt_after_a_saved_off_expired_injects_nothing_when_the_fetch_says_off_again(tmp_path):
+    """A day away expires the stored `off`; the fetch that renews it must silence that same prompt, not the next."""
+    env = _env(tmp_path)
+    stale = int(time.time()) - checkpoint.HOOK_CADENCE_MAX_AGE_SECONDS - 60
+    checkpoint.write_nudge_file(
+        checkpoint.hook_cadence_path(tmp_path / "state"),
+        json.dumps({"level": "off", "source": SAVED, "received_at": stale}).encode(),
+    )
+    with _Service([_carried("off")]) as service:
+        env = _env(tmp_path, service.port)
+        assert _prompt(env) == ""
+
+    assert len(service.requests) == 1
+    assert _both_levels(env) == ("off", "off")

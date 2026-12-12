@@ -5198,6 +5198,10 @@ def _prompt_context(data: dict) -> str:
         # The agent still decides what to recall for the turn. What the hook adds is the turn-independent
         # session context that changed, which costs one cheap empty-turn call and no user text.
         fetched = _fetch_context(session_id, data, "", session_only=True)
+        if _PROMINENCE_PRESETS[_prominence()] is None:
+            # The fetch just stored `off` after the level was chosen from an expired record or the
+            # config file; the person's saved `off` binds this prompt, not only the next one.
+            return ""
         lane, session, policy_text = "mcp", fetched.session, fetched.policy_text
         additional_context = _mcp_activation_context()
         if fetched.block:
