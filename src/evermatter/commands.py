@@ -17481,12 +17481,20 @@ def _note_generic_lines(
     Decided only for a note whose commit judges each of those bullets as new: a type that is not an entity, saved
     live, and a body with no relation line elsewhere, so the count is the commit's.
     """
+    from .vocabulary import instances
+
     arguments = _arguments_with_defaults(op_remember, arguments)
     try:
+        # The commit judges a note in its own instance, chosen by project or folder, and a private instance's saved
+        # alias can shadow the generic spelling. This reads only the public instance, so a vault that assigns any
+        # private instance leaves the judgment to the commit: a call-time refusal never refuses what it accepts.
+        configured = instances.configuration(vault_root)
+        if configured is not None and configured["private"]:
+            return None
         if not _live_note_type(vault_root, arguments.get("note_type"), arguments.get("status")):
             return None
         registry = relation_registry_module.load_admitted(vault_root) or relation_registry_module.core_registry()
-    except Exception:  # noqa: BLE001 - a type or registry that cannot be read is the commit's to judge
+    except Exception:  # noqa: BLE001 - a type, assignment or registry that cannot be read is the commit's to judge
         return None
     refusal = relation_barrier_module.generic_lines_refusal(registry, lines, writer=note_module.WRITER)
     if refusal is None:

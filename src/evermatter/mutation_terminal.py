@@ -2640,6 +2640,49 @@ def written_paths(result: Mapping[str, Any]) -> list[str]:
 _MAX_HELD_PATHS = 8
 
 
+def _held_sentence(holds: Sequence[Any]) -> str:
+    """The blocker sentence of a held save: what differs, then each choice the holds offer now and what it does.
+
+    The resolution decides whether this save survives, so the sentence names only the choices that the store
+    still offers (keep-mine closes once a later save moves the page) and says what each does for the hold's
+    kind, spelled for the serving surface.
+    """
+    from . import held_operation
+    from .vault_store import held, projector
+
+    one = len(holds) == 1
+    kinds = {hold.kind for hold in holds}
+    verb = "deleted" if kinds == {projector.HELD_DELETE} else "changed" if kinds == {projector.HELD_EDIT} else (
+        "changed or deleted")
+    sentence = (
+        f"The page file was {verb} outside Evermatter, so the file and the save differ" if one else
+        f"{len(holds)} page files were {verb} outside Evermatter, so those files and the save differ"
+    )
+    files = "file" if one else "files"
+    clauses = []
+    for choice in (held.KEEP_STORE, held.KEEP_MINE):
+        offering = [hold for hold in holds if choice in hold.choices]
+        if not offering:
+            continue
+        if choice == held.KEEP_STORE:
+            does = f"which keeps this save and writes it to the {files}"
+        else:
+            mine = {hold.kind for hold in offering}
+            does = (
+                "which deletes the page, and this save with it" if mine == {projector.HELD_DELETE} and one else
+                "which deletes the pages, and this save with them" if mine == {projector.HELD_DELETE} else
+                f"which replaces this save with the {files}" if mine == {projector.HELD_EDIT} else
+                "which replaces this save with each changed file and deletes each page whose file was deleted"
+            )
+        part = f"for {len(offering)} of them, " if len(offering) < len(holds) else ""
+        clauses.append(f"{part}{choice}, {does}")
+    if not clauses:
+        # Only a held binary offers no choice here.
+        return f"{sentence}. {held.BINARY_BLOCK.removesuffix('.')}"
+    resolve = capabilities.active_call_text("maintain_memory", {"mode": held_operation.RESOLVE_MODE})
+    return f"{sentence} until a person picks {', or '.join(clauses)}, through {resolve}"
+
+
 def projection_report(vault_root: Path, paths: Sequence[str]) -> tuple[dict[str, Any] | None, str | None]:
     """The `projection` diagnostic of a save's `paths` and the blocker sentence for `user_summary`.
 
@@ -2647,8 +2690,7 @@ def projection_report(vault_root: Path, paths: Sequence[str]) -> tuple[dict[str,
     stand then. Both are None in a file-mode vault, where the files are the store. Only a hold adds a
     sentence for the person; a wait is sync state, which `NARRATION_RULE` keeps to the diagnostics.
     """
-    from . import held_operation
-    from .vault_store import held, projector
+    from .vault_store import projector
 
     found = projector.projection_of(vault_root, list(paths)) if paths else None
     if found is None:
@@ -2665,20 +2707,8 @@ def projection_report(vault_root: Path, paths: Sequence[str]) -> tuple[dict[str,
         else:
             report["note"] = "The page file has not caught up yet."
     elif found.state == projector.HELD:
-        report["held"] = list(found.held[:_MAX_HELD_PATHS])
-        # The resolution decides whether this save survives: keep-mine makes the person's file the stored
-        # page and so drops the save, so the sentence names both choices, what each keeps and where to pick,
-        # spelled for the serving surface.
-        resolve = capabilities.active_call_text("maintain_memory", {"mode": held_operation.RESOLVE_MODE})
-        blocker = (
-            "The page file was changed outside Evermatter, so the file and the save differ until a person "
-            if len(found.held) == 1 else
-            f"{len(found.held)} page files were changed outside Evermatter, so those files and the save differ "
-            "until a person "
-        ) + (
-            f"picks {held.KEEP_STORE}, which keeps this save, or {held.KEEP_MINE}, which replaces it with the "
-            f"{'file' if len(found.held) == 1 else 'files'}, through {resolve}"
-        )
+        report["held"] = [hold.path for hold in found.holds[:_MAX_HELD_PATHS]]
+        blocker = _held_sentence(found.holds)
         report["note"] = blocker + "."
     elif found.state == projector.UNKNOWN:
         report["note"] = "Whether the page file has caught up could not be read."

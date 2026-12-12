@@ -1180,6 +1180,32 @@ def test_instance_moves_change_extension_meaning_but_keep_core_meaning(private_i
     assert bool(result.effects) == changed
 
 
+def test_a_private_alias_of_the_generic_spelling_is_never_refused_at_the_call(private_instances, vault):
+    """Defect: the call-time check of a note's generic relation read the public instance, while the commit reads the
+    note's own instance, chosen by project. A private alias that shadows the generic spelling made the call refuse
+    a note that its commit accepts. A vault that assigns a private instance now leaves that judgment to the commit."""
+    from evermatter import commands, relation_registry
+    from evermatter.governance import principal
+    from evermatter.vocabulary import instances
+
+    remember = next(command for command in commands.product_commands_for("mcp") if command.name == "remember")
+    call = {"title": "Ledger rollout", "summary": "The ledger rolls out in steps.", "projects": ["private-project"],
+            "content": "# Ledger rollout\n\n## Observations\n\n- [operating constraint] Keep each step small #rollout\n\n"
+                       "## Relations\n\n- relates_to [[Harbour Accounts]]\n",
+            "relation_disposition": "reviewed_none", "relation_review_reason": "The ledger page is not written yet."}
+    with principal.request_scope(private_instances("full")):
+        private = instances.select(vault, relation_registry.SPEC, SCOPE)
+        private.overlay(vault).parent.mkdir(parents=True, exist_ok=True)
+        # A saved alias keeps binding when it shadows a core key, so this instance reads `relates_to` as specific.
+        private.overlay(vault).write_text("schema_version: 1\nextensions:\n  vault.accounts_for:\n"
+                                          "    parent: supports\n    description: Accounts for a ledger\n"
+                                          "    aliases: [relates_to]\n")
+        assert commands.declared_refusal_before_queueing(remember, call, vault) is None
+        saved = commands.op_remember(vault, **call)
+
+    assert "relates_to [[Harbour Accounts]]" in (vault / saved["path"]).read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("operation", ["save-entity-types", "save-relations"])
 def test_legacy_queued_registry_request_applies_to_selected_public_storage(private_instances, vault, tmp_path, operation):
     """A legacy request retains its original public writer and review schema."""

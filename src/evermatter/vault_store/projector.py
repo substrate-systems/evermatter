@@ -36,7 +36,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
-from .. import held_fs, mutation_lock, reserved_paths, vault
+from .. import held_fs, mutation_lock, request_budget, reserved_paths, vault
 from ..collection_store import preview, runtime
 from . import mode, ownership, read, relationship_files, relationships, write
 
@@ -80,17 +80,32 @@ HELD = "held"
 UNKNOWN = "unknown"
 
 
+#: How long a save reply may spend reading where its files stand: the reply is on the path meant to stay
+#: sub-second, and a read that runs past this is ``unknown``, which says so, never ``projected``.
+PROJECTION_READ_SECONDS = 0.05
+
+
+@dataclass(frozen=True, slots=True)
+class Hold:
+    """One held path behind a save, read from the store: the hold's kind and the choices it offers now."""
+
+    path: str
+    kind: str
+    choices: tuple[str, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class Projection:
     """Where the files of a save's paths stand against the store, read at one moment.
 
     ``state`` is the most pressing state among the paths: a hold, then a wait, then projected.
     ``age_seconds`` is the age of the oldest unheld intent, None when the clock reads it as future.
+    ``holds`` are the holds behind a held state, at the hold's own path (a move's old path holds its intent).
     """
 
     state: str
     age_seconds: int | None = None
-    held: tuple[str, ...] = ()
+    holds: tuple[Hold, ...] = ()
 
 
 def projection_of(vault_root: Path, rels: list[str]) -> Projection | None:
@@ -98,35 +113,56 @@ def projection_of(vault_root: Path, rels: list[str]) -> Projection | None:
 
     It opens its own snapshot, not the request's: the request pinned its view before its own commit.
     A path is held when the hold table holds it or its intent's old path, pending when an unheld intent
-    for it waits, and projected otherwise. A read that fails is ``unknown``, never projected.
+    for it waits, and projected otherwise. Each hold's choices are read in the same snapshot as the page,
+    so the reply never offers a choice that the page's revision already closed. A read that fails or runs
+    past ``PROJECTION_READ_SECONDS`` (or the request's own deadline, when nearer) is ``unknown``, never
+    projected.
     """
+    # held imports this module for its body limit and hold kinds, so the choice rule loads here at call time.
+    from . import held as held_items
+
+    budget = request_budget.current()
+    seconds = PROJECTION_READ_SECONDS if budget is None else min(PROJECTION_READ_SECONDS, budget.remaining())
+    deadline = time.monotonic() + seconds
     try:
         if not mode.store_mode_for_reads(vault_root):
             return None
         wanted = list(dict.fromkeys(rels))
-        held: set[str] = set()
+        holding: list[str] = []
+        holds: dict[str, Hold] = {}
         ages: list[int | None] = []
         with read.snapshot(vault_root, join_request=False) as view:
-            for start in range(0, len(wanted), read.KEYS_PER_QUERY):
-                chunk = wanted[start:start + read.KEYS_PER_QUERY]
-                marks = ", ".join("?" * len(chunk))
-                held.update(path for path, in view.connection.execute(
-                    f"SELECT path FROM store_held WHERE path IN ({marks})", chunk))
-                # SQLite's own clock reads the whole-second UTC stamp, as the status age does (``mode.status``).
-                for path, age, unheld in view.connection.execute(
-                    "SELECT q.path, CAST(strftime('%s', 'now') AS INTEGER) "
-                    f"- CAST(strftime('%s', q.queued_at) AS INTEGER), {mode.UNHELD_INTENT} "
-                    f"FROM store_projection_queue q WHERE q.path IN ({marks})", chunk,
-                ):
-                    if unheld:
-                        ages.append(age if age >= 0 else None)
-                    else:
-                        held.add(path)
+            view.connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
+            try:
+                for start in range(0, len(wanted), read.KEYS_PER_QUERY):
+                    chunk = wanted[start:start + read.KEYS_PER_QUERY]
+                    marks = ", ".join("?" * len(chunk))
+                    holding += [path for path, in view.connection.execute(
+                        f"SELECT path FROM store_held WHERE path IN ({marks})", chunk)]
+                    # SQLite's own clock reads the whole-second UTC stamp, as the status age does (``mode.status``).
+                    for path, from_path, age, unheld in view.connection.execute(
+                        "SELECT q.path, q.from_path, CAST(strftime('%s', 'now') AS INTEGER) "
+                        f"- CAST(strftime('%s', q.queued_at) AS INTEGER), {mode.UNHELD_INTENT} "
+                        f"FROM store_projection_queue q WHERE q.path IN ({marks})", chunk,
+                    ):
+                        if unheld:
+                            ages.append(age if age >= 0 else None)
+                        else:
+                            holding += [held for held in (path, from_path) if held is not None]
+                for path in dict.fromkeys(holding):
+                    row = view.connection.execute(
+                        "SELECT kind, store_revision FROM store_held WHERE path = ?", (path,)).fetchone()
+                    if row is not None:
+                        holds[path] = Hold(path, row[0], held_items.offered(view, path, row[0], row[1]))
+            finally:
+                view.connection.set_progress_handler(None, 0)
     except Exception:  # noqa: BLE001 - an unreadable queue or hold table is unknown, never projected
         log.debug("the projection state of a save's paths did not read", exc_info=True)
         return Projection(UNKNOWN)
-    if held:
-        return Projection(HELD, held=tuple(path for path in wanted if path in held))
+    if time.monotonic() >= deadline:
+        return Projection(UNKNOWN)
+    if holds:
+        return Projection(HELD, holds=tuple(holds.values()))
     if ages:
         known = [age for age in ages if age is not None]
         return Projection(PENDING, age_seconds=max(known) if len(known) == len(ages) else None)

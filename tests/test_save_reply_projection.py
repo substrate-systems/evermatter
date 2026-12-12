@@ -32,9 +32,8 @@ from evermatter.vault_store import projector
 PARAGRAPH = "The keeper also notes the swell, which the harbour log needs."
 EDIT = {"kind": "replace_string", "old_string": "logs the tide in [[Beta]].",
         "new_string": f"logs the tide in [[Beta]].\n\n{PARAGRAPH}"}
-HELD_SENTENCE = ("The page file was changed outside Evermatter, so the file and the save differ until a person picks "
-                 "keep-store, which keeps this save, or keep-mine, which replaces it with the file, through "
-                 f"{capabilities.active_call_text('maintain_memory', {'mode': held_operation.RESOLVE_MODE})}")
+RESOLVE = capabilities.active_call_text("maintain_memory", {"mode": held_operation.RESOLVE_MODE})
+KEEP_STORE = "keep-store, which keeps this save and writes it to the file"
 
 
 def _save(root, *, key: str, edit=EDIT, detail: str = "full") -> dict:
@@ -89,9 +88,8 @@ def test_a_file_that_waits_past_the_grace_says_how_long_it_has_waited(stored):  
 
 
 def test_a_page_file_changed_outside_evermatter_is_a_blocker_in_the_outcome_sentence(stored):  # noqa: F811
-    """Defect: a held file never catches up until a person resolves it, yet the reply read like any other save,
-    and it said nothing of the choice that drops the save (keep-mine makes the person's file the stored page) or of
-    where to pick."""
+    """Defect: a held file never catches up until a person resolves it, yet the reply read like any other save, and
+    it named keep-mine, which drops the save, after a later save had already closed that choice."""
     (stored / ALPHA).write_text("A person rewrote this page in another editor.\n", encoding="utf-8")
     with store_thread(stored):
         _save(stored, key="swell-first")
@@ -100,7 +98,11 @@ def test_a_page_file_changed_outside_evermatter_is_a_blocker_in_the_outcome_sent
         reply = _save(stored, key="swell-second", edit=second, detail="compact")
         full = _save(stored, key="swell-second", edit=second)
 
-    assert reply["user_summary"].endswith(f"). {HELD_SENTENCE}")
+    # The second save moved the page past the revision the edit was held on, so keep-mine can no longer commit.
+    assert reply["user_summary"].endswith(
+        "). The page file was changed outside Evermatter, so the file and the save differ until a person picks "
+        f"{KEEP_STORE}, through {RESOLVE}")
+    assert "keep-mine" not in json.dumps(reply)
     assert "catches up" not in json.dumps(reply)
     assert _projection(full)["state"] == "held" and _projection(full)["held"] == [ALPHA]
 
@@ -151,8 +153,37 @@ def test_a_queued_save_on_a_held_page_tells_of_the_hold_on_its_receipt_lookup(st
         projector.Projector(stored).run_pass()
         looked_up = write_intake.read(stored, _applied_queued_save(stored, "6" * 32))
 
-    assert looked_up["user_summary"].endswith(f" {HELD_SENTENCE}.")
+    # Nothing saved after the hold, so keep-mine still commits, and it would drop this save.
+    assert looked_up["user_summary"].endswith(
+        " The page file was changed outside Evermatter, so the file and the save differ until a person picks "
+        f"{KEEP_STORE}, or keep-mine, which replaces this save with the file, through {RESOLVE}.")
     assert looked_up["diagnostics"]["projection"]["state"] == "held"
+
+
+def test_a_save_on_a_page_whose_file_was_deleted_says_keep_mine_deletes_the_page(stored):  # noqa: F811
+    """Defect: the held sentence said keep-mine replaces the save with the file, but for a deleted file it deletes
+    the page, and this save with it."""
+    (stored / ALPHA).unlink()
+    with store_thread(stored):
+        _save(stored, key="swell-deleted")
+        projector.Projector(stored).run_pass()
+        looked_up = write_intake.read(stored, _applied_queued_save(stored, "7" * 32))
+
+    assert looked_up["user_summary"].endswith(
+        " The page file was deleted outside Evermatter, so the file and the save differ until a person picks "
+        f"{KEEP_STORE}, or keep-mine, which deletes the page, and this save with it, through {RESOLVE}.")
+
+
+def test_a_projection_read_past_its_budget_is_unknown_and_never_projected(stored, monkeypatch):  # noqa: F811
+    """Defect: the reply's projection read had no time bound on the path that stays sub-second; a slow read now
+    ends as `unknown`, which says so, never as `projected`."""
+    monkeypatch.setattr(projector, "PROJECTION_READ_SECONDS", 0.0)
+    terminal = mutation_terminal.committed_terminal(
+        {"path": ALPHA}, request_id="request-slow", receipt_id=None, idempotency_key=None)
+
+    reply = mutation_terminal.project_terminal(terminal, "full", outcome_verb="updated", vault_root=stored)
+
+    assert _projection(reply)["state"] == "unknown"
 
 
 def test_a_file_mode_vault_reply_carries_no_projection_state(vault):  # noqa: F811
