@@ -184,6 +184,8 @@ class PullRequest:
     queue: Status | None
     files: tuple[str, ...] = ()  # filled from git, and only while main is red (with_changed_files)
     labels: tuple[str, ...] = ()
+    # When GitHub first ran checks on this head: the push time, by GitHub's clock. None before any check runs.
+    head_since: datetime | None = None
 
 
 def _time(value: str) -> datetime:
@@ -196,7 +198,7 @@ _CONTEXTS = """contexts(first: 100, after: $contexts) {
   pageInfo { hasNextPage endCursor }
   nodes {
     __typename
-    ... on CheckRun { name conclusion }
+    ... on CheckRun { name conclusion checkSuite { createdAt } }
     ... on StatusContext { context state description createdAt targetUrl }
   }
 }"""
@@ -263,6 +265,8 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
                 c = statuses[0]
                 queue = Status(c["state"].lower(), c.get("description") or "", _time(c["createdAt"]), c.get("targetUrl") or "")
             auto = node["autoMergeRequest"]
+            # A commit date comes from the committer's clock; a check suite's creation time is GitHub's.
+            suites = [_time(c["checkSuite"]["createdAt"]) for c in contexts if (c.get("checkSuite") or {}).get("createdAt")]
             pulls.append(
                 PullRequest(
                     number=node["number"],
@@ -275,6 +279,7 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
                     checks_passed={PR_GATE, TITLE_CHECK} <= passed,
                     queue=queue,
                     labels=tuple(label["name"] for label in node["labels"]["nodes"]),
+                    head_since=min(suites) if suites else None,
                 )
             )
         if not page["pageInfo"]["hasNextPage"]:
@@ -298,6 +303,30 @@ def stale_passes(pulls: list[PullRequest], now: datetime) -> list[PullRequest]:
         if not pull.branch.startswith(RECONCILE_PREFIX)
         and _is(pull.queue, "success", PASSED)
         and now - pull.queue.created >= MERGE_WAIT
+    ]
+
+
+def armed_on_head(pull: PullRequest) -> bool:
+    """True when auto-merge was enabled after the current head appeared.
+
+    The merge guard checks a pull request's review when auto-merge is enabled.
+    GitHub keeps auto-merge enabled when a writer pushes a new head, so a head
+    pushed after that check has no review behind it until auto-merge is enabled again.
+    """
+    return pull.auto_merge is not None and (pull.head_since is None or pull.auto_merge > pull.head_since)
+
+
+def stale_arms(pulls: list[PullRequest]) -> list[PullRequest]:
+    """Pull requests whose auto-merge predates their head and that have not been told so."""
+    return [
+        pull
+        for pull in pulls
+        if pull.auto_merge
+        and not armed_on_head(pull)
+        and not pull.fork
+        and not pull.draft
+        and not pull.branch.startswith(RECONCILE_PREFIX)
+        and not _is(pull.queue, "failure", FAILED)
     ]
 
 
@@ -369,7 +398,7 @@ def plan(pulls: list[PullRequest], now: datetime, red: frozenset[tuple[str, str]
         return Plan(wait=reason)
 
     def waiting(pull: PullRequest) -> bool:
-        if pull.draft or pull.auto_merge is None or not pull.checks_passed:
+        if pull.draft or not armed_on_head(pull) or not pull.checks_passed:
             return False
         # A fork's code would run with this repository's write token before it lands.
         if pull.fork or pull.branch.startswith(RECONCILE_PREFIX):
@@ -668,6 +697,9 @@ def advance() -> int:
     for pull in stale_passes(pulls, now):
         set_status(pull.head, "pending", f"{QUEUED}: it passed but did not land in time")
         print(f"#{pull.number} is queued again: it passed but did not land in time.")
+    for pull in stale_arms(pulls):
+        set_status(pull.head, "failure", f"{FAILED}: auto-merge was enabled before this head; get this head reviewed, then enable auto-merge again")
+        print(f"#{pull.number}: auto-merge predates its head and needs enabling again after review.")
     for pull in forks(pulls):
         set_status(pull.head, "failure", f"{FAILED}: a fork cannot join the queue; push the branch to this repository")
         print(f"#{pull.number} is a fork and cannot join the queue.")

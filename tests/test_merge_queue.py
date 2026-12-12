@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -603,8 +604,8 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
     second = {
         "pageInfo": {"hasNextPage": False, "endCursor": None},
         "nodes": [
-            {"__typename": "CheckRun", "name": queue.PR_GATE, "conclusion": "SUCCESS"},
-            {"__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS"},
+            {"__typename": "CheckRun", "name": queue.PR_GATE, "conclusion": "SUCCESS", "checkSuite": {"createdAt": "2026-11-23T10:40:00Z"}},
+            {"__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS", "checkSuite": {"createdAt": "2026-11-23T10:30:00Z"}},
             {
                 "__typename": "StatusContext",
                 "context": queue.CONTEXT,
@@ -640,3 +641,31 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
     assert pulls[0].checks_passed
     assert pulls[0].queue.state == "pending" and pulls[0].queue.description.startswith(queue.TESTING)
     assert queue.busy(pulls, NOW) == "#7 is in a queue run"
+    # The earliest check suite on the head dates its push.
+    assert pulls[0].head_since == datetime(2026, 11, 23, 10, 30, tzinfo=timezone.utc)
+
+
+def test_a_head_pushed_after_auto_merge_was_enabled_waits_for_auto_merge_again(monkeypatch):
+    # Auto-merge was enabled on a reviewed head; a later push kept it enabled, and the
+    # queue tested the new head before its review came back. Only the merge guard
+    # checks a review, when auto-merge is enabled, so the queue takes only a head
+    # that auto-merge was enabled on.
+    armed = NOW - timedelta(hours=20)
+    pushed = NOW - timedelta(minutes=80)
+    moved = replace(_pull(3977), auto_merge=armed, head_since=pushed)
+    ready = replace(_pull(12), auto_merge=pushed + timedelta(minutes=30), head_since=pushed)
+    assert queue.plan([moved, ready], NOW).members == (ready,)
+
+    posted = []
+    monkeypatch.setattr(queue, "set_status", lambda sha, state, description, url="": posted.append((sha, state, description)))
+    monkeypatch.setattr(queue, "open_pulls", lambda: ("a" * 40, [moved, ready]))
+    monkeypatch.setattr(queue, "busy", lambda pulls, now: "a run is in progress")
+    queue.advance()
+    monkeypatch.undo()
+
+    assert posted == [(moved.head, "failure", posted[0][2])]
+    assert posted[0][2].startswith(f"{queue.FAILED}: auto-merge was enabled before this head")
+    told = replace(moved, queue=_status("failure", posted[0][2]))
+    assert queue.stale_arms([told]) == []
+    enabled_again = replace(told, auto_merge=NOW)
+    assert queue.plan([enabled_again], NOW).members == (enabled_again,)
