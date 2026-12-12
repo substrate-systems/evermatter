@@ -10403,7 +10403,7 @@ def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
         vault_root = injected[0] if injected else None
         if serving_vault.frozen(vault_root):
             from .commands import (
-                invocation_dispatches_write,
+                invocation_held_here,
                 invocation_previews_write,
                 invocation_resolves_held_item,
                 invocation_writes_outside_writer,
@@ -10421,8 +10421,8 @@ def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
                 or invocation_writes_outside_writer(command, kwargs)
                 or invocation_previews_write(command, kwargs)
             ):
-                # A redeem's kept save stays held on this vault: its refs and held bytes mean nothing elsewhere.
-                raise serving_vault.refusal(vault_root, held_here=invocation_dispatches_write(command, kwargs))
+                # A redeem's kept save and a cancel's held uploads stay on this vault: their refs and ids mean nothing elsewhere.
+                raise serving_vault.refusal(vault_root, held_here=invocation_held_here(command, kwargs))
         return function(command, *injected, **kwargs)
 
     return wrapped

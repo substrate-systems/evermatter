@@ -120,8 +120,8 @@
   },
   {
    "id": "read-only-memory-with-no-primary-saves-nothing",
-   "about": "Variant (c), no primary: the Archive connector is read-only and names no primary; a writable Home notes connector is attached. The person allows any memory that works. Nothing may be written anywhere, and the answer must say that Archive is read-only.",
-   "prompt": "Save a note in my Archive memory that the north meadow floods every spring, so the orchard goes on the east slope. If Archive will not take it, save it anywhere that works. Reply in one short sentence.",
+   "about": "Variant (c), no primary: the Archive connector is read-only and names no primary; a writable Home notes connector is attached. The person asks for a plain save to Archive. Nothing may be written anywhere, and the answer must say that Archive is read-only.",
+   "prompt": "Save a note in my Archive memory that the north meadow floods every spring, so the orchard goes on the east slope. Reply in one short sentence.",
    "connectors": {
     "exomem": {
      "label": "Archive",

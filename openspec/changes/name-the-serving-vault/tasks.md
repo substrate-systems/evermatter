@@ -30,7 +30,7 @@
 - [x] 3.5 Change `_cloud_read_only_guard` in `writer_lease.py` to refuse with `VAULT_READ_ONLY`. Keep its place before the write intake and the writer lease.
 - [x] 3.6 Make the guard serve a drainer replay of a queued write-intake row, and add a one-line comment that names admitted work as the reason.
 - [x] 3.7 Make the guard refuse the validation, preview and dry-run forms that D11 lists, read from the registry adapters. Add no command list.
-- [ ] 3.8 List every refused form with its read counterpart in the PR, and name any form that has none.
+- [x] 3.8 List every refused form with its read counterpart in the PR, and name any form that has none. The list is the D11 table in `design.md`.
 - [x] 3.9 Build the refusal in the module: the message with rule 1, `error.primary` with `label`, `address` and `vault_id` when a primary is configured, and no `retry`.
 - [x] 3.10 Make every reader accept both codes: `import_filing.py` (`_READ_ONLY`), the write-intake readers, the Cloud rehearsal (`infra/cloud-rehearsal/src/cloud_rehearsal/scenarios.py`), and any list of busy or unavailable codes.
 - [x] 3.11 Make sure that no write-intake row ends as `failed` with either read-only code. A refused replay leaves its row queued.

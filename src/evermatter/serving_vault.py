@@ -518,11 +518,12 @@ WRITABLE_SERVERS_RULE = (
 )
 
 
-def refusal(vault_root: Path | str | None, *, held_here: bool = False):
+def refusal(vault_root: Path | str | None, *, held_here: str | None = None):
     """The `VAULT_READ_ONLY` refusal: it names this vault, states rule 1 for a primary, and never offers a retry.
 
-    `held_here` marks a refused redeem: a kept save's refs and held bytes mean nothing on another vault, so
-    the save stays held here and the refusal names no primary to send it to.
+    `held_here` names what stays held on this vault ("A kept save", "A held upload") when the refused call acts
+    on it: a kept save's refs and held bytes, or an upload id, mean nothing on another vault, so the refusal
+    names no primary to send the call to.
     """
     from .cli_ops import OpError
 
@@ -531,7 +532,7 @@ def refusal(vault_root: Path | str | None, *, held_here: bool = False):
     details: dict[str, Any] = {"committed": False}
     lead = f"Nothing was saved: {name} is read-only."
     if held_here:
-        message = f"{lead} A kept save stays held on this vault. Tell the person, and write nothing elsewhere."
+        message = f"{lead} {held_here} stays held on this vault. Tell the person, and write nothing elsewhere."
     elif found is not None:
         message = (f"{lead} Send this same call once, only through the memory connector whose results show "
                    f"store.vault_id {found['vault_id']} ({found['label']}) and not store.read_only. "
@@ -565,3 +566,4 @@ def reset_for_tests() -> None:
         _COUNTS.clear()
     with _warned_lock:
         _warned.clear()
+    _BOUND.clear()

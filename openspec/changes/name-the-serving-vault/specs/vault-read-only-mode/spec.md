@@ -114,7 +114,7 @@ In read-only mode the dispatcher SHALL refuse every invocation that the command 
 
 ### Requirement: Validation and preview of a write are refused too
 
-In read-only mode the dispatcher SHALL also refuse the validation, preview and dry-run forms of a write, so that validation rejects every write that commit would reject. The registry's selector adapters SHALL decide the forms: `validation`, the dry runs of `dry-run-default` and `dry-run-opt-in`, the non-applying form of `apply-conditional`, the `preview` mode of `import-conditional`, and the `validate_only` forms of `edit_memory`, `remember` and `replace_memory`.
+In read-only mode the dispatcher SHALL also refuse the validation, preview and dry-run forms of a write, so that validation rejects every write that commit would reject. The registry's selector adapters SHALL decide the forms, and design D11 lists them: the `validation`, dry-run, `apply-conditional`, `import-conditional` preview and `structure-preview` forms, the curation `preview` action and the `validate_only` forms.
 
 #### Scenario: A validation call is refused
 

@@ -16849,7 +16849,7 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
 
 #: The selector adapters whose read form previews or plans a write: a closed set of the registry (egress adapters).
 _PREVIEW_ADAPTERS = frozenset({  # nosemgrep: ep-word-set -- closed adapter names of the selector registry.
-    "validation", "dry-run-default", "dry-run-opt-in", "apply-conditional",
+    "validation", "dry-run-default", "dry-run-opt-in", "apply-conditional", "structure-preview",
 })
 
 
@@ -16862,6 +16862,10 @@ def invocation_previews_write(command: Command, kwargs: dict[str, Any]) -> bool:
     """
     if command.read_only or not invocation_is_read_only(command, kwargs):
         return False
+    if command.name == "maintain_memory" and kwargs.get("mode") == "curation":
+        from . import curation as curation_module
+
+        return kwargs.get("curation_action") in curation_module.PREVIEW_ACTIONS
     selector = egress_module.selector_for_command(command.name)
     if selector is None:
         operation = kwargs.get("operation")
@@ -16908,6 +16912,18 @@ def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> boo
     from . import write_intake_redeem
 
     return command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION
+
+
+def invocation_held_here(command: Command, kwargs: dict[str, Any]) -> str | None:
+    """What a refused call leaves held on this vault, or None when another vault could take the call.
+
+    A redeem's kept save and a cancel's upload ids exist only here, so a read-only refusal names no primary for them.
+    """
+    if invocation_dispatches_write(command, kwargs):
+        return "A kept save"
+    if command.name == "transfer_artifact" and kwargs.get("operation") == "cancel":
+        return "A held upload"
+    return None
 
 
 def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:

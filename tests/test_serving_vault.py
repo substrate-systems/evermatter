@@ -144,6 +144,11 @@ def test_without_a_valid_primary_the_refusal_says_to_tell_the_person(vault: Path
     ("maintain_memory", {"mode": "reconcile", "dry_run": True}),
     ("maintain_memory", {"mode": "tag-variants"}),
     ("record_memory", {"action": "import", "import_request": {"mode": "preview", "source_ref": "x"}}),
+    ("maintain_memory", {"mode": "curation", "curation_action": "preview"}),
+    ("schema_memory", {"operation": "preview"}),
+    ("plan_memory", {"action": "validate"}),
+    ("record_memory", {"action": "validate"}),
+    ("observe_memory", {"operation": "validate"}),
     ("capture_source", {"title": "Article", "fetch_link": "https://example.org/a"}),
     ("adoption_studio", {"action": "file", "path": "_Imports/imp-a", "wait": False}),
     ("transfer_artifact", {"operation": "cancel"}),
@@ -157,6 +162,18 @@ def test_a_read_only_vault_refuses_each_preview_and_each_write_outside_the_write
         _invoke(vault, name, arguments)
 
     assert refused.value.code == "VAULT_READ_ONLY"
+
+
+def test_a_refused_cancel_leaves_the_uploads_held_and_names_no_primary(vault: Path, monkeypatch) -> None:
+    """The primary has no such upload id: a refusal that sent the cancel there would find nothing to cancel."""
+    _read_only_with_primary(monkeypatch)
+
+    with pytest.raises(OpError) as refused:
+        _invoke(vault, "transfer_artifact", {"operation": "cancel"})
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+    assert "primary" not in refused.value.details
+    assert "stays held on this vault" in refused.value.message
 
 
 @pytest.mark.parametrize(("name", "arguments"), [
@@ -235,6 +252,18 @@ def test_a_cli_writer_on_the_default_vault_honours_the_services_mode(vault: Path
         _invoke(vault, "remember", {"title": "Field notes", "content": "# Field notes\n\nA note."})
 
     assert refused.value.code == "VAULT_READ_ONLY"
+
+
+def test_a_cli_summary_carries_a_label_that_only_the_service_file_sets(vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Defect this prevents: a CLI or terminal summary named the store's default name while the service named the label."""
+    from evermatter import product_invoke
+
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_VAULT_LABEL=Home notes\n", encoding="utf-8")
+    assert serving_vault.summary_suffix() != "(Home notes)"  # nothing is bound before the CLI entry path runs
+
+    product_invoke.invoke_product("served_context", {}, vault_root=vault)
+
+    assert serving_vault.summary_suffix() == "(Home notes)"
 
 
 @pytest.mark.parametrize("broken", ["unreadable", "conflict"])
@@ -365,6 +394,20 @@ def test_a_count_is_unknown_while_its_counter_cannot_be_read(vault: Path, monkey
 
     assert pending is None
     assert held == {**NOTHING_HELD, "import_stages": None}
+    assert serving_vault.block(vault)["pending"] is None
+
+
+def test_a_recorded_store_whose_queue_cannot_be_read_yet_counts_as_unknown(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: a store whose schema is pending reads as an empty queue, and the drain looks finished."""
+    from evermatter import state_migration
+
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setattr(state_migration, "vault_store_recorded", lambda _root: True)  # recorded, but no store file yet
+
+    pending, held = serving_vault.refresh_drain_counts(vault)
+
+    assert pending is None
+    assert held["projection_intents"] is None
     assert serving_vault.block(vault)["pending"] is None
 
 

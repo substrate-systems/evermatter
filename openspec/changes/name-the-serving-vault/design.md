@@ -164,6 +164,8 @@ The guard keeps its place in the decorator chain, before the write intake, the w
 | The `status` mode of `import-conditional` | records import `status` | Served | Itself |
 | The dry runs of `dry-run-default` and `dry-run-opt-in` | `maintenance.fix` without `dry_run` | Refused | `maintenance.audit` lists the findings |
 | The non-applying form of `apply-conditional` | `maintenance.tag-variants` without `apply` | Refused | `maintenance.audit` lists the findings |
+| The `structure-preview` selector values: `plan_memory` `validate`, `record_memory` `validate`, `observe_memory` `validate`, `schema_memory` `preview` | `plan_memory` with `validate` | Refused | `plan_memory` `inspect` and `query`, `record_memory` `describe`, `inspect` and `query`, and `schema_memory` `inspect` read the current state |
+| The curation `preview` action of `maintain_memory` | `maintain_memory` curation with `preview` | Refused | The curation `status` action reads the run, and `work-item` reads the queue |
 | The non-writing forms of `save-conditional` and `question-conditional` | `schema_memory` `infer` without `save` | Served | Itself |
 | Any write, and any call that writes outside the writer | `create_note`, `save_source` with a link | Refused | None needed |
 
@@ -171,7 +173,9 @@ The guard keeps its place in the decorator chain, before the write intake, the w
 - An import preview is refused for the same reason. The agent previews an import at the vault that will take it.
 - `infer` and the vocabulary question stay served. Their output is an analysis that stands on its own, and no plan of theirs binds a later write.
 - A selector value that the registry marks as a read is served, whatever its name, for example `collections-cutover`. The registry stays the one classification.
-- A task lists every refused form with its read counterpart in the PR, and names any form that has none.
+- The registry marks each `structure-preview` value as data, in `_SELECTOR_ADAPTERS`, and the curation previews in `curation.PREVIEW_ACTIONS`. The guard reads both; it holds no command list.
+- A refusal of a call that acts on state held only on this vault names no primary: a redeem of a kept save and a cancel of held uploads. The refusal says that the item stays held here.
+- The table lists every refused form with its read counterpart. Every refused form has one. A write has none, and needs none.
 
 ### D12. The mode freezes new work, then drains admitted work
 
