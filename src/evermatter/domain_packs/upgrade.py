@@ -450,7 +450,8 @@ class _UpgradeRun(install._Run):
         pack, summary = self.pack, self.summary
         before = self.plan.record_extra.get("from_version")
         held_ids = sorted(landed.id for landed in self.entry.parts.values() if landed.held is not None and landed.in_pack)
-        outcome = f"Upgraded {pack.title} from {before} to {pack.version}: {len([d for d in self.did if not d['did'].startswith('held')])} part(s) changed"
+        created = sum(1 for item in self.plan.parts if item.action == CREATE)
+        outcome = f"Upgraded {pack.title} from {before} to {pack.version}: {len([d for d in self.did if not d['did'].startswith('held')]) + created} part(s) changed"
         if held_ids:
             outcome += f", and {', '.join(held_ids)} held for your review"
         if summary.get("held"):

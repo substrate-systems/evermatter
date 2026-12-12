@@ -39,6 +39,10 @@ MAX_TITLE = 80
 README = "README.md"
 
 MAX_PARTS = 64
+#: Each skill is one governed page write at install, enable and disable, and a write costs seconds; more skills than this are a second pack.
+MAX_SKILL_PARTS = 12
+#: A skill's frontmatter is a name, a description and a few fields: the page writer re-reads its bytes dozens of times per status write.
+MAX_SKILL_FRONTMATTER_BYTES = 16 * 1024
 MAX_PART_BYTES = 256 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024  # a pack is text; the YAML gate costs about a second per 256 KiB, and a route may read a pack more than once
 MAX_ENTRIES = 256
@@ -257,6 +261,9 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     _check_files(files, headers)
     parts = tuple(_read_part(header, files) for header in headers)
     _check_vocabulary_totals(parts)
+    skills = sum(1 for part in parts if part.kind == KIND_SKILL)
+    if skills > MAX_SKILL_PARTS:
+        raise PackError("PACK_TOO_LARGE", f"the pack has {skills} skills; the limit is {MAX_SKILL_PARTS}.", "Split the pack so that each holds fewer skills.", key="parts")
     entries: dict[tuple[str | None, str], str] = {}
     for part in parts:
         for key in part.entries:
@@ -430,6 +437,9 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
                         f"Remove {system[0]!r} from the part.", part=header.id, key=system[0])
     if header.kind == KIND_COLLECTION:
         _check_manifest(header, frontmatter)
+    elif block is not None and len(block.encode("utf-8")) > MAX_SKILL_FRONTMATTER_BYTES:
+        raise PackError("PACK_PART_INVALID", f"skill part {header.id!r} has more than {MAX_SKILL_FRONTMATTER_BYTES // 1024} KiB of frontmatter.",
+                        "Keep the skill's frontmatter to its name, description and a few fields; put the instructions in the body.", part=header.id)
     elif vault_skills.recognise(Path(header.file).name, frontmatter) is None:
         raise PackError("PACK_PART_INVALID", f"skill part {header.id!r} lacks a text name or a text description in its frontmatter.",
                         "Give the skill a name and a description; without both no turn offers it.", part=header.id)

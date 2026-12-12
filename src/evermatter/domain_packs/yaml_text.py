@@ -247,10 +247,13 @@ def require_writable(value: object, *, where: str, code: str, top_level_keys: bo
                 stack.extend((key, child))
         elif isinstance(node, (list, tuple)):
             stack.extend(node)
-        elif isinstance(node, str) and any(
+        elif isinstance(node, str) and "\t" not in node and any(
                 unicodedata.category(character) == "Cf" or (unicodedata.category(character) == "Cc" and not character.isspace())
                 for character in node):
             raise PackError(code, f"{where} holds an invisible control or format character.", f"Remove it from {where}.", **detail)
+        elif isinstance(node, str) and "\t" in node:
+            # The page writer reads a string with a tab through the slow pure-Python parser, which costs ten times as much.
+            raise PackError(code, f"{where} holds a tab inside a value.", f"Use spaces in {where}.", **detail)
     if top_level_keys and isinstance(value, dict):
         for key in value:
             # The writer emits the key unquoted, so it must read back as the same text: `123`, `true`, `on` and a date do not.

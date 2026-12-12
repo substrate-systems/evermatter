@@ -547,3 +547,23 @@ def test_a_frontmatter_with_thousands_of_values_is_refused_whatever_its_byte_siz
     files = edited(files_of(), "skills/reading/SKILL.md", "description:", "x: [" + ",".join(["a"] * 5000) + "]\ndescription:")
 
     assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_a_skill_with_a_long_frontmatter_is_refused():
+    # The page writer re-reads a skill's frontmatter bytes dozens of times per status write.
+    files = edited(files_of(), "skills/reading/SKILL.md", "description:", "notes: " + "word " * 4000 + "\ndescription:")
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_a_tab_inside_a_frontmatter_value_is_refused():
+    files = edited(files_of(), "skills/reading/SKILL.md", "description:", "note: \"a\\tb\"\ndescription:")
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_a_pack_with_more_skills_than_the_limit_is_refused(monkeypatch):
+    # Each skill is one governed page write at install, enable and disable.
+    monkeypatch.setattr(pack_format, "MAX_SKILL_PARTS", 0)
+
+    assert refused(files_of()).code == "PACK_TOO_LARGE"

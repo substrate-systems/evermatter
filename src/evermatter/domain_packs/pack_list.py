@@ -46,6 +46,7 @@ def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
             "version": pack.version,
             "state": pack.state,
             **({"switch_pending": True} if pack.switch_pending else {}),
+            **({"incomplete": pack.dropped} if pack.dropped else {}),
             "held_parts": sum(1 for part in pack.parts.values() if part.held),
             "capabilities": [
                 {key: item[key] for key in ("id", "optional", "without_it") if key in item} for item in pack.capabilities
@@ -101,6 +102,8 @@ def _domain_summary(root: Path) -> tuple[list[dict[str, Any]], bool]:
             entry = {"kind": DOMAIN, **{field: pack[field] for field in ("id", "version", "state")}}
             if packs[key].get("switch_pending"):
                 entry["switch_pending"] = True
+            if packs[key].get("dropped"):
+                entry["incomplete"] = pack["dropped"]
             size += len(json.dumps(entry)) + 2
             if size > _BOOTSTRAP_DOMAIN_BYTES:
                 return entries, False

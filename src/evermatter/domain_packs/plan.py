@@ -157,7 +157,7 @@ def build_plan(root: Path, opened: OpenedSource, resolutions: object, *, record:
                         f"Run pack.{held.switch_pending} for {held.id}, then preview again.", pack=held.id)
     if held is not None and held.dropped is not None and held.version == pack.version:
         raise PackError("PACK_DROPPED", f"the {held.dropped} of {held.id} {held.version} was dropped, so the pack is not complete.",
-                        f"Fix the source, raise its version above {held.version}, then preview and run pack.upgrade.", pack=held.id)
+                        f"Fix the source, raise its version above {held.version}, preview and run pack.upgrade, then call pack.enable.", pack=held.id)
     if held is not None and (held.state == record_mod.INSTALLING or held.switch_pending == "install"):
         return recorded_plan(root, pack, held, resolved, RESUME_MODE)
     if held is not None and held.switch_pending == UPGRADE_MODE:

@@ -34,8 +34,10 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     # makes never leaves a pack that nothing can move. Parts that landed stay; the skills go off.
     if action == ENABLE and entry.dropped is not None:
         raise PackError("PACK_DROPPED", f"the {entry.dropped} of {entry.id} {entry.version} was dropped, so the pack is not complete and stays off.",
-                        f"Fix the source, raise its version above {entry.version}, then preview and run pack.upgrade.", pack=pack_id)
+                        f"Fix the source, raise its version above {entry.version}, preview and run pack.upgrade, then call pack.enable.", pack=pack_id)
     unfinished = action == DISABLE and (entry.state in (record_mod.INSTALLING, record_mod.UPGRADING) or entry.switch_pending in ("install", "upgrade"))
+    # Parts missing means the pack is incomplete. A stop at the close step has landed every part, so only its skills' switch was unfinished.
+    incomplete = entry.dropped or ("upgrade" if entry.state == record_mod.UPGRADING else "install" if entry.state == record_mod.INSTALLING else None)
     # Switching off reads no pack text, so a missing kept source cannot keep a skill on; switching on checks the held collections.
     pack = switch.kept_pack(root, entry) if action == ENABLE else None
     target = record_mod.DISABLED if action == DISABLE else record_mod.INSTALLED
@@ -45,17 +47,19 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
         entry.switch_pending = action
         record = record_mod.write(root, record)
         entry = record.packs[pack_id]
-    if unfinished:
-        entry.dropped = "upgrade" if entry.state == record_mod.UPGRADING or entry.switch_pending == "upgrade" else "install"
+    if unfinished and incomplete is not None:
+        entry.dropped = incomplete
     summary = switch.apply(root, record, pack, pack_id=pack_id, why=f"pack {pack_id} {entry.version}: {action}", enabled=action == ENABLE)
     entry.state = target
     entry.switch_pending = None
     record_mod.write(root, record)
     title = pack.title if pack is not None else _title(root, entry)
     result = _result(title, action, changed, summary)
-    if unfinished:
-        result["outcome"] = (f"Switched off {title}. The unfinished {entry.dropped} was dropped and the parts that landed stay as they are, "
-                             "so the pack is not complete and stays off. To use it, fix its source, raise its version and run pack.upgrade.")
+    if unfinished and incomplete is not None:
+        result["outcome"] = (f"Switched off {title}. The unfinished {incomplete} was dropped and the parts that landed stay as they are, "
+                             "so the pack is not complete and stays off. To use it, fix its source, raise its version, run pack.upgrade, then pack.enable.")
+    elif unfinished:
+        result["outcome"] += " The unfinished switch was completed: every part had landed, so pack.enable switches the pack back on."
     return result
 
 

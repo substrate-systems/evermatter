@@ -226,6 +226,8 @@ def pack_document(raw: Any) -> dict[str, Any]:
         raise ValueError("a pack plan must hold the action and destination of each part")
     if len({part["id"] for part in parts}) != len(parts):
         raise ValueError("a pack plan must name each part once")
+    if raw.get("dropped") not in (None, "install", "upgrade"):
+        raise ValueError("a dropped marker names the install or the upgrade")
     pending = raw.get("switch_pending")
     if raw["state"] in (INSTALLING, UPGRADING) or pending in ("install", "upgrade"):
         resolutions = plan.get("resolutions")
