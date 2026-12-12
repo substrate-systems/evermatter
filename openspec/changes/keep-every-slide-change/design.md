@@ -40,7 +40,7 @@ Three facts follow for an exact-v4 vault:
 | Spoken lines (D2) | yes | yes | yes, through the same release gate | no: its read keeps its own contract |
 | Settings (D3) | yes | yes | yes | no effect: no scene frames |
 | Budget above 40 (D4) | yes | yes | no: the catalog's capacity is 40 | no effect |
-| Bounded frame batches (D5) | yes | yes; `redetect-scenes` completes a partial set, because store mode has no `backfill-media` | no: one batch, as today | no effect |
+| Bounded frame batches (D5) | yes | yes; after a failed batch, `redetect-scenes` completes the set, because store mode has no `backfill-media` | no: one batch, as today | no effect |
 | Re-detection (D6) | yes | yes | refused: it needs a removal successor | no effect |
 
 **Capabilities.** `video-frames` owns the `read_media` video read, so D1 and D2 change that capability. D3 to D6 change `video-scene-frames`.
@@ -126,18 +126,20 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 
 **D5. Frames commit in bounded batches.**
 - Outside an exact-v4 vault, the worker commits a video's frames in batches of at most 40, today's default keyframe cap. Each batch takes its own hold of the vault boundary. A foreground save then waits behind at most one batch.
-- **Add, never clear.** When stored frames name the video's current bytes (`governance_parent_sha256`), a commit adds a frame for each detected time that no stored frame has. It removes no stored frame of those bytes. Only D6 removes one.
-- Frames that name other bytes belong to a changed video. A replacement clears them inside the first batch's hold, as today.
+- **Add, never clear.** When stored frames name the video's current bytes (`governance_parent_sha256`), a commit adds a frame for each picture-vector time that no stored frame has. It removes no stored frame of those bytes. Only D6 removes one.
+- **Changed bytes.** Frames that name other bytes belong to a changed video. The worker removes them, with their index rows, in holds of at most 40 removals, before the first new batch. A stop part way leaves frames of other bytes, so the next run clears the rest first.
+- **One time list.** The worker stores a video's picture vectors before its first frame batch, as `_run_clip` does today. The frames then follow the stored vector times.
 - Times compare in milliseconds: `frame_timestamp_ms` of each vector time against the time in each frame name.
 - Outside exact-v4, a batch passes no picture samples to `prepare_scene_frames`, which requires them to match the frames it writes.
 - An exact-v4 vault commits one batch. Its budget stays at 40, and its catalog binds the video's picture samples to the whole set in one successor.
 - **Why batches, not the linear follow-up.** `keep-derivation-out-of-media-holds` set batches aside because they give up the one rollback set of an exact-v4 catalog successor. That reason does not hold outside exact-v4. Batches also bound today's `EVERMATTER_MAX_VIDEO_KEYFRAMES` override.
 - **Completeness.** A failed batch or a stop between batches leaves a partial set. The stored frames stay, because a commit never clears frames of the same bytes.
   - A video counts as done only when each of its picture-vector times (`ClipIndex.frame_timestamps`) has a stored frame.
-  - In file mode, `backfill-media` (`_scenes_done`) completes a partial set by the add rule above.
-  - In store mode, the owner completes it with `redetect-scenes` (D6), which uses the same add rule.
-  - In process mode, an interrupted job returns to the queue (`MediaJobStore.recover_interrupted`) and adds what is missing.
-  - A frame that a moved page's claim skips (`drop_reserved`) leaves its time without a frame. Each `backfill-media` run then decodes that video again and adds nothing.
+  - **Completion detects nothing.** When frames of the current bytes exist, completion reads the stored vector times, decodes the times without a frame (`_decode_frames_at`) and commits them by the add rule. It keeps the stored vectors. A settings change since the partial commit therefore cannot leave frames at times without a vector.
+  - In file mode, `backfill-media` (`_scenes_done`) completes a partial set. Today it detects again and replaces the vectors; it now does that only when no frame names the current bytes.
+  - In process mode, an interrupted job returns to the queue (`MediaJobStore.recover_interrupted`) and completes the set the same way.
+  - In store mode, a failed batch has no automatic completion. The owner runs `redetect-scenes` (D6), which detects with the current settings and trashes unmatched frames.
+  - A frame that a moved page's claim skips (`drop_reserved`) leaves its time without a frame. Each `backfill-media` run then decodes that one time and adds nothing.
 - **Decoding.** The worker decodes representative frames in batches of 8. Each batch passes the picture-search encode, the face scan and the JPEG encode, and then the worker releases it. `prepare_scene_frames` takes the encoded JPEGs. Only JPEG bytes and vectors grow with the frame count.
 
 **D6. Owner re-detection.**
@@ -183,7 +185,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
   - slide-change recall at ceilings of 40, 80, 120, 160 and 240, from detection alone;
   - precision: kept frames that match no keyed change, and duplicates of one slide.
 - **Measures per run:**
-  - the longest boundary hold that a frame commit or a re-detection takes, at each candidate limit;
+  - the longest boundary hold that a frame commit, a changed-video replacement or a re-detection takes, at each candidate limit;
   - peak worker memory;
   - worker CPU per video hour: detection, picture-search encode, OCR, page indexing, and face scans when faces are on;
   - frames per minute on the ordinary set.
@@ -192,7 +194,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - **Gate for a candidate limit.** One run on the held-out part decides. All of these must hold:
   - recall at the candidate exceeds recall at 40, with the interval's lower bound above zero;
   - precision does not fall by more than 0.05;
-  - no hold covers more than 40 frames, and the median longest hold at the candidate is at most twice the median 40-frame commit hold, over 5 interleaved runs. Holds of equal work vary widely between runs on one instrument, so the bound allows for noise and still catches a hold that grows with the frame count;
+  - no hold writes or removes more than 40 frames, and the median longest hold at the candidate is at most twice the median 40-frame commit hold, over 5 interleaved runs. Holds of equal work vary widely between runs on one instrument, so the bound allows for noise and still catches a hold that grows with the frame count;
   - peak worker memory stays at or below the baseline's at 40 frames;
   - no search case, the control set included, regresses without a matching gain;
   - `governed-hybrid` passes at the candidate under Scale's latency proof.
@@ -207,7 +209,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - **Spoken lines on a frame page read.** D2 serves the lines from the video's own page under that page's release. A frame read needs the video's release decided for a reader of another item.
 
 **Scale.**
-- Each frame is one page in full text, embeddings, the lexical catalogue and admission, and one visual row. A long video adds at most the limit of each.
+- Each frame is one page in full text, embeddings, the lexical catalogue and admission, and one visual row. A long video adds at most the limit of each, plus the linked frames that re-detection keeps.
 - **Frame pages count against the page target like any page.** Nothing caps them across the vault. At the default density, each video hour of slides adds up to 120 pages within the ceiling, so 100 hours can add 12,000. An install that raises the ceiling accepts that cost, and the user note states it.
 - **Latency proof.** The build runs these before and after, on a generated vault at the load target where half the pages are frame pages at the candidate limit:
   - `governed-hybrid`, which gates;

@@ -21,7 +21,7 @@ Many kept videos are presentations: a talk, a course, a call with shared slides.
 **Ships when the gate sets a frame limit:**
 
 - **The scene budget follows the video's length.** The budget is the larger of today's cap and the video's minutes times a frames-per-minute setting, up to a ceiling. The ceiling defaults to today's cap. An install raises it up to a built-in limit that the gate sets.
-- **Frames commit in batches of at most 40.** Each batch takes its own hold, so no frame commit holds the vault longer than today's. A commit adds missing frames and never clears frames of the video's current bytes. A video counts as done only when each of its picture vectors has a frame. A re-run, `backfill-media` in file mode or re-detection in store mode completes a partial set.
+- **Frames commit in batches of at most 40.** Each batch takes its own hold, so no frame commit holds the vault longer than today's. A commit adds missing frames and never clears frames of the video's current bytes. A changed video's old frames clear in holds of at most 40. A video counts as done only when each of its picture vectors has a frame, and completion adds frames at the stored vector times without detecting again. A re-run, `backfill-media` in file mode or re-detection in store mode completes a partial set.
 - **Re-detection is an owner action.** The media command gains a `redetect-scenes` operation for named videos. It keeps each stored frame whose time detection keeps and adds the missing ones. Then it moves the rest to the vault trash, except frames that another page links to. A trashed frame page stays readable, but recovery cannot restore it into Evidence.
 
 **What each serving path gets:**
@@ -57,7 +57,7 @@ Out of scope:
 ### Modified Capabilities
 
 - `video-frames`: a video hit's next action opens at its matched time, and a windowed video read returns the spoken lines.
-- `video-scene-frames`: settings read from configuration, a scene budget that follows video length, frame commits in bounded batches, and owner re-detection.
+- `video-scene-frames`: settings read from configuration, a scene budget that follows video length, frame commits and changed-video clears in bounded batches, completion without a second detection, and owner re-detection.
 
 ## Impact
 

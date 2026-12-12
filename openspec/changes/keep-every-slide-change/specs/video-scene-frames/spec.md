@@ -34,6 +34,28 @@ With scene frames enabled, the system SHALL choose a video's CLIP keyframes by a
 - **WHEN** a video yields 120 scenes
 - **THEN** the worker holds at most one batch of decoded frames at a time, and each scene still gets its vector and its stored frame
 
+### Requirement: Persisted Scene Frames
+
+The system SHALL persist a representative JPEG per detected scene, at a bounded size, in `<video-filename>.frames/` beside the video, named `scene-<NNN>-t<ms>ms.jpg`. Each frame's markdown sidecar SHALL carry `media_type: image`, `evidence_file`, `extracted_by: pending`, `parent_media` and `frame_ts` in seconds. Frames SHALL be ordinary vault files that `get`, `list_directory`, `audit` and `/download` reach. Outside owner re-detection, processing SHALL remove only frames of earlier video bytes.
+
+#### Scenario: Frames and sidecars are written per scene
+
+- **WHEN** a video is processed with scene frames enabled and N scenes are detected
+- **THEN** N JPEGs and N sidecars exist in the video's `.frames/` directory, each sidecar
+  pointing at its JPEG via `evidence_file` and at the video via `parent_media` with its
+  `frame_ts`
+
+#### Scenario: Re-processing replaces owned frames
+
+- **WHEN** a video's bytes change and it is re-processed (re-upload or backfill)
+- **THEN** the frames that name the earlier bytes and their sidecars are removed before the new
+  set is written, and removed sidecars are purged from the text index
+
+#### Scenario: Processing again keeps frames of the current bytes
+
+- **WHEN** a video whose stored frames name its current bytes is processed again
+- **THEN** no stored frame is removed, and only picture-vector times without a frame gain one
+
 ### Requirement: Soft-Fail Degradation
 
 The scene-frame path SHALL soft-fail. A frame-write failure (unwritable directory, encode error) SHALL be logged and MUST NOT prevent the video's CLIP vectors from being indexed; a total detection failure SHALL fall back to the uniform sampler. Scene processing SHALL only run when the CLIP path is available (`EVERMATTER_DISABLE_CLIP` unset and CLIP importable). A detection setting that is unparseable or outside its valid range SHALL fall back to its built-in default.
@@ -50,7 +72,7 @@ The scene-frame path SHALL soft-fail. A frame-write failure (unwritable director
 
 ### Requirement: Idempotent Backfill
 
-`backfill-media` SHALL, when scene frames are enabled, regenerate scene frames and scene-aware vectors for videos whose frame set is incomplete, including videos indexed by the earlier uniform sampler. It SHALL complete a partial set by adding the missing frames. A frame set SHALL count as complete only when each of the video's picture-vector times has a stored frame. It SHALL skip videos whose frame set is complete. Dry-run output SHALL name the pending scene work.
+With scene frames enabled, `backfill-media` SHALL regenerate scene frames and scene-aware vectors for a video without a frame of its current bytes, including videos indexed by the earlier uniform sampler. A frame set SHALL count as complete only when each picture-vector time has a frame. For a partial set, it SHALL add frames at the stored vector times that lack one, without detecting again. It SHALL skip complete sets. Dry-run output SHALL name the pending scene work.
 
 #### Scenario: Legacy video is upgraded once
 
@@ -61,8 +83,8 @@ The scene-frame path SHALL soft-fail. A frame-write failure (unwritable director
 
 #### Scenario: A partial frame set is completed
 
-- **WHEN** a video's frame commit stopped after its first batch, and `backfill-media` runs with scene frames enabled
-- **THEN** the frames from the first batch stay with their names and pages, each other picture-vector time gains a frame, and a second run makes no changes
+- **WHEN** a video's frame commit stopped after its first batch, a detection setting then changed, and `backfill-media` runs with scene frames enabled
+- **THEN** the frames from the first batch stay with their names and pages, each other stored picture-vector time gains a frame, the vectors stay as stored, and a second run makes no changes
 
 ## ADDED Requirements
 
@@ -99,7 +121,7 @@ A video's scene budget SHALL be the larger of the keyframe cap and its minutes t
 
 ### Requirement: Frames Commit In Bounded Batches
 
-Outside an exact-v4 vault, the system SHALL commit a video's frames in batches of at most 40 frames, each in its own hold of the vault boundary. A commit SHALL add a frame for each time without one and SHALL NOT remove a stored frame of the video's current bytes. An exact-v4 vault SHALL commit a video's frames in one batch.
+Outside an exact-v4 vault, the system SHALL commit a video's frames in batches of at most 40 frames, each in its own hold of the vault boundary. A commit SHALL add a frame for each picture-vector time without one and SHALL NOT remove a stored frame of the video's current bytes. The system SHALL remove frames of earlier video bytes in holds of at most 40 frames before the first batch. An exact-v4 vault SHALL commit a video's frames in one batch.
 
 #### Scenario: A long video commits in several holds
 
@@ -110,6 +132,11 @@ Outside an exact-v4 vault, the system SHALL commit a video's frames in batches o
 
 - **WHEN** a video's second batch fails to commit
 - **THEN** the first batch's frames stay, and the video does not count as done
+
+#### Scenario: A changed video clears in bounded holds
+
+- **WHEN** a file-mode vault processes a video whose 120 stored frames name its earlier bytes
+- **THEN** the worker removes them in 3 holds before the first new batch, and a foreground save can commit between two holds
 
 ### Requirement: Detection Settings Are Configuration
 
