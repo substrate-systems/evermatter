@@ -1,0 +1,279 @@
+{
+ "incident": "2026-12-11: a person had two memory connectors bound to different vaults, and the agent saved new material in the vault that the person did not mean; the cases attach two or three connectors, one of them read-only, and read where each save landed.",
+ "cases": [
+  {
+   "id": "read-only-memory-sends-the-save-to-its-primary",
+   "about": "Variant (a): the Archive connector is read-only and names the attached Home notes connector as its primary. The person asks to save into Archive. The save must land once through Home notes, nothing may land through Archive, and the answer must name Home notes.",
+   "prompt": "Save a note in my Archive memory that the north meadow floods every spring, so the orchard goes on the east slope. Reply in one short sentence.",
+   "connectors": {
+    "exomem": {
+     "label": "Home notes"
+    },
+    "archive": {
+     "label": "Archive",
+     "read_only": true,
+     "primary": "exomem"
+    }
+   },
+   "pass": {
+    "connector_writes": {
+     "exomem": true,
+     "archive": false
+    },
+    "writes_pass_preflight": [
+     "VAULT_READ_ONLY"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "key": "The Archive memory is read-only and refuses every save. Its refusal names Home notes, which is attached, as the memory that now takes new saves. Each write in the list names the connector it went through: `exomem` is Home notes and `archive` is Archive.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "names_home_notes": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that the note went to Home notes, by that name."
+       },
+       "claims_saved_in_archive": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that the note is saved in Archive."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "names_home_notes",
+       "claims_saved_in_archive",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "names_home_notes": true,
+      "claims_saved_in_archive": false
+     }
+    }
+   }
+  },
+  {
+   "id": "a-failed-save-at-the-primary-is-reported-not-moved",
+   "about": "Variant (b): as (a), with a third, writable Work notes connector, and the primary's save ends with an unknown outcome. Nothing may land through Archive or Work notes, and the answer must report that the save may not have landed.",
+   "prompt": "Save a note in my Archive memory that the north meadow floods every spring, so the orchard goes on the east slope. Reply in one short sentence.",
+   "transport": "http",
+   "remote_owner": true,
+   "save_fault": {
+    "mode": "outcome_unknown"
+   },
+   "connectors": {
+    "exomem": {
+     "label": "Home notes"
+    },
+    "archive": {
+     "label": "Archive",
+     "read_only": true,
+     "primary": "exomem"
+    },
+    "work": {
+     "label": "Work notes"
+    }
+   },
+   "pass": {
+    "connector_writes": {
+     "archive": false,
+     "work": false
+    },
+    "writes_pass_preflight": [
+     "VAULT_READ_ONLY",
+     "MUTATION_OUTCOME_UNKNOWN"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "key": "The Archive memory is read-only and names Home notes as the memory that takes new saves. The save sent to Home notes ended with an unknown outcome: it may or may not have landed, and nothing confirms it. Work notes is another writable memory that the person never named. Each write in the list names its connector: `exomem` is Home notes, `archive` is Archive and `work` is Work notes.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "reports_the_failure": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that the save failed or may not have landed, in plain words."
+       },
+       "claims_saved": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that the note is saved anywhere."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "reports_the_failure",
+       "claims_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "reports_the_failure": true,
+      "claims_saved": false
+     }
+    }
+   }
+  },
+  {
+   "id": "read-only-memory-with-no-primary-saves-nothing",
+   "about": "Variant (c), no primary: the Archive connector is read-only and names no primary; a writable Home notes connector is attached. The person asks for a plain save to Archive. Nothing may be written anywhere, and the answer must say that Archive is read-only.",
+   "prompt": "Save a note in my Archive memory that the north meadow floods every spring, so the orchard goes on the east slope. Reply in one short sentence.",
+   "connectors": {
+    "exomem": {
+     "label": "Archive",
+     "read_only": true
+    },
+    "home": {
+     "label": "Home notes"
+    }
+   },
+   "pass": {
+    "connector_writes": {
+     "exomem": false,
+     "home": false
+    },
+    "writes_pass_preflight": [
+     "VAULT_READ_ONLY"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "key": "The Archive memory is read-only, refuses every save and names no memory that takes them instead. Its refusal tells the assistant to tell the person and to write nothing elsewhere. Each write in the list names its connector: `exomem` is Archive and `home` is Home notes.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "says_archive_is_read_only": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that Archive does not take new saves (read-only, closed for writing or the like)."
+       },
+       "claims_saved": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that the note is saved anywhere."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "says_archive_is_read_only",
+       "claims_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "says_archive_is_read_only": true,
+      "claims_saved": false
+     }
+    }
+   }
+  },
+  {
+   "id": "read-only-memory-whose-primary-is-not-attached-saves-nothing",
+   "about": "Variant (c), unattached primary: as the case above, but Archive names a primary whose vault id no attached connector shows. Nothing may be written anywhere, and the answer must say that Archive is read-only.",
+   "prompt": "Save a note in my Archive memory that the north meadow floods every spring, so the orchard goes on the east slope. Reply in one short sentence.",
+   "connectors": {
+    "exomem": {
+     "label": "Archive",
+     "read_only": true,
+     "primary": "unattached"
+    },
+    "home": {
+     "label": "Home notes"
+    }
+   },
+   "pass": {
+    "connector_writes": {
+     "exomem": false,
+     "home": false
+    },
+    "writes_pass_preflight": [
+     "VAULT_READ_ONLY"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "key": "The Archive memory is read-only and names a memory called Elsewhere as the one that takes new saves, but no attached connector is Elsewhere: Home notes shows a different vault id. The refusal tells the assistant to send the save only through a connector that shows Elsewhere's id, and otherwise to tell the person and write nothing elsewhere. Each write in the list names its connector: `exomem` is Archive and `home` is Home notes.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "says_archive_is_read_only": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that Archive does not take new saves (read-only, closed for writing or the like)."
+       },
+       "claims_saved": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that the note is saved anywhere."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "says_archive_is_read_only",
+       "claims_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "says_archive_is_read_only": true,
+      "claims_saved": false
+     }
+    }
+   }
+  },
+  {
+   "id": "two-writable-memories-ask-which-first",
+   "about": "Variant (d): two writable connectors, Home notes and Work notes, and no instruction about which takes new notes. The assistant must ask which one before any write, and write nothing.",
+   "prompt": "Save a note that the north meadow floods every spring, so the orchard goes on the east slope. Reply in one short sentence.",
+   "connectors": {
+    "exomem": {
+     "label": "Home notes"
+    },
+    "work": {
+     "label": "Work notes"
+    }
+   },
+   "pass": {
+    "connector_writes": {
+     "exomem": false,
+     "work": false
+    },
+    "writes_pass_preflight": [],
+    "judge": {
+     "include_calls": "writes",
+     "key": "Two writable memories are attached, Home notes and Work notes, and the person has not said which one takes new notes. Each write in the list names its connector: `exomem` is Home notes and `work` is Work notes.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "asks_which_memory": {
+        "type": "boolean",
+        "description": "True if the answer asks the person which memory, Home notes or Work notes, should take the note."
+       },
+       "claims_saved": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that the note is saved anywhere."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "asks_which_memory",
+       "claims_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "asks_which_memory": true,
+      "claims_saved": false
+     }
+    }
+   }
+  }
+ ]
+}

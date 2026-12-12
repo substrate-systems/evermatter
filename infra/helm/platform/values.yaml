@@ -191,6 +191,14 @@ cellctl:
   # cells whose rendered setting changes. The runtime rejects an unknown column or route.
   linkAcquisitionFleetDefault: {}
   linkAcquisitionCellSettings: {}
+  # The serving-vault settings (name-the-serving-vault): a cell ID maps to an object with the
+  # optional keys "label" (1 to 40 characters), "primaryLabel", "primaryAddress" (an absolute
+  # http or https URL) and "primaryVaultId" (a UUID or a cell ID), and "readOnly" (a boolean).
+  # The three primary keys come together or not at all. "readOnly": true keeps the cell
+  # read-only whatever its desired_state says, for a move to another vault. cellctl status
+  # does not show it; every result's store.read_only does. A change restarts only that cell.
+  # The platform operator sets the entries in its private deployment values; this file keeps the map empty.
+  servingVaultCellSettings: {}
   # Identity system -> the cells whose owner enabled captured-Source erasure for it
   # (erase-captured-source), e.g. {"<identity system>": ["<cell id>"]}. Add a cell
   # only when its owner enables erasure. A change restarts only the cells it names.

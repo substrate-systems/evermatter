@@ -650,16 +650,24 @@ class Session:
         return out
 
 
-def startup_sweep(vault_root: Path) -> list[Session]:
-    """At the serving runtime's start: sweep an existing store; return the commits to resume."""
-    sweep(vault_root)
-    pending = []
+def _open_commits(vault_root: Path) -> Iterator[tuple[Path, dict]]:
+    """Each session whose bytes all arrived and whose commit has not ended: what a start resumes."""
     for store in _existing_stores(vault_root):
         for meta in store.glob("*.json"):
             record = _read_record_at(store, meta.stem)
             if record and _can_start(store, record):
-                pending.append(Session(store, record, vault_root))
-    return pending
+                yield store, record
+
+
+def startup_sweep(vault_root: Path) -> list[Session]:
+    """At the serving runtime's start: sweep an existing store; return the commits to resume."""
+    sweep(vault_root)
+    return [Session(store, record, vault_root) for store, record in _open_commits(vault_root)]
+
+
+def open_commit_count(vault_root: Path) -> int:
+    """The commits that a start resumes and that have not ended yet; read-only `store.pending` counts them."""
+    return sum(1 for _ in _open_commits(vault_root))
 
 
 def create(
@@ -812,6 +820,14 @@ def _reconcile_source_part(session: Session) -> None:
     except OSError as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "the held upload could not be synced", 503) from exc
     session.record = record
+
+
+def awaits_bytes(session: Session) -> bool:
+    """Whether the session still waits for bytes from its sender: the only session that a read-only vault refuses.
+
+    A session whose bytes all arrived, or that has ended, is admitted work (OpenSpec name-the-serving-vault D12).
+    """
+    return session.record["state"] == RECEIVING and session.offset() < session.length
 
 
 def held_offset(session: Session) -> int:

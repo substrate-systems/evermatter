@@ -82,7 +82,7 @@ def test_a_second_store_replica_restores_an_original_that_the_first_store_lost(
     the original from the replica, decrypted and hashed against the binding, and names why the first copy failed."""
     original = _stored(vault, "Recordings")
     reference = _offload(vault, original)
-    assert _replicate_all(vault) == {"store": MIRROR, "queued": 1, "copied": 1, "refused": 0, "remaining": 0,
+    assert _replicate_all(vault) == {"replica_store": MIRROR, "queued": 1, "copied": 1, "refused": 0, "remaining": 0,
                                      "scan": "complete"}
     snapshot = originals.original_state(vault, original)
     [replica] = snapshot.replicas
@@ -486,7 +486,7 @@ def test_one_drain_settles_a_bounded_batch_and_an_unavailable_store_pauses_its_q
     assert media_replicas.progress(vault, MIRROR)["queued"] == 3
 
     assert media_replicas.drain(vault) == 2
-    assert media_replicas.progress(vault, MIRROR) == {"store": MIRROR, "queued": 3, "copied": 2, "refused": 0,
+    assert media_replicas.progress(vault, MIRROR) == {"replica_store": MIRROR, "queued": 3, "copied": 2, "refused": 0,
                                                        "remaining": 1, "scan": "complete"}
     (mirrored / media_store.STORE_MARKER).unlink()
     assert media_replicas.drain(vault) == 0
@@ -956,7 +956,7 @@ def test_replicate_is_the_owner_s_and_reports_progress_while_status_shows_the_re
     original = _preserved(vault)
     _offload(vault, original)
     started = commands.op_process_media(vault, operation="replicate", store=MIRROR)
-    assert (started["operation"], started["store"], started["scan"]) == ("replicate", MIRROR, "running")
+    assert (started["operation"], started["replica_store"], started["scan"]) == ("replicate", MIRROR, "running")
     while media_replicas.work(vault):
         pass
     status = commands.op_process_media(vault, operation="status")
@@ -1716,7 +1716,7 @@ def test_a_lost_queue_resumes_its_scan_and_repairs_after_an_older_process_recrea
                     conn.execute("DROP TABLE media_replica_queue")
                     conn.execute(schema)
                 assert media_replicas.progress(vault, MIRROR) == {
-                    "store": MIRROR, "queued": None, "copied": None, "refused": None, "remaining": None, "scan": "unknown",
+                    "replica_store": MIRROR, "queued": None, "copied": None, "refused": None, "remaining": None, "scan": "unknown",
                 }
                 with closing(sqlite3.connect(path)) as conn:
                     assert conn.execute("SELECT COUNT(*) FROM media_replica_queue").fetchone()[0] == 0
@@ -1735,7 +1735,7 @@ def test_a_lost_queue_resumes_its_scan_and_repairs_after_an_older_process_recrea
     assert _entry(vault, relative, MIRROR) != damaged
     assert _entry(vault, missing, MIRROR).store == MIRROR
     assert media_replicas.progress(vault, MIRROR) == {
-        "store": MIRROR, "queued": 1, "copied": 1, "refused": 0, "remaining": 0, "scan": "complete",
+        "replica_store": MIRROR, "queued": 1, "copied": 1, "refused": 0, "remaining": 0, "scan": "complete",
     }
 
 
@@ -1755,7 +1755,7 @@ def test_a_finding_after_the_first_copy_lands_keeps_its_active_request_until_the
     media_replicas.quarantine(vault, relative, published, level=level, failure=failure)
 
     assert media_replicas.request(vault, MIRROR) == {
-        "store": MIRROR, "queued": 1, "copied": 0, "refused": 0, "remaining": 1, "scan": "complete",
+        "replica_store": MIRROR, "queued": 1, "copied": 0, "refused": 0, "remaining": 1, "scan": "complete",
     }
     assert _mirror_stats(vault)["copy"]["remaining"] == 1
     if false_alarm:

@@ -516,6 +516,8 @@ spec:
               value: {{ .Values.cellctl.linkAcquisitionFleetDefault | toJson | quote }}
             - name: CELLCTL_LINK_ACQUISITION_CELL_SETTINGS
               value: {{ .Values.cellctl.linkAcquisitionCellSettings | toJson | quote }}
+            - name: CELLCTL_SERVING_VAULT_CELL_SETTINGS
+              value: {{ .Values.cellctl.servingVaultCellSettings | toJson | quote }}
             - name: CELLCTL_SOURCE_ERASURE_CELL_IDS
               value: {{ .Values.cellctl.sourceErasureCellIds | toJson | quote }}
             - name: CELLCTL_FACES_HOSTED_CELL_IDS
@@ -1293,7 +1295,9 @@ spec:
          variables.settingPrefix + 'CLOUD_ARTIFACT_BROKER_URL', variables.settingPrefix + 'CLOUD_MEDIA_SLOT_URL', variables.settingPrefix + 'MEDIA_STORE_CONFIG',
          variables.settingPrefix + 'MEDIA_EDGE_URL', variables.settingPrefix + 'MEDIA_EDGE_CREDENTIAL_FILE', variables.settingPrefix + 'MEDIA_ENGINES',
          variables.settingPrefix + 'VAULT_PATH', 'TMPDIR', variables.settingPrefix + 'LOG_DIR', variables.settingPrefix + 'PASSAGE_MATRIX_BYTES',
-         variables.settingPrefix + 'SOURCE_ERASURE_POLICY', 'EVERMATTER_LINK_ACQUISITION'{{ if $allowImportRegistration }}, variables.settingPrefix + 'CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.anchorNames
+         variables.settingPrefix + 'SOURCE_ERASURE_POLICY', 'EVERMATTER_LINK_ACQUISITION',
+         variables.settingPrefix + 'VAULT_LABEL', variables.settingPrefix + 'PRIMARY_VAULT_LABEL',
+         variables.settingPrefix + 'PRIMARY_VAULT_ADDRESS', variables.settingPrefix + 'PRIMARY_VAULT_ID'{{ if $allowImportRegistration }}, variables.settingPrefix + 'CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.anchorNames
     - name: servingPaths
       expression: >-
         {variables.settingPrefix + 'VAULT_PATH': '/data/vault', 'TMPDIR': '/data/scratch/tmp', variables.settingPrefix + 'LOG_DIR': '/tmp/exomem-logs',

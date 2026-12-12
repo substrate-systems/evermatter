@@ -32,6 +32,7 @@ from evermatter import (
     auth_sessions,
     cli_ops,
     request_budget,
+    serving_vault,
     vocabulary_gate,
     write_intake,
     writer_lease,
@@ -98,7 +99,10 @@ def test_a_covered_save_that_cannot_start_inside_the_budget_answers_busy_keeps_i
     reply = _reply(busy.value, kwargs)
     after = reply["retry"]["after_s"]
     assert reply["code"] == "COLLECTION_STORE_BUSY"
-    assert reply["message"] == f"Not saved: Evermatter is busy. Your input is kept. Try again in about {after} seconds."
+    assert reply["message"] == (
+        f"Not saved: Evermatter is busy. Your input is kept. Try again in about {after} seconds. "
+        + serving_vault.FAILED_WRITE_RULE
+    )
     assert 1 <= after <= 30 and reply["retry"] == {"tool": "remember", "after_s": after}
     (row,) = _kept_rows(vault)
     assert row["arguments"]["title"] == "Queued save 50"
@@ -195,7 +199,7 @@ def test_a_busy_answer_at_a_kept_cap_says_the_input_was_not_kept_and_still_asks_
     after = reply["retry"]["after_s"]
     assert reply["message"] == (
         "Not saved: Evermatter is busy. Your input was not kept, because this connection already holds as many "
-        f"kept saves as it may. Try again in about {after} seconds."
+        f"kept saves as it may. Try again in about {after} seconds. {serving_vault.FAILED_WRITE_RULE}"
     )
     assert reply["diagnostics"]["not_kept"] == "scope_rows" and "kept" not in reply
     assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Field notes"]
@@ -231,7 +235,10 @@ def test_a_busy_answer_whose_kept_write_missed_says_the_input_was_not_kept(
 
     reply = _reply(busy.value, kwargs)
     after = reply["retry"]["after_s"]
-    assert reply["message"] == f"Not saved: Evermatter is busy. Your input was not kept. Try again in about {after} seconds."
+    assert reply["message"] == (
+        f"Not saved: Evermatter is busy. Your input was not kept. Try again in about {after} seconds. "
+        + serving_vault.FAILED_WRITE_RULE
+    )
     assert reply["diagnostics"]["kept"] == "unavailable"
 
 

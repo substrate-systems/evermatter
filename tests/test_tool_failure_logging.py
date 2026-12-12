@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from evermatter import command_surface, metrics, runtime_resources, server
+from evermatter import command_surface, metrics, runtime_resources, server, serving_vault
 from evermatter import server as server_module
 from evermatter.cli_ops import OpError
 from evermatter.governance import principal as principal_module
@@ -89,9 +89,9 @@ def test_op_error_logs_tool_failure_and_bumps_metrics(
     caplog.set_level(logging.WARNING)
     result = bound()
 
-    assert set(result) == {"error"}
+    assert set(result) == {"error", "store"}
     assert result["error"]["code"] == "MUTATION_BUSY"
-    assert result["error"]["message"].endswith("Nothing was saved.")
+    assert result["error"]["message"].endswith(f"Nothing was saved. {serving_vault.FAILED_WRITE_RULE}")
 
     record = next(r for r in caplog.records if getattr(r, "event", None) == "tool_failure")
     assert record.fields["tool"] == "mutate"

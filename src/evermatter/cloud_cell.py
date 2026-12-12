@@ -195,13 +195,6 @@ def store_identity(env: Mapping[str, str] | None = None) -> dict[str, str]:
     return {"kind": "personal", "name": "personal Evermatter"}
 
 
-def cloud_read_only_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether `EVERMATTER_CLOUD_READ_ONLY` puts the cell in read-only mode (D1.4)."""
-    values = os.environ if env is None else env
-    raw = str(values.get(CLOUD_READ_ONLY_ENV, "")).strip().lower()
-    return raw in _TRUE
-
-
 def health_port(env: Mapping[str, str] | None = None) -> int | None:
     """The port of the cell's health-only listener (`cloud_health`), or None.
 

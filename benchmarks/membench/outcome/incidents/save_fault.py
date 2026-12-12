@@ -55,6 +55,17 @@ def arm(root: Path, spec: dict) -> None:
     (root / ARMED).write_text(json.dumps(spec))
 
 
+def case_spec(case: dict) -> dict:
+    """The spec that a case's `save_fault` arms: a read-first hold targets the case's one seeded note."""
+    fault = case["save_fault"]
+    return {**fault, "target": case["seed"]["title"]} if fault["mode"] == "read_first_hold" else fault
+
+
+def fired(root: Path) -> bool:
+    """Whether the armed fault took a save. A session that never saved never met it."""
+    return any(root.glob("save-fault.fired.*"))
+
+
 def _claim(mode: str) -> dict | None:
     """The armed spec when its mode is `mode` and this call is the one that takes it; else None."""
     unit = Path(os.environ["EVERMATTER_VAULT_PATH"]).parent

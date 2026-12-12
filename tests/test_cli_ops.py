@@ -89,6 +89,9 @@ def test_http_status_mapping() -> None:
     assert cli_ops.http_status_for("RECORD_RECOVERY_REQUIRED") == 503
     assert cli_ops.http_status_for("INGRESS_BYPASSED") == 403
     assert cli_ops.http_status_for("INVALID_NOTE") == 400
+    # A read-only vault is the operator's choice, not an outage: a 503 would make clients retry the write.
+    assert cli_ops.http_status_for("VAULT_READ_ONLY") == 400
+    assert cli_ops.http_status_for("CLOUD_CELL_READ_ONLY") == 400
 
 
 def test_ingress_bypassed_is_a_terminal_refusal_with_actionable_remediation() -> None:

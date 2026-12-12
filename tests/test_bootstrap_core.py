@@ -27,6 +27,7 @@ from evermatter import (
     mutation_terminal,
     prominence,
     request_budget,
+    serving_vault,
     source_taxonomy,
     workflow_skills,
 )
@@ -35,6 +36,19 @@ from evermatter import (
 #: 14,407 (claude-code, maximal) when set, i.e. about 590 bytes of margin.
 CORE_BYTE_CEILING = 15_000
 CORE_HEADROOM_WARNING_BYTES = 512
+
+#: The widest `store` block that the MCP seam adds to the core, so both ceiling tests count it. The
+#: block's bound is UTF-8 bytes; this measure escapes each 4-byte label character to 12 bytes. So the
+#: worst case keeps the widest label with the widest counts that still fit `BLOCK_MAX_BYTES`.
+WORST_STORE_BLOCK = {
+    "kind": "personal",
+    "name": "personal Evermatter",
+    "vault_id": "0" * 36,
+    "label": "\U0001F5C2" * serving_vault.LABEL_MAX_CHARACTERS,
+    "read_only": True,
+    "pending": 10**10 - 1,
+    "held": {"kept_saves": 10**10 - 1, "import_stages": 10**10 - 1, "projection_intents": 10**10 - 1},
+}
 
 #: Per-section ceilings: the measured size on the largest surface plus about 10%, on a
 #: POPULATED vault (`bootstrap_populated`: 32 custom entity types, `due_state` and
@@ -68,7 +82,9 @@ SECTION_BYTE_CEILINGS = {
     "adoption": 7_200,
     "envelope": 2_200,
     "epistemics": 5_800,
-    "diagnostics_reading": 2_200,
+    # Raised from 2,200 to 2,450 for the `store` block's `vault_id` and read-only fields
+    # (name-the-serving-vault): 2,208 bytes with no id; a store id adds 38 and a read-only vault about 50.
+    "diagnostics_reading": 2_450,
 }
 
 #: `cloud` is the reduced surface an Evermatter Cloud cell serves: the product surface
@@ -277,6 +293,11 @@ CORE_RULES: dict[str, tuple[tuple[str, ...], Callable[[dict], bool]]] = {
         lambda core: "vocabulary_workflow (section vocabulary)"
         in " ".join(core["workflow"]["loop"]),
     ),
+    # A user had two connectors and the agent picked one: with two writable servers, ask first.
+    "ask-which-writable-server": (
+        prominence.CANON,
+        lambda core: core["write"]["writable_servers"] == serving_vault.WRITABLE_SERVERS_RULE,
+    ),
     "sections-index": (
         prominence.CANON,
         lambda core: set(bootstrap_core.SECTIONS) <= set(core["sections"]),
@@ -414,10 +435,16 @@ def test_the_index_lists_every_section_with_its_size(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
+def test_the_worst_store_block_is_the_widest_that_keeps_its_label():
+    assert serving_vault.block_bytes(WORST_STORE_BLOCK) <= serving_vault.BLOCK_MAX_BYTES
+    wider = {**WORST_STORE_BLOCK, "pending": 10**11 - 1, "held": dict.fromkeys(WORST_STORE_BLOCK["held"], 10**11 - 1)}
+    assert serving_vault.block_bytes(wider) > serving_vault.BLOCK_MAX_BYTES
+
+
 @pytest.mark.parametrize("surface", SURFACES)
 @pytest.mark.parametrize("level", prominence.CANON)
 def test_the_core_stays_under_its_ceiling(monkeypatch, level, surface):
-    size = len(_text(_bootstrap(monkeypatch, level, surface)))
+    size = len(_text(_bootstrap(monkeypatch, level, surface) | {"store": WORST_STORE_BLOCK}))
     check_budget(
         size,
         ceiling=CORE_BYTE_CEILING,
@@ -431,8 +458,9 @@ def test_the_core_stays_under_its_ceiling(monkeypatch, level, surface):
 def test_the_populated_core_stays_under_the_hard_ceiling(monkeypatch, level, surface):
     """The ceiling is a claim about a vault at the design's maximum bound, not an empty
     one: custom entity types, `due_state` and `latency` all at their worst
-    (`tests/bootstrap_populated.py`). It fails at the ceiling and is never raised to fit."""
-    size = len(_text(_bootstrap(monkeypatch, level, surface, populated=True)))
+    (`tests/bootstrap_populated.py`), and the widest `store` block that the MCP seam adds. It fails at
+    the ceiling and is never raised to fit."""
+    size = len(_text(_bootstrap(monkeypatch, level, surface, populated=True) | {"store": WORST_STORE_BLOCK}))
     assert size <= CORE_BYTE_CEILING, (
         f"populated core at {level} on {surface or 'default'} is {size:,} bytes, over the "
         f"{CORE_BYTE_CEILING:,} ceiling by {size - CORE_BYTE_CEILING:,}"
@@ -536,8 +564,10 @@ def test_the_bootstrap_names_the_store_it_reaches(monkeypatch):
         return session["store"], commands.op_bootstrap(_root(), section="all")["store"]
 
     monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
-    personal = {"kind": "personal", "name": "personal Evermatter"}
+    # This vault has no collection store yet, so the block names no id rather than inventing one.
+    personal = {"kind": "personal", "name": "personal Evermatter", "vault_id": None}
     assert served() == (personal, personal)
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
-    cloud = {"kind": "cloud", "name": "Evermatter Cloud"}
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "cell-a")
+    cloud = {"kind": "cloud", "name": "Evermatter Cloud", "vault_id": "cell-a"}
     assert served() == (cloud, cloud)

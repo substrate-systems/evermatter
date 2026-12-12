@@ -299,7 +299,7 @@ def test_mcp_tool_wrapper_projects_same_warming_envelope(warming_vault: Path) ->
 
     result = wrapped(**_ASK_MEMORY_BODY)
 
-    assert set(result) == {"error"}
+    assert set(result) == {"error", "store"}
     error = result["error"]
     assert error["code"] == "RETRIEVAL_INDEX_WARMING"
     assert error["message"]

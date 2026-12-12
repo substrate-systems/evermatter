@@ -60,6 +60,9 @@ CURATION_ACTIONS: Final[tuple[str, ...]] = (
     "relocate",
 )
 READ_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"work-item", "preview", "status"})
+#: The read-only actions that only preview a write: a read-only vault refuses them as it refuses the write.
+# nosemgrep: ep-word-set -- member of the closed curation action enum above, decided per action's code.
+PREVIEW_ACTIONS: Final[frozenset[str]] = frozenset({"preview"})
 #: The actions whose caller repeats the identical call until the answer stops asking for it. A
 #: repeat of one runs the next steps, so the writer lease must not replay the last reply for it.
 # nosemgrep: ep-word-set -- members of the closed curation action enum above, decided per action's code.

@@ -45,6 +45,7 @@ from evermatter import (
     readiness,
     request_budget,
     semantic_index,
+    serving_vault,
     writer_lease,
 )
 from evermatter import server as server_module
@@ -846,7 +847,7 @@ def test_start_without_plan_and_reason_is_refused_and_leaves_no_job(server, vaul
     refused, listed = _session(server, scenario)
 
     assert refused["error"]["code"] == "MAINTENANCE_PLAN_REQUIRED"
-    assert refused["error"]["message"].endswith("Nothing was saved.")
+    assert refused["error"]["message"].endswith(f"Nothing was saved. {serving_vault.FAILED_WRITE_RULE}")
     assert _jobs(listed) == []
     assert _page_ids(vault) == before
 

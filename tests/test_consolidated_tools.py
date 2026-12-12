@@ -91,7 +91,8 @@ def test_read_memory_exact_unit_matches_canonical_response(
         {"path": rel, "unit_ref": unit_ref},
     )
 
-    assert out == expected
+    # The MCP seam adds the `store` block that names the serving vault; the leaf's own fields match.
+    assert {key: value for key, value in out.items() if key != "store"} == expected
 
 
 # ---------------- edit: mode routing ----------------

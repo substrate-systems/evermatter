@@ -8,18 +8,65 @@ Identify the live deployment from current service configuration and Evermatter r
 
 ## Connector triage ("MCP not working" / slow first call / forced reconnect)
 
-claude.ai connector problems are almost always **connection-side, not the service**.
-The public ingress is a **Cloudflare Tunnel** (`exomem.substratesystems.io`, cloudflared
-Windows service; migrated FROM Tailscale Funnel 2026-06-21 — the funnel throttled
-connector bursts, KB note `kb-mcp-ingress-migrated-to-cloudflare-tunnel-…`). Known
-connection-side patterns: (1) a long-lived claude.ai session's **first MCP call
-after an Evermatter service restart** can stall minutes in the gateway's MCP-session
+Find the vault that answered before you diagnose anything. Every MCP result, refusal and
+bootstrap carries a `store` block: `kind`, `name`, `vault_id`, the operator's `label` when one is
+set and, on a read-only vault, `read_only`, `pending` and `held`. A connector's address can
+point at a vault you did not expect, and two connectors can reach copies of one vault.
+
+1. Call a read, for example `read_instructions`, through each attached memory connector.
+2. Compare each result's `store.vault_id` and `store.label`; two connectors with one `vault_id` reach the same store.
+3. If `store.read_only` is `true`, read the read-only steps below before you treat a refused write as a fault.
+4. If the `store` block names the vault you expected, diagnose the connection as below.
+
+The result is the vault behind each connector, named by its `vault_id`.
+
+Connector problems are almost always **connection-side, not the service**. Known
+connection-side patterns: (1) a long-lived client session's **first MCP call after an
+Evermatter service restart** can stall minutes in the gateway's MCP-session
 re-establishment while fresh sessions connect instantly — the server log shows
-`Created new transport with session ID` when the delayed call finally lands, and
-the request then executes in normal time; (2) Cloudflare's edge caps a single
-request at ~100 s. **Diagnose from the access log before touching the server**
-(claude.ai gateway IPs `160.79.104.0/21` still appear through the tunnel); don't
-restart the service reflexively — restarts CAUSE pattern (1) for live sessions.
+`Created new transport with session ID` when the delayed call finally lands, and the
+request then executes in normal time; (2) Cloudflare's edge caps a single request at
+~100 s when a Cloudflare Tunnel is the ingress. **Diagnose from the access log before
+touching the server** (claude.ai gateway IPs `160.79.104.0/21` still appear through a
+tunnel); don't restart the service reflexively — restarts CAUSE pattern (1) for live
+sessions.
+
+### Moving writes off a vault with read-only mode
+
+The operator, never an agent, sets the mode. The service reads it once per process, so each
+change takes effect at the next start. Refusals carry `VAULT_READ_ONLY`; readers also accept the
+older `CLOUD_CELL_READ_ONLY`.
+
+1. Set `EVERMATTER_VAULT_LABEL` on both vaults, so that each `store` block names its vault.
+2. Finish or cancel each import stage of the old vault, and redeem or discard its kept saves.
+3. Set `EVERMATTER_VAULT_READ_ONLY=1` and the three `EVERMATTER_PRIMARY_VAULT_*` settings on the old vault.
+4. On a Cloud cell, set `readOnly` and the primary fields in the cell's `cellctl.servingVaultCellSettings` entry instead, in the platform's private deployment values.
+5. Restart the old vault's service.
+6. Read through the old vault until `store.pending` shows `0`.
+7. If `store.held.projection_intents` is above `0`, list the held items with `inspect_memory` operation `review.held`.
+8. Resolve each held item with `manage_memory` operation `maintenance.held_resolve`, `keep-mine` or `keep-store`. The mode serves it.
+9. If `store.held.kept_saves` or `store.held.import_stages` is above `0`, lift the mode and restart the service.
+10. Redeem or discard each kept save, and finish or cancel each import stage, then set the mode again and restart.
+11. Export or copy the old vault only when `store.pending` and each `store.held` count show `0`.
+
+The old vault serves reads and refuses every new write with the primary's `vault_id`.
+
+- `pending` counts the work that lands by itself: queued saves, unheld projections, open link
+  fetches and upload commits. `held` counts the work that waits for a person, by kind:
+  `kept_saves`, `import_stages` for import stages that are working or parked, and
+  `projection_intents` for held projections. `null` means that a count is unknown, never 0.
+- Media jobs count in neither. The new vault derives each media file again and keeps each
+  completed sidecar, so the export does not wait for them.
+- A redeem in the mode is refused, and the save stays held on the old vault. An upload that had
+  not finished is refused at its next part, and the client keeps the file. An upload whose bytes
+  all arrived lands, and its sender reads its receipt from the old vault.
+- On a Cloud cell, cellctl's `desired_state` and `observed_state` do not show the `readOnly`
+  switch. Every result's `store.read_only` shows it.
+- On a managed install, a CLI writer on the install's default vault reads a missing setting from
+  `service.env`. A CLI writer on another vault logs a warning and reads its own environment.
+- On Windows no `service.env` fallback exists. Set the mode in the environment of each CLI writer
+  as well as the service's.
+- To roll back, remove the mode setting, or `readOnly` on Cloud, and restart the service.
 
 ## Finding what a busy service thread is doing
 

@@ -914,7 +914,7 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
         monkeypatch.setattr(writer.idempotency, "clock", lambda: now + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1)
     if terminal == "blocked-before-dispatch":
         def blocked(*_args, **_kwargs):
-            raise OpError("CLOUD_CELL_READ_ONLY", "the cell cannot write", details={"committed": False})
+            raise OpError("DISPATCH_BLOCKED", "the call cannot run", details={"committed": False})
 
         monkeypatch.setattr(writer_lease, "invoke_command", blocked)
     if terminal == "unreadable-terminal":

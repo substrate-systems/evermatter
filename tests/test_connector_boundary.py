@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastmcp.server import dependencies
 
+from evermatter import serving_vault
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import egress, policy, principal
 from evermatter.session_oauth import EvermatterSessionOAuthProxy
@@ -706,7 +707,8 @@ def test_mcp_tool_result_withheld_after_origin_session_ends_says_what_to_do(conf
     assert "done" not in json.dumps(result.structured_content)
     if writes:
         assert refusal["message"].endswith("Check memory for the change before you send the request again. "
-                                           "Whether it was saved is not known.")
+                                           "Whether it was saved is not known. "
+                                           + serving_vault.FAILED_WRITE_RULE)
     else:
         assert refusal["message"].endswith("Send the request again. Nothing was read or changed.")
 

@@ -1204,7 +1204,7 @@ def test_a_read_only_cloud_cell_refuses_cancellation_before_deleting_bytes(uploa
     with principal.request_scope(who):
         with pytest.raises(OpError) as refused:
             writer_lease.invoke_command(command, vault, operation="cancel", uploads=[held["file"]["download_url"]])
-        assert refused.value.code == "CLOUD_CELL_READ_ONLY"
+        assert refused.value.code == "VAULT_READ_ONLY"
         claimed = held_uploads.redeem(vault, held["file"]["download_url"], lane="source")
         assert claimed.path.read_bytes() == b"exact original\n"
         assert held_uploads.restore(vault, claimed)

@@ -73,9 +73,11 @@ def reserve_result_stamp(stamp: Mapping[str, Any]) -> None:
 
 def wrapper_reserve() -> int:
     """The bytes that the MCP wrapper adds after the leaf returns: the SDK's stamp, and a cloud gateway's notices."""
-    from . import command_surface
+    from . import command_surface, serving_vault
 
-    reserve = _result_stamp_bytes
+    # The wrapper adds the `store` block after the leaf, and its counts move between sizing and wrapping, so the
+    # page reserves the block's bound. Escaping at most doubles the compact bytes in the text copy.
+    reserve = _result_stamp_bytes + 3 * (serving_vault.BLOCK_MAX_BYTES + len('"store":,'))
     if (notice := command_surface.gateway_service_notice()) is not None:
         reserve += copy_cost({"service_notice": notice})
     if command_surface.gateway_app_id() is not None:

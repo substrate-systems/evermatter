@@ -292,21 +292,36 @@ def test_a_session_request_needs_the_upload_session_proof_for_its_id(session_cel
         assert (status, code) == (401, "UPLOAD_HANDOFF_UNAVAILABLE")
 
 
-def test_the_read_only_window_refuses_a_session_request(session_cell, monkeypatch):
+def test_read_only_preserves_the_ticket_and_refuses_an_incomplete_session_only_to_its_owner(session_cell, monkeypatch):
+    """A refused open must leave the ticket usable. Only the owner learns why a session cannot resume."""
     key, app, _ = session_cell
-    session_id = "source-" + "ef" * 16
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        with monkeypatch.context() as frozen:
+            frozen.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
+            refused = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
+            assert (refused.status_code, refused.json()["code"]) == (503, "VAULT_READ_ONLY")
+        created = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
+    assert created.status_code == 201, created.text
+    path = created.headers["location"]
+    session_id = path.removeprefix(upload_sessions.SESSIONS_PATH + "/")
+    cell_secret = created.headers[upload_sessions.SECRET_HEADER].partition(":")[2]
     monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
 
     async def scenario(client):
-        response = await client.patch(
-            upload_sessions.SESSIONS_PATH + "/" + session_id,
-            headers={"tus-resumable": upload_sessions.TUS_VERSION, "upload-offset": "0",
-                     "content-type": "application/offset+octet-stream", **_session_headers(key, session_id)},
-            content=DATA)
-        return response.status_code, response.json()
+        for login, status, code in ((LOGIN_B, 404, "UPLOAD_SESSION_NOT_FOUND"), (LOGIN_A, 503, "VAULT_READ_ONLY")):
+            for method in ("HEAD", "GET", "PATCH", "DELETE"):
+                headers = {**_session_headers(key, session_id, login), upload_sessions.SECRET_HEADER: cell_secret,
+                           "tus-resumable": upload_sessions.TUS_VERSION}
+                if method == "PATCH":
+                    headers.update({"upload-offset": "0", "content-type": "application/offset+octet-stream"})
+                response = await client.request(method, path, headers=headers,
+                                                content=DATA[:1024] if method == "PATCH" else None)
+                assert response.status_code == status, (method, response.text)
+                if method != "HEAD":
+                    assert response.json()["code"] == code
 
-    status, payload = _run(app, scenario)
-    assert status == 503 and payload["code"] == "CLOUD_CELL_READ_ONLY"
+    _run(app, scenario)
 
 
 def test_attach_creates_resumes_and_commits_through_the_gateway(session_cell, tmp_path, capsys):

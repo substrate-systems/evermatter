@@ -305,15 +305,9 @@ class SaveNoticeMiddleware(Middleware):
 
 def _takes_another_key(schema: Any) -> bool:
     """Does a reply under this output schema accept one more top-level key?"""
-    if not isinstance(schema, dict):
-        return True
-    definitions = schema.get("$defs", {})
-    if schema.get("x-fastmcp-wrap-result"):
-        schema = schema.get("properties", {}).get("result", {})
-    reference = schema.get("$ref") if isinstance(schema, dict) else None
-    if isinstance(reference, str) and reference.startswith("#/$defs/"):
-        schema = definitions.get(reference.removeprefix("#/$defs/"), {})
-    return not isinstance(schema, dict) or schema.get("additionalProperties", True) is not False
+    from .command_surface import takes_another_key
+
+    return takes_another_key(schema)
 
 
 class EvermatterFastMCP(FastMCP):
@@ -1201,11 +1195,14 @@ def build_server(
     runtime = initialize_runtime(
         load_dotenv_func=load_dotenv, managed_socket=worker_socket if register_managed_worker else None,
     )
+    from . import serving_vault
     from .governance.authorization_request import validate_credential_registry
     from .governance.authorization_transport import AuthorizationSessionMiddleware
     from .writer_lease import start_server_lifecycle
 
     validate_credential_registry()
+    # A refusal built before any leaf names this vault in its `store` block.
+    serving_vault.bind(runtime.vault_root)
     if not standby:
         # The writer lease is state ownership. A standby acquires it only at
         # promotion (`seamless-managed-worker-handoff` D7).

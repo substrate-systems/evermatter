@@ -740,7 +740,7 @@ def _apply_step(session, manager, fence_client, step, *, why, preview_id, acknow
             opened = open_store(session, manager, fence_client=fence_client)
             # In sync only once admitted; otherwise the store's own unresolved state is the answer.
             result = {**result, "status": "in_sync" if opened["status"] == "admitted" else opened["status"],
-                      "store": opened}
+                      "collection_store": opened}
         return result
     open_store(session, manager, fence_client=fence_client)
     return reconcile_store(session, manager, why=why, fence_client=fence_client, preview_id=preview_id,

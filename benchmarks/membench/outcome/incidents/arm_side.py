@@ -22,6 +22,7 @@ never parses a note itself.
     python arm_side.py probe VAULT PATH         # prints the note at the vault-relative PATH
     python arm_side.py sources VAULT            # prints every Source page and every page citing Sources
     python arm_side.py mint                     # session JSON on stdin; prints a sign-in token for a loopback server
+    python arm_side.py vault_id VAULT           # makes the vault's collection store if it has none; prints its `store.vault_id`
 """
 
 from __future__ import annotations
@@ -873,6 +874,22 @@ def mint(session: dict) -> dict:
     return {"token": token}
 
 
+def vault_id(vault: Path) -> dict:
+    """The id that the arm's `store` block shows for ``vault``, its collection store made first if missing.
+
+    A read-only vault's primary is named by this id, so it must exist before either server starts.
+    """
+    from evermatter import serving_vault
+    from evermatter.collection_store import connection
+
+    path = connection.store_path(vault)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with connection.open_writer(path, lease_check=lambda: True):
+            pass  # the store's first writer gives it its id; no server serves this vault yet
+    return {"vault_id": serving_vault.vault_id(vault)}
+
+
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "seed":
@@ -913,6 +930,8 @@ if __name__ == "__main__":
         result = sources(Path(args[0]))
     elif command == "mint":
         result = mint(json.load(sys.stdin))
+    elif command == "vault_id":
+        result = vault_id(Path(args[0]))
     else:
         result = probe(Path(args[0]), args[1])
     print(json.dumps(result, default=str))

@@ -31,6 +31,13 @@ def _proposal(**overrides: object) -> dict[str, object]:
     return proposal
 
 
+def _leaf_of(structured: dict) -> dict:
+    """The MCP result without its `store` block: only the MCP seam names the vault that answered."""
+    served = dict(structured)
+    assert served.pop("store")["kind"] == "personal"
+    return served
+
+
 def _schema(vault: Path, operation: str, **kwargs: object) -> dict:
     from evermatter import commands
 
@@ -366,10 +373,10 @@ def test_live_workflow_context_refusals_and_schema_match_across_surfaces(
     assert (name, arguments["operation"]) == ("inspect_memory", "schema.resolve")
     public_result = asyncio.run(mcp.call_tool(*public_call(name, arguments), run_middleware=True))
     expected = _schema(vault, "resolve", context=public_request["context"])
-    assert public_result.structured_content == json.loads(json.dumps(expected))
+    assert _leaf_of(public_result.structured_content) == json.loads(json.dumps(expected))
 
     direct = _schema(vault, "resolve", context=invalid_request["context"])
-    assert invalid.structured_content == direct
+    assert _leaf_of(invalid.structured_content) == direct
     rest = TestClient(mcp.http_app()).post(
         "/api/schema_memory",
         json=invalid_request,
@@ -423,9 +430,9 @@ def test_live_workflow_context_refusals_and_schema_match_across_surfaces(
         request = {**invalid_request, "context": {"project": malformed}}
         expected = _schema(vault, "resolve", context=request["context"])
         assert expected == {"resolved": False, "code": "WORKFLOW_CONTRACT_INVALID"}
-        assert asyncio.run(
+        assert _leaf_of(asyncio.run(
             mcp.call_tool(*public_call("schema_memory", request), run_middleware=True)
-        ).structured_content == expected
+        ).structured_content) == expected
         malformed_rest = TestClient(mcp.http_app()).post(
             "/api/schema_memory",
             json=request,

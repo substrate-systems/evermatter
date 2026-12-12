@@ -58,6 +58,7 @@ from . import (
     request_budget,
     reserved_paths,
     save_answer,
+    serving_vault,
     state_paths,
     write_intake_access,
 )
@@ -97,14 +98,16 @@ ACCEPTED_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error
 #: later. An outcome-unknown or acknowledgement-pending replay resolves on a
 #: same-identity retry, which the idempotency store answers.
 #: `MUTATION_OUTCOME_UNKNOWN` is not here: the idempotency store keeps it for good, so it is final.
-RETRY_REFUSALS = ACCEPTED_REFUSALS | {  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+#: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
+#: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
+UNCERTAIN_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
     "MUTATION_ACKNOWLEDGEMENT_PENDING",
     # Committed, terminal not persisted: its own remediation is a same-identity retry.
     "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
-}
-#: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
-#: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
-UNCERTAIN_REFUSALS = frozenset(RETRY_REFUSALS - ACCEPTED_REFUSALS)
+})
+#: A read-only refusal comes before any work, so it is certain and never fails a row: the row waits for a
+#: process without the mode. The guard serves a replay, so this covers only a refusal from below the guard.
+RETRY_REFUSALS = ACCEPTED_REFUSALS | UNCERTAIN_REFUSALS | serving_vault.READ_ONLY_CODES
 #: An applied save whose reply names rows or files it did not apply: the save fails, with its arguments.
 INCOMPLETE_SAVE = "SAVE_INCOMPLETE"
 #: The login behind a save no longer vouches for it: the save fails, with its arguments.
@@ -5353,6 +5356,33 @@ def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dic
     for row in rows:
         counts[row["state"]] = counts.get(row["state"], 0) + row["n"]
     return counts
+
+
+#: How long the read-only drain count may wait for the intake store; it runs off the result path.
+_DRAIN_COUNT_SECONDS = 2.0
+
+
+def drain_counts(vault_root: Path) -> tuple[int, int] | None:
+    """Open saves that the drainer will land, and kept saves that wait for a person; None when unreadable.
+
+    The serving-vault block reports them while the vault serves read-only. A vault whose intake
+    was never created holds neither.
+    """
+    from .write_intake_kept import KEPT_STATES
+
+    states = (*_OPEN_STATES, *KEPT_STATES)
+    rows = _declaration_query(
+        vault_root, _DRAIN_COUNT_SECONDS,
+        f"SELECT state, COUNT(*) FROM intake WHERE state IN ({', '.join('?' for _ in states)}) GROUP BY state",  # noqa: S608
+        states, empty=(), all_rows=True,
+    )
+    if rows is None:
+        return None
+    counts = {str(state): int(count) for state, count in rows}
+    return (
+        sum(counts.get(state, 0) for state in _OPEN_STATES),
+        sum(counts.get(state, 0) for state in KEPT_STATES),
+    )
 
 
 #: A list continuation names the segment of the last listed save: open in arrival order, or failed newest first.

@@ -40,6 +40,7 @@ from evermatter import (
     query_data,
     registry_history,
     server,
+    serving_vault,
     temporal,
     working_set,
 )
@@ -1002,7 +1003,7 @@ def test_unproved_episode_references_return_a_bounded_retryable_failure_without_
     assert error["code"] == "REFERENCE_PREPARATION_UNAVAILABLE"
     assert error["retry"]["tool"] == "episode_memory"
     assert error["message"].startswith("Not saved:")
-    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}.")
+    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}")
     detail = result["diagnostics"]["error"]
     assert result["diagnostics"]["success"] is False
     assert detail["status"] == "retryable" and detail["committed"] is False
@@ -1728,7 +1729,8 @@ def test_material_binding_and_keyed_read_cross_the_three_public_doors(vault, mon
     }},
         headers={"Authorization": "Bearer sekret"})
     assert rest.status_code == 200, rest.text
-    assert cli == rest.json()["data"] == native
+    # Only the MCP door adds the `store` block that names the serving vault.
+    assert cli == rest.json()["data"] == {key: value for key, value in native.items() if key != "store"}
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "episode_memory")
     assert commands.invocation_is_read_only(command, {"action": "material"})
     assert not commands.invocation_is_read_only(command, {"action": "input"})

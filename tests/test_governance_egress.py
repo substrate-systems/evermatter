@@ -3252,7 +3252,7 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         "inventory": "structure",
         "inspect": "structure",
         "resolve": "structure",
-        "preview": "structure",
+        "preview": "structure-preview",
         "propose": "structure",
         "save": "mutation",
         "refresh": "mutation",

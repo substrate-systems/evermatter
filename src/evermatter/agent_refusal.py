@@ -30,7 +30,7 @@ import math
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from . import capabilities, mutation_lock
+from . import capabilities, mutation_lock, serving_vault
 
 _log = logging.getLogger(__name__)
 
@@ -416,7 +416,11 @@ def reply(
     elif kept is not None:
         # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
         message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
-    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
+    # Rule 2 rides every failed write, where it applies. A read-only refusal carries rule 1 instead,
+    # and a write whose change was saved did not fail.
+    failed_write = write and code not in serving_vault.READ_ONLY_CODES and fate != _SAVED
+    rule = serving_vault.FAILED_WRITE_RULE if failed_write else None
+    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate, rule)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
     diagnostics = dict(kept_diagnostics)
     if code in _COMPOSED_REFUSALS:
@@ -435,6 +439,11 @@ def reply(
         body["retry"] = retry
     if candidates := _candidates(refusal):
         body["candidates"] = candidates[:MAX_CANDIDATES]
+    if code in serving_vault.READ_ONLY_CODES:
+        # Rule 1 of the read-only refusal needs both: the vault that takes writes, and the kept call to send there.
+        for name in ("primary", "call"):
+            if isinstance(value := refusal.get(name), Mapping):
+                body[name] = dict(value)
     result: dict[str, Any] = {"error": body}
     if full:
         result["diagnostics"] = dict(envelope)

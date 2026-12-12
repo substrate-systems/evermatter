@@ -61,8 +61,6 @@ _STALE_CONTINUATION = "INVALID_CONTINUATION"
 #: The cell is not warm yet: a wait, not a try.
 _WARMING = "MUTATION_WARMING"
 
-#: The cell refuses a write while it serves read-only: a wait that ends when the cell leaves that mode.
-_READ_ONLY = "CLOUD_CELL_READ_ONLY"
 
 #: What the filing view says a parked stage waits for: free space, a login, the cell's read-only mode to end, or support.
 NEED_FREE_SPACE = "free_space"
@@ -117,6 +115,24 @@ def read_record(vault_root: Path, import_id: str) -> dict | None:
         return None
     ok = isinstance(document, dict) and document.get("import_id") == import_id and document.get("state") in _STATES
     return document if ok else None
+
+
+def unfinished_count(vault_root: Path) -> int:
+    """Stages whose filing has not ended, for the read-only `held` count; it raises when a record cannot be read.
+
+    A read-only vault files nothing, so a working stage parks on its next call: both wait for the operator.
+    """
+    try:
+        directory = state_paths.vault_state_dir(vault_root) / RECORDS
+    except ValueError:
+        return 0  # A vault with no state placement has no filing record.
+    count = 0
+    for import_id in import_stage.stems(directory):
+        record = read_record(vault_root, import_id)
+        if record is None:
+            raise OSError(f"the filing record of {import_id} cannot be read")
+        count += record["state"] in (WORKING, PARKED)
+    return count
 
 
 def _write_record(vault_root: Path, record: dict) -> None:
@@ -680,11 +696,16 @@ class Filer:
 
     def _after_error(self, import_id: str, error: Exception, call: dict) -> float | None:
         """Record a refusal or a fault: retry the same call, start a new one, or park the stage with its code."""
-        from . import cli_ops, write_intake
+        from . import cli_ops, serving_vault, write_intake
 
         refusal = cli_ops.public_refusal(error)
         code = str(refusal.get("code")) if refusal else "INTERNAL"
         reason = str(refusal.get("message") or code) if refusal else type(error).__name__
+        # Before the retry codes, which include both read-only codes: the mode is a wait for the operator, not a try.
+        if code in serving_vault.READ_ONLY_CODES:
+            # The refusal comes before any work, so the stored call stays and its repeat has the same identity.
+            self._park(import_id, code, reason, person=[], needs=[{"need": NEED_READ_ONLY}])
+            return READ_ONLY_CHECK_SECONDS
         if refusal is None or code in write_intake.RETRY_REFUSALS:
             return self._back_off(import_id, code, reason)
         if code == _KB_NOT_INITIALIZED and call.get("action", "file") == "file":
@@ -699,10 +720,6 @@ class Filer:
                 self.vault_root, import_id,
                 lambda held: held.update(state=DISCARDED, call=None, stop=None, needs=[], person=[]))
             return None
-        if code == _READ_ONLY:
-            # The refusal comes before any work, so the stored call stays and its repeat has the same identity.
-            self._park(import_id, code, reason, person=[], needs=[{"need": NEED_READ_ONLY}])
-            return READ_ONLY_CHECK_SECONDS
         self._park(import_id, code, reason, person=[], needs=[{"need": NEED_SUPPORT}], clear_call=True)
         return None
 

@@ -7969,7 +7969,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "remove": "mutation",
         "embed": "mutation",
         "move": "mutation",
-        "validate": "structure",
+        # "structure-preview": a read that only validates a write; a read-only vault refuses it as it refuses the write.
+        "validate": "structure-preview",
         # A claim correction with `validate_only` is its preview, which writes nothing.
         "supersede": "validation",
         "assess": "validation",
@@ -8019,7 +8020,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "inventory": "structure",
         "inspect": "structure",
         "resolve": "structure",
-        "preview": "structure",
+        "preview": "structure-preview",
         "save": "mutation",
         "refresh": "mutation",
         "save-entity-types": "mutation",
@@ -8040,7 +8041,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("record_memory", "action"): {
         "describe": "structure",
-        "validate": "structure",
+        "validate": "structure-preview",
         "inspect": "structure",
         "create": "mutation",
         "query": "structure",
@@ -8074,7 +8075,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("plan_memory", "action"): {
         "inspect": "structure",
-        "validate": "structure",
+        "validate": "structure-preview",
         "create": "mutation",
         "query": "structure",
         "add": "mutation",

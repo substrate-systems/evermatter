@@ -223,6 +223,30 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
 UNHELD_INTENT = (
     "NOT EXISTS (SELECT 1 FROM store_held h WHERE h.path = q.path OR h.path = q.from_path)"
 )
+
+
+def queued_projections(vault_root: Path) -> tuple[int | None, int | None]:
+    """Queued intents as `(pending, held)` for the read-only drain counts; `(0, 0)` outside store mode.
+
+    `(None, None)` when the vault records the store but its queue cannot be read yet (store file absent, schema
+    pending, mode row absent): unknown never reads as 0.
+
+    An intent under a hold waits for keep-mine or keep-store, so it is held. The projector releases a case-twin
+    hold by itself on its next pass, so such an intent shows as held for at most that pass.
+    """
+    if not state_migration.vault_store_recorded(vault_root):
+        return 0, 0
+    row = _stored_row(
+        vault_root,
+        "SELECT (SELECT mode FROM store_mode WHERE id = 1), "
+        f"(SELECT COUNT(*) FROM store_projection_queue q WHERE {UNHELD_INTENT}), "
+        f"(SELECT COUNT(*) FROM store_projection_queue q WHERE NOT {UNHELD_INTENT})",
+    )
+    if row is None:
+        return None, None
+    return (int(row[1]), int(row[2])) if row[0] == STORE_MODE else (0, 0)
+
+
 #: What ``status`` reports for a record it cannot read: never a zero, which would pass for empty.
 UNKNOWN = "unknown"
 #: The report's own field names for a store-mode vault: the figures that it adds to mode and gate.

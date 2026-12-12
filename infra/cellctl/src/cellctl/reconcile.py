@@ -29,7 +29,7 @@ from keycustodian.cells import namespace_names
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
-from . import alerts, cell_readiness, db
+from . import alerts, cell_readiness, db, serving_vault_values
 from .backup_source import MEDIA_COLLECTION_COMPLETE
 from .barriers import crosses_backward, crosses_forward, image_release, needs_history
 from .break_glass import BreakGlassSettings, OpeningBinding, overdue_bindings
@@ -270,6 +270,36 @@ def _is_link_acquisition_host_suffix(value: str) -> bool:
     return "." in value and value == value.lower() and not value.startswith(".") and all(
         part and part.replace("-", "").isalnum() for part in value.split(".")
     )
+
+
+#: A cell's serving-vault setting key -> the runtime setting it renders (name-the-serving-vault D4). The keys are
+#: the closed schema of `servingVaultCellSettings`; `readOnly` renders the read-only switch instead.
+SERVING_VAULT_SETTINGS = {
+    "label": "EXOMEM_VAULT_LABEL",
+    "primaryLabel": "EXOMEM_PRIMARY_VAULT_LABEL",
+    "primaryAddress": "EXOMEM_PRIMARY_VAULT_ADDRESS",
+    "primaryVaultId": "EXOMEM_PRIMARY_VAULT_ID",
+}
+_SERVING_VAULT_PRIMARY = ("primaryLabel", "primaryAddress", "primaryVaultId")
+
+
+def _check_serving_vault_setting(setting: object) -> None:
+    """Check one cell's serving-vault setting with the runtime's value rules; a partial primary is refused."""
+    if not isinstance(setting, Mapping) or set(setting) - {*SERVING_VAULT_SETTINGS, "readOnly"}:
+        raise ValueError(
+            "a serving vault setting takes the keys label, primaryLabel, primaryAddress, primaryVaultId and readOnly")
+    if not isinstance(setting.get("readOnly", False), bool):
+        raise ValueError("a serving vault setting's readOnly is true or false")
+    present = [key for key in _SERVING_VAULT_PRIMARY if key in setting]
+    if present and len(present) != len(_SERVING_VAULT_PRIMARY):
+        raise ValueError("a serving vault setting names its primary with primaryLabel, primaryAddress and "
+                         "primaryVaultId together, or not at all")
+    checks = {"label": serving_vault_values.label_ok, "primaryLabel": serving_vault_values.label_ok,
+              "primaryAddress": serving_vault_values.address_ok, "primaryVaultId": serving_vault_values.vault_id_ok}
+    for key, ok in checks.items():
+        if key in setting and not ok(setting[key]):
+            raise ValueError(f"a serving vault setting's {key} is invalid: a label is one line of 1 to 40 "
+                             "characters, an address an http or https URL, and a vault id a UUID or a cell ID")
 
 
 def _check_link_acquisition_setting(setting: object) -> None:
@@ -720,6 +750,9 @@ class ClusterConfig:
     # wins key by key. Both stay empty by default, which renders nothing and leaves a cell on its own column.
     link_acquisition_fleet_default: Mapping[str, Any] = field(default_factory=dict)
     link_acquisition_cell_settings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # name-the-serving-vault D4: each cell's label, primary vault and operator read-only switch. No fleet default:
+    # each entry names one vault. `readOnly` keeps a cell read-only whatever its desired_state says.
+    serving_vault_cell_settings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # Engines a pass refused per cell — e.g. `images` where the cell's node cannot fit
     # the decode budget's raise. Recomputed each pass; the rendered set is the selection
     # minus the denial, so a lifted refusal re-renders the cell.
@@ -838,6 +871,13 @@ class ClusterConfig:
             if not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id):
                 raise ValueError("a link acquisition cell setting maps base32 cell IDs to settings")
             _check_link_acquisition_setting(setting)
+        for cell_id, setting in self.serving_vault_cell_settings.items():
+            if not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id):
+                raise ValueError("a serving vault cell setting maps base32 cell IDs to settings")
+            _check_serving_vault_setting(setting)
+            # Rule 1 would send a refused write back to this read-only cell; the runtime ignores such a primary too.
+            if str(setting.get("primaryVaultId", "")).strip() == cell_id:
+                raise ValueError("a serving vault cell setting names its own cell as its primary")
         for system, cell_ids in self.source_erasure_cell_ids.items():
             if (
                 not isinstance(system, str)
@@ -953,6 +993,15 @@ class ClusterConfig:
             if entries:
                 merged[key] = entries
         return json.dumps(merged, sort_keys=True, separators=(",", ":")) if merged else ""
+
+    def serving_vault_for_cell(self, cell_id: str) -> tuple[tuple[str, str], ...]:
+        """The runtime settings that the cell's serving-vault entry renders, sorted by name; () for no entry."""
+        own = self.serving_vault_cell_settings.get(cell_id, {})
+        return tuple(sorted((name, str(own[key]).strip()) for key, name in SERVING_VAULT_SETTINGS.items() if key in own))
+
+    def operator_read_only_for_cell(self, cell_id: str) -> bool:
+        """Whether the operator holds the cell read-only for a move, apart from its desired_state."""
+        return self.serving_vault_cell_settings.get(cell_id, {}).get("readOnly") is True
 
     def source_erasure_policy_for_cell(self, cell_id: str) -> str:
         """The cell's Source erasure policy as the runtime reads it; "" keeps erasure off."""
@@ -1348,6 +1397,12 @@ def _compute_render_digest(
     if link_acquisition:
         # A changed setting restarts only the cells whose rendered setting changes.
         material["link_acquisition"] = link_acquisition
+    serving_vault = cluster_config.serving_vault_for_cell(row.cell_id)
+    if serving_vault:
+        # A changed label or primary restarts only that cell; every other cell keeps its digest.
+        material["serving_vault"] = [list(pair) for pair in serving_vault]
+    if cluster_config.operator_read_only_for_cell(row.cell_id):
+        material["operator_read_only"] = "1"
     erasure = cluster_config.source_erasure_policy_for_cell(row.cell_id)
     if erasure:
         # Enabling erasure restarts only that cell; every other cell keeps its digest.
@@ -4447,6 +4502,8 @@ async def _reconcile_row(
             protected_executor_namespace=cluster_config.protected_executor_namespace,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
             link_acquisition=cluster_config.link_acquisition_for_cell(row.cell_id),
+            serving_vault=cluster_config.serving_vault_for_cell(row.cell_id),
+            operator_read_only=cluster_config.operator_read_only_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),
             b2_key_id=key_id,
