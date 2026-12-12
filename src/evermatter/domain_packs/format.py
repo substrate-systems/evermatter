@@ -40,7 +40,7 @@ README = "README.md"
 
 MAX_PARTS = 64
 MAX_PART_BYTES = 256 * 1024
-MAX_TOTAL_BYTES = 4 * 1024 * 1024
+MAX_TOTAL_BYTES = 1024 * 1024  # a pack is text; the YAML gate costs about a second per 256 KiB, and a route may read a pack more than once
 MAX_ENTRIES = 256
 # The bounds as messages spell them, so a changed bound changes the message with it.
 _TOTAL_MIB = f"{MAX_TOTAL_BYTES // (1024 * 1024)} MiB"
