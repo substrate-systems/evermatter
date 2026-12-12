@@ -15,6 +15,7 @@ from test_activate_context_maps import _activate, _capture_chars, _without_respo
 from test_context_catalogue import INSIGHTS, _built, _seed, _write
 from test_context_views import OWNER, _cold, _second_vault
 from test_governance_egress import _external
+from test_working_set_carry import seed_ordinary_notes
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
@@ -918,3 +919,104 @@ def test_a_slice_the_request_budget_stops_reports_no_conversation_read(vault: Pa
         request_budget.reset_current(token)
     assert packet["turn_slice"]["state"] == "skipped"
     assert packet["generation"]["conversation"] == "absent"
+
+
+SALE_LISTING = f"{KB}/Notes/Research/Quillet sale listing - April 2031.md"
+GARDEN_TOOLS = f"{KB}/Notes/Personal/Garden tools.md"
+SHED_CHECKLIST = f"{KB}/Notes/Personal/Shed checklist.md"
+BUYER_TURN = "When will the keen buyer of my quillet ring?"
+
+
+def _single_rare_word_vault(vault: Path) -> None:
+    """A vault large enough to measure rarity, where `keen`, `buyer` and `ring` are everyday words and
+    `quillet` is the only distinctive word of `BUYER_TURN`. Three notes hold it: the listing, which says it in one
+    sentence with `buyer` ten tokens earlier, a tools note that holds it alone, and a checklist that holds it on one
+    line and `buyer` and `ring` on others. A fourth note holds the number 450 beside `buyer`, and no other note
+    holds a number."""
+    seed_ordinary_notes(vault)
+    for index in range(6):
+        _write(
+            vault, f"{KB}/Notes/Journal/viewing-{index}.md",
+            "---\ntype: note\nstatus: active\nupdated: 2026-08-02\n---\n\n"
+            f"# Viewing {index}\n\n## Summary\n\n- [note] The keen buyer of the flat promised to ring. ^v-{index}\n",
+        )
+    pages = {
+        SALE_LISTING: (
+            "research-note", "2031-04-20", "An old garden tool that may be sold.",
+            "- [contact] Keen buyer: a rowing club member who asked twice after the quillet, reachable through the club. ^l-1\n",
+        ),
+        GARDEN_TOOLS: (
+            "note", "2031-03-02", "What the garden needs.",
+            "- [position] The quillet is lighter than the old wheelbarrow. ^g-1\n",
+        ),
+        SHED_CHECKLIST: (
+            "note", "2031-03-09", "Things to do in the shed.",
+            "- [item] The quillet hangs on the north wall.\n- [item] Oil the hinges.\n"
+            "- [note] A buyer promised to ring about the ladder. ^s-1\n",
+        ),
+        f"{KB}/Notes/Personal/Ladder listing.md": (
+            "note", "2031-03-11", "A ladder that may be sold.",
+            "- [offer] The buyer offered 450 for it. ^p-1\n",
+        ),
+    }
+    for rel, (kind, updated, lede, lines) in pages.items():
+        title = rel.rsplit("/", 1)[-1].removesuffix(".md")
+        _write(
+            vault, rel,
+            f"---\ntype: {kind}\nstatus: active\nupdated: {updated}\n---\n\n# {title}\n\n{lede}\n\n## Observations\n\n{lines}",
+        )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+
+def _slice_refs(vault: Path, turn: str) -> list[str]:
+    return [item["ref"] for item in _activate(vault, turn=turn)["turn_slice"]["items"]]
+
+
+def test_one_distinctive_word_beside_an_ordinary_turn_word_leads_to_the_page_saying_both_together(vault: Path) -> None:
+    """The turn names no title and only `quillet` is rare, so no word pair names a page. The listing says it in one
+    sentence with `buyer`, ten tokens apart, as notes write; the tools note holds only `quillet`, and the checklist
+    holds `quillet` and `buyer` on different lines, so neither is a lead."""
+    _single_rare_word_vault(vault)
+    block = _activate(vault, turn=BUYER_TURN)["turn_slice"]
+    assert [(item["ref"], item["match"]) for item in block["items"]] == [(SALE_LISTING, "carried")], block
+
+
+def test_one_distinctive_word_alone_leads_to_no_page(vault: Path) -> None:
+    """Every turn word but `quillet` is on no page that holds it, so a page that merely mentions it is no lead."""
+    _single_rare_word_vault(vault)
+    assert _slice_refs(vault, "Is my quillet still worth keeping?") == []
+
+
+def test_words_on_unrelated_lines_of_a_page_name_nothing(vault: Path) -> None:
+    """The checklist holds `quillet`, and `ring` on another line; a page that holds both anywhere is not a page that says them together."""
+    _single_rare_word_vault(vault)
+    assert _slice_refs(vault, "Will they ring about my quillet?") == []
+
+
+def test_a_word_the_vault_has_never_seen_does_not_cancel_the_lone_distinctive_word(vault: Path) -> None:
+    """`tmrw` and `thx` are on no page, so by frequency they are as rare as `quillet`; they are not words a page can say."""
+    _single_rare_word_vault(vault)
+    for turn in ("When will the keen buyer of my quillet ring tmrw?", "When will the keen buyer of my quillet ring? thx"):
+        assert _slice_refs(vault, turn) == [SALE_LISTING], turn
+
+
+def test_a_turn_mostly_of_words_no_page_holds_leads_nowhere(vault: Path) -> None:
+    """When most of a turn's words are on no page, the turn is about something the vault does not hold: the listing
+    that pairs `quillet` with `buyer` is a coincidence then, as a rare-looking function word of another language
+    would be. A new name beside a typo is a minority of the words, so that question still leads."""
+    _single_rare_word_vault(vault)
+    assert _slice_refs(vault, "When will the keen buyer of my quillet glorp the zargle frobnitz wibble?") == []
+    assert _slice_refs(vault, "When will the keen buyer of my quillet ring Mirela tmrw?") == [SALE_LISTING]
+
+
+def test_a_lone_number_beside_an_ordinary_word_names_no_page(vault: Path) -> None:
+    """A number in a body is a coincidence unless a complete title states it: the ladder listing says `450` right beside `buyer`."""
+    _single_rare_word_vault(vault)
+    assert _slice_refs(vault, "Did the buyer ring about the 450?") == []
+
+
+def test_a_number_some_page_holds_does_not_cancel_the_lone_distinctive_word(vault: Path) -> None:
+    """The ladder listing holds `450`, so by frequency it is as rare as `quillet`; a number names no page, so it is not a second distinctive word."""
+    _single_rare_word_vault(vault)
+    assert _slice_refs(vault, "When will the keen buyer of my quillet ring? It was 450.") == [SALE_LISTING]
