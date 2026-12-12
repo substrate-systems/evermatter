@@ -31,6 +31,7 @@ import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from enum import StrEnum
 from typing import Any
 
 try:
@@ -51,10 +52,9 @@ log = logging.getLogger(__name__)
 _LOCK = threading.Lock()
 _SPANS: dict[str, dict[str, Any]] = {}
 _TTL_SECONDS = 300.0
-#: Distinct phase names kept for one call. Exceeding this means the caller is
-#: generating names, which is a caller bug; truncate rather than let one call
-#: grow without bound.
-MAX_NAMES_PER_CALL = 64
+#: Leave room for command and egress timings after a restricted activation's
+#: lexical stages while bounding the names each call can generate.
+MAX_NAMES_PER_CALL = 96
 #: The last of those slots. Spans under names past the bound are summed here, so
 #: a call that ran out of names reports how many calls and how much time it
 #: could not name instead of dropping them.
@@ -250,7 +250,7 @@ def _warn_rejected_field_key(key: str) -> None:
     )
 
 
-def _thread_waits() -> int | None:
+def thread_waits() -> int | None:
     """The executing thread's voluntary context switches so far; None where they are not counted."""
     if _RUSAGE_THREAD is None:
         return None
@@ -264,7 +264,7 @@ def cpu_started() -> tuple[int, int, int | None] | None:
     """
     if MCP_CALL_TOKEN.get() is None:
         return None
-    return time.thread_time_ns(), time.process_time_ns(), _thread_waits()
+    return time.thread_time_ns(), time.process_time_ns(), thread_waits()
 
 
 def cpu_fields(started: tuple[int, int, int | None]) -> dict[str, int]:
@@ -274,7 +274,7 @@ def cpu_fields(started: tuple[int, int, int | None]) -> dict[str, int]:
         THREAD_CPU_US: (time.thread_time_ns() - thread_ns) // 1000,
         PROCESS_CPU_US: (time.process_time_ns() - process_ns) // 1000,
     }
-    if waits is not None and (now := _thread_waits()) is not None:
+    if waits is not None and (now := thread_waits()) is not None:
         fields[THREAD_WAITS] = now - waits
     return fields
 
@@ -388,6 +388,20 @@ def record_span_since(name: str, mark_name: str) -> None:
         record_span(name, (time.monotonic() - float(started)) * 1000.0)
     except Exception:  # noqa: BLE001 - instrumentation must never break a call
         pass
+
+
+LEXICAL_QUERY = "lexical.query"
+
+
+class LexicalStage(StrEnum):
+    """The ranked stages that the service records and the latency harness attributes."""
+
+    ADMISSION = "lexical.query.admission"
+    CATALOGUE_ROWS = "lexical.query.catalogue_rows"
+    MATCH = "lexical.query.match"
+    STATISTICS = "lexical.query.statistics"
+    POSTINGS = "lexical.query.postings"
+    SCORING = "lexical.query.scoring"
 
 
 #: Measurement keys the shared read seams report into an open `meter`, so a

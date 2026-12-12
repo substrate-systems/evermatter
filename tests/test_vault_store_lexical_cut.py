@@ -372,6 +372,45 @@ def test_a_dispatched_restricted_activation_carry_decides_no_stored_page_on_its_
     assert asked & withheld.keys() == set()
 
 
+def test_a_restricted_activation_times_each_stage_of_its_lexical_query(vault, budget_free):
+    """A slow activation turn on a store-mode vault is attributed by the trace alone: the ranked
+    query's six stages are spans inside `lexical.query`, each within its time."""
+    from evermatter import call_spans, writer_lease
+
+    _seed_carry_pages(vault)
+    withheld = {
+        f"Knowledge Base/Notes/Shed/Quillon Log {n:02d}.md":
+        unit_page(f"Quillon Log {n:02d}", f"Quillon vantry window log {n}. ^l", SECRET_TAG)
+        for n in range(12)
+    }
+    write_pages(vault, withheld)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    command = next(command for command in commands.COMMANDS if command.name == "activate_context")
+    clear_reader_caches(vault)
+
+    call = call_spans.MCP_CALL_TOKEN.set("activation-stages")
+    try:
+        with request_scope(EXTERNAL):
+            packet = writer_lease.invoke_command(command, vault, turn=CARRY_TURN, max_chars=4000)
+    finally:
+        call_spans.MCP_CALL_TOKEN.reset(call)
+    spans = {span["name"]: span for span in call_spans.pop_call_spans("activation-stages")}
+
+    stages = [
+        f"lexical.query.{stage}"
+        for stage in ("admission", "catalogue_rows", "match", "statistics", "postings", "scoring")
+    ]
+    assert not packet["abstained"] and CARRY_PAGE in {item["path"] for item in packet["turn_slice"]["items"]}
+    assert [name for name in stages if name not in spans] == [], sorted(spans)
+    assert call_spans.OVERFLOW_SPAN not in spans
+    assert "command.body" in spans
+    # The stages are disjoint parts of the query, so together they cannot outlast it. Each span's
+    # milliseconds are rounded to 0.01.
+    assert sum(spans[name]["ms"] for name in stages) <= spans["lexical.query"]["ms"] + 0.005 * len(stages)
+
+
 def test_a_dispatched_restricted_activation_decides_no_withheld_stored_page_on_its_own(
     vault, budget_free, monkeypatch,
 ):

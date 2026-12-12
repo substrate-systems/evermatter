@@ -2,10 +2,12 @@
 
 Spike numbers stay in the owner's private evidence. Each task records its verdict per criterion here.
 
-- [ ] 1.1 Add sub-spans inside `lexical.query` for admission, catalogue rows, the FTS5 match, statistics, postings and scoring. Merge them to main, so that a release carries them.
+- [x] 1.1 Add sub-spans inside `lexical.query` for admission, catalogue rows, the FTS5 match, statistics, postings and scoring. Merge them to main, so that a release carries them.
   - Proof: a test activates a turn for a restricted caller on a store-mode vault and reads all six sub-spans from its trace.
+  - Done: `tests/test_vault_store_lexical_cut.py::test_a_restricted_activation_times_each_stage_of_its_lexical_query` reads `lexical.query.admission`, `.catalogue_rows`, `.match`, `.statistics`, `.postings` and `.scoring` from the trace, and their sum stays within `lexical.query`.
 - [ ] 1.2 Add a store-mode arm with a restricted caller to `scripts/activation_lexical_latency.py`, so that ranking runs on admission. Add the contention arms to both harness arms: 1, 2 and 4 busy pure-Python threads at the service's switch interval, and two upload threads. Run each comparison as five repeated A/B pairs, and report each metric with its spread.
   - Proof: a scratch run on today's code reports every metric and sub-span for each corpus and arm, and reads no path outside its scratch root.
+  - Partial proof: scratch runs covered Zipf and Japanese corpora in both modes and every contention arm. Python reported no outside reads in the events it observed. Native I/O, symlink targets and descriptor-relative paths still need independent verification. Task 1.3 needs a quiet runner.
 - [ ] 1.3 Run the attribution on today's code in both harness arms. After 1.1 ships in a release, read the personal service's live sub-spans. Record which sub-spans hold the stage's time. When admission or the FTS5 match holds it, stop group 1 here and report that part as the target of a Python fix.
   - Proof: this task records each sub-span's share per arm and whether the file-mode arm shows the store-mode arm's profile, and names the private report.
 - [ ] 1.4 On a diagnostic branch that is never merged, build the native call for the sub-spans that hold the time, as D2 sets out. Build the numpy arm on the same branch. Feed each candidate's index after each lexical-row commit, and build it in bounded batches.
@@ -14,10 +16,10 @@ Spike numbers stay in the owner's private evidence. Each task records its verdic
   - Proof: one report holds every corpus, arm, engine and repeat, with its spread, and each candidate's memory and first build time.
 - [ ] 1.6 Judge D2's six criteria for each candidate, and record the verdict for each one and D2's outcome here. Record whether each candidate's scores match the reference bit for bit.
   - Proof: this task lists each criterion per candidate with pass or fail, and names the private report that holds its numbers.
-- [ ] 1.7 When 1.3 stops group 1, the numpy arm ships, or the native stage fails a criterion of 1.6, stop group 2. Before archive, drop the native lexical requirements from the `context-activation` delta. Drop every `software-release` requirement too: the companion wheels, the optional extra, the images' companion and the SQLite-link build check. Delete a delta file that keeps no requirement, and its line under Modified Capabilities. Group 3 continues.
+- [ ] 1.7 When 1.3 stops group 1, the numpy arm ships, or the native stage fails a criterion of 1.6, stop group 2. Before archive, remove the native-only requirements from the `context-activation` delta. If neither candidate ships, remove all candidate requirements. If the numpy arm ships, retain the shared requirements under 1.8. Drop every `software-release` requirement too: the companion wheels, the optional extra, the images' companion and the SQLite-link build check. Delete a delta file that keeps no requirement, and its line under Modified Capabilities. Group 3 continues.
   - Proof: this change's proposal and design state the stop. At archive, its spec deltas carry no native lexical, companion or SQLite-link requirement.
-- [ ] 1.8 When 1.6 ships the numpy arm, move it from the diagnostic branch into production behind a setting that returns the Python admitted ranking. Its ranking does not change, so it adds no requirement.
-  - Proof: the exact-ranking and withheld-page assertions pass against the numpy arm. The nightly store-mode contended arm reports its p95 against D2's bar.
+- [ ] 1.8 When 1.6 ships the numpy arm, move it from the diagnostic branch into production behind a setting that returns the Python admitted ranking. Express the shared `context-activation` requirements without naming an engine. Keep admission, exact ranking, the index update after commit, generation checks, fallback, engine reporting and the bounded background build.
+  - Proof: the exact-ranking and withheld-page assertions pass against the numpy arm. The store-mode run clears D2's bar and beats the current ranking beyond the spread of the repeats. Cover an index that lags a pinned query and a request during the first build.
 
 ## 2. The native lexical stage in production (only when 1.6 keeps the native stage)
 

@@ -85,7 +85,7 @@ The spike builds the native postings store first as an in-memory index: term to 
 **The bar.** Beside two busy threads, a candidate's p95 is at most a quarter of the `activation-live-warm` threshold in `src/evermatter/request_latency_contract.json`. Each figure is the median of five repeats.
 
 **Criteria.** These hold for each candidate on the store-mode restricted arm:
-1. **Contended time.** The candidate meets the bar. The native stage's contended p95 is also at most 0.7 times the lower p95 of today's Python admitted ranking and the numpy arm.
+1. **Contended time.** The candidate meets the bar. The numpy arm must also beat today's ranking beyond the spread. Its slowest repeated p95 must beat today's fastest on the same arm. The native stage's contended p95 is also at most 0.7 times the lower p95 of today's Python admitted ranking and the numpy arm.
 2. The candidate's unloaded p50 is no worse than today's on the same arm, within the spread of the repeats.
 3. The exact-ranking and withheld-page assertions of `tests/test_admitted_ranking_equivalence.py` pass against the candidate. A control that the candidate served replaces the two assertions that Python postings ran. The named-page-first rate is no worse than today's, within the spread.
 4. The candidate's index update per page write is no slower than today's write of the same page's lexical rows.
@@ -97,7 +97,7 @@ The spike builds the native postings store first as an in-memory index: term to 
 - Otherwise the native stage goes on to group 2 only when it meets all six criteria.
 - Otherwise neither candidate ships.
 
-**Stop rule.** Group 2 does not start when attribution stops the spike, when the numpy arm ships, or when the native stage fails any criterion. The native lexical requirements then leave the `context-activation` delta before archive. Every requirement of the `software-release` delta leaves too: the companion wheels, the optional extra, the images' companion and the SQLite-link build check. When criterion 1's native ratio is above 0.7, other in-process native stages stop too. Spike 1's verdict does not gate `move-store-writer-out-of-process` (D6).
+**Stop rule.** Group 2 does not start when attribution stops the spike, when the numpy arm ships, or when the native stage fails any criterion. Before archive, remove the native-only requirements from the `context-activation` delta. If the numpy arm ships, keep the shared ranking, index and fallback requirements as task 1.8 specifies. Otherwise remove the candidate requirements. Every requirement of the `software-release` delta leaves too: the companion wheels, the optional extra, the images' companion and the SQLite-link build check. When criterion 1's native ratio is above 0.7, other in-process native stages stop too. Spike 1's verdict does not gate `move-store-writer-out-of-process` (D6).
 
 Alternatives considered:
 - **Write acknowledgement first.** Rejected as the first spike. A save waits mostly in the store queue and then on disk. Neither changes with the language, and bounded derivation slices target the queue wait directly.
@@ -137,7 +137,7 @@ The child adds one Python process to each service, Cloud cells included, so its 
 
 The nightly latency measurements run one repeat of the drill as a trend. Five-repeat runs happen only for a verdict (tasks 1.5 and 3.6), on manual dispatch, to spare the shared runner pool. After release, the owner's private evidence checks the live service's slow calls against the background threads that overlapped them.
 
-Bounded derivation slices and inventory memoisation ship first, as separate work: the records inventory cost fix. Today the slice checks its deadline between batches, so one slow batch can overrun its slice.
+Bounded derivation slices and inventory memoisation ship first, as separate work: the records inventory cost fix (#4043). Today the slice checks its deadline between batches, so one slow batch can overrun its slice.
 
 Alternatives considered:
 - **Wait for Rust.** Rejected: the store thread is one thread among many, and this is the only lever that reaches the others within weeks. Spike 1's contended run then shows what a native stage adds on top.
