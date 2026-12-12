@@ -198,6 +198,8 @@ def uv(args):
             save(state)
             return 0
         return 1 if CONFIG.get("offline_proof_fails") else 0
+    if "--requirements" in args:
+        return 0 if args[args.index("--requirements") + 1] == CONFIG["release_lock"] else 1
     if CONFIG.get("install_fails"):
         return 1
     if CONFIG.get("install_signals_the_run"):
@@ -244,6 +246,9 @@ def launcher_or_active(which, args):
             if result.returncode == 0:
                 os.kill(os.getppid(), signal.SIGKILL)
             return result.returncode
+    if args[:1] == ["-I"] and args[1].endswith("install_info.py"):
+        print(CONFIG.get("release_lock", ""))
+        return 0
     if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
         action, *values = args[2:]
         if action == "assert-cgroup-empty":
@@ -665,13 +670,16 @@ def test_a_launcher_that_blocks_the_vaults_state_is_refreshed_and_the_upgrade_ha
     Fails when the run stops the unit without a way back, refreshes without the serving release's profile, or
     hands off before the refreshed supervisor serves."""
     require_posix_executable_scripts()
-    world = _world(tmp_path)
+    world = _world(tmp_path, release_lock=str(tmp_path / "pylock.standard.toml"))
     result = world.run("--unattended")
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert "Launcher refresh due: upgrade_blocker" in result.stdout
     installs = _launcher_installs(world)
     assert len(installs) == 1 and _install_requirement() in installs[0]
+    assert any(
+        "--dry-run" not in line and world.config["release_lock"] in line for line in world.lines("uv pip install")
+    )
     trace = world.trace()
     assert trace.index("systemctl --user start exomem") < trace.index("managed operator")
     assert world.state()["launcher_version"] == SERVING_VERSION

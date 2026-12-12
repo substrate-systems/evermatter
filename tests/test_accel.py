@@ -16,6 +16,7 @@ import pytest
 from evermatter import accel, cuda_containment
 
 _ENV_KEYS = (
+    cuda_containment.DEVICES_ENV,
     "EVERMATTER_DEVICE",
     "EVERMATTER_TORCH_DEVICE",
     "EVERMATTER_EMBED_DEVICE",

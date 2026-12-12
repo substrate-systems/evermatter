@@ -311,3 +311,26 @@ def package_identity(package_mode: str, *, role: str) -> dict:
         "source_revision": revision,
         "role": role,
     }
+
+
+def release_lock(profile: str) -> Path | None:
+    """Locate the installed profile through RECORD, even before dependencies are present."""
+    files = installed_distribution().files or ()
+    # A pylock names download URLs directly. The hashed export of the same pins lets
+    # uv fetch through the operator's index, including on mirror-only networks.
+    mirror = os.environ.get("UV_DEFAULT_INDEX") or os.environ.get("UV_INDEX_URL")
+    use_mirror = mirror and urlsplit(mirror).hostname != "pypi.org"
+    candidates = ("txt", "toml") if use_mirror else ("toml",)
+    for extension in candidates:
+        for entry in files:
+            if entry.name == f"pylock.{profile}.{extension}":
+                path = Path(entry.locate())
+                if not path.is_file():
+                    raise FileNotFoundError(f"reinstall the release to restore {entry.name}")
+                return path
+    return None
+
+
+if __name__ == "__main__":
+    # Run the operator's probe in the target interpreter, which can predate lock support.
+    print(release_lock(sys.argv[1]) or "")

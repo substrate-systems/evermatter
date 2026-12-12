@@ -124,8 +124,8 @@ def _auto_device(*, auto_mps: bool, avoid_cuda_when_asr: bool, want_cuda: bool) 
     """
     if sys.platform != "darwin" and cuda_containment.no_cuda_visible():
         # Off macOS the only accelerator is CUDA, and none is visible (the serving worker hides
-        # it), so the answer is CPU. Importing torch to learn that costs about 1 GB of memory and
-        # starts a CUDA driver thread in a process that may never load a torch model.
+        # it), so the answer is CPU. Importing torch to learn that can start a CUDA driver thread
+        # in a process that may never load a torch model.
         return "cpu"
     try:
         import torch

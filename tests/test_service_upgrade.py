@@ -73,7 +73,7 @@ def _wheel(
 
 
 #: A fake release interpreter's answer to staging's lock-file question: this release carries none.
-_NO_RELEASE_LOCK = "case \"$3\" in *_release_lock*) echo null; exit 0;; esac\n"
+_NO_RELEASE_LOCK = "case \"$2\" in */install_info.py) echo; exit 0;; esac\n"
 
 
 def _operator(tmp_path: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -268,6 +268,7 @@ def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) 
     assert target["state_descriptors"] == ["claims-store"]
     assert requests[1]["decline_store_migration"] is True
     assert json.loads(result.stdout)["active"] == {**target, "stop_reservation_protocol": 1}
+    assert "resolved at staging" in result.stderr
     assert "pip install" in trace.read_text(encoding="utf-8")
     assert str(tmp_path / "launcher") not in trace.read_text(encoding="utf-8").splitlines()[-1]
 
@@ -1081,6 +1082,34 @@ def test_a_release_with_a_lock_file_stages_its_locked_dependencies(
     assert dependencies == {
         "profile": "lean", "source": "release lock", "lock_sha256": hashlib.sha256(lock).hexdigest(),
     }
+
+
+def test_mirror_install_uses_the_hashed_export_instead_of_direct_downloads(tmp_path, monkeypatch, capsys):
+    from evermatter import service_upgrade
+
+    mirror = tmp_path / "mirror"
+    dependency = _wheel(mirror / "fixture_dep-1-py3-none-any.whl", name="fixture-dep", version="1")
+    digest = hashlib.sha256(dependency.read_bytes()).hexdigest()
+    lock = f"fixture-dep==1 --hash=sha256:{digest}\n".encode()
+    wheel = _wheel(
+        tmp_path / "exomem-9.9.9-py3-none-any.whl",
+        files={
+            "evermatter/_release_lock/pylock.lean.toml": b"unusable direct lock",
+            "evermatter/_release_lock/pylock.lean.txt": lock,
+        },
+    )
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("UV_DEFAULT_INDEX", mirror.as_uri())
+    monkeypatch.setenv("UV_NO_INDEX", "1")
+    monkeypatch.setenv("UV_FIND_LINKS", str(mirror))
+
+    target = service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "", wheel, "a" * 40)
+
+    assert hashlib.sha256(lock).hexdigest() in capsys.readouterr().err
+    subprocess.run(
+        [target["python"], "-I", "-c", "from importlib.metadata import version; assert version('fixture-dep') == '1'"],
+        check=True,
+    )
 
 
 def test_wheel_install_refuses_a_different_recorded_wheel_path(tmp_path: Path) -> None:

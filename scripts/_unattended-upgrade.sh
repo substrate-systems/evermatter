@@ -158,7 +158,7 @@ unattended_in_transient_unit() {
     setenv=(--setenv="EVERMATTER_UNATTENDED_RUN=$SERVICE_ID" --setenv="EVERMATTER_VAULT_BACKUP_CONFIG=$backup_config")
     # The user manager's environment is not this shell's. Forward what the run reads from it.
     for name in PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
-        XDG_BIN_HOME UV_CACHE_DIR UV_INDEX_URL UV_EXTRA_INDEX_URL UV_TOOL_DIR UV_TOOL_BIN_DIR \
+        XDG_BIN_HOME UV_CACHE_DIR UV_DEFAULT_INDEX UV_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL UV_TOOL_DIR UV_TOOL_BIN_DIR \
         EVERMATTER_MANAGED_INSTALL_MANIFEST EVERMATTER_TRANSITION_RECEIPT_ROOT $(compgen -e | grep -E '^(EVERMATTER|EXOMEM)_UNATTENDED_' || true); do
         [[ "$name" != EVERMATTER_UNATTENDED_BACKUP_CWD && "$name" != EXOMEM_UNATTENDED_BACKUP_CWD && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
     done
@@ -424,6 +424,20 @@ unattended_defer_legacy_refresh() {
     echo "Launcher refresh deferred: $cause. Staging through the ordinary handoff instead."
 }
 
+# Refresh always installs the serving version. Use its lock for the preflight and the real install.
+unattended_install_launcher() {
+    local lock
+    lock="$("$ACTIVE_PYTHON" -I "$REPO_ROOT/src/evermatter/install_info.py" "$PROFILE")" || return 1
+    if [[ -z "$lock" ]]; then
+        uv pip install "$@" --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" --compile-bytecode
+        return
+    fi
+    uv pip install "$@" --python "$VENV_PYTHON" --no-deps "$LAUNCHER_REQUIREMENT" --compile-bytecode || return 1
+    local dry=()
+    [[ "$1" != --dry-run ]] || dry=(--dry-run)
+    evermatter_install_lock "$VENV_PYTHON" "$lock" "${dry[@]}"
+}
+
 # D3: every precondition of the stop. A failed one stops nothing.
 unattended_preconditions() {
     local main_pid listeners repair body freeze launcher_python repo_directory rollback_next cache_dir cache_setting
@@ -486,7 +500,7 @@ unattended_preconditions() {
 
     unattended_step precondition:launcher_install_resolves
     command -v uv >/dev/null 2>&1 || unattended_die unchanged "install uv or put it on PATH" "uv was not found on PATH"
-    uv pip install --dry-run --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" >/dev/null 2>&1 \
+    unattended_install_launcher --dry-run >/dev/null 2>&1 \
         || unattended_die unchanged "check that $LAUNCHER_REQUIREMENT resolves from the package index" \
             "the serving release does not resolve as a launcher install: $LAUNCHER_REQUIREMENT"
 
@@ -1230,7 +1244,7 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
 
     unattended_step launcher_install
     echo "Installing $LAUNCHER_REQUIREMENT into the stopped launcher..."
-    if uv pip install --refresh-package exomem --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" --compile-bytecode \
+    if unattended_install_launcher --refresh-package exomem \
         && installed="$(evermatter_installed_version "$VENV_PYTHON" -I || true)" \
         && evermatter_assert_install_applied "$LAUNCHER_REQUIREMENT" "$UNATT_ROLLBACK_VERSION" "$installed" "$SERVING_VERSION"; then
         unattended_record_launcher_install --forward-install "$installed" \

@@ -462,7 +462,7 @@ def test_warm_all_marks_components_ready_in_semantic_lexical_model_order(
 def test_preload_leaves_the_reranker_to_its_first_use_off_macos(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A preloaded torch reranker holds about 1.6 GB in the worker for a stage few callers use."""
+    """A lazy reranker must still be ready for the first explicit request."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.delenv("EVERMATTER_PRELOAD_RERANKER", raising=False)
     monkeypatch.setattr(mode_module.sys, "platform", "linux")

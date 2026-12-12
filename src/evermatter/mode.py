@@ -198,7 +198,7 @@ def resolve_mode() -> str:
 
 
 def preload_models(mode_name: str | None = None) -> bool:
-    """Whether policy permits eager model preload (performance, or an explicit opt-in).
+    """Whether policy permits eager model preload. The reranker also needs preload_reranker().
 
     `EVERMATTER_PRELOAD_MODELS` (truthy/falsy) overrides the mode default. The override
     is read HERE rather than only in `warmup` so `resolved()` — and therefore
@@ -217,7 +217,7 @@ def preload_reranker(mode_name: str | None = None) -> bool:
     """Whether model preload also loads the cross-encoder reranker.
 
     Off macOS the reranker runs on torch, and loading it imports torch and its CUDA libraries
-    into the serving worker, about 1.6 GB, for a stage that runs only when a caller asks for it.
+    into the serving worker even when no request uses it.
     So preload leaves it to its first use unless `EVERMATTER_PRELOAD_RERANKER` asks for it. On
     macOS it keeps today's preload: there auto-rerank runs on the Metal GPU.
     """
@@ -319,9 +319,8 @@ def reap_models_when_idle() -> bool:
     how a process with `preload_models: true` still reports `module_loaded: false`
     and still logs cold loads long after boot — the preload ran, and was undone.
 
-    So preload pins the models it loaded, and every model slot while it is on: a reranker that
-    preload left to its first use (`preload_reranker`) stays resident after that use. Caches keep reaping either way: they are
-    cheap to rebuild and nothing promised to hold them. An EXPLICIT
+    Preload pins all model slots. Even a reranker that loads on first use stays resident
+    after that use. The reaper can always drop caches because they are cheap to rebuild. An explicit
     `EVERMATTER_RELEASE_GPU_WHEN_IDLE` stays authoritative in both directions — an
     operator who asked for the VRAM back gets it, and pays the reload.
     """

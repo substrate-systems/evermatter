@@ -487,26 +487,12 @@ def _run_uv(command: list[str]) -> None:
             raise RuntimeError(f"release staging failed (uv exit {result.returncode}){detail}")
 
 
-#: Prints the path of the lock file the staged release ships for a profile, or null.
-#: Reads only package metadata: the release's dependencies are not installed yet.
-_RELEASE_LOCK_PROBE = (
-    "import json, sys\n"
-    + distribution_probe("distribution", "distribution")
-    + "path = None\n"
-    "if distribution is not None:\n"
-    "    located = distribution.locate_file('evermatter/_release_lock/pylock.' + sys.argv[1] + '.toml')\n"
-    "    path = str(located) if located.is_file() else None\n"
-    "print(json.dumps(path))\n"
-)
-
-
 def _release_lock(python: Path, profile: str) -> Path | None:
-    """The lock file the staged release carries for `profile`, or None for a release without one."""
     result = subprocess.run(
-        [str(python), "-I", "-c", _RELEASE_LOCK_PROBE, profile],
+        [str(python), "-I", str(Path(__file__).with_name("install_info.py")), profile],
         check=True, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=60,
     )
-    path = json.loads(result.stdout)
+    path = result.stdout.rstrip("\n")
     return Path(path) if path else None
 
 
@@ -549,15 +535,19 @@ def _stage_into(
              "--compile-bytecode"])
     lock = _release_lock(target_python, profile)
     if lock is not None:
-        _run_uv([uv, "pip", "install", *python, "--requirements", str(lock), "--compile-bytecode"])
+        hashes = ["--require-hashes"] if lock.suffix == ".txt" else []
+        _run_uv([uv, "pip", "install", *python, *hashes, "--requirements", str(lock), "--compile-bytecode"])
     else:
         # A release built before it carried lock files (a rollback target) resolves as it always did.
         _run_uv([uv, "pip", "install", *python, requirement, "--compile-bytecode"])
-    _write_provenance(
-        target_dir / "dependencies.json",
-        {"profile": profile, "source": "release lock" if lock is not None else "resolved at staging",
-         "lock_sha256": _sha256_file(lock) if lock is not None else ""},
-    )
+    dependencies = {
+        "profile": profile,
+        "source": "release lock" if lock is not None else "resolved at staging",
+        "lock_sha256": _sha256_file(lock) if lock is not None else "",
+    }
+    _write_provenance(target_dir / "dependencies.json", dependencies)
+    # The supervisor compares the target verbatim, so keep diagnostics out of its protocol.
+    print(f"managed upgrade dependencies: {json.dumps(dependencies, sort_keys=True)}", file=sys.stderr)
     identity = _staged_identity(target_python, wheel=snapshot is not None)
     version = identity["version"]
     if not version or (package_version and version != package_version):

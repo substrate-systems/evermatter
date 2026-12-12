@@ -2145,9 +2145,8 @@ class WorkerRuntime:
                 inherited = {**(os.environ if inherited is None else inherited), **overlay}
             environment = cuda_containment.hide_from_worker(os.environ if inherited is None else inherited)
             environment.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
-        # glibc gives each busy thread its own heap arena, up to 8 per core, and rarely returns
-        # their free space; a worker with dozens of threads holds gigabytes that way. Two arenas
-        # bound that. A value the deployment sets wins; other C libraries ignore the variable.
+        # Set the cap before exec, when glibc reads it. Busy threads can otherwise retain
+        # separate heaps long after a burst. Preserve the deployment's own tuning.
         environment.setdefault(MALLOC_ARENA_ENV, MALLOC_ARENA_DEFAULT)
         from .server_runtime import STORE_MIGRATION_OWNER_ENV
 

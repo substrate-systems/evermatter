@@ -1,4 +1,4 @@
 ---
-title: Evermatter uses less memory
+title: A lighter start for search
 ---
-Evermatter's background service now uses less memory on your computer. The first time you ask for results sorted by relevance after a restart, that one search takes a little longer.
+On Linux and Windows, Evermatter waits until you ask it to refine the order of search results before it loads the extra model, so that first search can take longer.

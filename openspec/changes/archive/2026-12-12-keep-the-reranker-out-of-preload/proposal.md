@@ -2,10 +2,7 @@
 
 Model preload loads every model at startup and pins it, so no request pays a model load. Off
 macOS the cross-encoder reranker runs on torch. Loading it imports torch, transformers and
-sentence-transformers into the serving worker, together with the CUDA libraries, at about
-1.6 GB of resident memory. The rerank stage runs only when a caller asks for it, or by policy on
-an accelerator that the serving worker never has, so a preloaded reranker usually holds that
-memory for nothing.
+sentence-transformers into the serving worker, together with the CUDA libraries. The worker hides CUDA. On Linux and Windows, requests that skip reranking leave that model unused.
 
 ## What Changes
 

@@ -13,6 +13,12 @@ macOS unless `EVERMATTER_PRELOAD_RERANKER` is set truthy. Without that load, war
 - **AND** the `reranker` readiness component becomes ready after `embeddings` and before `clip`
 - **AND** the resolved resource policy reports `preload_reranker: false`
 
+#### Scenario: A worker with no visible CUDA device checks whether to rerank
+
+- **WHEN** a Linux or Windows worker with no visible CUDA device checks whether to rerank a search automatically
+- **THEN** the device probe SHALL select the CPU without importing torch
+- **AND** checking GPU memory and clearing the idle cache SHALL leave torch unloaded if the worker has never used it
+
 #### Scenario: macOS keeps the reranker preload
 
 - **WHEN** a macOS service starts with model preload on and `EVERMATTER_PRELOAD_RERANKER` unset

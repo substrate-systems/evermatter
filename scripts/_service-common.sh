@@ -1190,3 +1190,23 @@ for key, label in (("detail", "Detail"), ("restored_version", "Launcher restored
         print(f"  {label}: {report[key]}")
 PY
 }
+
+evermatter_install_lock() {
+    local python="$1" lock="$2"
+    shift 2
+    [[ "$lock" != *.txt ]] || set -- "$@" --require-hashes
+    uv pip install "$@" --python "$python" --requirements "$lock" --compile-bytecode
+}
+
+# A fresh environment has no release metadata until the package itself is installed.
+evermatter_install_managed() {
+    local python="$1" profile="$2" requirement="$3" lock
+    shift 3
+    uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode || return 1
+    lock="$("$python" -I "$REPO_ROOT/src/evermatter/install_info.py" "$profile")" || return 1
+    if [[ -n "$lock" ]]; then
+        evermatter_install_lock "$python" "$lock"
+    else
+        uv pip install --python "$python" "$requirement" --compile-bytecode
+    fi
+}
