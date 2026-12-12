@@ -36,7 +36,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from pathlib import Path
 
 # The loopback spellings fixed by the network standards, not a vocabulary a user extends.
@@ -90,25 +90,31 @@ class Lane:
     def __repr__(self) -> str:
         return f"Lane({self.name!r})"  # never the token: tracebacks and logs print this
 
-    def request(self, url: str, body: bytes) -> urllib.request.Request:
-        """The authenticated JSON POST for `url`."""
+    def request(self, url: str, body: bytes, headers: Mapping[str, str] | None = None) -> urllib.request.Request:
+        """The authenticated JSON POST for `url`, with any `headers` the call names added.
+
+        The credential and content type are set last, so a caller's header cannot replace them.
+        """
         return urllib.request.Request(
             url,
             data=body,
             method="POST",
             headers={
+                **(headers or {}),
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self._token}",
             },
         )
 
-    def post(self, url: str, body: bytes, timeout: float) -> tuple[int, bytes]:
+    def post(
+        self, url: str, body: bytes, timeout: float, headers: Mapping[str, str] | None = None
+    ) -> tuple[int, bytes]:
         """Send the authenticated JSON POST and return its status and body.
 
         An HTTP error status returns with an empty body; a transport failure raises.
         """
         try:
-            with _open_request(self.request(url, body), timeout=timeout) as response:
+            with _open_request(self.request(url, body, headers), timeout=timeout) as response:
                 return response.getcode(), response.read()
         except urllib.error.HTTPError as error:
             return error.code, b""

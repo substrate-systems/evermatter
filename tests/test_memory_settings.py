@@ -143,7 +143,7 @@ def test_a_coding_client_is_told_what_the_nudge_hooks_read_and_a_chat_client_is_
 ):
     with request_scope(principal):
         coding = _invoke(vault, change={"involvement": "light"})
-    assert coding["hook_cadence"]["saved_preference_reaches_hooks"] is False
+    assert "saved level" in coding["hook_cadence"]["reads"]
     monkeypatch.setenv("EVERMATTER_SURFACE", "claude-ai")
     with request_scope(principal):
         conversation = _invoke(vault, change={"involvement": "off"})
@@ -250,6 +250,40 @@ def test_saving_without_asking_change_and_reset(principal, vault):
     with request_scope(principal):
         with pytest.raises(OpError):
             _invoke(vault, change={"saving_without_asking": "telepathic"})
+
+
+ENVELOPE_SETTINGS = ("saving_without_asking", "link_suggestions", "structure_suggestions")
+
+
+def test_each_envelope_setting_says_what_it_follows_and_a_reset_hands_it_back_to_involvement(principal, vault):
+    with request_scope(principal):
+        shown = _invoke(vault)
+        overridden = _invoke(vault, change={"saving_without_asking": "advisory"})
+        reset = _invoke(vault, reset=["saving_without_asking"])
+
+    def follows(reply):
+        return {name: _setting(reply, name)["follows"] for name in ENVELOPE_SETTINGS}
+
+    assert follows(shown) == dict.fromkeys(ENVELOPE_SETTINGS, "involvement")
+    assert follows(overridden) == {**follows(shown), "saving_without_asking": "your setting"}
+    assert follows(reset) == follows(shown)
+
+
+def test_each_involvement_choice_says_what_it_changes_for_the_settings_that_follow_it(principal, vault):
+    from evermatter import prominence
+
+    with request_scope(principal):
+        shown = _invoke(vault)
+        overridden = _invoke(vault, change={"link_suggestions": "off"})
+
+    effects = _setting(shown, "involvement")["choice_effects"]
+    assert set(effects) == set(memory_settings.INVOLVEMENT_MEANING)
+    assert effects["maximal"]["summary"] == prominence.CONTRACTS["maximal"].summary
+    assert effects["off"]["settings"]["link_suggestions"] == memory_settings.LINK_SUGGESTIONS_MEANING["off"]
+    assert effects["light"]["settings"]["saving_without_asking"] == memory_settings.SAVING_WITHOUT_ASKING_MEANING["off"]
+    assert effects["balanced"]["settings"]["saving_without_asking"] == memory_settings.SAVING_WITHOUT_ASKING_MEANING["silent"]
+    # A setting the person set themselves does not move with the level, so the level does not claim it.
+    assert "link_suggestions" not in _setting(overridden, "involvement")["choice_effects"]["off"]["settings"]
 
 
 @pytest.mark.parametrize(
