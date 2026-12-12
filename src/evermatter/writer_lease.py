@@ -11351,6 +11351,7 @@ def invoke_command(
         mutation_request_id = mutation_request_id or str(uuid.uuid4())
 
     from .commands import (
+        invocation_dispatches_write,
         invocation_is_audit,
         invocation_is_read_only,
         invocation_writes_outside_writer,
@@ -11762,9 +11763,10 @@ def invoke_command(
                         snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(
                             injected[0], detached.path, detached.connection,
                         ))
-                    elif not invocation_writes_outside_writer(command, kwargs):
-                        # A write counted read-only (a redeemed save) reads as a write: a pinned revision refuses
-                        # its save's reads on the store thread once anything commits, its own commit included.
+                    elif not invocation_dispatches_write(command, kwargs):
+                        # A redeem reads as the save that it dispatches: a pinned revision refuses that save's reads
+                        # on the store thread once anything commits, its own commit included. Every other write
+                        # counted read-only commits nothing in its request, so it keeps the pin and its catch-up.
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.

@@ -302,18 +302,25 @@ MARKER_UNREADABLE = ("the collection store's authority marker is unreadable, so 
 def store_notice(vault_root, authorize_path):
     """Who may learn that the store owns a collection this call cannot reach: a test over manifest paths.
 
-    The vault's owner may, so an unavailable C stays in its inventory, and so may a caller
-    whose release covers the path. Anyone else hears that the collection is absent, so a
+    The vault's owner with unrestricted content access may (`_owner_hears_unserved`), so an
+    unavailable C stays in its inventory, and so may a caller whose release covers the path. Anyone else hears that the collection is absent, so a
     withheld collection's existence never leaks. A None path (a selector by identity
     under an unreadable marker) is visible to the owner alone.
     """
-    from ..governance import raw_protection
+    # An unavailable C must remain visible in its owner's inventory; this grants a notice, never view bytes.
+    owner = _owner_hears_unserved(vault_root)
+    return lambda path: owner or (path is not None and authorize_path(path))
+
+
+def _owner_hears_unserved(vault_root) -> bool:
+    """Whether this caller is the owner with unrestricted content access, the release's own test (`egress._unplaced`).
+
+    An owner whose connector boundary is restricted learns of no collection outside that boundary.
+    """
+    from ..governance.egress import unrestricted_content_access
     from ..governance.principal import effective_principal
 
-    who = effective_principal()
-    # An unavailable C must remain visible in its owner's inventory; this grants a notice, never view bytes.
-    owner = raw_protection.is_owner(who) and raw_protection.has_unrestricted_access(vault_root, who)
-    return lambda path: owner or (path is not None and authorize_path(path))
+    return unrestricted_content_access(Path(vault_root), effective_principal())
 
 
 def keep_unserved_notices(sent, released, vault_root):
@@ -321,9 +328,8 @@ def keep_unserved_notices(sent, released, vault_root):
 
     A release pass withholds every path that the store owns while the store cannot decide it, a store
     collection's manifest included. Without this, the row that `store_notice` grants the owner is lost, and
-    the collection reads as absent. The row names the manifest path with fixed texts. Only an owner with
-    unrestricted content access keeps it, as `egress._unplaced` keeps an unreadable page; anyone else
-    hears nothing.
+    the collection reads as absent. The row names the manifest path with fixed texts. Only the owner that
+    `store_notice` names keeps it (`_owner_hears_unserved`); anyone else hears nothing.
     """
     if not isinstance(sent, Mapping) or not isinstance(released, Mapping):
         return released
@@ -333,14 +339,7 @@ def keep_unserved_notices(sent, released, vault_root):
     named = {row.get("path") for row in kept if isinstance(row, Mapping)}
     withheld = [row for row in rows if isinstance(row, Mapping) and row.get("path") not in named
                 and row.get("error_code") == collections.STORE_UNAVAILABLE and row.get("message") == UNSERVED]
-    if not withheld:
-        return released
-    from ..governance import raw_protection
-    from ..governance.egress import unrestricted_content_access
-    from ..governance.principal import effective_principal
-
-    who = effective_principal()
-    if not (raw_protection.is_owner(who) and unrestricted_content_access(Path(vault_root), who)):
+    if not withheld or not _owner_hears_unserved(vault_root):
         return released
     restored = {row.get("path") for row in withheld}
     return {**released, "unreadable_manifests": [

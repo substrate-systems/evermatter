@@ -17,6 +17,7 @@ from collections.abc import Callable
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -142,7 +143,7 @@ def inspect(vault_root: Path, conn: sqlite3.Connection) -> Findings:
             for rel in leaving
             if (on_disk := _disk_sha256(vault_root, rel)) is not None
         }
-        held = projector.preview_holds(view, differs, present)
+        held = projector.preview_holds(view, differs, present, partial(_disk_bytes, vault_root))
         for rel, on_disk in differs.items():
             if rel in held:
                 (found.deleted if on_disk is None else found.edited).append(rel)
@@ -283,6 +284,20 @@ def _disk_sha256(vault_root: Path, rel: str) -> str | None:
             return hashlib.sha256(vault.read_disk_bytes_without_pinning(path)).hexdigest()
         with path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def _disk_bytes(vault_root: Path, rel: str) -> bytes | None:
+    """The bytes of the page file at ``rel``, read whole without pinning it, or None when no file is there.
+
+    A file above ``projector.HELD_BODY_LIMIT`` gives None, as a pass's read does, so the preview holds it too.
+    """
+    path = vault_root / rel
+    try:
+        if path.stat().st_size > projector.HELD_BODY_LIMIT:
+            return None
+        return vault.read_disk_bytes_without_pinning(path)
     except FileNotFoundError:
         return None
 

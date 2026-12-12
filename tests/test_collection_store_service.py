@@ -82,8 +82,13 @@ from evermatter.collection_store import (
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.query_indexes import folded_index
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import egress
-from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.governance import connector_boundary, egress
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    local_owner_principal,
+    owner_principal,
+    request_scope,
+)
 from evermatter.lease_coordinator import SQLiteLeaseStore
 
 OWNER = owner_principal(surface="mcp")
@@ -181,6 +186,8 @@ def test_the_owners_inventory_names_a_store_collection_that_no_service_serves(tm
     """Defect: the release pass withheld every path that the store owns while no service served it, the store
     collection's manifest included, so the owner's inventory through a tool named neither the collection nor an
     error."""
+    from test_governance_egress import SCOPE_ID, write_scope
+
     root = _served_vault(tmp_path, monkeypatch)
     with coordinator(tmp_path / "coordinator.sqlite"):
         assert offline_create(root, tmp_path / "c.md", manifest_path(), why="new store collection") == 0
@@ -190,12 +197,19 @@ def test_the_owners_inventory_names_a_store_collection_that_no_service_serves(tm
             again = egress.postfilter("record_memory", inventory, root)  # the MCP layer's second pass
         with request_scope(RequestPrincipal(audience_id="external-agent", surface="mcp")):
             other = egress.postfilter("record_memory", leaf, root)
+        # The owner reaches the vault through a connector that may not read the scope holding the collection.
+        write_scope(root, paths="Records/**")
+        with request_scope(local_owner_principal(surface="mcp")), monkeypatch.context() as boundary:
+            boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+                revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
+            ))
+            restricted = record_governance.inventory_collections(root)
 
     assert [(row["path"], row["error_code"]) for row in inventory["unreadable_manifests"]] == [
         (manifest_path(), "COLLECTION_STORE_UNAVAILABLE")]
     assert again == inventory
-    # Anyone else hears that the collection is absent.
-    assert other["unreadable_manifests"] == []
+    # Anyone else hears that the collection is absent, an owner whose connector boundary is restricted too.
+    assert other["unreadable_manifests"] == restricted["unreadable_manifests"] == []
 
 
 def test_public_progress_review_compares_file_intent_with_canonical_outcomes(service):

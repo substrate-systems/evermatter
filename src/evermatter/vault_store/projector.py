@@ -205,6 +205,9 @@ class Facts:
     #: or with no manifest, those of this path's current life. For a binary, whose file the store
     #: never writes, it is the last recorded hash alone.
     audited: frozenset[str]
+    #: Hashes of the pages that the audit trail shows Evermatter wrote here at the manifest's own revision. A
+    #: relationship change reprojects such a page with a new relations block, which ``own_pages`` allows for.
+    reprojected: frozenset[str] = frozenset()
     #: The audit trail shows Evermatter removed this path after the manifest's revision, so a missing
     #: file is the removal that a kill left unrecorded and not an outside delete.
     removed: bool = False
@@ -239,10 +242,11 @@ class Facts:
     def own_hashes(self) -> frozenset[str]:
         """The hashes of a file that Evermatter put at this path and that a person did not change.
 
-        Each is a page without its relations block, as the audit trail records it; a file with a
-        block takes a read of its bytes (``is_own_projection``). With no manifest row, no queued
-        intent, no queued move away and nothing stored, Evermatter's life at this path has ended: a
-        file with bytes of that life is a person's restore, so none are Evermatter's.
+        The manifest's hash is of the file as it was projected, its relations block included. Each
+        audited hash is of a page without a block, so a file with a block takes a read of its bytes
+        (``own_file``). With no manifest row, no queued intent, no queued move away and nothing
+        stored, Evermatter's life at this path has ended: a file with bytes of that life is a
+        person's restore, so none are Evermatter's.
         """
         if (
             self.manifest is None
@@ -253,6 +257,16 @@ class Facts:
             return frozenset()
         recorded = frozenset() if self.manifest is None else frozenset({self.manifest.sha256})
         return recorded | self.audited
+
+    @property
+    def own_pages(self) -> frozenset[str]:
+        """The hashes of the pages that a file of Evermatter's at this path may carry with a relations block.
+
+        They are ``own_hashes``, the stored page and the pages of the manifest's own revision
+        (``reprojected``). A page alone shows nothing: the file's block must verify too (``own_file``).
+        """
+        stored = () if self.stored_sha256 is None else (self.stored_sha256,)
+        return self.own_hashes.union(stored, self.reprojected)
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,14 +574,9 @@ class Projector:
         with ExitStack() as staged:
             body, artifact, obsolete = self._prepare_relationship_projection(page, intent, staged)
             projected = hashlib.sha256(body).hexdigest() if body is not None else None
-            verdict = _judge_write(facts, None if disk is None else disk.sha256, projected=projected)
-            if verdict is Judgement.HOLD_EDIT:
-                # Only a file about to be held is read whole: it may be Evermatter's own projection.
-                disk = observe(filesystem, intent.path, keep_body=True)
-                verdict = _judge_write(
-                    facts, None if disk is None else disk.sha256, projected=projected,
-                    own_projection=disk is not None and is_own_projection(self._root, facts, disk.body),
-                )
+            verdict = _judge_write(
+                facts, None if disk is None else disk.sha256, _bytes_at(filesystem, intent.path), projected=projected,
+            )
             self._apply_write(filesystem, facts, disk, verdict, report, body, artifact, obsolete)
 
     def _prepare_relationship_projection(
@@ -622,7 +631,7 @@ class Projector:
                 body=None,
             )
         elif verdict is Judgement.HOLD_EDIT:
-            self._hold_edit(filesystem, report, facts, store_revision=page.revision, kept=disk)
+            self._hold_edit(filesystem, report, facts, store_revision=page.revision)
         elif verdict is Judgement.IN_PLACE:
             assert disk is not None
             # A retry after a refused flush or install finds the file in place. It cannot know which
@@ -777,7 +786,7 @@ class Projector:
         is not this removal's to touch: it stays as it is, unheld and unlinked. Returns False only
         when the file was held, and True otherwise, meaning that the removal is settled.
         """
-        verdict = _judge_removal(facts, None if disk is None else disk.sha256)
+        verdict = _judge_removal(facts, None if disk is None else disk.sha256, _bytes_at(filesystem, facts.path))
         if verdict is Removal.GONE:
             # A retry after a refused flush finds the file gone; its removal is made durable first.
             _flush_folder(filesystem, _split(facts.path)[0])
@@ -863,7 +872,7 @@ class Projector:
             self._record_moved(intent, page, old.path, renamed)
             report.projected += 1
             return
-        verdict = _judge_write(facts, None if new_disk is None else new_disk.sha256)
+        verdict = _judge_write(facts, None if new_disk is None else new_disk.sha256, _bytes_at(filesystem, intent.path))
         if verdict in (Judgement.HOLD_DELETE, Judgement.HOLD_EDIT):
             # A person's file at the new path is held before the old file goes: the old one stays.
             self._apply_write(filesystem, facts, new_disk, verdict, report)
@@ -1024,15 +1033,12 @@ class Projector:
         facts: Facts,
         *,
         store_revision: int | None,
-        kept: OnDisk | None = None,
     ) -> None:
         """Keep a person's file and its bytes: it is neither the projection nor Evermatter's own.
 
-        ``kept`` is a read of the file that already holds its bytes, which the hold reuses. A file
-        above ``HELD_BODY_LIMIT`` is held by its hash alone; its bytes stay in the file.
+        A file above ``HELD_BODY_LIMIT`` is held by its hash alone; its bytes stay in the file.
         """
-        if kept is None or kept.body is None:
-            kept = observe(filesystem, facts.path, keep_body=True)
+        kept = observe(filesystem, facts.path, keep_body=True)
         if kept is None:
             raise Deferred("the file vanished while it was being held")
         self._hold(
@@ -1237,14 +1243,10 @@ class Judgement(enum.Enum):
 
 
 def _judge_write(
-    facts: Facts, sha256: str | None, *, projected: str | None = None, own_projection: bool = False,
+    facts: Facts, sha256: str | None, body: Callable[[], bytes | None], *, projected: str | None = None,
 ) -> Judgement:
     """Whether the file with ``sha256`` at a path (None: no file) may be left, replaced or
-    written, or is a person's, held.
-
-    ``own_projection`` says that a read of the file's bytes found Evermatter's own projection with a
-    relations block (``is_own_projection``), which its hash alone cannot show.
-    """
+    written, or is a person's, held. ``body`` reads its bytes when its hash cannot tell (``own_file``)."""
     page, manifest = facts.page, facts.manifest
     assert page is not None
     if sha256 is None:
@@ -1257,41 +1259,33 @@ def _judge_write(
         return Judgement.PUBLISH
     if sha256 == (projected or page.sha256):
         return Judgement.IN_PLACE
-    if sha256 != page.sha256 and sha256 not in facts.own_hashes and not own_projection:
+    if sha256 != page.sha256 and not own_file(facts, sha256, body):
         return Judgement.HOLD_EDIT
     return Judgement.PUBLISH
 
 
-def is_own_projection(vault_root: Path, facts: Facts, body: bytes | None) -> bool:
-    """Whether ``body`` at a stored page's path is Evermatter's projection with a relations block.
+def own_file(facts: Facts, sha256: str, body: Callable[[], bytes | None]) -> bool:
+    """Whether the file with ``sha256`` at ``facts.path`` is one that Evermatter put there and a person did not change.
 
-    It is when its managed relations block verifies against its own digest, and the page without
-    the block is the stored page or one that the audit trail shows Evermatter wrote at this path
-    at or after the manifest's revision. With no manifest row, the page must be one of the path's
-    current life (``Facts.own_hashes``). A block that does not verify is a person's edit.
+    Its hash decides when it is one of ``Facts.own_hashes``. Otherwise only a page file with a managed
+    relations block can be Evermatter's, and its bytes decide, so ``body`` reads them only then, on the
+    way to a hold. The block must verify against its own digest, and the page without it must be one of
+    ``Facts.own_pages``. A block that does not verify is a person's edit, and so are bytes that no longer
+    hash to ``sha256``. A pass, the importer and the hold preview all ask this, so they agree.
     """
-    if body is None or facts.stored_sha256 is None or not ownership.is_markdown(facts.path):
+    if sha256 in facts.own_hashes:
+        return True
+    if not facts.own_pages or not ownership.is_markdown(facts.path):
         return False
-    # The audit trail, and so ``own_hashes``, names each page without its block: a projection with
-    # a block whose manifest record a busy step or a racing import delayed matches none of them.
+    whole = body()
+    if whole is None or hashlib.sha256(whole).hexdigest() != sha256:
+        return False
     try:
-        page = relationship_files.strip_block(body)
+        page = relationship_files.strip_block(whole)
     except OpError:
         return False
-    if len(page) == len(body):
-        return False  # no block: the file's own hash was the whole test
-    sha256 = hashlib.sha256(page).hexdigest()
-    if sha256 == facts.stored_sha256 or sha256 in facts.own_hashes:
-        return True
-    if facts.manifest is None:
-        return False
-    # The manifest's own revision counts here, unlike in ``own_hashes``: a relationship change
-    # reprojects that revision's bytes with a new block, and a later page write moves the store on.
-    with read.snapshot(vault_root) as view:
-        return view.connection.execute(
-            "SELECT 1 FROM store_audit WHERE path = ? AND revision >= ? AND sha256 = ? LIMIT 1",
-            (facts.path, facts.manifest.revision, sha256),
-        ).fetchone() is not None
+    # A file without a block had only its own hash to show, and no hash of Evermatter's matched it.
+    return len(page) != len(whole) and hashlib.sha256(page).hexdigest() in facts.own_pages
 
 
 class Removal(enum.Enum):
@@ -1304,12 +1298,12 @@ class Removal(enum.Enum):
     HOLD = enum.auto()
 
 
-def _judge_removal(facts: Facts, sha256: str | None) -> Removal:
+def _judge_removal(facts: Facts, sha256: str | None, body: Callable[[], bytes | None]) -> Removal:
     """Whether the file with ``sha256`` at a path (None: no file) that a removal takes away goes,
-    stays, or is a person's, held. Only a file of Evermatter's goes."""
+    stays, or is a person's, held. Only a file of Evermatter's goes (``own_file``, which ``body`` serves)."""
     if sha256 is None:
         return Removal.GONE
-    if sha256 in facts.own_hashes:
+    if own_file(facts, sha256, body):
         return Removal.UNLINK
     if facts.manifest is None:
         return Removal.LEAVE
@@ -1317,13 +1311,15 @@ def _judge_removal(facts: Facts, sha256: str | None) -> Removal:
 
 
 def preview_holds(
-    view: read.StoreSnapshot, written: dict[str, str | None], removed: dict[str, str | None]
+    view: read.StoreSnapshot, written: dict[str, str | None], removed: dict[str, str | None],
+    body: Callable[[str], bytes | None],
 ) -> set[str]:
     """The paths whose file a pass would hold as a person's: a preview that writes nothing.
 
     ``written`` maps each path that a queued intent writes, or a move's new path, and ``removed``
-    each path that one removes, or a move's old path, to its file's hash (None: no file). The facts
-    are read in batches, and each path is judged as ``_project_write`` and ``_remove`` judge it.
+    each path that one removes, or a move's old path, to its file's hash (None: no file). ``body``
+    reads a path's file, which a judgement asks for only on the way to a hold. The facts are read in
+    batches, and each path takes the judgement that ``_project_write`` or ``_remove`` gives it.
     """
     # Every path here has a queued intent, or is a queued move's old path, which is all that
     # ``moves_away`` stands for in a judgement; no listing of the queue's move sources is needed.
@@ -1331,13 +1327,13 @@ def preview_holds(
     held = set()
     for rel, sha256 in written.items():
         if facts[rel].page is not None:
-            if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
+            if _judge_write(facts[rel], sha256, partial(body, rel)) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
                 held.add(rel)
     for rel, sha256 in removed.items():
         if facts[rel].page is not None:  # a page stored again here is written, as a pass writes it
-            if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
+            if _judge_write(facts[rel], sha256, partial(body, rel)) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
                 held.add(rel)
-        elif _judge_removal(facts[rel], sha256) is Removal.HOLD:
+        elif _judge_removal(facts[rel], sha256, partial(body, rel)) is Removal.HOLD:
             held.add(rel)
     return held
 
@@ -1408,7 +1404,7 @@ def _facts_for(
         else:
             leaving = moving & set(batch)
         pages = view.page_metas(batch)
-        audited = _audited_for(database, batch, recorded)
+        audited, reprojected = _audited_for(database, batch, recorded)
         removed = _removed_for(database, [rel for rel in batch if rel in recorded])
         for rel in batch:
             found[rel] = Facts(
@@ -1418,6 +1414,7 @@ def _facts_for(
                 manifest=recorded.get(rel),
                 held_row=held.get(rel),
                 audited=frozenset(audited.get(rel, ())),
+                reprojected=frozenset(reprojected.get(rel, ())),
                 removed=rel in removed,
                 binary=binaries.get(rel),
                 moves_away=rel in leaving,
@@ -1427,10 +1424,11 @@ def _facts_for(
 
 def _audited_for(
     database: Connection, rels: list[str], manifests: dict[str, Manifest]
-) -> dict[str, set[str]]:
-    """The hashes that ``Facts.audited`` names for each of ``rels``, in three statements.
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """The hashes that ``Facts.audited`` and ``Facts.reprojected`` name for each of ``rels``, in three statements.
 
-    A page with a manifest row takes the rows after the manifest's revision. A page with none has no
+    A page with a manifest row takes the rows after the manifest's revision, and those at that revision
+    as ``reprojected``. A page with none has no
     file that the projector recorded, so only its latest life counts: the writes after the last
     removal that came before the latest write, and after the latest migration or rollback of the
     vault. A removal after that write may still be queued, and the file that it removes is this
@@ -1438,6 +1436,7 @@ def _audited_for(
     binary takes its last row.
     """
     found: dict[str, set[str]] = {}
+    reprojected: dict[str, set[str]] = {}
     binaries = [rel for rel in rels if ownership.classify(rel) is not ownership.Ownership.PAGE]
     recorded = [rel for rel in rels if rel in manifests and rel not in binaries]
     lives = [rel for rel in rels if rel not in manifests and rel not in binaries]
@@ -1445,14 +1444,14 @@ def _audited_for(
     statements = (
         (
             binaries,
-            "SELECT path, sha256 FROM store_audit WHERE seq IN (SELECT MAX(seq) FROM store_audit "
+            "SELECT path, sha256, 1 FROM store_audit WHERE seq IN (SELECT MAX(seq) FROM store_audit "
             "WHERE path IN ({}) AND sha256 IS NOT NULL GROUP BY path)",
         ),
         (
             recorded,
-            "SELECT DISTINCT a.path, a.sha256 FROM store_audit a "
+            "SELECT DISTINCT a.path, a.sha256, a.revision > m.revision FROM store_audit a "
             "JOIN store_manifest m ON m.path = a.path "
-            "WHERE a.path IN ({}) AND a.revision > m.revision AND a.sha256 IS NOT NULL",
+            "WHERE a.path IN ({}) AND a.revision >= m.revision AND a.sha256 IS NOT NULL",
         ),
         (
             lives,
@@ -1465,17 +1464,17 @@ def _audited_for(
             f"(SELECT COALESCE(MAX(r.seq), 0) FROM store_audit r WHERE {write.RESETS_EVERY_LIFE})"
             ") AS starts_after FROM latest l LEFT JOIN store_audit e ON e.path = l.path "
             f"AND {write.ENDS_A_LIFE} AND e.seq < l.began GROUP BY l.path) "
-            "SELECT DISTINCT a.path, a.sha256 FROM life JOIN store_audit a ON a.path = life.path "
+            "SELECT DISTINCT a.path, a.sha256, 1 FROM life JOIN store_audit a ON a.path = life.path "
             f"WHERE {write.BEGINS_A_LIFE} AND a.sha256 IS NOT NULL AND a.seq > life.starts_after",
         ),
     )
     for paths, statement in statements:
         if paths:
-            for rel, sha256 in database.execute(
+            for rel, sha256, later in database.execute(
                 statement.format(", ".join("?" * len(paths))), paths
             ):
-                found.setdefault(rel, set()).add(sha256)
-    return found
+                (found if later else reprojected).setdefault(rel, set()).add(sha256)
+    return found, reprojected
 
 
 def _removed_for(database: Connection, rels: list[str]) -> set[str]:
@@ -1632,6 +1631,17 @@ def observe(
         )
 
     return _with_file(filesystem, rel, read_file)
+
+
+def _bytes_at(filesystem: held_fs.HeldFilesystem, rel: str) -> Callable[[], bytes | None]:
+    """A judgement's read of the file at ``rel`` (``own_file``): its bytes, or None when it is gone or
+    above ``HELD_BODY_LIMIT``."""
+
+    def whole() -> bytes | None:
+        disk = observe(filesystem, rel, keep_body=True)
+        return None if disk is None else disk.body
+
+    return whole
 
 
 def witness(filesystem: held_fs.HeldFilesystem, rel: str) -> held_fs.FileVersion | None:

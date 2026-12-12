@@ -17,7 +17,7 @@ from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_served import QUOKKA, commit, store_thread, worker_writes
 from test_write_no_loss import _mcp, _mcp_call
 
-from evermatter import semantic_contract, write_intake, write_intake_redeem
+from evermatter import commands, semantic_contract, write_intake, write_intake_redeem, writer_lease
 from evermatter.vault import parse_frontmatter
 from evermatter.vault_store import read, write
 
@@ -75,3 +75,22 @@ def test_a_redeem_of_a_kept_save_commits_and_answers_with_the_saved_page(stored,
     assert redeemed["redeemed"] == {"ref": ref, "state": "applied"}
     # A redeem whose save lost its reply answers `reply_recorded: False` and names no page.
     assert (redeemed.get("reply_recorded"), redeemed.get("path")) == (None, saved[0][0])
+
+
+def test_a_write_counted_read_only_that_dispatches_no_save_reads_at_its_requests_revision(stored, monkeypatch):  # noqa: F811
+    """A lift of the pinned revision that reached every write the lease counts as a read: a cancelled upload, a
+    link fetch or a staged filing then read the store unpinned, although no save of theirs commits during the request."""
+    pinned = []
+    request_snapshot = read.request_snapshot
+
+    def recording(*args, **kwargs):
+        pinned.append(kwargs.get("holder"))
+        return request_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(read, "request_snapshot", recording)
+    cancel = next(command for command in commands.PRODUCT_COMMANDS if command.name == "transfer_artifact")
+    # The command refuses the empty batch inside its body, after the dispatcher chose how the request reads.
+    with store_thread(stored), pytest.raises(ValueError, match="INVALID_MODE"):
+        writer_lease.invoke_command(cancel, stored, operation="cancel", uploads=[])
+
+    assert "transfer_artifact" in pinned

@@ -37,7 +37,15 @@ from test_vault_store_migration import (  # noqa: F401
 from evermatter import held_fs, lexstore, reserved_paths, server_runtime
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.vault_store import mode, projector, read, relationship_files, relationships, write
+from evermatter.vault_store import (
+    mode,
+    projector,
+    read,
+    relationship_files,
+    relationships,
+    rollback,
+    write,
+)
 
 #: The folder-flush trials name each folder through /proc/self/fd, which only Linux has.
 posix_only_spy = pytest.mark.skipif(
@@ -790,6 +798,52 @@ def test_a_persons_file_that_carries_a_verifying_relations_block_is_still_held(
     assert rows(stored, "SELECT path, kind, sha256 FROM store_held") == [
         (ALPHA, "edit", hashlib.sha256(edited).hexdigest())
     ]
+
+
+def left_unrecorded(stored, writer, projecting, monkeypatch):
+    """Publish Alpha's next revision with a relations block that a busy store thread keeps the pass from recording."""
+    commit(writer, puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)))
+    assert not projecting.run_pass().deferred
+    commit(writer, **put(ALPHA, GROWN), relationship_change=TIDE_SUPPORTS_LAMP)
+    busy_once(monkeypatch, "_project_relation_file")
+    assert projecting.run_pass().busy
+    assert relationship_files.strip_block((stored / ALPHA).read_bytes()) == GROWN
+
+
+@pytest.mark.parametrize("change", ["delete", "move"])
+def test_a_removal_takes_away_a_projection_that_a_busy_step_left_unrecorded(
+    stored, writer, projecting, monkeypatch, change
+):
+    """A removal that judges a file by its hash alone: a delete or a move of a page whose projection with
+    a relations block went unrecorded holds Evermatter's own file as a person's edit, and the delete or
+    the move never completes."""
+    left_unrecorded(stored, writer, projecting, monkeypatch)
+    moved = f"{NOTES}/Moved/Alpha.md"
+    if change == "delete":
+        commit(writer, deletes=(write.PageDelete(ALPHA),))
+    else:
+        commit(writer, moves=(write.PageMove(ALPHA, moved),))
+
+    projecting.run_pass()
+
+    assert rows(stored, "SELECT path, kind FROM store_held") == []
+    assert not (stored / ALPHA).exists()
+    if change == "move":
+        assert relationship_files.strip_block((stored / moved).read_bytes()) == GROWN
+
+
+def test_the_rollback_dry_run_names_no_edit_that_the_pass_would_publish(stored, writer, projecting, monkeypatch):
+    """A hold preview that judges by hash a file that the pass judges by its bytes: the store-mode rollback's
+    dry run then names Evermatter's own projection as an edit on disk, which its apply publishes."""
+    left_unrecorded(stored, writer, projecting, monkeypatch)
+    commit(writer, **put(ALPHA, WATCH))
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+        found = rollback.inspect(stored, reader)
+
+    report = projecting.run_pass()
+
+    assert (found.edited, report.held) == ([], 0)
+    assert relationship_files.strip_block((stored / ALPHA).read_bytes()) == WATCH
 
 
 def test_a_file_above_the_hold_limit_is_held_by_its_hash_without_a_copy_of_its_bytes(
