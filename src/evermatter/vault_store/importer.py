@@ -5,11 +5,9 @@ A person can still change a file outside Evermatter, in an editor, with git or b
 The importer reads those changes from the disk and settles each one for its path:
 
 * A file that holds bytes Evermatter put there is not a change. Whose bytes a file holds is judged by
-  hash: the projection manifest, the stored page, and the bytes that the audit trail shows
-  Evermatter wrote after the manifest. While a projection of the path is queued, a file with a managed
-  relations block is judged by its page without the block once its bytes are read. This is the
-  projector's own judgement (``projector.own_file``), so Evermatter's projections cause no import and
-  no hold. With nothing queued, a block that is not the page's current one is a change to import.
+  hash alone: the projection manifest, the stored page, and the bytes that the audit trail shows
+  Evermatter wrote after the manifest. This is the projector's own rule (``Facts.own_hashes``), so
+  Evermatter's projections cause no import and no hold.
 * Removing the whole managed relationships block queues a projection of the page. The importer
   keeps any authored body edit and reprojects a block-only change without an import.
 * A change that the store has not moved past is an audited import. "Not moved past" is one test,
@@ -136,9 +134,7 @@ def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
     A held page is already settled for a person: bytes that the hold already keeps are nothing new,
     a later change replaces the held bytes, and a later delete leaves the held row as it is. A hold
     of a delete is the exception that clears, because the file is back and nothing was lost. A
-    binary's hold keeps no bytes, so it settles nothing. Whether the file is Evermatter's own is the
-    projector's judgement (``projector.own_file``); a page's file that carries its bytes is judged by
-    them when its hash cannot tell.
+    binary's hold keeps no bytes, so it settles nothing.
     """
     if ownership.relation_source(facts.path) is not None:
         if disk is None:
@@ -164,8 +160,7 @@ def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
         if (facts.held and page) or facts.removed or facts.stored_sha256 is None:
             return Verdict.OWN
         return Verdict.GONE if _was_projected(facts) else Verdict.OWN
-    own = projector.own_file(facts, disk.sha256, lambda: disk.body)
-    if facts.held_kind == HELD_DELETE and own:
+    if facts.held_kind == HELD_DELETE and disk.sha256 in facts.own_hashes:
         return Verdict.CLEAR
     if page and _orphaned_manifest(facts):
         return Verdict.ADOPT
@@ -174,7 +169,7 @@ def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
         and _had_managed_block(facts)
     ):
         return Verdict.REPROJECT
-    if own or disk.sha256 in (facts.stored_sha256, facts.held_sha256):
+    if disk.sha256 in facts.own_hashes or disk.sha256 in (facts.stored_sha256, facts.held_sha256):
         return Verdict.OWN
     return Verdict.ADOPT
 
@@ -1011,7 +1006,6 @@ class Importer:
     ) -> None:
         """Decide one path inside the store thread's job, from facts read now: commit or hold."""
         facts = projector.read_facts(self._root, rel)
-        # Only a page about to be adopted or held carries its bytes here (``_bytes_to_keep``).
         verdict = judge(facts, disk)
         if verdict is Verdict.OWN:
             report.unchanged += 1

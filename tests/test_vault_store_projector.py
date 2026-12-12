@@ -737,6 +737,24 @@ def test_a_projection_with_a_relations_block_that_a_busy_step_left_unrecorded_ta
     ]
 
 
+def test_restoring_an_earlier_relations_block_on_the_same_body_holds_the_file(stored, writer, projecting):
+    commit(writer, puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)), relationship_change=TIDE_SUPPORTS_LAMP)
+    projecting.run_pass()
+    earlier = (stored / ALPHA).read_bytes()
+    commit(writer, relationship_change=relationships.Change(
+        actor="owner", added=(relationships.Relationship("lamp-link", "lamp-id", "supports", "tide-id"),),
+    ))
+    projecting.run_pass()
+    current = (stored / ALPHA).read_bytes()
+    assert earlier != current and relationship_files.strip_block(current) == relationship_files.strip_block(earlier)
+    (stored / ALPHA).write_bytes(earlier)
+    commit(writer, **put(ALPHA, WATCH))
+
+    assert projecting.run_pass().held == 1
+    assert (stored / ALPHA).read_bytes() == earlier
+    assert rows(stored, "SELECT path, kind FROM store_held") == [(ALPHA, "edit")]
+
+
 def test_a_relationship_change_whose_projection_went_unrecorded_takes_the_next_page_write(
     stored, writer, projecting, monkeypatch
 ):

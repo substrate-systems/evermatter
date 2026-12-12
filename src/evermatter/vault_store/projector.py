@@ -5,15 +5,13 @@ one intent for each path it changed, and the projector makes the file on disk sa
 says: it writes a page, removes a deleted file, or renames a moved one. A file is durable before the
 projection manifest records it, so a kill at any point leaves an intent for the next start.
 
-The projector never overwrites a person's work. Before it replaces or removes a file it asks whether
-the file is Evermatter's own (``own_file``). A file whose hash is the manifest's is. So is a file with
-the hash of bytes that the audit trail shows Evermatter wrote for this path in its current life, which
-a kill left unrecorded. A page file with a managed relations block is judged by its bytes once its hash
-cannot tell: its block must verify against its own digest, and the page without the block must be the
-stored page or one that the audit trail shows Evermatter wrote here. Any other file is held in
-``store_held`` and left alone, and so is a projected file that has gone missing, unless the audit trail
-shows that Evermatter removed it. A held path stays unprojected until something resolves the hold.
-This module does not resolve holds.
+The projector never overwrites a person's work. Before it replaces or removes a file it compares
+the file's hash with the manifest. A file that matches is Evermatter's own projection. A file with the
+hash of bytes that the audit trail shows Evermatter wrote for this path in its current life, which a
+kill left unrecorded, is Evermatter's own projection too. Any other file is held in ``store_held`` and
+left alone, and so is a projected file that has gone missing, unless the audit trail shows that
+Evermatter removed it. A held path stays unprojected until something resolves the hold. This module
+does not resolve holds.
 
 Every manifest, queue and hold write runs as store-thread work, one short transaction each, inside
 the vault mutation guard that the store thread takes for it (``store_thread_runner``). The
@@ -39,7 +37,6 @@ from sqlite3 import Connection
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .. import held_fs, mutation_lock, reserved_paths, vault
-from ..cli_ops import OpError
 from ..collection_store import preview, runtime
 from . import mode, ownership, read, relationship_files, relationships, write
 
@@ -207,9 +204,6 @@ class Facts:
     #: or with no manifest, those of this path's current life. For a binary, whose file the store
     #: never writes, it is the last recorded hash alone.
     audited: frozenset[str]
-    #: Hashes of the pages that the audit trail shows Evermatter wrote here at the manifest's own revision. A
-    #: relationship change reprojects such a page with a new relations block, which ``own_pages`` allows for.
-    reprojected: frozenset[str] = frozenset()
     #: The audit trail shows Evermatter removed this path after the manifest's revision, so a missing
     #: file is the removal that a kill left unrecorded and not an outside delete.
     removed: bool = False
@@ -244,11 +238,9 @@ class Facts:
     def own_hashes(self) -> frozenset[str]:
         """The hashes of a file that Evermatter put at this path and that a person did not change.
 
-        The manifest's hash is of the file as it was projected, its relations block included. Each
-        audited hash is of a page without a block, so a file with a block takes a read of its bytes
-        (``own_file``). With no manifest row, no queued intent, no queued move away and nothing
-        stored, Evermatter's life at this path has ended: a file with bytes of that life is a
-        person's restore, so none are Evermatter's.
+        With no manifest row, no queued intent, no queued move away and nothing stored, Evermatter's
+        life at this path has ended: a file with bytes of that life is a person's restore, so none
+        are Evermatter's.
         """
         if (
             self.manifest is None
@@ -259,16 +251,6 @@ class Facts:
             return frozenset()
         recorded = frozenset() if self.manifest is None else frozenset({self.manifest.sha256})
         return recorded | self.audited
-
-    @property
-    def own_pages(self) -> frozenset[str]:
-        """The hashes of the pages that a file of Evermatter's at this path may carry with a relations block.
-
-        They are ``own_hashes``, the stored page and the pages of the manifest's own revision
-        (``reprojected``). A page alone shows nothing: the file's block must verify too (``own_file``).
-        """
-        stored = () if self.stored_sha256 is None else (self.stored_sha256,)
-        return self.own_hashes.union(stored, self.reprojected)
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,6 +416,7 @@ class Projector:
 
     def run_pass(self) -> PassReport:
         """Project every intent that is queued now and not held, oldest first, and report it."""
+        from ..cli_ops import OpError
         from ..writer_lease import TRANSIENT_WRITER_CODES
 
         report = PassReport()
@@ -473,7 +456,10 @@ class Projector:
                     cursor = (batch[-1].queued_at, batch[-1].path)
         return report
 
-    def _with_authority(self, effect: Callable[[Callable[[], None]], _Done]) -> _Done:
+    def _with_authority(
+        self, effect: Callable[[Callable[[], None]], _Done],
+        *, after: Callable[[CollectionWriter, _Done], None] | None = None,
+    ) -> _Done:
         """Run one change to the disk on the store thread, with the writer's authority checked
         before it starts and again right before each install, rename or unlink in it.
 
@@ -490,7 +476,10 @@ class Projector:
         def work(writer: CollectionWriter) -> None:
             check = writer.handle.require_write_authority
             check()
-            done.append(effect(check))
+            result = effect(check)
+            if after is not None:
+                after(writer, result)
+            done.append(result)
 
         self._run(work)
         return done[0]
@@ -576,9 +565,7 @@ class Projector:
         with ExitStack() as staged:
             body, artifact, obsolete = self._prepare_relationship_projection(page, intent, staged)
             projected = hashlib.sha256(body).hexdigest() if body is not None else None
-            verdict = _judge_write(
-                facts, None if disk is None else disk.sha256, _bytes_at(filesystem, intent.path), projected=projected,
-            )
+            verdict = _judge_write(facts, None if disk is None else disk.sha256, projected=projected)
             self._apply_write(filesystem, facts, disk, verdict, report, body, artifact, obsolete)
 
     def _prepare_relationship_projection(
@@ -634,24 +621,37 @@ class Projector:
             )
         elif verdict is Judgement.HOLD_EDIT:
             self._hold_edit(filesystem, report, facts, store_revision=page.revision)
-        elif verdict is Judgement.IN_PLACE:
-            assert disk is not None
-            # A retry after a refused flush or install finds the file in place. It cannot know which
-            # folders the first attempt made, so every folder up to the root is flushed first.
-            _flush_through_root(filesystem, _split(facts.path)[0])
-            related = self._project_relation_file(filesystem, intent, artifact, report)
-            self._record_projected(page, disk, intent.revision, related, obsolete)
-            report.projected += 1
         else:
-            body = body if body is not None else self._stored_body(page)
-            if body is None:
-                return  # a commit changed the page meanwhile; its intent comes up next pass
-            installed = self._with_authority(
-                lambda check: _publish(
-                    filesystem, facts.path, body, disk, check,
-                    allocation_root=self._root if facts.intent and facts.intent.media_allocation else None,
+            # The audit covers the stored body alone. Record the exact rendered file before a busy
+            # relationship pass or a later save can separate publication from its evidence.
+            def remember_block(writer: CollectionWriter, installed: OnDisk) -> None:
+                if installed.sha256 != page.sha256:
+                    with writer.handle.transaction(collection_free=True) as tx:
+                        write.record_manifest(
+                            tx, page.path, installed.sha256, installed.size, installed.mtime_ns,
+                            page.revision, canonical_sha256=page.sha256,
+                        )
+
+            if verdict is Judgement.IN_PLACE:
+                assert disk is not None
+                # A retry cannot tell which folders the interrupted install made.
+                _flush_through_root(filesystem, _split(facts.path)[0])
+                installed = disk
+                if disk.sha256 != page.sha256 and (
+                    manifest is None or manifest.sha256 != disk.sha256 or manifest.revision != page.revision
+                ):
+                    self._run(lambda writer: remember_block(writer, installed))
+            else:
+                body = body if body is not None else self._stored_body(page)
+                if body is None:
+                    return  # a commit changed the page meanwhile; its intent comes up next pass
+                installed = self._with_authority(
+                    lambda check: _publish(
+                        filesystem, facts.path, body, disk, check,
+                        allocation_root=self._root if facts.intent and facts.intent.media_allocation else None,
+                    ),
+                    after=remember_block,
                 )
-            )
             related = self._project_relation_file(filesystem, intent, artifact, report)
             self._record_projected(page, installed, intent.revision, related, obsolete)
             report.projected += 1
@@ -788,7 +788,7 @@ class Projector:
         is not this removal's to touch: it stays as it is, unheld and unlinked. Returns False only
         when the file was held, and True otherwise, meaning that the removal is settled.
         """
-        verdict = _judge_removal(facts, None if disk is None else disk.sha256, _bytes_at(filesystem, facts.path))
+        verdict = _judge_removal(facts, None if disk is None else disk.sha256)
         if verdict is Removal.GONE:
             # A retry after a refused flush finds the file gone; its removal is made durable first.
             _flush_folder(filesystem, _split(facts.path)[0])
@@ -874,7 +874,7 @@ class Projector:
             self._record_moved(intent, page, old.path, renamed)
             report.projected += 1
             return
-        verdict = _judge_write(facts, None if new_disk is None else new_disk.sha256, _bytes_at(filesystem, intent.path))
+        verdict = _judge_write(facts, None if new_disk is None else new_disk.sha256)
         if verdict in (Judgement.HOLD_DELETE, Judgement.HOLD_EDIT):
             # A person's file at the new path is held before the old file goes: the old one stays.
             self._apply_write(filesystem, facts, new_disk, verdict, report)
@@ -1090,11 +1090,6 @@ class Projector:
             with writer.handle.transaction(collection_free=True) as tx:
                 if disk.sha256 == page.sha256:
                     record_file(tx, page.path, page.sha256, disk.size, disk.mtime_ns, page.revision)
-                else:
-                    write.record_manifest(
-                        tx, page.path, disk.sha256, disk.size, disk.mtime_ns, page.revision,
-                        canonical_sha256=page.sha256,
-                    )
                 if related is not None:
                     rel, projected = related
                     write.record_manifest(tx, rel, projected.sha256, projected.size, projected.mtime_ns, revision)
@@ -1244,11 +1239,9 @@ class Judgement(enum.Enum):
     HOLD_DELETE = enum.auto()
 
 
-def _judge_write(
-    facts: Facts, sha256: str | None, body: Callable[[], bytes | None], *, projected: str | None = None,
-) -> Judgement:
+def _judge_write(facts: Facts, sha256: str | None, *, projected: str | None = None) -> Judgement:
     """Whether the file with ``sha256`` at a path (None: no file) may be left, replaced or
-    written, or is a person's, held. ``body`` reads its bytes when its hash cannot tell (``own_file``)."""
+    written, or is a person's, held."""
     page, manifest = facts.page, facts.manifest
     assert page is not None
     if sha256 is None:
@@ -1261,36 +1254,9 @@ def _judge_write(
         return Judgement.PUBLISH
     if sha256 == (projected or page.sha256):
         return Judgement.IN_PLACE
-    if sha256 != page.sha256 and not own_file(facts, sha256, body):
+    if sha256 != page.sha256 and sha256 not in facts.own_hashes:
         return Judgement.HOLD_EDIT
     return Judgement.PUBLISH
-
-
-def own_file(facts: Facts, sha256: str, body: Callable[[], bytes | None]) -> bool:
-    """Whether the file with ``sha256`` at ``facts.path`` is one that Evermatter put there and a person did not change.
-
-    Its hash decides when it is one of ``Facts.own_hashes``. Otherwise only a page file with a managed
-    relations block can be Evermatter's, while a queued intent or move will still rewrite or remove it,
-    and its bytes decide, so ``body`` reads them only then. The block must verify against its own digest,
-    and the page without it must be one of ``Facts.own_pages``. A block that does not verify is a person's
-    edit, and so are bytes that no longer hash to ``sha256``. A pass, the importer and the hold preview
-    all ask this, so they agree.
-    """
-    if sha256 in facts.own_hashes:
-        return True
-    # With nothing queued here, no pass rewrites the file: a restored earlier block or one pasted from
-    # another page verifies too, and only an import that takes the file puts the page's current block back.
-    if (facts.intent is None and not facts.moves_away) or not facts.own_pages or not ownership.is_markdown(facts.path):
-        return False
-    whole = body()
-    if whole is None or hashlib.sha256(whole).hexdigest() != sha256:
-        return False
-    try:
-        page = relationship_files.strip_block(whole)
-    except OpError:
-        return False
-    # A file without a block had only its own hash to show, and no hash of Evermatter's matched it.
-    return len(page) != len(whole) and hashlib.sha256(page).hexdigest() in facts.own_pages
 
 
 class Removal(enum.Enum):
@@ -1303,12 +1269,12 @@ class Removal(enum.Enum):
     HOLD = enum.auto()
 
 
-def _judge_removal(facts: Facts, sha256: str | None, body: Callable[[], bytes | None]) -> Removal:
+def _judge_removal(facts: Facts, sha256: str | None) -> Removal:
     """Whether the file with ``sha256`` at a path (None: no file) that a removal takes away goes,
-    stays, or is a person's, held. Only a file of Evermatter's goes (``own_file``, which ``body`` serves)."""
+    stays, or is a person's, held. Only a file of Evermatter's goes."""
     if sha256 is None:
         return Removal.GONE
-    if own_file(facts, sha256, body):
+    if sha256 in facts.own_hashes:
         return Removal.UNLINK
     if facts.manifest is None:
         return Removal.LEAVE
@@ -1316,15 +1282,13 @@ def _judge_removal(facts: Facts, sha256: str | None, body: Callable[[], bytes | 
 
 
 def preview_holds(
-    view: read.StoreSnapshot, written: dict[str, str | None], removed: dict[str, str | None],
-    body: Callable[[str], bytes | None],
+    view: read.StoreSnapshot, written: dict[str, str | None], removed: dict[str, str | None]
 ) -> set[str]:
     """The paths whose file a pass would hold as a person's: a preview that writes nothing.
 
     ``written`` maps each path that a queued intent writes, or a move's new path, and ``removed``
-    each path that one removes, or a move's old path, to its file's hash (None: no file). ``body``
-    reads a path's file, which a judgement asks for only on the way to a hold. The facts are read in
-    batches, and each path takes the judgement that ``_project_write`` or ``_remove`` gives it.
+    each path that one removes, or a move's old path, to its file's hash (None: no file). The facts
+    are read in batches, and each path is judged as ``_project_write`` and ``_remove`` judge it.
     """
     # Every path here has a queued intent, or is a queued move's old path, which is all that
     # ``moves_away`` stands for in a judgement; no listing of the queue's move sources is needed.
@@ -1332,13 +1296,13 @@ def preview_holds(
     held = set()
     for rel, sha256 in written.items():
         if facts[rel].page is not None:
-            if _judge_write(facts[rel], sha256, partial(body, rel)) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
+            if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
                 held.add(rel)
     for rel, sha256 in removed.items():
         if facts[rel].page is not None:  # a page stored again here is written, as a pass writes it
-            if _judge_write(facts[rel], sha256, partial(body, rel)) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
+            if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
                 held.add(rel)
-        elif _judge_removal(facts[rel], sha256, partial(body, rel)) is Removal.HOLD:
+        elif _judge_removal(facts[rel], sha256) is Removal.HOLD:
             held.add(rel)
     return held
 
@@ -1409,7 +1373,7 @@ def _facts_for(
         else:
             leaving = moving & set(batch)
         pages = view.page_metas(batch)
-        audited, reprojected = _audited_for(database, batch, recorded)
+        audited = _audited_for(database, batch, recorded)
         removed = _removed_for(database, [rel for rel in batch if rel in recorded])
         for rel in batch:
             found[rel] = Facts(
@@ -1419,7 +1383,6 @@ def _facts_for(
                 manifest=recorded.get(rel),
                 held_row=held.get(rel),
                 audited=frozenset(audited.get(rel, ())),
-                reprojected=frozenset(reprojected.get(rel, ())),
                 removed=rel in removed,
                 binary=binaries.get(rel),
                 moves_away=rel in leaving,
@@ -1429,11 +1392,10 @@ def _facts_for(
 
 def _audited_for(
     database: Connection, rels: list[str], manifests: dict[str, Manifest]
-) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """The hashes that ``Facts.audited`` and ``Facts.reprojected`` name for each of ``rels``, in three statements.
+) -> dict[str, set[str]]:
+    """The hashes that ``Facts.audited`` names for each of ``rels``, in three statements.
 
-    A page with a manifest row takes the rows after the manifest's revision, and those at that revision
-    as ``reprojected``. A page with none has no
+    A page with a manifest row takes the rows after the manifest's revision. A page with none has no
     file that the projector recorded, so only its latest life counts: the writes after the last
     removal that came before the latest write, and after the latest migration or rollback of the
     vault. A removal after that write may still be queued, and the file that it removes is this
@@ -1441,7 +1403,6 @@ def _audited_for(
     binary takes its last row.
     """
     found: dict[str, set[str]] = {}
-    reprojected: dict[str, set[str]] = {}
     binaries = [rel for rel in rels if ownership.classify(rel) is not ownership.Ownership.PAGE]
     recorded = [rel for rel in rels if rel in manifests and rel not in binaries]
     lives = [rel for rel in rels if rel not in manifests and rel not in binaries]
@@ -1449,14 +1410,14 @@ def _audited_for(
     statements = (
         (
             binaries,
-            "SELECT path, sha256, 1 FROM store_audit WHERE seq IN (SELECT MAX(seq) FROM store_audit "
+            "SELECT path, sha256 FROM store_audit WHERE seq IN (SELECT MAX(seq) FROM store_audit "
             "WHERE path IN ({}) AND sha256 IS NOT NULL GROUP BY path)",
         ),
         (
             recorded,
-            "SELECT DISTINCT a.path, a.sha256, a.revision > m.revision FROM store_audit a "
+            "SELECT DISTINCT a.path, a.sha256 FROM store_audit a "
             "JOIN store_manifest m ON m.path = a.path "
-            "WHERE a.path IN ({}) AND a.revision >= m.revision AND a.sha256 IS NOT NULL",
+            "WHERE a.path IN ({}) AND a.revision > m.revision AND a.sha256 IS NOT NULL",
         ),
         (
             lives,
@@ -1469,17 +1430,17 @@ def _audited_for(
             f"(SELECT COALESCE(MAX(r.seq), 0) FROM store_audit r WHERE {write.RESETS_EVERY_LIFE})"
             ") AS starts_after FROM latest l LEFT JOIN store_audit e ON e.path = l.path "
             f"AND {write.ENDS_A_LIFE} AND e.seq < l.began GROUP BY l.path) "
-            "SELECT DISTINCT a.path, a.sha256, 1 FROM life JOIN store_audit a ON a.path = life.path "
+            "SELECT DISTINCT a.path, a.sha256 FROM life JOIN store_audit a ON a.path = life.path "
             f"WHERE {write.BEGINS_A_LIFE} AND a.sha256 IS NOT NULL AND a.seq > life.starts_after",
         ),
     )
     for paths, statement in statements:
         if paths:
-            for rel, sha256, later in database.execute(
+            for rel, sha256 in database.execute(
                 statement.format(", ".join("?" * len(paths))), paths
             ):
-                (found if later else reprojected).setdefault(rel, set()).add(sha256)
-    return found, reprojected
+                found.setdefault(rel, set()).add(sha256)
+    return found
 
 
 def _removed_for(database: Connection, rels: list[str]) -> set[str]:
@@ -1638,17 +1599,6 @@ def observe(
     return _with_file(filesystem, rel, read_file)
 
 
-def _bytes_at(filesystem: held_fs.HeldFilesystem, rel: str) -> Callable[[], bytes | None]:
-    """A judgement's read of the file at ``rel`` (``own_file``): its bytes, or None when it is gone or
-    above ``HELD_BODY_LIMIT``."""
-
-    def whole() -> bytes | None:
-        disk = observe(filesystem, rel, keep_body=True)
-        return None if disk is None else disk.body
-
-    return whole
-
-
 def witness(filesystem: held_fs.HeldFilesystem, rel: str) -> held_fs.FileVersion | None:
     """The file's held version without reading its bytes, or None when no file is there."""
     return _with_file(filesystem, rel, lambda file: file.version())
@@ -1748,6 +1698,7 @@ def _publish(
 
         def publish():
             from .. import media_capacity
+            from ..cli_ops import OpError
 
             capacity = (nullcontext() if allocation_root is None else
                         media_capacity.upload_room(allocation_root, device=parent.identity.device))

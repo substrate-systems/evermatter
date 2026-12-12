@@ -220,6 +220,21 @@ def test_the_owners_inventory_names_a_store_collection_that_no_service_serves(tm
     assert list(limited.values()) == [[], inventory["unreadable_manifests"]]
 
 
+def test_an_unserved_collection_notice_scrubs_its_manifest_path(tmp_path, monkeypatch):
+    from test_governance_postfilter import AWS_KEY
+
+    from evermatter.governance import scrubber
+
+    root = _served_vault(tmp_path, monkeypatch)
+    path = manifest_path().replace("/Work/", f"/{AWS_KEY}/")
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert offline_create(root, tmp_path / "c.md", path, why="new store collection") == 0
+        inventory = call(root, "record_memory", action="inspect")
+
+    assert AWS_KEY not in str(inventory)
+    assert scrubber.NOTICE in inventory["unreadable_manifests"][0]["path"]
+
+
 @pytest.mark.parametrize(("boundary_holds_the_page", "told"), [(False, False), (True, True)])
 def test_the_owner_hears_that_the_store_withheld_a_page_inside_its_connector_boundary(
     tmp_path, monkeypatch, boundary_holds_the_page, told,
@@ -231,12 +246,18 @@ def test_the_owner_hears_that_the_store_withheld_a_page_inside_its_connector_bou
     root = _served_vault(tmp_path, monkeypatch)
     page = manifest_path().rsplit("/", 1)[0] + "/Entries/entry.md"
     write_scope(root, paths="Elsewhere/**" if boundary_holds_the_page else manifest_path().rsplit("/", 1)[0] + "/**")
-    with (request_scope(local_owner_principal(surface="mcp")), published_admission.deciding([page]) as decisions,
+    with (request_scope(local_owner_principal(surface="mcp")), published_admission.deciding([page, "Notes/Visible.md"]),
           monkeypatch.context() as boundary):
         boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
             revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
         ))
-        decisions.refusals["store"] = CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", "the store refused")
+        class Offline:
+            @staticmethod
+            def read_beside(*_args, **_kwargs):
+                raise CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", "the store refused")
+
+        boundary.setattr(runtime, "projection_route", lambda _root, path: Offline if path == page else None)
+        assert preview.presentation_label(root, page) == (True, None)
 
         assert preview.pages_unavailable(root) is told
 

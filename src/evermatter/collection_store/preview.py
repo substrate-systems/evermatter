@@ -346,29 +346,26 @@ def _owner_hears(vault_root) -> Callable[[str | None], bool]:
 
 
 def keep_unserved_notices(sent, released, vault_root):
-    """Keep the owner's inventory row for each store collection that this process cannot reach.
-
-    A release pass withholds every path that the store owns while the store cannot decide it, a store
-    collection's manifest included. Without this, the row that `store_notice` grants the owner is lost, and
-    the collection reads as absent. The row names the manifest path with fixed texts. Only an owner that
-    `store_notice` lets hear of that path keeps it (`_owner_hears`); anyone else hears nothing.
-    """
+    """Admit only the owner's fixed notice to the artifact and credential checks after the path walk."""
     if not isinstance(sent, Mapping) or not isinstance(released, Mapping):
         return released
     rows, kept = sent.get("unreadable_manifests"), released.get("unreadable_manifests")
     if not isinstance(rows, list) or not isinstance(kept, list) or len(kept) >= len(rows):
         return released
     named = {row.get("path") for row in kept if isinstance(row, Mapping)}
-    withheld = [row for row in rows if isinstance(row, Mapping) and row.get("path") not in named
-                and row.get("error_code") == collections.STORE_UNAVAILABLE]
-    if not withheld:
-        return released
     hears = _owner_hears(vault_root)
-    restored = {row.get("path") for row in withheld if isinstance(row.get("path"), str) and hears(row["path"])}
-    if not restored:
+    notices = []
+    for row in rows:
+        path = row.get("path") if isinstance(row, Mapping) else None
+        if not isinstance(path, str) or path in named:
+            continue
+        notice = {"path": path, "error_code": collections.STORE_UNAVAILABLE, "message": UNSERVED}
+        if row == notice and hears(path):
+            notices.append(notice)
+            named.add(path)
+    if not notices:
         return released
-    return {**released, "unreadable_manifests": [
-        row for row in rows if isinstance(row, Mapping) and row.get("path") in named | restored]}
+    return {**released, "unreadable_manifests": [*kept, *notices]}
 
 
 def pages_unavailable(vault_root):
@@ -379,10 +376,10 @@ def pages_unavailable(vault_root):
     Anyone else hears nothing, so a withheld store's existence never leaks (`store_notice`).
     """
     decisions = published_admission.request_decisions()
-    if decisions is None or not decisions.refused():
+    if decisions is None or not (paths := decisions.withheld()):
         return False
     hears = _owner_hears(vault_root)
-    return hears(None) or any(hears(path) for path in decisions.pending())
+    return hears(None) or any(hears(path) for path in paths)
 
 
 def note_withheld_pages(command_name, result, vault_root, *, empty_turn=False):
@@ -579,11 +576,11 @@ def _request(server, decisions, work):
             # read, and the command asks this store no more.
             missed = server.missed_read()
             if decisions is not None:
-                decisions.refusals.setdefault(server, missed)
+                decisions.refuse(server, missed, work.calls.keys() - stop.answers.keys())
             return {**dict.fromkeys(work.calls, ("refused", missed, None)), **stop.answers}
     except (CollectionStoreError, OpError) as error:
         if decisions is not None:
-            decisions.refusals.setdefault(server, error)
+            decisions.refuse(server, error, work.calls)
         raise
 
 
@@ -612,11 +609,10 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     from .runtime import projection_route
 
     decisions = published_admission.request_decisions()
-    refused = None if decisions is None else decisions.refusals.get(server)
 
     def alone():
         # Read now: a batch this call just made may have been refused at its deadline.
-        if decisions is not None and (current := decisions.refusals.get(server)) is not None:
+        if decisions is not None and (current := decisions.refusal(server, path)) is not None:
             # One refusal object raised for every page: clear its traceback so it does not grow per page.
             raise current.with_traceback(None)
         return _replay(_request(server, decisions, _Decide(read, vault_root, {path: (args, kwargs)}))[path])
@@ -632,7 +628,7 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     effects = {keyword: shared.pop(keyword) for keyword in batch.effects if keyword in shared}
     # The ambient principal is an input of the answer wherever a call leaves its own out.
     answers = decisions.answers((read, vault_root, effective_principal(), shared))
-    if path not in answers and refused is not None:
+    if path not in answers and (refused := decisions.refusal(server, path)) is not None:
         # A page decided before the store was refused keeps its answer; any other asks this store no more.
         raise refused.with_traceback(None)
     if path not in answers:

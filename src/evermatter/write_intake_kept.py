@@ -878,7 +878,9 @@ ROW_ID_SLOT = "<the row's current id>"
 def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The redeem that sends a kept save again; a refused redeem's own `overrides` stay in it, as its row keeps none."""
     arguments: dict[str, Any] = {"ref": ref}
-    sent = {**(overrides or {}), **({fill: ROW_ID_SLOT} if fill is not None else {})}
+    sent = dict(overrides or {})
+    if fill is not None:
+        sent.setdefault(fill, ROW_ID_SLOT)
     if sent:
         arguments["overrides"] = sent
     return {"tool": REDEEM_TOOL, "arguments": {"operation": REDEEM_OPERATION, "arguments": arguments}}

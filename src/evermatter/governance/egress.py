@@ -7280,8 +7280,6 @@ def postfilter(
     ):
         request_budget.checkpoint()
         value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
-        # The walk withholds a store path that the store cannot decide; the owner's notice of an unreachable collection stays.
-        value = keep_unserved_notices(result, value, vault_root)
         if command_name == "record_memory":
             from ..record_governance import finish_query_fragment
 
@@ -7431,16 +7429,19 @@ def _postfilter(
 
     surface = current_active_surface()
     mcp = surface is not None and surface.surface == "mcp"
-    item_receipt = mcp and command_name in {"record_memory", "plan_memory"}
+    collection_command = command_name in {"record_memory", "plan_memory"}
     artifact_scan_demand = _ArtifactScanDemand()
     # Fixed phase labels, timing only: the cross-check, the artifact gate (its
     # own `egress.artifact_gate`) and the scrub.
     with call_spans.span("egress.cross_check"):
-        result = _withheld_cross_check(
+        filtered = _withheld_cross_check(
             command_name, vault_root, result, purpose=view_purpose,
             _artifact_scan_demand=artifact_scan_demand,
-            _current_parent_binding=parent_binding, _item_receipt=item_receipt,
+            _current_parent_binding=parent_binding, _item_receipt=mcp and collection_command,
         )
+        result = keep_unserved_notices(result, filtered, vault_root) if collection_command else filtered
+        if result is not filtered:
+            artifact_scan_demand.required = True
     from ..collection_store import governance as canonical_governance
 
     metadata_evidence = canonical_governance._metadata_evidence(result)

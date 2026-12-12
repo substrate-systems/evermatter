@@ -193,6 +193,18 @@ def test_a_record_key_redeem_requires_the_version_seen_when_the_edit_was_kept(
     assert _rows(vault) == [("kept", 1, 1)]
 
 
+def test_a_refused_record_key_edit_keeps_the_supplied_version_in_its_retry(vault, monkeypatch):
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, _ledger_rows(mcp)["quarterly-note"]["record_id"])
+    overrides = {"record": added["id"], "options": {"shade": "blue"}}
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["kept"]["redeem"]["arguments"] == _redeem(ref, overrides)
+
+
 def test_a_record_key_redeem_only_applies_after_the_caller_supplies_the_recorded_id(
     vault: Path, monkeypatch,
 ) -> None:
