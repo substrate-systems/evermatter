@@ -724,10 +724,9 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
         request_budget,
         server,
         state_migration,
-        writer_lease,
     )
     from evermatter import vault as vault_module
-    from evermatter.governance import store
+    from evermatter.governance import connector_boundary, store
 
     _, authenticate = configured_boundary
     with principal.request_scope(authenticate("full")):
@@ -742,27 +741,26 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
     assert vault_module.prime_inbound_index(vault, eager=True)
     lexstore.ensure_fresh(vault)
     observer = threading.Event()
-    held, release = threading.Event(), threading.Event()
+    stall, stalled, release = threading.Event(), threading.Event(), threading.Event()
     monkeypatch.setattr(file_watcher, "observing_inbound_recovery_stop", lambda _: observer)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "2")
     mcp = server.build_server(require_auth=False)
+    release_view = connector_boundary.release_view
 
-    def hold_policy():
-        with writer_lease.active_manager().reserved_identity_guard(
-            vault, domains=("governance-store",), exclusive=False, advance_generation=False,
-        ):
-            held.set()
-            assert release.wait(10)
+    def slow_release_view(root, principal_):
+        # A slow policy read at the final check. A read takes no store lock, so no held lock can stall it.
+        if stall.is_set():
+            stalled.set()
+            release.wait(request_budget.current_checkpoint().remaining())
+        return release_view(root, principal_)
 
-    holder = threading.Thread(target=hold_policy, daemon=True)
+    monkeypatch.setattr(connector_boundary, "release_view", slow_release_view)
     trace = server.CallTraceMiddleware.on_call_tool
 
     async def hold_before_terminal_recheck(middleware, context, call_next):
         result = await trace(middleware, context, call_next)
-        if holder.ident is None:
-            holder.start()
-            assert await asyncio.to_thread(held.wait, 3)
+        stall.set()
         return result
 
     monkeypatch.setattr(server.CallTraceMiddleware, "on_call_tool", hold_before_terminal_recheck)
@@ -777,11 +775,10 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
                 terminal = await _call(client, *call)
                 assert terminal["error"]["code"] == "RECLASSIFICATION_PREVIEW_WARMING", terminal
                 assert "preview_digest" not in terminal and "references" not in terminal
-                assert held.is_set() and holder.is_alive() and time.monotonic() - started < 3.5
+                assert stalled.is_set() and time.monotonic() - started < 3.5
             finally:
+                stall.clear()
                 release.set()
-                if holder.ident is not None:
-                    await asyncio.to_thread(holder.join, 3)
             assert (await _call(client, *call))["preview_digest"]
 
     asyncio.run(invoke())

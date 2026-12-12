@@ -78,6 +78,7 @@ class PersonalizeReport:
     add_excluded: tuple[str, ...]
     wrote: bool
     cap_omitted: int
+    lease_reason: str | None = None
 
     @property
     def needs_write(self) -> bool:
@@ -88,6 +89,7 @@ class PersonalizeReport:
         return not self.needs_write
 
     def as_dict(self) -> dict:
+        handback = {"lease": "expires", "lease_reason": self.lease_reason} if self.lease_reason else {}
         return {
             "vault": self.vault,
             "access_path": self.access_path,
@@ -96,6 +98,7 @@ class PersonalizeReport:
             "add_excluded": list(self.add_excluded),
             "wrote": self.wrote,
             "cap_omitted": self.cap_omitted,
+            **handback,
         }
 
 
@@ -226,17 +229,55 @@ def scan_and_classify(vault: str | Path, *, overview_fn=overview_module.overview
 
 def write_access_yaml(report: PersonalizeReport) -> PersonalizeReport:
     """Write/merge the proposed entries into ``_access.yaml`` (atomic). No-op (returns
-    the report unchanged) when there is nothing to add."""
+    the report unchanged) when there is nothing to add.
+
+    A store-mode vault keeps the file's bytes on disk and records its hash. With no lease holder,
+    the offline owner writes the file and commits its record. While another holder's writer lease
+    is live, such as a running service's, the file is written as an editor writes it.
+    """
     if not report.needs_write:
         return report
+    from . import durable_write, vault
+    from .cli_ops import OpError
+    from .collection_store import admission
+    from .collection_store.connection import CollectionStoreError
+    from .vault_store import mode
+
+    root = Path(report.vault)
     path = Path(report.access_path)
-    existing_text = path.read_text(encoding="utf-8") if path.exists() else None
-    new_text = merge_access_yaml(existing_text, list(report.add_readonly), list(report.add_excluded))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(new_text, encoding="utf-8")
-    os.replace(tmp, path)
-    return replace(report, wrote=True)
+
+    def merged() -> tuple[str, vault.PathGuard]:
+        try:
+            existing, guard = vault.read_guarded_text(root, path)
+        except FileNotFoundError:
+            existing = None
+            guard = vault.PathGuard.capture(root, path.relative_to(root).as_posix(), leaf_policy="absent")
+        return merge_access_yaml(existing, list(report.add_readonly), list(report.add_excluded)), guard
+
+    def persist() -> None:
+        text, guard = merged()
+        writes = [vault.PlannedWrite(path, text, guard=guard)]
+        vault.batch_atomic_write(writes, vault_root=root, post_commit_fanout=False)
+
+    receipt: dict = {}
+    try:
+        if not mode.store_mode_active(root):
+            persist()
+        else:
+            try:
+                receipt = admission.store_mode_write(root, "personalize access policy", persist)
+            except CollectionStoreError as error:
+                if error.code != "COLLECTION_STORE_SERVICE_ACTIVE":
+                    raise
+                # Only the lease holder commits to the store, so this writes the file as an editor does: it stays
+                # canonical on disk and the importer records it as it records a person's edit. The guard refuses
+                # a file that changed after the read, and the store never owns the dot-named temporary.
+                text, guard = merged()
+                durable_write.replace_text(
+                    path, text, newline="", recheck=lambda: vault.recheck_path_guards(root, (guard,)))
+    except (CollectionStoreError, OpError, OSError, UnicodeError, vault.PathGuardError) as error:
+        raise PersonalizeError("ACCESS_POLICY_WRITE_FAILED", str(error)) from error
+    return replace(report, wrote=True, lease_reason=receipt.get("lease_reason"))
 
 
 def personalize(vault: str | Path, *, apply: bool = True, overview_fn=overview_module.overview) -> PersonalizeReport:
@@ -292,11 +333,19 @@ def run_personalize(
     if not yes and not _ask_yn(input_fn, "Write these entries to _access.yaml?", True):
         print_fn("personalize: declined, nothing written.")
         return 0
-    done = write_access_yaml(report)
+    try:
+        done = write_access_yaml(report)
+    except PersonalizeError as error:
+        print_fn(f"personalize: {error}")
+        return 1
     print_fn(
         f"personalize: wrote {len(done.add_readonly)} readonly + {len(done.add_excluded)} "
         f"excluded to {done.access_path}"
     )
+    from .collection_store import admission
+
+    if note := admission.pending_publication_note(done.lease_reason):
+        print_fn(f"personalize: {note}")
     return 0
 
 
@@ -322,19 +371,20 @@ def personalize_main(argv: list[str]) -> int:
     cli_fence.require("personalize", Path(vault).expanduser())
 
     from .cli_ops import OpError
+    from .governance.principal import library_scope
 
     try:
-        if args.json:
-            import json
+        with library_scope():
+            if args.json:
+                import json
 
-            try:
                 report = personalize(vault, apply=not args.dry_run)
-            except PersonalizeError as e:
-                print(f"personalize: {e}", file=sys.stderr)
-                return 1
-            print(json.dumps(report.as_dict(), indent=2))
-            return 0
-        return run_personalize(vault=vault, yes=args.yes, dry_run=args.dry_run)
+                print(json.dumps(report.as_dict(), indent=2))
+                return 0
+            return run_personalize(vault=vault, yes=args.yes, dry_run=args.dry_run)
+    except PersonalizeError as error:
+        print(f"personalize: {error}", file=sys.stderr)
+        return 1
     except OpError as error:
         print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
         return 1

@@ -9,6 +9,7 @@ Registry outages remain retryable errors and never block a dry run.
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import hashlib
 import json
@@ -21,6 +22,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -216,6 +218,71 @@ def compat_pyproject(original: str, name: str) -> str:
     return rewritten
 
 
+#: Where a wheel carries its release's locked dependency set: one PEP 751 file per
+#: install profile, which `service_upgrade` stages from (`pylock.<profile>.toml`).
+RELEASE_LOCK_DIR = "src/evermatter/_release_lock"
+
+
+def release_profiles(source: Path) -> dict[str, str]:
+    """The install profiles (name -> comma-separated extras) that `source` declares.
+
+    Read from the `PROFILES` literal in `service_upgrade.py` with the parser, so the
+    profile set lives in one place and the release tools need not import the package.
+    """
+    tree = ast.parse((source / "src" / "evermatter" / "service_upgrade.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "PROFILES" for target in node.targets
+        ):
+            profiles = ast.literal_eval(node.value)
+            if isinstance(profiles, dict) and profiles and all(
+                isinstance(key, str) and isinstance(value, str) for key, value in profiles.items()
+            ):
+                return profiles
+    raise ValueError("service_upgrade.py declares no install profiles")
+
+
+def write_release_locks(source: Path) -> list[str]:
+    """Export `source`'s uv.lock as one pylock file per install profile, before its wheel is built.
+
+    A managed release installs exactly these pins, so the served service runs the
+    dependency set CI tested. A pylock file keeps each package's index, which the
+    pinned CUDA torch needs and a requirements file cannot carry.
+    """
+    target = source / RELEASE_LOCK_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    names = []
+    for profile, extras in release_profiles(source).items():
+        name = f"pylock.{profile}.toml"
+        command = [
+            "uv", "export", "--frozen", "--format", "pylock.toml", "--no-header",
+            "--no-default-groups", "--no-emit-project", "--project", str(source),
+            "--output-file", str(target / name),
+        ]
+        for extra in filter(None, extras.split(",")):
+            command += ["--extra", extra]
+        run(*command)
+        names.append(name)
+    return names
+
+
+def require_release_locks(wheel: Path, names: list[str]) -> None:
+    """Refuse a freshly built wheel that lacks one of its release's lock files."""
+    with zipfile.ZipFile(wheel) as archive:
+        members = set(archive.namelist())
+    missing = [name for name in names if f"evermatter/_release_lock/{name}" not in members]
+    if missing:
+        raise ValueError(f"{wheel.name} does not carry its release lock files: {', '.join(missing)}")
+
+
+def _build_wheel(names: list[str], directory: Path, *build_source: str) -> None:
+    """Build a wheel whose lock files `write_release_locks` wrote, and prove the wheel carries them."""
+    before = set(directory.glob("*.whl"))
+    run("uv", "build", "--wheel", "--out-dir", str(directory), *build_source)
+    for wheel in set(directory.glob("*.whl")) - before:
+        require_release_locks(wheel, names)
+
+
 def _compat_build(name: str, kind: str, tag: str, directory: Path) -> None:
     # The compatibility distribution is the same source tree with only its
     # distribution name rewritten, so both wheels carry identical module files.
@@ -225,9 +292,14 @@ def _compat_build(name: str, kind: str, tag: str, directory: Path) -> None:
         source = Path(temporary) / "source"
         source.mkdir()
         shutil.unpack_archive(archive, source)
+        # Exported before the rename: uv.lock names the primary distribution, not this one.
+        names = write_release_locks(source) if kind == "wheel" else []
         pyproject = source / "pyproject.toml"
         pyproject.write_text(compat_pyproject(pyproject.read_text(), name))
-        run("uv", "build", f"--{kind}", "--out-dir", str(directory), str(source))
+        if kind == "wheel":
+            _build_wheel(names, directory, str(source))
+        else:
+            run("uv", "build", f"--{kind}", "--out-dir", str(directory), str(source))
 
 
 def cloud_files(tag: str) -> dict[str, tuple[str, str]]:
@@ -620,7 +692,9 @@ def prepare_distributions(tag: str, directory: Path, *, dry_run: bool) -> None:
         }
         for kind in ("wheel", "sdist"):
             if kind not in kinds:
-                if name == package["name"]:
+                if name == package["name"] and kind == "wheel":
+                    _build_wheel(write_release_locks(Path.cwd()), directory)
+                elif name == package["name"]:
                     run("uv", "build", f"--{kind}", "--out-dir", str(directory))
                 else:
                     _compat_build(name, kind, tag, directory)

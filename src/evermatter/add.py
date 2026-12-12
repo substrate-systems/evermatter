@@ -548,6 +548,7 @@ def add(
     custody_only: bool | None = None,
     sensitivity: Sequence[str] | None = None,
     link: Mapping[str, str] | None = None,
+    discussion: str | None = None,
     transcript: str | None = None,
     _allocation: Mapping[str, str | None] | None = None,
     _prepare: Callable[[dict], None] | None = None,
@@ -598,8 +599,9 @@ def add(
     the commit when the predecessor page or its receipt changed since.
 
     `link` is a validated link record (`link_record.validate`) that comes with an artifact: the page's provider
-    fields and its inert description. `transcript` is a text the client supplied for the artifact; the page records
-    it as `client-transcription`.
+    fields and its inert description. `discussion` is the page link of the Evidence page that keeps the post's comments
+    (`link_record.discussion_link`); the page records it as its `discussion` pointer in the same write.
+    `transcript` is a text the client supplied for the artifact; the page records it as `client-transcription`.
 
     `today` is dependency-injectable for tests; defaults to dt.date.today().
     """
@@ -941,6 +943,8 @@ def add(
             for name, value in link_record.frontmatter_values(
                 link or {}, page_fields.provenance_fields(vault_root)
             ).items()
+        ), *(
+            (f"{link_record.DISCUSSION_FIELD}: {yaml_scalar(discussion)}",) if discussion else ()
         )),
         document_form=form_plan.key,
         identity_check=identity_check,

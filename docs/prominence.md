@@ -134,30 +134,50 @@ optional custom-instruction blocks below help the assistant
 follow the policy, or provide instructions when that tool is unavailable; they
 do not persist a server preference.
 
-### The nudge hooks read your own machine, not the server
+### How the nudge hooks follow your saved level
 
 A level saved through `memory_settings` or `configure_memory` is stored on the **server**, per
 identity. The capture and retrieve nudge hooks are standalone copies installed
-into a hook directory on your **client** machine, and they resolve from
-`EVERMATTER_PROMINENCE` and that machine's Evermatter configuration file only. They
-cannot ask the service: they do not import the package, and a client talking to
-a service on another box has no credential to ask with.
+into a hook directory on your **client** machine, and they cannot import the package.
 
-So on a client that runs them the two can disagree. Saving `off` through the
-agent makes every response say "never write on your own initiative" while the
-Stop hook on your laptop keeps injecting the capture reminder on its own timer.
-That is why `bootstrap()`, `memory_settings` and `configure_memory` serve a `hook_cadence` block to
-every client in the **coding** context -- Claude Code, Codex, and any client
-Evermatter does not recognise, since an unrecognised client is far more likely to be
-a hooked CLI than a web connector. Conversational clients get nothing, because
-there is genuinely no cadence there to be out of step with.
+The retrieve hook already asks the service for the session context before each prompt. When
+that request comes from the hook itself and your level comes from a saved preference, every
+answer also carries the level and where it came from. The hook stores it in its own hook
+directory, one value per hook home, and both hooks then resolve their level in this order:
 
-Run `evermatter prominence <level>` **on the machine running the hooks** to change
-the nudge cadence. That command moves the hooks and nothing else: your saved
-preference still decides what the server serves, which is why the block says so
-in as many words. Where the server and the client are the same machine, the one
-command settles both, because the CLI writes the file the hooks read and the
-server resolves that file as its last rung before the client default.
+1. `EVERMATTER_PROMINENCE` in the hook's environment.
+2. The saved level their own session fetch last carried.
+3. The Evermatter configuration file on this machine.
+4. `balanced`.
+
+A failed or slow fetch never clears the stored level, and the Stop hook makes no network call
+of its own. An agent's own recall never receives the level. A level that comes from the
+environment, the configuration file or the default is not a saved choice, so it is never
+carried.
+
+A hook with no credential for the service receives no level and resolves from the
+environment and the configuration file alone. A hook whose lane signs in as another identity
+receives that identity's saved level, not yours. A stored level that no fetch has renewed
+for a day is ignored, so a hook that stops fetching falls back to the configuration file.
+Saving `off` still lets the retrieve hook ask for the level at most once every five minutes,
+injecting nothing, so a later change away from `off` arrives.
+
+Only a retrieve hook installed in MCP activation mode (`--activation-mode mcp`) makes this session
+fetch. A hook installed without that mode resolves from the environment and the configuration file
+alone, as before.
+
+`bootstrap()`, `memory_settings` and `configure_memory` serve a `hook_cadence` block to every
+client in the **coding** context -- Claude Code, Codex, and any client Evermatter does not
+recognise, since an unrecognised client is far more likely to be a hooked CLI than a web
+connector. It says which of these the hooks read, and that only hooks in MCP activation mode receive
+the saved level.
+Conversational clients get nothing, because there is genuinely no cadence there to be out of
+step with.
+
+Run `evermatter prominence <level>` **on the machine running the hooks** to set that
+machine's configuration file. It moves the hooks only where no saved level reaches them, and
+nothing else: your saved preference still decides what the server serves, and a saved level
+outranks the file in the hooks too.
 
 ---
 
