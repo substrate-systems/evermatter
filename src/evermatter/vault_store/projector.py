@@ -1342,10 +1342,16 @@ def _recognise_rendering(view: read.StoreSnapshot, facts: Facts, observed: str |
     return facts
 
 
-def read_facts(vault_root: Path, rel: str, *, observed: str | None = None) -> Facts:
+def read_facts(vault_root: Path, rel: str, *, observed: OnDisk | None = None) -> Facts:
     """Read the recorded hashes and any matching queued rendering in one snapshot."""
     with read.snapshot(vault_root) as view:
-        return _recognise_rendering(view, _facts_for(view, [rel])[rel], observed)
+        facts = _facts_for(view, [rel])[rel]
+        if observed is None or facts.page is None:
+            return facts
+        extra = observed.size - facts.page.size
+        if not 0 < extra <= relationship_files.MAX_BLOCK_BYTES:
+            return facts
+        return _recognise_rendering(view, facts, observed.sha256)
 
 
 def _facts_for(
