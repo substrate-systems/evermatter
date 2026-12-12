@@ -6,9 +6,9 @@ A `record_memory` append or update of one row that leaves a required field witho
 
 #### Scenario: A missing choice names the choices
 
-- **WHEN** a collection declares the required field `status` of type `string` with the allowed values `open` and `closed` and the description "Whether the job is still open"
+- **WHEN** a collection declares the required field `status` of type `enum` with the allowed values `open` and `closed` and the description "Whether the job is still open"
 - **AND** an agent appends a row without `status`
-- **THEN** the call returns `SCHEMA_REQUIRED_FIELD`, which names `status`, `string`, `open`, `closed` and "Whether the job is still open"
+- **THEN** the call returns `SCHEMA_REQUIRED_FIELD`, which names `status`, `enum`, `open`, `closed` and "Whether the job is still open"
 - **AND** its remediation tells the agent to ask the person for the value
 - **AND** no row is written
 

@@ -2,7 +2,7 @@
 
 ### Requirement: A save reply carries the projection state of its page files in its diagnostics
 
-In a store-mode vault, a committed save's reply and each later receipt lookup SHALL read `projection` for the written paths when they render, from each path's projection queue row and the hold table: `projected`, `pending` with the age of its `queued_at`, `held` or `unknown`. `projection` SHALL go in the diagnostics part beside `derived_sync`. The stored terminal SHALL NOT freeze it, and the reply SHALL NOT lead with it.
+In a store-mode vault, a committed save's reply and each later receipt lookup SHALL read `projection` for the written paths when they render, from each path's projection queue row and the hold table: `projected`, `pending` with the age of its `queued_at`, `held` or `unknown`. A read that fails or overruns `PROJECTION_READ_SECONDS` SHALL be `unknown`. `projection` SHALL go in the diagnostics part beside `derived_sync`. The stored terminal SHALL NOT freeze it, and the reply SHALL NOT lead with it.
 
 #### Scenario: A save while the projector is busy keeps its outcome sentence
 
@@ -33,6 +33,12 @@ In a store-mode vault, a committed save's reply and each later receipt lookup SH
 - **WHEN** a save commits
 - **THEN** the diagnostics say `projection` is `unknown`, never `projected`
 
+#### Scenario: A slow projection read is unknown, not projected
+
+- **GIVEN** a store-mode vault whose projection read runs past `PROJECTION_READ_SECONDS`
+- **WHEN** a save commits
+- **THEN** the diagnostics say `projection` is `unknown`, never `projected`
+
 #### Scenario: A file-mode vault carries no projection state
 
 - **GIVEN** a vault whose Markdown files are the store
@@ -41,7 +47,7 @@ In a store-mode vault, a committed save's reply and each later receipt lookup SH
 
 ### Requirement: A held page file is a blocker and the tool text says how to confirm a save
 
-When `projection` reads `held`, `user_summary` SHALL add one plain blocker sentence: the page file was changed outside Evermatter and differs from the save until a person picks `keep-store`, which keeps this save, or `keep-mine`, which replaces it with the file, through the `held-resolve` call as the surface spells it. A pending projection SHALL say it catches up shortly only within `PROJECTION_GRACE_SECONDS`. The save tools' text SHALL say once to confirm a save with `read_page`.
+When `projection` reads `held`, `user_summary` SHALL add one blocker sentence: the page file was changed or deleted outside Evermatter and differs from the save until a person resolves it through the `held-resolve` call. It SHALL name only the choices that the hold offers, read with the page, and what each does for that kind of hold. A pending projection SHALL say it catches up shortly only within `PROJECTION_GRACE_SECONDS`. The save tools' text SHALL say once to confirm a save with `read_page`.
 
 #### Scenario: A held page file is stated plainly
 
@@ -53,10 +59,24 @@ When `projection` reads `held`, `user_summary` SHALL add one plain blocker sente
 #### Scenario: The blocker names the choice that drops the save
 
 - **GIVEN** a store-mode vault whose projector holds a page file that a person changed outside Evermatter
-- **WHEN** an agent saves to the page
-- **THEN** the blocker sentence says that `keep-store` keeps this save
+- **AND** no save has moved the page since the hold
+- **WHEN** a lookup of a save's receipt renders
+- **THEN** the blocker sentence says that `keep-store` keeps this save and writes it to the file
 - **AND** it says that `keep-mine` replaces this save with the person's file
 - **AND** it names the `held-resolve` call, spelled for the surface that serves the reply
+
+#### Scenario: A choice that a later save closed is not offered
+
+- **GIVEN** a store-mode vault whose projector holds a page file that a person changed outside Evermatter
+- **WHEN** an agent saves to the page again, so the page moves past the revision of the hold
+- **THEN** the blocker sentence names `keep-store` alone, because `keep-mine` commits only against that revision
+
+#### Scenario: A deleted page file says that keep-mine deletes the page
+
+- **GIVEN** a store-mode vault whose projector holds a page file that a person deleted outside Evermatter
+- **AND** no save has moved the page since the hold
+- **WHEN** a lookup of a save's receipt renders
+- **THEN** the blocker sentence says that the file was deleted, that `keep-store` writes this save back to the file, and that `keep-mine` deletes the page and this save with it
 
 #### Scenario: A queued save tells of a hold on its receipt lookup
 

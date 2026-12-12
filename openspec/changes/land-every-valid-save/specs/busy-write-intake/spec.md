@@ -59,7 +59,7 @@ A `preserve_evidence` save whose filename the vault already holds SHALL get the 
 
 ### Requirement: An edit of a Source page is refused at the call
 
-An `observe_memory` or `edit_memory` save that names a page under Sources/ or Evidence/ by the path of a file that the vault holds SHALL get the commit's `INVALID_EDIT`, with its message and a kept reference, at the call. The check SHALL apply whatever the intake holds, because no save makes such a page editable.
+An `observe_memory` or `edit_memory` save that names a page under Sources/ or Evidence/ by the path of a file that the vault holds SHALL get the commit's `INVALID_EDIT`, with its message and a kept reference, at the call. The check SHALL apply whatever the intake holds, because no save makes such a page editable. An observation by `unit_ref`, an edit of a take row or a frontmatter field, and a check whose read fails or runs past its budget SHALL keep the refusal at the commit.
 
 #### Scenario: An edit of a Source page behind the queue is refused at once
 
@@ -85,6 +85,17 @@ A `remember` save whose `## Relations` section names a generic relation, and an 
 - **AND** an owner sends an `observe_memory` add with a `kind` to a live note, named by its file path, whose `relations` name the generic relation
 - **THEN** the call returns `GENERIC_RELATION_REFUSED` with the commit's message and a kept reference
 
+### Requirement: A note in a vault with a private instance leaves the generic relation to its commit
+
+The generic relation check of a `remember` save SHALL run only in a vault that assigns no private vocabulary instance. The commit reads the note's own instance, where a saved alias can shadow the generic spelling.
+
+#### Scenario: A private alias of the generic spelling is left to the commit
+
+- **GIVEN** a vault whose private vocabulary instance saves the generic spelling as an alias of a specific relation
+- **WHEN** an owner sends a `remember` save in that instance whose `## Relations` section uses that spelling
+- **THEN** the call refuses nothing for the relation line
+- **AND** the commit accepts the note
+
 ## MODIFIED Requirements
 
 ### Requirement: A save its arguments condemn is refused, not queued
@@ -106,10 +117,11 @@ Before accepting a save, the server SHALL apply its argument checks: compact obs
 
 #### Scenario: An observation with an invalid canonical argument behind the queue is refused at once
 
-- **WHEN** an owner sends an `observe_memory` add whose category, tags, context, relations, `as_of`, `until`, `check_by` or date order its commit refuses, whatever `kind` or `verdict` it states
+- **WHEN** an owner sends an `observe_memory` add whose category, tags, context, relation shape, `as_of`, `until`, `check_by` or date order its commit refuses, whatever `kind` or `verdict` it states
 - **AND** earlier saves are still queued
 - **THEN** the call returns the refusal that the commit gives that argument, with a kept reference
 - **AND** the intake queues only the earlier saves
+- **AND** of the relation refusals that the registry or the vault mode decides, only the generic relation line check runs at the call, and the others come at the replay
 
 #### Scenario: An observation that its commit accepts is never refused at the call
 
@@ -218,7 +230,7 @@ An owner command's reply object from the serving process SHALL carry `save_notic
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` of every owner reply, read or write, SHALL name up to five failed saves of the caller's client registration, newest first. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration's failed saves SHALL stay out of the notice and `user_summary`; their count stays in the reply's diagnostics, as today.
+After its count line, the `save_notice` of every owner reply, read or write, SHALL name up to five failed saves of the caller's client registration, newest first. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration's failed saves SHALL stay out of the notice and `user_summary`; their count stays in a save or recall reply's diagnostics.
 
 #### Scenario: A failed save is named until it is cleared
 
@@ -245,7 +257,7 @@ After its count line, the `save_notice` of every owner reply, read or write, SHA
 
 #### Scenario: Another client's reply counts the failure only in its diagnostics
 
-- **WHEN** a second client registration's login reads or saves after the first client's save failed
+- **WHEN** a second client registration's login gets a save or recall reply after the first client's save failed
 - **THEN** its `save_notice` and its `user_summary` neither count nor name the save
 - **AND** the diagnostics part of its `unsettled_writes` counts one failed save of another login, as today, with no title or reference
 
