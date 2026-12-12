@@ -923,6 +923,15 @@ def dispatch(
     if action == "manifest_text":
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
+    if action == "edited_values":
+        # The stored values of the item an update names at its guards, for a facade that judges the update's
+        # whole item before it changes the manifest (`plan_memory`'s window fields); None when the guards moved.
+        from . import row_binding
+
+        current, _ = writer.manifest_text(args["collection"])
+        return True, row_binding.edited_row_values(
+            writer, current, item_key=args["plan_id"], expected_item_version=args["expected_item_version"],
+            expected_container_hash=args["expected_container_hash"])
     # Records inspection is generic in file mode; only its mutations require
     # the Records profile. Planning inspection retains its profile guard.
     if action == "inspect" and profile == "records":

@@ -27,13 +27,13 @@ env:
   EXOMEM_TEST_OLDER_READER_SHA256: "a3d18d3abbfcf93b4831950c033197b5ca3f6aecdd89756e6359ca5b51cba626"
   # The newest release one store schema back; move it to the next one with each schema bump.
   # Each pinned release comes with its published wheel's SHA-256 (scripts/ci_install_release.py).
-  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.226.0"
-  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "222452c9ce3a291349123841c69ed61d7c162cdecb1abce4a0c9a66d174f60e7"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.236.0"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "4ab540af0397c8cce1c2940bcd377d99cab070a496763ac7d58cea113dce103e"
   # The earlier release that full runs qualify as the rollback application on a migrated store,
   # with its published wheel's SHA-256: any published release that reads the current store schema. A store schema bump empties both, because no earlier
   # release reads the new schema; the next release that ships that schema sets them again.
-  EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION: "0.228.0"
-  EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256: "e24ad1afa499c509219ebd277a5123f92a8d7bbceea729e07fbb7742462c754a"
+  EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION: ""
+  EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256: ""
   # The dedicated TUI job owns this subtree; its optional conftest must not shadow lean-tier helpers.
   EXOMEM_TUI_TEST_DIRECTORY: tests/tui
 

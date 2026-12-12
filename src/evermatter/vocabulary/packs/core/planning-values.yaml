@@ -3,7 +3,9 @@
 # A vault adds values in `_Schema/planning-values.yaml`; shipped values are
 # fixed. A status carries its planning `class` (open, done or dropped). A kind
 # carries `parents`, the kinds that may be its parent; an empty list means the
-# kind takes no parent. Pack order is presentation order.
+# kind takes no parent. A status with `awaits: true` means the person waits on
+# someone else's move, and the recall agenda lists its open items as waiting.
+# Pack order is presentation order.
 schema_version: 1
 registry: planning-values
 entries:
@@ -25,6 +27,8 @@ entries:
     attributes: {class: open}
   status.blocked:
     attributes: {class: open}
+  status.waiting:
+    attributes: {class: open, awaits: true}
   status.completed:
     attributes: {class: done}
   status.cancelled:
