@@ -822,6 +822,14 @@ def _reconcile_source_part(session: Session) -> None:
     session.record = record
 
 
+def awaits_bytes(session: Session) -> bool:
+    """Whether the session still waits for bytes from its sender: the only session that a read-only vault refuses.
+
+    A session whose bytes all arrived, or that has ended, is admitted work (OpenSpec name-the-serving-vault D12).
+    """
+    return session.record["state"] == RECEIVING and session.offset() < session.length
+
+
 def held_offset(session: Session) -> int:
     """The offset once any part still being written has landed, so a resume starts there."""
     if session.record["state"] != RECEIVING:

@@ -153,22 +153,31 @@ In read-only mode the service SHALL serve every command that the registry declar
 
 ### Requirement: Admitted work drains in read-only mode
 
-Work that the vault admitted before the mode began SHALL complete and land: queued write-intake rows, queued media jobs, pending projections, open link fetches and upload sessions whose bytes all arrived. Because the service reads the mode once per process, a writable process admitted every such item. In the mode, the write intake SHALL keep no new row. No write-intake row SHALL end as failed with either read-only code. An upload whose bytes had not all arrived is not admitted work.
+Work that the vault admitted before the mode began SHALL complete and land: queued write-intake rows, pending projections, open link fetches and upload sessions whose bytes all arrived. Because the service reads the mode once per process, a writable process admitted every such item. In the mode, the write intake SHALL keep no new row. No write-intake row SHALL end as failed with either read-only code. An upload whose bytes had not all arrived is not admitted work.
 
 #### Scenario: A queued save lands after the switch
 
 - **WHEN** the write intake holds a queued save and the operator restarts the service in read-only mode
 - **THEN** the drainer replays the save, and it lands in the vault
 
-#### Scenario: Queued media and projections finish
+#### Scenario: Pending projections finish
 
-- **WHEN** a media job is queued and a projection is pending as the service starts in read-only mode
-- **THEN** both complete and change the vault as they would without the mode
+- **WHEN** a projection is pending as the service starts in read-only mode
+- **THEN** it completes and changes the vault as it would without the mode
 
 #### Scenario: An unfinished upload stays with its sender
 
 - **WHEN** a read-only vault with a primary receives the next part of an upload session whose bytes had not all arrived
 - **THEN** it answers `503` with `VAULT_READ_ONLY` and the primary, keeps none of the part, and the bytes stay with the client
+
+### Requirement: A finished upload answers its own state
+
+In read-only mode an upload session whose bytes all arrived, or that has ended, SHALL answer `HEAD` and `GET` with its own state and receipt, as it would without the mode. Its answer SHALL NOT carry `VAULT_READ_ONLY` or name the primary, because the vault already holds the file. Only a session that still waits for bytes SHALL get the refusal. The answer SHALL come after the session's secret check and, on Cloud, after its login check.
+
+#### Scenario: A sender whose bytes all arrived reads its receipt
+
+- **WHEN** the service restarts in read-only mode with a primary, holding a session whose bytes all arrived, and its sender sends `HEAD` and then `GET`
+- **THEN** `HEAD` answers `200` with the full offset, `GET` reaches `committed` with a receipt, and neither names the primary
 
 #### Scenario: A refused write is not kept
 
@@ -182,7 +191,7 @@ Work that the vault admitted before the mode began SHALL complete and land: queu
 
 ### Requirement: A refused redeem leaves the save held on this vault
 
-In read-only mode the dispatcher SHALL refuse a redeem of a kept save like any new write, and the kept row SHALL stay kept. The refusal SHALL name no primary, because the save's refs and held bytes mean nothing on another vault. Its message SHALL say that the save stays held on this vault. The save SHALL count in `store.held` until a process without the mode redeems it.
+In read-only mode the dispatcher SHALL refuse a redeem of a kept save like any new write, and the kept row SHALL stay kept. The refusal SHALL name no primary, because the save's refs and held bytes mean nothing on another vault. Its message SHALL say that the save stays held on this vault. The save SHALL count in `store.held.kept_saves` until a process without the mode redeems it.
 
 #### Scenario: A redeem is refused and the save stays held
 
@@ -191,7 +200,7 @@ In read-only mode the dispatcher SHALL refuse a redeem of a kept save like any n
 
 ### Requirement: Reads report the admitted work still pending
 
-While the vault serves read-only, `store.pending` SHALL count the admitted items that land without a person: queued write-intake rows, media jobs that are queued, running or blocked until they resume by themselves, unheld projection intents, open link fetches and open upload commits. The service SHALL refresh it off the result path, at most once per interval. `pending` SHALL be `null`, never 0, while any part is unknown. An export SHALL keep its own drain and proof, whatever `pending` says.
+While the vault serves read-only, `store.pending` SHALL count the admitted items that land without a person: queued write-intake rows, unheld projection intents, open link fetches and open upload commits. It SHALL NOT count media jobs, which the destination derives again. The service SHALL refresh it off the result path, at most once per interval. `pending` SHALL be `null`, never 0, while any part is unknown. An export SHALL keep its own drain and proof, whatever `pending` says.
 
 #### Scenario: A read shows the drain
 
@@ -200,8 +209,8 @@ While the vault serves read-only, `store.pending` SHALL count the admitted items
 
 #### Scenario: An unreadable count stays unknown
 
-- **WHEN** the media job store cannot be read while the count is refreshed
-- **THEN** `store.pending` is `null`, not 0
+- **WHEN** the upload session store and the import filing record cannot be read while the counts are refreshed
+- **THEN** `store.pending` and `store.held.import_stages` are `null`, not 0
 
 #### Scenario: A resumed upload keeps the drain open
 
@@ -210,17 +219,26 @@ While the vault serves read-only, `store.pending` SHALL count the admitted items
 
 ### Requirement: Reads report the work that the mode holds
 
-While the vault serves read-only, `store.held` SHALL count the work that waits for a person or the operator: kept saves, import stages that are working or parked, blocked media jobs that need a person and projection intents under a hold. `held` SHALL follow the refresh and unknown rules of `pending`. Every admitted item that is not terminal SHALL count in `pending` or `held`. No result SHALL present the drain as finished while either is above 0 or `null`.
+While the vault serves read-only, `store.held` SHALL count the work that waits for a person or the operator, by kind. Its kinds SHALL be `kept_saves`, `import_stages` for stages that are working or parked, and `projection_intents` for intents under a hold. A kind SHALL be `null` while it cannot be read. Every admitted item that is not terminal, except a media job, SHALL count in `pending` or one `held` kind. No result SHALL present the drain as finished while any count is above 0 or `null`.
 
 #### Scenario: Held work keeps the drain open
 
 - **WHEN** a read-only vault has no queued work, one kept save and one parked import stage
-- **THEN** `store.pending` is 0 and `store.held` is 2, and nothing says that the drain has finished
+- **THEN** `store.pending` is 0, `store.held.kept_saves` and `store.held.import_stages` are 1, and nothing says that the drain has finished
 
-#### Scenario: A blocked media job counts by whether it returns by itself
+#### Scenario: A media job keeps no drain open
 
-- **WHEN** a read-only vault holds one media job blocked while it waits for memory and one blocked because its engine is missing
-- **THEN** the first counts in `store.pending` and the second counts in `store.held`
+- **WHEN** a read-only vault holds one queued media job and one blocked because its engine is missing, and no other work
+- **THEN** `store.pending` is 0 and each `store.held` kind is 0
+
+### Requirement: The mode serves the resolution of a held item
+
+In read-only mode the dispatcher SHALL serve `maintenance.held_resolve`, keep-mine or keep-store, because it completes work that the vault already holds. A redeem of a kept save SHALL stay refused.
+
+#### Scenario: A held projection is resolved in the mode
+
+- **WHEN** an operator resolves a held item with `maintenance.held_resolve` on a read-only vault
+- **THEN** the call reaches the held-items resolution and is not refused with `VAULT_READ_ONLY`
 
 ### Requirement: Scheduled work starts no new canonical write
 

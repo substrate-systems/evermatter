@@ -47,8 +47,8 @@ READ_ONLY_CODES = frozenset({VAULT_READ_ONLY, CLOUD_CELL_READ_ONLY})
 
 LABEL_MAX_CHARACTERS = 40
 ADDRESS_MAX_BYTES = 200
-#: The block's own compact UTF-8 JSON never exceeds this. The worst case is about 325 bytes.
-BLOCK_MAX_BYTES = 330
+#: The block's own compact UTF-8 JSON never exceeds this. The widest label fits beside ten-digit counts.
+BLOCK_MAX_BYTES = 400
 #: A boolean setting's spellings: a closed protocol set, not a reading of free text.
 _ON = frozenset({"1", "true", "yes", "on"})  # nosemgrep: ep-word-set -- a boolean setting's fixed spellings.
 _OFF = frozenset({"0", "false", "no", "off", ""})  # nosemgrep: ep-word-set -- a boolean setting's fixed spellings.
@@ -379,12 +379,16 @@ def frozen(vault_root: Path | str | None) -> bool:
 # --------------------------------------------------------------------------- the drain counts
 
 
+#: `store.held` by kind; a kind is None while it cannot be read, and the whole is None before the first count.
+Held = dict[str, int | None]
+
+
 class _Counts:
     __slots__ = ("pending", "held", "refreshed_at", "running")
 
     def __init__(self) -> None:
         self.pending: int | None = None
-        self.held: int | None = None
+        self.held: Held | None = None
         self.refreshed_at: float | None = None
         self.running = False
 
@@ -406,26 +410,30 @@ def _guarded(read) -> int | None:
         return None
 
 
-def drain_counts(vault_root: Path | str) -> tuple[int | None, int | None]:
-    """Read `pending` and `held` now: admitted work that has not landed, and work that waits for a person.
+def drain_counts(vault_root: Path | str) -> tuple[int | None, Held]:
+    """Read `pending` and `held` now: admitted work that has not landed, and work that waits for a person, by kind.
 
-    Every state that is not terminal counts in one of them, so `pending` 0 and `held` 0 mean drained.
+    Every admitted state that is not terminal counts in one of them, so `pending` 0 and each `held` kind 0 mean
+    drained. Media jobs count in neither: they are derived work, which the destination derives again (D12).
     """
-    from . import import_filing, link_acquisition, media_jobs, upload_sessions, write_intake
+    from . import import_filing, link_acquisition, upload_sessions, write_intake
     from .vault_store import mode
 
     vault = Path(vault_root)
     saves = _guarded(lambda: write_intake.drain_counts(vault)) or (None, None)
-    jobs = _guarded(lambda: media_jobs.drain_job_counts(vault)) or (None, None)
     intents = _guarded(lambda: mode.queued_projections(vault)) or (None, None)
-    pending = _sum([saves[0], jobs[0], intents[0],
+    pending = _sum([saves[0], intents[0],
                     _guarded(lambda: link_acquisition.open_count(vault)),
                     _guarded(lambda: upload_sessions.open_commit_count(vault))])
-    held = _sum([saves[1], jobs[1], intents[1], _guarded(lambda: import_filing.unfinished_count(vault))])
+    held = {
+        "kept_saves": saves[1],
+        "import_stages": _guarded(lambda: import_filing.unfinished_count(vault)),
+        "projection_intents": intents[1],
+    }
     return pending, held
 
 
-def refresh_drain_counts(vault_root: Path | str) -> tuple[int | None, int | None]:
+def refresh_drain_counts(vault_root: Path | str) -> tuple[int | None, Held | None]:
     """Refresh the cached counts now and return them; the background refresh calls this."""
     key = _resolved(vault_root)
     if key is None:
@@ -437,7 +445,7 @@ def refresh_drain_counts(vault_root: Path | str) -> tuple[int | None, int | None
     return pending, held
 
 
-def _cached_counts(vault_root: Path | str | None) -> tuple[int | None, int | None]:
+def _cached_counts(vault_root: Path | str | None) -> tuple[int | None, Held | None]:
     """The last counts, starting a refresh off the result path when they are older than `COUNT_SECONDS`."""
     key = None if vault_root is None else _resolved(vault_root)
     if key is None:
@@ -476,7 +484,8 @@ def block(vault_root: Path | str | None) -> dict[str, Any]:
         found["label"] = name
     if read_only(vault_root):
         pending, held = _cached_counts(vault_root)
-        found.update(read_only=True, pending=pending, held=held)
+        # A copy, so no result shares the cached breakdown with the next one.
+        found.update(read_only=True, pending=pending, held=None if held is None else dict(held))
     if block_bytes(found) > BLOCK_MAX_BYTES:
         # Page and bootstrap budgets reserve this bound; a wide label with huge counts gives way, the name stays.
         found.pop("label", None)

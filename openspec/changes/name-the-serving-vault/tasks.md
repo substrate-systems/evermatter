@@ -35,12 +35,13 @@
 - [x] 3.10 Make every reader accept both codes: `import_filing.py` (`_READ_ONLY`), the write-intake readers, the Cloud rehearsal (`infra/cloud-rehearsal/src/cloud_rehearsal/scenarios.py`), and any list of busy or unavailable codes.
 - [x] 3.11 Make sure that no write-intake row ends as `failed` with either read-only code. A refused replay leaves its row queued.
 - [x] 3.12 Refuse a redeem of a kept save with `VAULT_READ_ONLY`, as any write. Keep the row `kept`, name no primary, and say that the save stays held on this vault.
-- [x] 3.13 Add the `pending` count to the module: open saves, media jobs that are queued, running or blocked until they return by themselves, unheld projection intents, open link fetches and open upload commits. Add the `held` count: kept saves, working or parked import stages, blocked media jobs that need a person, and projection intents under a hold. Refresh both off the result path, at most once per fixed interval, and keep `null` for an unknown or partial count.
-- [x] 3.14 Make sure that no result or status says that the drain has finished while `pending` or `held` is above 0 or `null`.
-- [x] 3.15 Answer `VAULT_READ_ONLY` from the personal and Cloud upload and upload-session routes in `server_transfer.py`, with status `503` as today. Name the primary only to a verified caller. Refuse the next part of an unfinished upload, so its bytes stay with the client.
+- [x] 3.13 Add the `pending` count to the module: open saves, unheld projection intents, open link fetches and open upload commits. Add the `held` breakdown by kind: `kept_saves`, `import_stages` for working or parked stages, and `projection_intents` for intents under a hold. Count media jobs in neither. Refresh both off the result path, at most once per fixed interval, and keep `null` for an unknown or partial count.
+- [x] 3.14 Make sure that no result or status says that the drain has finished while `pending` or any `held` kind is above 0 or `null`.
+- [x] 3.15 Answer `VAULT_READ_ONLY` from the personal and Cloud upload and upload-session routes in `server_transfer.py`, with status `503` as today. Name the primary only to a verified caller. Refuse the next part of an unfinished upload, so its bytes stay with the client. Answer a session whose bytes all arrived, or that has ended, with its own state and receipt, and name no primary. On Cloud, answer after the session's secret and login checks.
 - [x] 3.16 Keep status `400` for the new code in `cli_ops.http_status_for` and the personal REST facade.
 - [x] 3.17 Find every scheduled or background job that starts a canonical write or queues new work outside admitted work. Gate each on `serving_vault.frozen`: the dispatcher guard, `reconcile_media`, `reconcile_all_media`, `enqueue_offloads` and the upload routes. List the file-watcher paths that stay open, and why, in D12.
 - [x] 3.18 Document the five settings in `env.example` and in `docs/runbooks/cloud-upload-handoff.md`, where the runbook names the read-only setting.
+- [x] 3.19 Serve `maintenance.held_resolve` in the mode, because keep-mine and keep-store complete work that the vault already holds. Keep a redeem refused.
 
 ## 4. Agent guidance
 
@@ -63,14 +64,16 @@ Each test runs on a personal install with `EVERMATTER_VAULT_READ_ONLY=1` in temp
 - [x] 5.6 The personal REST facade refuses a write with status `400` and `VAULT_READ_ONLY`.
 - [ ] 5.7 On a read-only Cloud cell, `POST /upload` and each tus session route answer `503` with `VAULT_READ_ONLY`, and the ticket stays unspent.
 - [x] 5.8 A queued save in the intake when the service starts read-only lands. A refused covered save keeps no row.
-- [ ] 5.9 A queued media job and a pending projection complete after a read-only start.
+- [ ] 5.9 A pending projection completes after a read-only start.
 - [x] 5.10 No intake row ends as `failed` with either read-only code. A refused redeem names no primary, and its row stays `kept`.
-- [x] 5.11 `store.pending` counts two queued saves, reaches 0 after they land, and is `null` while the media job store cannot be read.
-- [x] 5.12 `store.held` counts one kept save and one parked import stage, and nothing says that the drain has finished while it is above 0.
+- [x] 5.11 `store.pending` counts two queued saves, reaches 0 after they land, and is `null` while the upload session store cannot be read.
+- [x] 5.12 `store.held` counts one kept save and one parked import stage, each under its kind, and nothing says that the drain has finished while it is above 0.
 - [ ] 5.13 An import parks with the read-only need on either code, and a stored intake row with the old code reads as a read-only refusal.
 - [x] 5.14 A read-only process that reconciles media queues no media job and no offload, and a writable process queues the job.
 - [x] 5.20 The next part of an unfinished upload is refused with the primary, and the upload stays unfinished.
-- [x] 5.21 A blocked media job counts in `pending` when it returns by itself and in `held` when it needs a person. A projection intent under a hold counts in `held`.
+- [x] 5.21 A queued or blocked media job counts in neither `pending` nor `held`. A projection intent under a hold counts in `held.projection_intents`.
+- [x] 5.23 A session whose bytes all arrived answers `HEAD` and `GET` in the mode with its state and receipt, and names no primary.
+- [x] 5.24 The mode serves `maintenance.held_resolve` and does not refuse it with `VAULT_READ_ONLY`.
 - [x] 5.22 A primary `vault_id` equal to the vault's own counts as unset and logs a warning. cellctl refuses a cell that names itself as its primary.
 - [ ] 5.15 A Cloud cell honours either setting name. A cell that `desired_state` alone makes read-only refuses without a primary, names one when the map gives it, and drains its admitted work.
 - [x] 5.16 A CLI writer refuses a write when `service.env` sets the mode for its vault, and ignores the file for another vault. It also refuses when `service.env` exists but cannot be read, and when its spellings of the mode disagree.
@@ -86,7 +89,7 @@ Each test runs on a personal install with `EVERMATTER_VAULT_READ_ONLY=1` in temp
 - [x] 6.4 `vault_id` is `null` before the store exists, the store is probed at most once per interval, and `store_id` appears after the first writer open. A takeover keeps it.
 - [x] 6.5 The recall summary ends with the label, with "(<label>, read-only)" on a read-only vault, and with "(Evermatter Cloud)" on an unlabelled Cloud cell.
 - [x] 6.6 The write summary ends with the label, and a replay after a label change shows the new label.
-- [x] 6.7 The worst-case block is at most 330 bytes, a full record page still fits, and the compact core stays within 15,000 bytes.
+- [x] 6.7 The worst-case block is at most 400 bytes, a full record page still fits, and the compact core stays within 15,000 bytes.
 - [x] 6.8 An invalid label is omitted, and the service starts.
 
 ## 7. Docs and user note
@@ -96,6 +99,8 @@ Each test runs on a personal install with `EVERMATTER_VAULT_READ_ONLY=1` in temp
 - [x] 7.3 Add a user note under `user-notes/`, as `user-notes/README.md` says. It says that the assistant now shows which memory answered and can keep an old memory read-only during a move.
 
 ## 8. Real-model proof
+
+Tasks 8.1, 8.3 to 8.7, 8.9 and 8.10, the paid runs and their admission lines, are a merge condition. This change's pull request merges only after each one is done.
 
 - [ ] 8.1 Follow the eval-loop skill. Keep the total spend of the runs in this section within the budget set for them, and state each run's estimated cost before it starts.
 - [x] 8.2 Extend the incident harness in `benchmarks/membench/outcome/incidents/` to attach two or more memory servers to one arm, for the Claude actor and for the GPT actor, `--actor openai`.

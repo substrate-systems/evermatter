@@ -921,16 +921,24 @@ def resume_upload_sessions(vault_root: Path) -> None:
         upload_stage.sweep(vault_root)
     except OSError:
         log.warning("upload stage sweep failed; leftover stages stay until the next start", exc_info=True)
+    committer = _admitted_committer(vault_root)
+    for pending in upload_sessions.startup_sweep(vault_root):
+        upload_sessions.start_commit(pending, committer)
+
+
+def _admitted_committer(vault_root: Path) -> upload_sessions.Committer:
+    """The commit of a session whose bytes all arrived, run as admitted work so a read-only vault lands it (D12).
+
+    Only such a session reaches a commit: the mode refuses every part of one that still waits for bytes. The mark
+    rides on the committer, so a reattempt from a timer thread carries it too.
+    """
     from . import serving_vault
 
     def committer(part: Path, record: dict) -> dict:
-        # A writable process admitted a session whose bytes all arrived, so a read-only start lands it (D12).
-        # The mark rides on the committer, so a reattempt from a timer thread carries it too.
         with serving_vault.admitted_work():
             return commit_session(vault_root, part, record)
 
-    for pending in upload_sessions.startup_sweep(vault_root):
-        upload_sessions.start_commit(pending, committer)
+    return committer
 
 
 @dataclass(frozen=True)
@@ -1529,9 +1537,10 @@ def _handoff_unavailable() -> JSONResponse:
 def _read_only_answer(vault_root: Path, *, verified: bool = True) -> JSONResponse | None:
     """The `503` answer while the vault serves read-only, else None; every upload route asks before it takes a ticket.
 
-    An upload whose bytes have not all arrived is not admitted work (D12), so a session request is refused too and
-    the bytes stay with the sender. A session whose bytes all arrived commits from the start sweep instead. Only a
-    `verified` caller learns the primary: a ticket's shape is checked before its claim, its proof only by the claim.
+    An upload whose bytes have not all arrived is not admitted work (D12), so a request to its session is refused
+    too and the bytes stay with the sender. A session whose bytes all arrived is admitted work, so it answers its
+    state and receipt instead. Only a `verified` caller learns the primary: a ticket's shape is checked before its
+    claim, its proof only by the claim.
     """
     from . import serving_vault
 
@@ -2006,7 +2015,7 @@ async def _serve_upload_session(
     cloud: bool = False,
 ) -> Response:
     """HEAD/PATCH/GET/DELETE on one session after its caller's credential or proof check."""
-    commit = functools.partial(commit_session, vault_root)
+    commit = _admitted_committer(vault_root)
     if request.method != "GET" and (refused := _tus_version_refused(request)) is not None:
         return refused
     try:
@@ -2036,7 +2045,8 @@ async def _serve_upload_session(
         if who is None or not cloud_origin.matches(who):
             return _tus_refusal("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404)
     # After the session's secret check, so only its sender learns the primary; the next chunk stays with them.
-    if (read_only := _read_only_answer(vault_root)) is not None:
+    # A finished session is admitted work: it answers its own state and receipt, and names no primary (D12).
+    if (read_only := _read_only_answer(vault_root)) is not None and upload_sessions.awaits_bytes(session):
         return read_only
     # A commit that a stop interrupted, or that can be retried, resumes when its session is read.
     await run_in_threadpool(upload_sessions.start_commit, session, commit)
@@ -2165,9 +2175,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         request_origin = cloud_origin.verify_request(request.headers, session_id=session_id)
         if request_origin is None:
             return _handoff_unavailable()
-        # The read-only window refuses every session request; a pending commit stays retryable on disk.
-        if (read_only := _read_only_answer(vault_root)) is not None:
-            return read_only
+        # The read-only answer comes inside, after the session's secret and login checks (D10, D12).
         with cloud_origin.bound(request_origin):
             return await _serve_upload_session(
                 vault_root, request, session_max_bytes=session_max_bytes, source_lifecycle=source_lifecycle, cloud=True,

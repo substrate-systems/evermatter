@@ -45,13 +45,13 @@ Bootstrap and the shipped skill already name `store`, and a second key would giv
 ### D2. The block shape
 
 ```json
-{"kind": "personal", "name": "personal Evermatter", "vault_id": "0f8fad5b-d9cb-469f-a165-70867728950e", "label": "Home notes", "read_only": true, "pending": 2, "held": 1}
+{"kind": "personal", "name": "personal Evermatter", "vault_id": "0f8fad5b-d9cb-469f-a165-70867728950e", "label": "Home notes", "read_only": true, "pending": 2, "held": {"kept_saves": 1, "import_stages": 0, "projection_intents": 0}}
 ```
 
 - `kind` and `name` keep their current values and source.
 - `vault_id` is a string, or `null` while no store exists.
 - `label` is present only when the operator sets a valid label.
-- `read_only`, with the value `true`, `pending` and `held` are present only while the vault serves read-only. D12 defines the two counts.
+- `read_only`, with the value `true`, `pending` and `held` are present only while the vault serves read-only. D12 defines `pending` and the kinds of `held`.
 
 Absent fields keep the common block small, and a reader never has to interpret a `false` or an empty label.
 
@@ -178,7 +178,6 @@ The guard keeps its place in the decorator chain, before the write intake, the w
 The mode refuses work that the vault has not yet admitted. Work that the vault admitted before the mode began completes and lands:
 
 - rows already queued in the write intake;
-- queued media jobs;
 - pending projections;
 - open link fetches, which a writable process accepted;
 - upload sessions whose bytes all arrived, which the service commits when it resumes them.
@@ -186,11 +185,14 @@ The mode refuses work that the vault has not yet admitted. Work that the vault a
 The service reads the mode once per process, so a read-only process admits nothing. Every queued item therefore came from a writable process, before the switch.
 
 - An upload whose bytes had not all arrived is not admitted work. Its next part gets the `VAULT_READ_ONLY` answer, which names the primary to its verified sender, and the bytes stay with the client.
+- An upload session whose bytes all arrived, or that has ended, is admitted work. It answers `HEAD` and `GET` with its own state and receipt and names no primary. Only a session that still waits for bytes gets the refusal.
 - The dispatcher guard serves a drainer replay of a queued row: the replay is the end of an admitted save, not new work.
 - `capture` keeps no row in the mode, as it does today, so a refused write leaves the intake unchanged.
 - No write-intake row ends as `failed` with either read-only code. A redeem of a kept row is a new write, so the mode refuses it, and the row stays `kept`. A drainer replay that meets the refusal through another path leaves its row queued.
-- Kept saves and import stages that are working or parked are held, not drained. They wait for a person or the operator, and no process finishes them on its own.
-- A resumed link fetch and a resumed upload commit run as admitted work, because a writable process accepted each one. The guard serves them through a context mark that only these two resume paths set.
+- Kept saves, import stages that are working or parked, and projection intents under a hold are held, not drained. They wait for a person or the operator, and no process finishes them on its own.
+- The resolution of a held item, keep-mine or keep-store through `maintenance.held_resolve`, completes admitted work, so the dispatcher guard serves it. Both versions of the item are already on this vault. A redeem stays refused, because it dispatches the kept call again with the person's overrides.
+- A resumed link fetch and an upload commit run as admitted work, because a writable process accepted each one. The guard serves them through a context mark. Only the link fetch's resume and the commit of a session whose bytes all arrived set it.
+- Media jobs are derived work, outside the drain. A queued job may still run in the mode, and nothing waits for it. The destination derives each binary again and keeps each completed sidecar, as the next paragraph shows.
 - Derived and machine-local state may change, for example search indexes, caches and usage counts. Reads need them, and they do not travel with a migrated vault.
 - The mode governs Evermatter's own processes only. An editor or a file sync that writes the vault folder directly is outside it.
 
@@ -199,7 +201,9 @@ One rule, `serving_vault.frozen`, decides what a read-only process may start: ne
 - the dispatcher guard;
 - media reconciliation, `reconcile_media` and `reconcile_all_media`, which queues no media job in the mode. The file watcher, the start-up pass and the reconcile command reach it, and an explicit reconcile is refused with `VAULT_READ_ONLY`;
 - offload queuing, `media_store.enqueue_offloads`, because an offload moves an original out of the vault;
-- the upload routes.
+- the upload routes, for every request that would take new bytes.
+
+A writable destination derives every binary that has no sidecar. `media_processing.reconcile_all_media` walks every governed binary from a saved cursor (`src/evermatter/media_processing.py:870-873` and `919-920`). A binary without a sidecar needs reconciling (`media_processing.py:1040-1041`). So does a pending sidecar with no job in the destination's own job store (`media_processing.py:1071-1074`). The start pass (`server_runtime.py:1574`), the file-mode watcher (`file_watcher.py:2003`) and the store-mode sweep (`vault_store/importer.py:397`) run it. A binary that the store-mode sweep imports in the mode therefore needs no admitted-work mark: the sweep skips its derivation, and the destination derives it.
 
 Three older gates stay. Import filing parks with the `read_only` need, the original-fixity pass defers because it may restore an original into the vault, and the kept-schema upgrade at start skips a read-only vault. A new file, or a media job that an admitted save would queue later, waits for a writable process, which finds the file on its next reconcile pass.
 
@@ -209,15 +213,15 @@ These file-watcher paths stay open in the mode:
 - The re-queue of sidecars that already wait for text recognition. Each one is admitted work.
 - Derived and machine-local state: image indexing, cache eviction, name advice, preview retirement, the index, embedding and graph updates, binding recovery and the access-policy refresh.
 
-`store.pending` counts the admitted items that land without a person: queued intake rows, media jobs that are queued, running or blocked until they resume by themselves, projection intents under no hold, open link fetches and open upload commits. A media job resumes by itself when it waits for memory or an engine, or exceeds the processing budget (`media_jobs._returns_by_itself`). An open upload commit is a session whose bytes all arrived and whose commit has not ended, which the service resumes at its start. No status counts them all today, so the module adds one from the existing counters.
+`store.pending` counts the admitted items that land without a person: queued intake rows, projection intents under no hold, open link fetches and open upload commits. An open upload commit is a session whose bytes all arrived and whose commit has not ended, which the service resumes at its start. No status counts them all today, so the module adds one from the existing counters.
 
 - The service refreshes the count off the result path, at most once per fixed interval. Each result reads the cached value, so the block keeps its no-I/O rule.
 - The count is `null` while it is unknown or any part could not be read. It never shows 0 for an unknown count.
 
-`store.held` counts the work that waits for a person or the operator: kept saves, import stages that are working or parked (`import_filing.unfinished_count`), blocked media jobs that need a person, and projection intents under a hold. A working stage parks on its next filing call, because a read-only vault files nothing. The projector releases a case-twin hold by itself on its next pass, so such an intent shows as held for at most that pass. `held` follows the same refresh and unknown rules as `pending`.
+`store.held` counts the work that waits for a person or the operator, by kind. It is an object with three counts: `kept_saves`, `import_stages` for the stages that are working or parked (`import_filing.unfinished_count`), and `projection_intents` for the intents under a hold. The kind tells the operator which step of the Migration Plan deals with the item. A working stage parks on its next filing call, because a read-only vault files nothing. The projector releases a case-twin hold by itself on its next pass, so such an intent shows as held for at most that pass. `held` follows the same refresh and unknown rules as `pending`: a kind is `null` while it cannot be read, and `held` is `null` before the first count.
 
-- Every admitted item that is not terminal counts in `pending` or `held`. A failed media job is terminal.
-- The drain has finished only when `pending` and `held` are both 0. No result or status says that it has finished while either count is above 0 or `null`.
+- Every admitted item that is not terminal counts in `pending` or in one `held` kind. Media jobs count in neither.
+- The drain has finished only when `pending` and each `held` kind are 0. No result or status says that it has finished while any count is above 0 or `null`.
 - The drained-export proof stays the check before an export: an export drains the projector itself, whatever `pending` says.
 
 ### D13. Agent guidance
@@ -266,13 +270,13 @@ The compact size is the block's own UTF-8 JSON. The wire cost is `copy_cost({"st
 |---|---|---|
 | Personal, no label | 98 bytes | 230 bytes |
 | Personal, label "Home notes" | 119 bytes | 276 bytes |
-| Read-only, label "Home notes", `pending` 3, `held` 0 | 157 bytes | 358 bytes |
-| Worst case: 40-character label of 4-byte characters, 36-character `vault_id`, `read_only`, 10-digit `pending` and `held` | 325 bytes | 694 bytes |
+| Read-only, label "Home notes", `pending` 3, each `held` kind 0 | 213 bytes | 476 bytes |
+| Worst case: 40-character label of 4-byte characters, 36-character `vault_id`, `read_only`, 10-digit `pending` and 10-digit `held` kinds | 399 bytes | 848 bytes |
 
-- The spec bounds the block at 330 bytes compact. On a 10 KB recall reply, a typical block adds about 2 percent. Without `held`, the worst case is 656 bytes on the wire.
+- The spec bounds the block at 400 bytes compact. On a 10 KB recall reply, a typical block adds about 2 percent. Without `held`, the worst case is 656 bytes on the wire.
 - `error.primary` adds at most 445 bytes compact to a refusal, its key included, and `copy_cost({"primary": primary})` is at most 908 bytes. The worst case has a 40-character label of 4-byte characters, a 200-byte address and a 36-character `vault_id`. A refusal is small, so the cost is acceptable.
 - `record_page.wrapper_reserve()` reserves `copy_cost({"store": block})`, as it reserves the notices. Every other leaf that sizes a result for the wire reserves the same cost.
-- The compact bootstrap core keeps its 15,000-byte ceiling, and the ceiling tests count the widest block. The core's measure escapes each 4-byte label character to 12 bytes, so the widest block costs 673 bytes there, and a labelled one 137 bytes. With the widest block, the core stays inside the ceiling at `maximal` on `claude-code`.
+- The compact bootstrap core keeps its 15,000-byte ceiling, and the ceiling tests count the widest block. The core's measure escapes each 4-byte label character to 12 bytes, so the widest block costs 737 bytes there, and a labelled one 137 bytes. With the widest block, the core stays inside the ceiling at `maximal` on `claude-code`.
 - The block takes no per-result I/O. The settings are read once per process and `store_id` once per store. The store probe and the two counts run at most once per interval.
 
 ## Risks / Trade-offs
@@ -281,8 +285,8 @@ The compact size is the block's own UTF-8 JSON. The wire cost is `copy_cost({"st
 - **Core room.** The core has little room left with the widest block, and the ceiling tests guard it. A client without the skill reads the moved reference detail from its section, one call later.
 - **Copied vaults.** A copied vault shares `store_id` with its source. The two show the same `vault_id`, so rules 1 and 3 cannot tell them apart. Two such copies are not supported as two serving writers. The docs tell the operator to set a label on each vault during a migration and to make the copy read-only before it is attached.
 - **Unmanaged CLI writers.** A CLI writer outside a managed install, or on Windows, reads only its own environment. The docs tell the operator to set the mode where every such writer runs.
-- **Long drains.** A large intake or media queue keeps `pending` above 0 for a while. The person sees the count fall, and the export drains whatever remains.
-- **Held work.** `held` never falls on its own in the mode, because discarding a kept save and finishing or cancelling a stage are writes. The drain therefore does not read as finished until the operator deals with each held item, as the Migration Plan says.
+- **Long drains.** A large intake queue keeps `pending` above 0 for a while. The person sees the count fall, and the export drains whatever remains. A media queue does not hold the drain open: the destination derives its binaries again.
+- **Held work.** `held` does not fall on its own. The operator resolves each held projection intent in the mode. A kept save or a parked import stage needs a step outside the mode, as the Migration Plan says. The drain does not read as finished until each held item is dealt with.
 - **Archive order.** `return-minimal-agent-replies` and `accelerate-durable-write-acknowledgement` modify "Compact Success Is The Default Projection". `replace-agent-tool-surface` modifies "One Narration Rule Reaches The Agent Through Two Carriers". `keep-every-write-attempt` modifies the busy-write-intake requirement, and `yield-boundary-to-interactive-writes` modifies the adoption-studio requirement. Whichever change archives later must refresh its MODIFIED blocks and keep the text that the others add.
 - **External clients.** A client outside this repository that matches `CLOUD_CELL_READ_ONLY` on a fresh refusal stops matching. The user note and the release note name the new code.
 - **Fail-closed parse.** An unknown value for the mode setting refuses writes. The warning names the setting, so the operator can fix it.
@@ -291,13 +295,14 @@ The compact size is the block's own UTF-8 JSON. The wire cost is `copy_cost({"st
 
 1. Ship the readers of both codes, the new emitter, the drain and the cellctl map in one release. All of them live in this repository.
 2. To migrate, the operator sets a label on both vaults. On Cloud, the platform operator sets it in its private deployment values.
-3. The operator finishes or cancels every import stage of the old vault, and the person redeems or discards its kept saves. The aim is `store.held` at 0 before the mode starts.
+3. The operator finishes or cancels every import stage of the old vault, and the person redeems or discards its kept saves. The aim is each `store.held` kind at 0 before the mode starts.
 4. The operator sets the read-only setting and the three primary settings on the old vault, then restarts it. On Cloud, the platform operator sets `readOnly` and the primary in its private deployment values. The settings take effect only at a start.
 5. The old vault drains the work that it admitted before the restart. The operator waits until a read shows `store.pending` at 0.
-6. Each kept save, and each import stage that is working or parked, shows in `store.held`. A redeem in the mode is refused and leaves the save held on this vault. The operator finishes or cancels a parked stage after a restart without the mode, or redoes the import at the primary.
-7. If a held save remains, the operator lifts the mode briefly. The person redeems or discards the save, and the operator sets the mode again.
-8. The operator exports or copies the old vault once `pending` is 0 and each held item is dealt with. The export drains and proves the store itself.
-9. To roll back, the operator removes the read-only setting, or `readOnly` on Cloud, and restarts the vault. Stored rows keep their codes, and readers accept both.
+6. `store.held` shows each kept save, each import stage that is working or parked, and each projection intent under a hold, by kind. A redeem in the mode is refused and leaves the save held on this vault. The operator finishes or cancels a parked stage after a restart without the mode, or redoes the import at the primary.
+7. If `store.held.projection_intents` is above 0, the operator lists the held items with `review.held`. The operator resolves each one with `maintenance.held_resolve`, keep-mine or keep-store, in the mode.
+8. If a held save remains, the operator lifts the mode briefly. The person redeems or discards the save, and the operator sets the mode again.
+9. The operator exports or copies the old vault once `pending` and each `held` kind are 0. The export drains and proves the store itself. Media jobs need no wait, because the destination derives each binary again.
+10. To roll back, the operator removes the read-only setting, or `readOnly` on Cloud, and restarts the vault. Stored rows keep their codes, and readers accept both.
 
 ## Open Questions
 

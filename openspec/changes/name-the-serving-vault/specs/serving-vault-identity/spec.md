@@ -107,13 +107,13 @@ On Cloud, the operator is the platform operator. It SHALL set one value map keye
 
 ### Requirement: The block stays small
 
-The block SHALL take no I/O per result. The service SHALL read the settings once per process, `store_id` once per store, and the counts at most once per fixed interval. The block SHALL stay within 330 bytes as compact UTF-8 JSON. `record_page.wrapper_reserve()` and every other leaf that sizes an MCP result SHALL reserve `copy_cost({"store": block})`. The compact bootstrap core with the widest block SHALL stay within its 15,000-byte ceiling, which SHALL NOT be raised.
+The block SHALL take no I/O per result. The service SHALL read the settings once per process, `store_id` once per store, and the counts at most once per fixed interval. The block SHALL stay within 400 bytes as compact UTF-8 JSON. `record_page.wrapper_reserve()` and every other leaf that sizes an MCP result SHALL reserve `copy_cost({"store": block})`. The compact bootstrap core with the widest block SHALL stay within its 15,000-byte ceiling, which SHALL NOT be raised.
 
 #### Scenario: The worst-case block fits its bound
 
-- **WHEN** the block carries a 40-character label of 4-byte characters, a 36-character `vault_id`, `read_only`, and a 10-digit `pending` and `held`
-- **THEN** its compact UTF-8 JSON is at most 330 bytes
-- **AND** `copy_cost({"store": block})` is at most 700 bytes
+- **WHEN** the block carries a 40-character label of 4-byte characters, a 36-character `vault_id`, `read_only`, a 10-digit `pending` and a 10-digit count for each `held` kind
+- **THEN** its compact UTF-8 JSON is at most 400 bytes
+- **AND** `copy_cost({"store": block})` is at most 850 bytes
 
 #### Scenario: A full record page still fits
 

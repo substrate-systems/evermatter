@@ -16889,6 +16889,15 @@ def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
     return command.name == "transfer_artifact" and kwargs.get("operation", "upload") == "upload"
 
 
+def invocation_resolves_held_item(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether the call resolves a held item with keep-mine or keep-store.
+
+    Both versions of the item are already on this vault, so the resolution completes admitted work, and a
+    read-only vault serves it (OpenSpec name-the-serving-vault D12).
+    """
+    return command.name == "maintain_memory" and kwargs.get("mode") == held_operation_module.RESOLVE_MODE
+
+
 def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> bool:
     """Whether a write writes only through one call that it dispatches as its own keyed save.
 

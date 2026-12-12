@@ -154,7 +154,7 @@ def test_a_plain_browse_omits_declared_long_text_and_every_other_selection_keeps
 # Each case fits the page whole only when no cursor is reserved, so it must sit in that narrow window.
 # Every result carries the serverInfo stamp with the packaged icon, and the page reserves the `store` block's
 # bound, so a change to icon.svg or to `serving_vault.BLOCK_MAX_BYTES` moves the window.
-@pytest.mark.parametrize("repetitions", [(6841,), (3253, 3253)])
+@pytest.mark.parametrize("repetitions", [(6788,), (3226, 3226)])
 def test_rows_that_fit_share_a_whole_page_even_if_the_estimate_reserves_a_cursor(build, repetitions) -> None:
     entries = [_entry(f"entry-{index}", "a " * count) for index, count in enumerate(repetitions)]
 

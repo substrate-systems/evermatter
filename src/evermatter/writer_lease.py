@@ -10393,7 +10393,8 @@ def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
     """Refuse new work on a read-only vault before intake or the store can take custody of it.
 
     New work includes a write outside the writer and a call that validates, previews or plans a
-    write (OpenSpec name-the-serving-vault D11); every other read is served.
+    write (OpenSpec name-the-serving-vault D11); every other read is served. The resolution of a held
+    item is served too, because it completes admitted work (D12).
     """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
@@ -10404,9 +10405,13 @@ def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
             from .commands import (
                 invocation_dispatches_write,
                 invocation_previews_write,
+                invocation_resolves_held_item,
                 invocation_writes_outside_writer,
             )
 
+            if invocation_resolves_held_item(command, kwargs):
+                # Keep-mine or keep-store settles a change that this vault already holds: admitted work (D12).
+                return function(command, *injected, **kwargs)
             if command.name == "edit_memory":
                 from .edit_operations import normalize_edit_surface_arguments
 

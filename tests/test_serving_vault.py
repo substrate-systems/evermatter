@@ -35,6 +35,7 @@ from evermatter.governance.principal import local_owner_principal, request_scope
 
 PRIMARY_ID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
 PRIMARY = {"label": "Home notes", "address": "https://memory.example.org/mcp", "vault_id": PRIMARY_ID}
+NOTHING_HELD = {"kept_saves": 0, "import_stages": 0, "projection_intents": 0}
 
 
 @pytest.fixture(autouse=True)
@@ -173,6 +174,22 @@ def test_a_read_only_vault_still_serves_the_read_counterparts(vault: Path, monke
         assert error.code not in serving_vault.READ_ONLY_CODES
 
 
+def test_a_read_only_vault_serves_the_resolution_of_a_held_item(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: a held projection intent kept the drain open, and the mode refused the call that ends it."""
+    from evermatter import held_operation
+    from evermatter.vault_store import read
+
+    _read_only_with_primary(monkeypatch)
+
+    with pytest.raises(OpError) as answered:  # this vault is not in store mode, so the leaf answers, not the mode
+        _invoke(vault, "maintain_memory", {
+            "mode": held_operation.RESOLVE_MODE, "path": "Knowledge Base/Notes/x.md", "choice": "keep-store",
+            "item_version": "v1", "why": "the person chose the stored page",
+        })
+
+    assert answered.value.code == read.NOT_ACTIVE
+
+
 # --------------------------------------------------------------------------- the mode setting
 
 
@@ -264,13 +281,13 @@ def test_a_save_queued_before_the_switch_lands_and_pending_counts_it_down(vault:
     monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")  # the restart in read-only mode
     monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")
 
-    assert serving_vault.refresh_drain_counts(vault) == (1, 0)
+    assert serving_vault.refresh_drain_counts(vault) == (1, NOTHING_HELD)
     write_intake.start(vault)
     applied = _wait_for_state(vault, ref, "applied")
 
     assert applied["outcome"]["user_summary"].startswith("Saved")
     assert applied["outcome"]["user_summary"].endswith("(Archive)")
-    assert serving_vault.refresh_drain_counts(vault) == (0, 0)
+    assert serving_vault.refresh_drain_counts(vault) == (0, NOTHING_HELD)
 
 
 def test_an_upload_commit_resumed_in_read_only_mode_counts_in_pending_until_it_lands(vault: Path, monkeypatch) -> None:
@@ -282,7 +299,7 @@ def test_an_upload_commit_resumed_in_read_only_mode_counts_in_pending_until_it_l
     session, secret = _verified(vault, b'{"samples": [{"heart_rate": 61}]}')
     monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")  # the restart in read-only mode
 
-    assert serving_vault.refresh_drain_counts(vault) == (1, 0)
+    assert serving_vault.refresh_drain_counts(vault) == (1, NOTHING_HELD)
     server_transfer.resume_upload_sessions(vault)
     deadline = time.monotonic() + 30
     while (state := upload_sessions.open_session(vault, session.id, secret).view())["state"] not in (
@@ -292,7 +309,7 @@ def test_an_upload_commit_resumed_in_read_only_mode_counts_in_pending_until_it_l
         time.sleep(0.05)
 
     assert state["state"] == upload_sessions.COMMITTED, state
-    assert serving_vault.refresh_drain_counts(vault) == (0, 0)
+    assert serving_vault.refresh_drain_counts(vault) == (0, NOTHING_HELD)
 
 
 def test_the_next_part_of_an_unfinished_upload_is_refused_with_the_primary(vault: Path, monkeypatch) -> None:
@@ -312,36 +329,59 @@ def test_the_next_part_of_an_unfinished_upload_is_refused_with_the_primary(vault
     assert serving_vault.refresh_drain_counts(vault)[0] == 0  # not admitted, so not pending
 
 
-def test_pending_is_unknown_while_one_counter_cannot_be_read(vault: Path, monkeypatch) -> None:
+def test_a_finished_upload_answers_its_own_state_and_names_no_primary(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: the sender of a file that this vault already holds was told to send it to the primary."""
+    from test_upload_sessions import TUS, _client, _settled, _verified
+
+    from evermatter import upload_sessions
+
+    data = b'{"samples": [{"heart_rate": 61}]}'
+    session, secret = _verified(vault, data)
+    client = _client(vault, monkeypatch)
+    _read_only_with_primary(monkeypatch)  # the restart in read-only mode
+    location = f"{upload_sessions.SESSIONS_PATH}/{session.id}"
+
+    head = client.request("HEAD", location, headers={**TUS, "Exomem-Upload-Secret": secret})
+    settled = _settled(client, location, secret)
+
+    assert (head.status_code, head.headers["upload-offset"]) == (200, str(len(data)))
+    assert settled["state"] == upload_sessions.COMMITTED and "receipt" in settled
+    assert "primary" not in settled and "code" not in settled
+
+
+def test_a_count_is_unknown_while_its_counter_cannot_be_read(vault: Path, monkeypatch) -> None:
     """A partial count shown as 0 would tell the operator that the drain finished and the export is safe."""
+    from evermatter import import_filing, upload_sessions
+
     monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
 
     def unreadable(_vault):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(media_jobs, "drain_job_counts", unreadable)
+    monkeypatch.setattr(upload_sessions, "open_commit_count", unreadable)
+    monkeypatch.setattr(import_filing, "unfinished_count", unreadable)
 
-    pending, _held = serving_vault.refresh_drain_counts(vault)
+    pending, held = serving_vault.refresh_drain_counts(vault)
 
     assert pending is None
+    assert held == {**NOTHING_HELD, "import_stages": None}
     assert serving_vault.block(vault)["pending"] is None
 
 
-def test_a_blocked_media_job_counts_as_pending_or_held_by_whether_it_returns_by_itself(vault: Path, monkeypatch) -> None:
-    """A blocked job that neither count shows lets `pending` 0 and `held` 0 read as drained while it still waits."""
+def test_a_media_job_keeps_no_drain_open(vault: Path, monkeypatch) -> None:
+    """Media jobs are derived work that the destination derives again; a job whose engine is missing never drained."""
     store = media_jobs.MediaJobStore(vault)
     jobs = []
-    for name in ("waits-for-memory.mp4", "engine-broken.mp4"):
+    for name in ("queued.mp4", "engine-broken.mp4"):
         binary = vault / "Knowledge Base" / "Evidence" / name
         binary.parent.mkdir(parents=True, exist_ok=True)
         binary.write_bytes(b"x")
         jobs.append(store.enqueue(media_jobs.MediaJob(
             binary_path=binary, sidecar_path=binary.with_name(name + ".md"), media_type="video", do_ocr=True)))
-    store.mark(jobs[0], media_jobs.BLOCKED, blocked_reason=media_jobs.MEMORY_BLOCKED)  # returns by itself
     store.mark(jobs[1], media_jobs.BLOCKED, blocked_reason=media_jobs.ENGINE_UNAVAILABLE)  # a person repairs it
     monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
 
-    assert serving_vault.refresh_drain_counts(vault) == (1, 1)
+    assert serving_vault.refresh_drain_counts(vault) == (0, NOTHING_HELD)
 
 
 def test_a_read_only_process_queues_no_media_job(vault: Path, monkeypatch) -> None:
@@ -358,11 +398,11 @@ def test_a_read_only_process_queues_no_media_job(vault: Path, monkeypatch) -> No
         media_processing.reconcile_media(vault, binary)
 
     assert refused.value.code == "VAULT_READ_ONLY"
-    assert not media_jobs.job_store_path(vault).exists() or media_jobs.drain_job_counts(vault) == (0, 0)
+    assert not media_jobs.job_store_path(vault).exists() or media_jobs.MediaJobStore(vault).counts()[media_jobs.PENDING] == 0
     monkeypatch.delenv("EVERMATTER_VAULT_READ_ONLY")  # the same file queues a job once the vault is writable
     serving_vault.reset_for_tests()
     media_processing.reconcile_all_media(vault)
-    assert media_jobs.drain_job_counts(vault)[0] == 1
+    assert media_jobs.MediaJobStore(vault).counts()[media_jobs.PENDING] == 1
 
 
 # --------------------------------------------------------------------------- a refused redeem
@@ -392,7 +432,7 @@ def test_a_refused_redeem_leaves_the_save_held_on_this_vault(vault: Path, monkey
     assert error["code"] == "VAULT_READ_ONLY"
     assert "primary" not in error
     assert "stays held on this vault" in error["message"]
-    assert serving_vault.refresh_drain_counts(vault)[1] == 1  # still held
+    assert serving_vault.refresh_drain_counts(vault)[1]["kept_saves"] == 1  # still held
     assert [state for state, _ in _intake_rows(vault)] == ["kept"]
 
 
@@ -433,7 +473,8 @@ def test_the_block_stays_within_its_bound_with_the_widest_label_and_counts(monke
     monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "\U0001F5C2" * serving_vault.LABEL_MAX_CHARACTERS)
     monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
     monkeypatch.setattr(serving_vault, "vault_id", lambda _root: PRIMARY_ID)
-    monkeypatch.setattr(serving_vault, "_cached_counts", lambda _root: (10**18 - 1, 10**18 - 1))
+    widest = 10**18 - 1
+    monkeypatch.setattr(serving_vault, "_cached_counts", lambda _root: (widest, dict.fromkeys(NOTHING_HELD, widest)))
 
     found = serving_vault.block(Path("/vault"))
 

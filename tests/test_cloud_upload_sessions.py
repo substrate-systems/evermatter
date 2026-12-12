@@ -292,21 +292,30 @@ def test_a_session_request_needs_the_upload_session_proof_for_its_id(session_cel
         assert (status, code) == (401, "UPLOAD_HANDOFF_UNAVAILABLE")
 
 
-def test_the_read_only_window_refuses_a_session_request(session_cell, monkeypatch):
+def test_the_read_only_window_refuses_the_next_part_only_to_the_sessions_own_login(session_cell, monkeypatch):
+    """Catches a read-only answer that tells another login about the session or the primary (D10, D12)."""
     key, app, _ = session_cell
-    session_id = "source-" + "ef" * 16
+    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
+    with httpx.Client(transport=_SessionGateway(key, app)) as client:
+        created = client.post(SESSIONS_URL, headers=_open_request(descriptor["token"]))
+    assert created.status_code == 201, created.text
+    path = created.headers["location"]
+    session_id = path.removeprefix(upload_sessions.SESSIONS_PATH + "/")
+    cell_secret = created.headers[upload_sessions.SECRET_HEADER].partition(":")[2]
     monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
 
     async def scenario(client):
-        response = await client.patch(
-            upload_sessions.SESSIONS_PATH + "/" + session_id,
-            headers={"tus-resumable": upload_sessions.TUS_VERSION, "upload-offset": "0",
-                     "content-type": "application/offset+octet-stream", **_session_headers(key, session_id)},
-            content=DATA)
-        return response.status_code, response.json()
+        answers = {}
+        for name, login in (("other", LOGIN_B), ("owner", LOGIN_A)):
+            response = await client.patch(path, headers={
+                **_session_headers(key, session_id, login), upload_sessions.SECRET_HEADER: cell_secret,
+                "tus-resumable": upload_sessions.TUS_VERSION, "upload-offset": "0",
+                "content-type": "application/offset+octet-stream"}, content=DATA[:1024])
+            answers[name] = (response.status_code, response.json().get("code"))
+        return answers
 
-    status, payload = _run(app, scenario)
-    assert status == 503 and payload["code"] == "VAULT_READ_ONLY"
+    answers = _run(app, scenario)
+    assert answers == {"other": (404, "UPLOAD_SESSION_NOT_FOUND"), "owner": (503, "VAULT_READ_ONLY")}, answers
 
 
 def test_attach_creates_resumes_and_commits_through_the_gateway(session_cell, tmp_path, capsys):
