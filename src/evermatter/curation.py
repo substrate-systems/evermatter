@@ -14,19 +14,27 @@ import json
 import logging
 import os
 import re
-import sqlite3
+import stat
 import threading
 import unicodedata
-import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
-from . import capabilities, context_refs, held_fs, note_types, trash_metadata, vault
+from . import (
+    capabilities,
+    context_refs,
+    held_fs,
+    note_types,
+    private_state,
+    reserved_paths,
+    trash_metadata,
+    vault,
+)
 from .collection_profiles import PLANNING_PROFILE, RECORDS_PROFILE
 from .kbdir import managed_root, managed_split
 from .vault import (
@@ -5179,41 +5187,16 @@ def _no_effect_receipt(
     }
 
 
-def _publication_owner(root: Path, invocation_id: str, *, create: bool = False) -> str | None:
-    """Bind the attempt to the local governance database without publishing a stable machine identifier."""
-    from .governance import store
-
-    # A vault can preserve its first original before the first receipt. Never initialise state on recovery.
-    try:
-        connection = store.open_connection(root) if create else store.open_readonly_connection(root)
-        if connection is None:
-            return None
-        with closing(connection):
-            key = "curation_publication_owner"
-            row = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-            if row is None and create:
-                owner = str(uuid.uuid4())
-                connection.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (key, owner))
-                connection.commit()
-            elif row is not None:
-                owner = str(uuid.UUID(row[0]))
-            else:
-                return None
-    except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError, AttributeError):
-        return None
-    return _digest([invocation_id, owner])
-
-
 def _publication_record(
-    run: str, plan_identity: str, operation: str, invocation: Mapping, binding: Mapping, *, owner: str | None
+    run: str, plan_identity: str, operation: str, invocation: Mapping, binding: Mapping, *, started: bool
 ) -> dict[str, Any]:
-    """One native preservation attempt's publication record, before its first install.
+    """One native preservation attempt's publication record, in its intent or its started form.
 
     `intent` and `started` are the two states that this record format fixes. Curation creates the
     intent before dispatch, and the vault marks it started just before the attempt's first install.
     """
     return {
-        "version": 2, "state": "intent", "owner": owner, "run_id": run, "plan_id": plan_identity,
+        "version": 2, "state": "started" if started else "intent", "run_id": run, "plan_id": plan_identity,
         "operation_id": operation, "invocation_id": invocation["invocation_id"],
         "episode_attempt": invocation["episode_attempt"], "prepared_effect_digest": _digest(binding),
     }
@@ -5247,8 +5230,8 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
     with an invocation identity, and only when every receipt of its operation is an earlier
     attempt's no-effect terminal and no commitment is found. A Records or Planning step sealed to
     the store that this thread serves proves that the store holds no transaction for its request
-    id. A native preservation step proves that its publication record still holds the exact intent
-    bytes, so the attempt never reached its first install; it never reads its output paths. Anything
+    id. Native preservation requires the exact intent and its unconsumed local marker. The check
+    never reads the output paths. Anything
     else changes nothing, so the leaf stays uncertain. Episode reconciliation then reads the terminal like any
     other receipt.
     """
@@ -5324,16 +5307,16 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
         return
     invocation = {"invocation_id": leaf["invocation_id"], "episode_attempt": attempts}
     if reason == RECOVERY_PUBLICATION_NOT_STARTED:
-        # A synced intent can outlive a publication on another host. Legacy records never bound the owner.
-        owner = _publication_owner(root, leaf["invocation_id"])
-        if owner is None:
-            return
-        intent = _publication_record(run, identity, operation, invocation, sealed, owner=owner)
+        intent = _publication_record(run, identity, operation, invocation, sealed, started=False)
         try:
             recorded = store._read_bytes(store.publication_record_path(run, leaf["invocation_id"]))
-        except CurationError:
-            return
-        if recorded != canonical_json_bytes(intent):
+            if recorded != canonical_json_bytes(intent):
+                return
+            # A restore can put an old intent back after an install. Its local marker cannot travel with it.
+            pending = store.pending_publication(intent)
+            if not stat.S_ISDIR(pending.lstat().st_mode):
+                return
+        except (CurationError, OSError):
             return
     receipt = _no_effect_receipt(
         store, run, ordinal=ordinal, step=step, operation=operation, invocation=invocation,
@@ -5342,6 +5325,9 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
     )
     writer_lease.validate_active_write_fence()
     store.create_receipt(run, ordinal, str(step["step_id"]), receipt)
+    if reason == RECOVERY_PUBLICATION_NOT_STARTED:
+        with suppress(OSError):
+            pending.rmdir()
     store.write_state(run, store.reconstruct(run))
 
 
@@ -5557,9 +5543,8 @@ def _execute_step(
     before_publication = None
     if invocation is not None and step["kind"] in PRESERVATION_STEP_KINDS:
         # A stopped attempt may retry only while this record still reads intent (see `_record_recovery_proof`).
-        owner = _publication_owner(vault_root, invocation["invocation_id"], create=True)
-        intent = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, owner=owner)
-        started = {**intent, "state": "started"}
+        intent = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, started=False)
+        started = _publication_record(run_identity, plan_identity, operation_identity, invocation, binding, started=True)
         record_path = store.create_publication_record(run_identity, intent)
         before_publication = functools.partial(store.mark_publication_started, record_path, intent, started)
     prepared_state = {
@@ -6683,10 +6668,18 @@ class CurationStore:
             raise _error("CURATION_OUTCOME_UNCERTAIN", "the move's intent record is invalid")
         return intent
 
+    def pending_publication(self, intent: Mapping[str, Any]) -> Path:
+        """One empty, local directory per unstarted attempt. Losing it only prevents an automatic retry."""
+        return private_state.store(self.vault_root, reserved_paths.CURATION_PENDING_DIRNAME) / _digest(intent)
+
     def create_publication_record(self, run_identity: str, intent: Mapping[str, Any]) -> Path:
         """Create one native attempt's publication record in its intent form; it lives as long as the run."""
         path = self.publication_record_path(run_identity, str(intent["invocation_id"]))
         self._write_json(path, dict(intent), create_only=True)
+        try:
+            self.pending_publication(intent).mkdir(mode=0o700)
+        except OSError as error:
+            raise _error("CURATION_STORE_WRITE_FAILED", "the local publication marker could not be created") from error
         return path
 
     def mark_publication_started(
@@ -6707,6 +6700,10 @@ class CurationStore:
                 post_commit_fanout=False,
                 commit_point=False,
             )
+            # Consume the marker durably before any core path can land, even if the vault record later rolls back.
+            pending = self.pending_publication(intent)
+            pending.rmdir()
+            private_state.sync_directory(pending.parent)
         except (BatchWriteError, ContentHashMismatchError, OSError, ValueError) as error:
             raise _error(
                 "CURATION_STORE_WRITE_FAILED", "the publication record could not be marked started"

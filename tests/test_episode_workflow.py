@@ -1663,8 +1663,12 @@ def _publication_record(vault: Path, leaf: dict, attempt: int) -> Path:
     return curation.CurationStore(vault).publication_record_path(leaf["run_id"], invocation)
 
 
-@pytest.mark.parametrize("kind", ["capture-source", "preserve-evidence"])
-def test_moved_core_after_partial_native_publication_stays_uncertain(vault, owner, enabled, monkeypatch, kind):
+@pytest.mark.parametrize(("kind", "restore_intent"), [
+    ("capture-source", False), ("preserve-evidence", False), ("preserve-evidence", True),
+])
+def test_moved_core_after_partial_native_publication_stays_uncertain(
+    vault, owner, enabled, monkeypatch, kind, restore_intent,
+):
     """An original that began publishing must never publish again after someone moves its installed core file."""
     from evermatter import vault as vault_writes
 
@@ -1688,13 +1692,19 @@ def test_moved_core_after_partial_native_publication_stays_uncertain(vault, owne
     elsewhere = vault / "Knowledge Base/Elsewhere" / moved.name
     elsewhere.parent.mkdir()
     os.rename(moved, elsewhere)
+    if restore_intent:
+        path = _publication_record(vault, leaf, 1)
+        started = json.loads(path.read_bytes())
+        path.write_bytes(curation.canonical_json_bytes({**started, "state": "intent"}))
     resumed = _resume_through_the_dispatcher(vault, _reviewed(vault))
 
     assert [item["leaf_id"] for item in resumed["blocked"]] == [leaf["leaf_id"]], resumed
     current = _candidate(_workflow(vault, action="candidates"), "stopped")["leaves"][0]
     assert (current["outcome"], current["attempts"]) == ("uncertain", 1)
     assert curation.CurationStore(vault).reconstruct(leaf["run_id"])["receipts"] == []
-    assert json.loads(_publication_record(vault, leaf, 1).read_bytes())["state"] == "started"
+    assert json.loads(_publication_record(vault, leaf, 1).read_bytes())["state"] == (
+        "intent" if restore_intent else "started"
+    )
     files = [path for path in vault.rglob("*") if path.is_file() and path != vault / original["path"]]
     if kind == "capture-source":
         [identity] = native["memory_ids"]
@@ -1804,10 +1814,9 @@ def test_unproven_publication_record_keeps_native_attempt_uncertain(vault, owner
     else:
         intent = json.loads(path.read_bytes())
         if record == "legacy":
-            del intent["owner"]
             intent["version"] = 1
         else:
-            intent["owner"] = "0" * 64
+            curation.CurationStore(vault).pending_publication(intent).rmdir()
         path.write_bytes(curation.canonical_json_bytes(intent))
     resumed = _resume_through_the_dispatcher(vault, _reviewed(vault))
 

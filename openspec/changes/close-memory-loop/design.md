@@ -240,9 +240,9 @@ Only a typed no-effect proof shows no authoritative publication: native Definite
 for a stopped attempt. Curation writes that proof under the held mutation boundary, and only for a store-sealed
 Records/Planning step whose serving store holds no transaction for its request id, or for a native preservation step whose publication record never started.
 Curation creates that per-attempt record as `intent` before dispatch, and the vault rewrites it to `started` in its own write before the first destination install; rollback keeps it.
-The proof reads only that record, never the step's core paths, because anyone can move a vault file.
-A synced intent can reach another host before `started`. The native step needs the same local governance instance that issued the intent.
-A legacy record has no such binding and cannot prove that publication never started.
+The proof never reads the core paths because anyone can move a vault file.
+A synced intent can reach another host before `started`. The native step needs an unconsumed local marker for that exact intent.
+Before the first install, curation removes the marker and flushes the directory. Backups exclude the marker, so restoring the intent cannot authorize a retry.
 Persist one closed distinguishable terminal in the existing curation receipt path, binding invocation,
 plan, operation, prepared effect digest and closed reason/evidence. Generic failed receipts, absent
 witnesses alone, matching bytes and mutable progress cannot prove noncommit. A late duplicate may

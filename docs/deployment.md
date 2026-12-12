@@ -928,14 +928,36 @@ fork the vault.
 2. Stop every writer, including the service on the intended owner.
 3. Back up the coordinator database, service settings, OAuth configuration, tunnel settings and routing configuration for rollback.
 4. If you use file sync, wait for the vault files to converge without conflicts.
-5. For each existing collection store, run `evermatter collections backup --vault <vault> --to <snapshot>` with that writer's state root.
-6. Keep each snapshot separately outside the vault, together with the original state roots.
-7. Preserve a separate copy of the synced replica at `_Collections/collections.sqlite` under the managed root.
-8. With the original coordinator still running, read its authenticated `GET /v1/vaults/{vault_id}/lease` response.
-9. Keep its `collection_store_head` with the snapshots.
+5. With the original coordinator running, read the authenticated `GET /v1/vaults/{vault_id}/collection-store-fence` response.
 
-**Check the committed history.** A vault that never enrolled a collection
-store can skip the store checks. An unavailable coordinator or a missing
+**Identify the store.** A vault with no enrolment and generation zero can
+skip the store checks. An active store needs the history checks below.
+An unenrolled fence with a positive generation can mean a completed reverse
+export. The lease response alone cannot confirm retirement.
+
+**Check a reverse export.**
+
+1. Read the previous coordinator's authenticated `GET /v1/vaults/{vault_id}/collection-store-fence/retired` response.
+2. Match its store ID and generation with the exported marker and the export's recorded fence.
+3. Verify that `mode.json.exported-<time>` and the replica `collections.sqlite.exported-<time>` share the export timestamp.
+4. Verify the export intent, its file verification result and the retired head against that replica.
+5. Check every exported collection against the verified files and account for any later file edits.
+6. Confirm that no active marker or local store remains on any writer.
+
+Use the previous release's [reverse export procedure](#export-the-vault-to-files-before-a-downgrade)
+to finish an incomplete export, including local retirement on other machines.
+Only a verified completed export can continue with the files alone. Keep the
+original coordinator's retired fence and the export evidence through the move.
+
+**Collect the active store history.**
+
+1. For each writer, run `evermatter collections backup --vault <vault> --to <snapshot>` with its state root.
+2. Keep each snapshot separately outside the vault, together with the original state roots.
+3. Preserve a separate copy of the synced replica at `_Collections/collections.sqlite` under the managed root.
+4. Read the previous coordinator's authenticated `GET /v1/vaults/{vault_id}/lease` response.
+5. Keep its `collection_store_head` with the snapshots.
+
+**Check the committed history.** An unavailable coordinator or a missing
 expected store, replica or head leaves the history unverified. Keep writes
 closed until the previous deployment can account for each missing source.
 
@@ -953,6 +975,11 @@ the checks there. If any identity or hash differs, or no store contains
 every head, keep writes closed. Recover the missing history under the
 previous deployment. A fresh coordinator and `adopt-local` cannot recover
 a missing transaction.
+
+For a store-mode vault, check the standing claim with `evermatter store-mode status`.
+Route reads and writes only to the state root holding that claim. A file-mode
+process can start while a replica is missing or unreadable. That start does
+not prove the files are current.
 
 An interrupted preservation from the previous release can stay uncertain.
 The service cannot infer from a synced intent whether another machine began

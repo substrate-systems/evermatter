@@ -349,7 +349,13 @@ After step 2, a backup restore is the undo for a store-mode vault. "Export to a 
 
 **Cutover evidence.** The previous coordinator and replica can hold a later head than every local backup. Before switching, the owner must contain all three sources of history. Compare each store identity and the head hash at each source's sequence. Never adopt past a missing commit.
 
-An old writer could publish before its `started` record reached another machine. The service keeps those attempts uncertain. New publication records bind the invocation to the local governance database instance. Recovery requires the same instance and the exact unstarted record. Replacing the database can leave a safe retry uncertain. This costs a manual check and avoids publishing the same original twice. The service reuses the database's instance token and adds no journal.
+A reverse export retires the coordinator fence. Check the retired head, verified export intent, paired tombstones and exported files before proceeding in file mode. An absent active head alone proves no retirement.
+
+**Interrupted preservation.** An old writer could publish before its `started` record reached another machine. A restore can put an old intent back even on the same machine. A stable machine identifier cannot prove continuity.
+
+The service creates an empty marker for the exact intent in private, machine-local state. It removes the marker and flushes its directory before installing the first destination. The vault backup excludes these markers. Neither a restored intent nor a restored governance database can recreate one. Recovery requires both the exact unstarted record and the matching local marker. Missing evidence leaves the attempt uncertain. A lost marker can cost a manual check and avoids publishing the original twice.
+
+**Read admission.** The lease grants no page read authority. A store-mode vault serves reads only through its standing claim (D1 and D8). A second state root cannot serve projected files as a follower. During cutover the operator checks every root and routes traffic only to the holder. D8 still lets a file-mode process start during a sync gap. Only a readable store marker proves the conflict to that process. Starting it does not establish that it may serve a known store-mode vault.
 
 **One machine, several state roots (ruled 2026-12-12).** Task 10.10 removes coordination across machines and nothing else. Two state roots on the owning machine that share one loopback coordinator, such as Windows and WSL (D8), stay supported, and so does a moved, copied or restored vault. The takeover machinery of `move-structured-collections-to-sqlite` is live single-machine machinery, not a record of an unsupported design: the foreign-head wait (§16 A3), instance lineage and divergence (§16 A4) and `collections adopt-local` hand a vault between those roots and check a moved vault.
 

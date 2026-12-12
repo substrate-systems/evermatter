@@ -64,12 +64,12 @@ Doctor SHALL check the lease settings and the local coordinator, and SHALL requi
 
 ### Requirement: Exactly one active writer
 
-The coordinator SHALL grant at most one unexpired writer lease for a vault at a time. Every service process on the owning machine MAY serve reads, including a process on another state root that shares the coordinator, but only the process holding the current lease SHALL execute mutations.
+The coordinator SHALL grant at most one unexpired writer lease for a vault at a time. Only the process holding the current lease SHALL execute mutations. A follower MAY serve reads only where the vault's read admission permits them. For a store-mode vault, only the state root holding the standing claim SHALL serve its pages. A second root SHALL NOT serve the Markdown projection as a follower.
 
 #### Scenario: Two processes request authority
 
 - **WHEN** two processes concurrently request the writer lease for the same vault
-- **THEN** at most one receives writer authority and the other remains a readable follower
+- **THEN** at most one receives writer authority and the other remains a follower subject to read admission
 
 #### Scenario: Independent vaults
 
