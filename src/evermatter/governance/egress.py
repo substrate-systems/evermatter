@@ -69,7 +69,9 @@ from ..collection_store.preview import (
     bound_writer,
     canonical_read,
     note_checked_hash,
+    owner_notice_paths,
     projection_decision,
+    unserved_notice_path,
 )
 from ..find_types import Hit, SemanticUnitHit
 from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split
@@ -7087,7 +7089,8 @@ def _withheld_cross_check(
     return filter_withheld_entries(vault_root, result, principal=principal, purpose=purpose,
                                    _artifact_scan_demand=_artifact_scan_demand,
                                    _current_parent_binding=_current_parent_binding,
-                                   _item_receipt=_item_receipt, _page_version_id=page_version_id)
+                                   _item_receipt=_item_receipt, _page_version_id=page_version_id,
+                                   _collection_notices=command_name in {"record_memory", "plan_memory"})
 
 
 def _scrub_tool_result(result: Any, vault_root: Path) -> tuple[Any, bool]:
@@ -7430,7 +7433,7 @@ def _postfilter(
 
     surface = current_active_surface()
     mcp = surface is not None and surface.surface == "mcp"
-    item_receipt = mcp and command_name in {"record_memory", "plan_memory"}
+    collection_command = command_name in {"record_memory", "plan_memory"}
     artifact_scan_demand = _ArtifactScanDemand()
     # Fixed phase labels, timing only: the cross-check, the artifact gate (its
     # own `egress.artifact_gate`) and the scrub.
@@ -7438,7 +7441,7 @@ def _postfilter(
         result = _withheld_cross_check(
             command_name, vault_root, result, purpose=view_purpose,
             _artifact_scan_demand=artifact_scan_demand,
-            _current_parent_binding=parent_binding, _item_receipt=item_receipt,
+            _current_parent_binding=parent_binding, _item_receipt=mcp and collection_command,
         )
     from ..collection_store import governance as canonical_governance
 
@@ -11312,6 +11315,7 @@ def filter_withheld_entries(
     _current_parent_binding: tuple[str, str] | None = None,
     _item_receipt: bool = False,
     _page_version_id: str | None = None,
+    _collection_notices: bool = False,
     on_path_unavailable: Callable[[str], None] | None = None,
 ) -> Any:
     """Drop list entries naming an item released below the floor.
@@ -11739,6 +11743,10 @@ def filter_withheld_entries(
             _current_parent_binding=_current_parent_binding,
         )
 
+    @functools.cache
+    def _notice_paths() -> frozenset[str]:
+        return owner_notice_paths(vault_root, who)
+
     def _kept_paths(entry: Any, directory: str | None = None, location=()) -> list[str] | None:
         candidates = _candidate_paths(entry, directory, location)
         if not candidates:
@@ -11849,6 +11857,17 @@ def filter_withheld_entries(
             kept = []
             for index, entry in enumerate(node):
                 child_location = (*location, index)
+                if _collection_notices and location == ("unreadable_manifests",):
+                    path = unserved_notice_path(entry)
+                    if path is not None:
+                        # Only this fixed row can use the marker in place of unreadable manifest bytes.
+                        if fail_closed or not who.resolved or _tombstoned(path):
+                            continue
+                        if path in _notice_paths():
+                            if _artifact_scan_demand is not None:
+                                _artifact_scan_demand.required = True
+                            kept.append(dict(entry))
+                            continue
                 child_candidates = _kept_paths(entry, directory, child_location)
                 if child_candidates is not None:
                     kept.append(_walk(entry, directory=directory, location=child_location,

@@ -200,8 +200,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
-        _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
-        raise _kept(error, intake_id, taken) from None
+        _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+        raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
     if not same_row:
@@ -242,8 +242,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
-            raise _kept(error, intake_id, taken) from None
+            _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+            raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
@@ -252,7 +252,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                     origin=_resend_origin(command, injected, resend_leaf))
             return reply
         # An unknown outcome, or a fault past the dispatch: only the owner settles it (decision 12).
-        _finish(vault_root, intake_id, claim, _unknown(error))
+        _finish(vault_root, intake_id, claim, _unknown(error, overrides))
         raise
     finally:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
@@ -571,16 +571,26 @@ def _uncommitted(error: Exception) -> bool:
     return write_intake_kept.commit_answer(error) is False
 
 
-def _returned(error: Exception) -> _Ending:
-    """A refusal returns the row to `kept` with that refusal: nothing was written."""
+def _returned(error: Exception, overrides: Any = None) -> _Ending:
+    """A refusal returns the row to `kept` with that refusal: nothing was written.
+
+    The refusal keeps no `overrides` of the redeem, only the mark that it sent some (`OVERRIDES_NOT_KEPT`).
+    """
     from . import cli_ops, write_intake_kept
 
     refusal = cli_ops.public_refusal(error) or {"code": "OP_ERROR"}
-    stored = {
+    stored: dict[str, Any] = {
         name: refusal[name]
         for name in ("code", "message", "remediation")
         if refusal.get(name) is not None
     }
+    if overrides:
+        # A validator's message can quote the discarded value. Only the caller's immediate reply may repeat it.
+        stored = {
+            "code": refusal.get("code") or "OP_ERROR",
+            "message": "The save was refused. Correct the input and send your overrides again.",
+            write_intake_kept.OVERRIDES_NOT_KEPT: True,
+        }
     return write_intake_kept.KEPT, str(refusal.get("code") or "OP_ERROR"), stored, None
 
 
@@ -593,12 +603,13 @@ def _wrote_nothing() -> _Ending:
     return write_intake_kept.KEPT, write_intake_settle.NOT_LANDED_CODE, reason, None
 
 
-def _unknown(error: Exception) -> _Ending:
+def _unknown(error: Exception, overrides: Any = None) -> _Ending:
     """An outcome nobody can tell: the row fails as outcome unknown and keeps its input."""
     from . import cli_ops, write_intake, write_intake_access
 
     refusal = cli_ops.public_refusal(error) or {}
-    stored = {name: refusal[name] for name in ("code", "message") if refusal.get(name) is not None}
+    fields = ("code",) if overrides else ("code", "message")
+    stored = {name: refusal[name] for name in fields if refusal.get(name) is not None}
     return (
         write_intake.FAILED,
         write_intake_access.UNKNOWN_EFFECT,
@@ -744,13 +755,14 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
         )
 
 
-def _kept(error: Exception, intake_id: str, row: _Taken) -> Exception:
-    """The refusal, marked as kept on the same row, with the redeem that sends it again."""
+def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exception:
+    """The refusal, marked as kept on the same row, with the redeem that sends it again, its overrides included."""
     from . import write_intake, write_intake_kept
 
     if not write_intake.refuses_login(error):
         write_intake_kept.mark(
-            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill
+            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
+            overrides=overrides,
         )
     return error
 

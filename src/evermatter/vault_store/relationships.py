@@ -447,51 +447,56 @@ def relanding_sources(
     )
 
 
-def _at_page(tx: Connection) -> str:
-    """The `WITH` clause that gathers the active edges at one page, from the sources that `tx` reads."""
+def _at_pages(tx: Connection) -> str:
+    """Gather active edges for a batch of paths and their stored parent references."""
     units, edges = unit_source(tx), edge_source(tx)
     return (
-        f"WITH units AS (SELECT id,anchor FROM {units} WHERE parent_path=?1 AND parent_ref IS ?3),"
+        "WITH pages(path,ref) AS (SELECT key,value FROM json_each(?1)),"
+        f" units AS (SELECT p.path,u.id,u.anchor FROM pages p CROSS JOIN {units} u"
+        " ON u.parent_path=p.path AND u.parent_ref IS p.ref),"
         " edges AS ("
-        " SELECT u.anchor,r.relation_type,r.id,r.created_revision,0 AS incoming"
+        " SELECT u.path,u.anchor,r.relation_type,r.id,r.created_revision,0 AS incoming"
         f" FROM units AS u CROSS JOIN {edges} AS r ON r.source_unit_id = u.id"
         " WHERE r.retired_revision IS NULL UNION ALL"
-        " SELECT u.anchor,r.relation_type,r.id,r.created_revision,1"
+        " SELECT u.path,u.anchor,r.relation_type,r.id,r.created_revision,1"
         f" FROM units AS u CROSS JOIN {edges} AS r ON r.target_unit_id = u.id"
         " WHERE r.retired_revision IS NULL UNION ALL"
-        " SELECT NULL,r.relation_type,r.id,r.created_revision,1"
-        f" FROM {edges} AS r WHERE r.target_page_path=?1 AND r.retired_revision IS NULL"
-        " AND (r.target_page_ref IS NULL OR r.target_page_ref=?3)"
+        " SELECT p.path,NULL,r.relation_type,r.id,r.created_revision,1"
+        f" FROM pages p CROSS JOIN {edges} AS r ON r.target_page_path=p.path"
+        " WHERE r.retired_revision IS NULL AND (r.target_page_ref IS NULL OR r.target_page_ref=p.ref)"
         ") "
     )
 
 
 def projection_groups(
-    tx: Connection, path: str, parent_ref: str | None, limit: int,
-) -> list[tuple[str | None, str, int, int]]:
-    """Count edges by local anchor, type and direction for the owner projection."""
-    return tx.execute(
-        _at_page(tx) + "SELECT anchor,relation_type,incoming,COUNT(*) FROM edges"
-        " GROUP BY anchor,relation_type,incoming"
-        " ORDER BY COUNT(*) DESC,anchor,relation_type,incoming LIMIT ?2",
-        (path, limit, context_refs.stored(parent_ref)),
-    ).fetchall()
+    tx: Connection, pages: dict[str, str | None], limit: int,
+) -> Iterator[tuple[str, str | None, str, int, int]]:
+    """Count and rank each page's groups independently of the other pages in the batch."""
+    yield from tx.execute(
+        _at_pages(tx) + ", ranked AS (SELECT path,anchor,relation_type,incoming,COUNT(*) AS n,"
+        " ROW_NUMBER() OVER (PARTITION BY path ORDER BY COUNT(*) DESC,anchor,relation_type,incoming) AS position"
+        " FROM edges GROUP BY path,anchor,relation_type,incoming)"
+        " SELECT path,anchor,relation_type,incoming,n FROM ranked WHERE position<=?2 ORDER BY path,position",
+        (json.dumps(pages), limit),
+    )
 
 
 def projection_samples(
-    tx: Connection, path: str, parent_ref: str | None, limit: int,
-) -> list[tuple[str | None, str, int, str, str | None]]:
-    """Take a bounded sample across active edges whose source or target is on the page."""
-    return tx.execute(
-        _at_page(tx) + ", sample AS (SELECT * FROM edges ORDER BY created_revision DESC,id,incoming LIMIT ?2)"
-        " SELECT sample.anchor,r.relation_type,sample.incoming,"
+    tx: Connection, pages: dict[str, str | None], limit: int,
+) -> Iterator[tuple[str, str | None, str, int, str, str | None]]:
+    """Resolve endpoints only for the most recent edges on each page."""
+    yield from tx.execute(
+        _at_pages(tx) + ", ranked AS (SELECT *,"
+        " ROW_NUMBER() OVER (PARTITION BY path ORDER BY created_revision DESC,id,incoming) AS position FROM edges)"
+        " SELECT sample.path,sample.anchor,r.relation_type,sample.incoming,"
         " CASE sample.incoming WHEN 1 THEN s.parent_path ELSE COALESCE(t.parent_path,r.target_page_path) END,"
         " CASE sample.incoming WHEN 1 THEN s.anchor ELSE t.anchor END"
-        f" FROM sample CROSS JOIN {edge_source(tx)} AS r ON r.id = sample.id"
+        f" FROM ranked sample CROSS JOIN {edge_source(tx)} AS r ON r.id = sample.id"
         f" JOIN {unit_source(tx)} AS s ON s.id = r.source_unit_id"
-        f" LEFT JOIN {unit_source(tx)} AS t ON t.id = r.target_unit_id",
-        (path, limit, context_refs.stored(parent_ref)),
-    ).fetchall()
+        f" LEFT JOIN {unit_source(tx)} AS t ON t.id = r.target_unit_id"
+        " WHERE sample.position<=?2 ORDER BY sample.path,sample.position",
+        (json.dumps(pages), limit),
+    )
 
 
 def register_identities(tx: Connection, identities: tuple[UnitIdentity, ...]) -> None:

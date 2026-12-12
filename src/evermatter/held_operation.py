@@ -146,10 +146,10 @@ def listing(vault_root: Path, limit: int | None = None) -> dict[str, Any]:
         parts = []
         if pages:
             parts.append(
-                f"{_count(pages, 'file', 'files')} changed outside Evermatter and "
-                f"{'waits' if pages == 1 else 'wait'} for a choice. "
-                f"Keep the person's file with {held.KEEP_MINE}, "
-                f"or keep Evermatter's page with {held.KEEP_STORE}."
+                f"{_count(pages, 'file', 'files')} {'needs' if pages == 1 else 'need'} a choice. "
+                "The disk version may be an outside change or an earlier save. Compare both versions. "
+                f"Where available, {held.KEEP_MINE} replaces the stored page with the disk version, "
+                f"including a deletion. {held.KEEP_STORE} restores the stored version on disk."
             )
         # One sentence for each reason, in the order the items list them.
         for reason in dict.fromkeys(blocked):

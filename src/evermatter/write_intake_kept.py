@@ -875,11 +875,35 @@ def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator
 ROW_ID_SLOT = "<the row's current id>"
 
 
-def redeem_call(ref: str, fill: str | None = None) -> dict[str, Any]:
+def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The redeem that sends a kept save again; a refused redeem's own `overrides` stay in it, as its row keeps none."""
     arguments: dict[str, Any] = {"ref": ref}
+    sent = dict(overrides or {})
     if fill is not None:
-        arguments["overrides"] = {fill: ROW_ID_SLOT}
+        sent.setdefault(fill, ROW_ID_SLOT)
+    if sent:
+        arguments["overrides"] = sent
     return {"tool": REDEEM_TOOL, "arguments": {"operation": REDEEM_OPERATION, "arguments": arguments}}
+
+
+#: The key, in a refused redeem's stored refusal and in each later reply that offers the row's redeem, that says the
+#: refused redeem sent overrides. The row keeps only this mark: a stored copy of the overrides would outlive the
+#: save's dropped input and the grace end of any link they name.
+OVERRIDES_NOT_KEPT = "overrides_not_kept"
+
+
+def overrides_not_kept_sql(table: str) -> str:
+    """SQL for the mark of the row's stored refusal (`OVERRIDES_NOT_KEPT`): 1, or NULL."""
+    return f"CASE WHEN json_valid({table}.error) THEN json_extract({table}.error, '$.{OVERRIDES_NOT_KEPT}') END"
+
+
+def overrides_not_kept(marked: Any) -> dict[str, Any]:
+    """What a reply that offers a kept row's redeem adds when its last refused redeem sent overrides."""
+    if not marked:
+        return {}
+    return {OVERRIDES_NOT_KEPT: True,
+            "next_step": "Its last redeem was refused, and the overrides that redeem sent are not kept. "
+                         "Send them again in this redeem's `overrides`."}
 
 
 def fill_sentence(fill: str) -> str:
@@ -1826,7 +1850,7 @@ def titled(leaf: Mapping[str, Any]) -> str | None:
 
 def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = None, inferred: bool = False,
          fill: str | None = None, partly: tuple[int, int] | None = None, queued: bool = False,
-         read_first: bool = False) -> None:
+         read_first: bool = False, overrides: Mapping[str, Any] | None = None) -> None:
     """Attach what was kept to the refusal, for every surface's reply (`cli_ops.public_refusal`).
 
     `unconfirmed` titles the save whose outcome nobody knows ("" names its target). Its reply leads "Not confirmed:",
@@ -1835,7 +1859,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     save that no row holds gets the step without its settlement. `fill` names the redeem override
     that the agent fills with the row's current id (`Capture.fill`). `partly` counts the stored
     files of a partly saved capture, of all its files: its reply leads "Partly saved:". `queued` marks a save that is
-    accepted and has not run: its reply says it is queued and will apply, with the queued state.
+    accepted and has not run: its reply says it is queued and will apply, with the queued state. `overrides` are those
+    of the refused redeem that this reply offers again (`redeem_call`).
     """
     from . import write_intake
 
@@ -1845,7 +1870,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         diagnostics = {"files_saved": partly[0], "files": partly[1]}
         if keeping.intake_id is not None:
             ref = write_intake.ref_for(keeping.intake_id)
-            error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+            error.kept = {"ref": ref, "redeem": redeem_call(ref, fill, overrides)}  # type: ignore[attr-defined]
             error.kept_fate = f"The other files are kept as {ref}."  # type: ignore[attr-defined]
             error.kept_diagnostics = {**diagnostics, "kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         else:
@@ -1855,7 +1880,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
             error.kept_diagnostics = {**diagnostics, "not_kept": keeping.not_kept}  # type: ignore[attr-defined]
         return
     if getattr(error, "busy_answer", False):
-        _mark_busy(error, keeping, fill)
+        _mark_busy(error, keeping, fill, overrides)
         return
     if queued and keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
@@ -1894,9 +1919,9 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         return
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill, overrides)}  # type: ignore[attr-defined]
         error.kept_fate = f"Your input is kept as {ref}."  # type: ignore[attr-defined]
-        if fill is not None:
+        if fill is not None and fill not in (overrides or {}):
             error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
@@ -1914,7 +1939,9 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]
 
 
-def _mark_busy(error: BaseException, keeping: Keeping, fill: str | None) -> None:
+def _mark_busy(
+    error: BaseException, keeping: Keeping, fill: str | None, overrides: Mapping[str, Any] | None = None,
+) -> None:
     """Mark the busy answer (`save_answer.busy_answer`): the reply resends, so it names no redeem sentence.
 
     `agent_refusal.reply` leads it with the busy sentence, and puts what was kept in the diagnostics.
@@ -1923,7 +1950,7 @@ def _mark_busy(error: BaseException, keeping: Keeping, fill: str | None) -> None
 
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill, overrides)}  # type: ignore[attr-defined]
         error.kept_fate = "Your input is kept."  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
     elif keeping.not_kept == "unavailable":

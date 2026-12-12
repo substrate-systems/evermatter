@@ -57,6 +57,7 @@ from evermatter import (
     commands,
     find,
     memory_refs,
+    published_admission,
     record_governance,
     records,
     reserved_paths,
@@ -75,6 +76,7 @@ from evermatter.collection_store import (
     custody,
     importer,
     index_migrations,
+    preview,
     replica,
     runtime,
     schema,
@@ -82,8 +84,13 @@ from evermatter.collection_store import (
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.query_indexes import folded_index
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import egress
-from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.governance import connector_boundary, egress
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    local_owner_principal,
+    owner_principal,
+    request_scope,
+)
 from evermatter.lease_coordinator import SQLiteLeaseStore
 
 OWNER = owner_principal(surface="mcp")
@@ -175,6 +182,104 @@ def test_a_withheld_selection_without_a_service_is_indistinguishable_from_missin
     refused(lambda: call(root, "record_memory", action="append", collection=CID,
                          item={"title": "Proposal"}, why="capture"), "COLLECTION_STORE_UNAVAILABLE")
     assert {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*.md")} == before
+
+
+def test_the_owners_inventory_names_a_store_collection_that_no_service_serves(tmp_path, monkeypatch):
+    """Defect: the release pass withheld every path that the store owns while no service served it, the store
+    collection's manifest included, so the owner's inventory through a tool named neither the collection nor an
+    error."""
+    from test_governance_egress import SCOPE_ID, write_scope
+
+    root = _served_vault(tmp_path, monkeypatch)
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert offline_create(root, tmp_path / "c.md", manifest_path(), why="new store collection") == 0
+        inventory = call(root, "record_memory", action="inspect")
+        with request_scope(OWNER):
+            leaf = record_governance.inventory_collections(root)
+            again = egress.postfilter("record_memory", inventory, root)  # the MCP layer's second pass
+        with request_scope(RequestPrincipal(audience_id="external-agent", surface="mcp")):
+            other = egress.postfilter("record_memory", leaf, root)
+        # The owner reaches the vault through a connector whose boundary denies one scope: first a scope that holds
+        # the collection, then one that does not.
+        limited = {}
+        for denied in (manifest_path().rsplit("/", 1)[0] + "/**", "Elsewhere/**"):
+            write_scope(root, paths=denied)
+            with request_scope(local_owner_principal(surface="mcp")), monkeypatch.context() as boundary:
+                boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+                    revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
+                ))
+                found = record_governance.inventory_collections(root)
+                limited[denied] = egress.postfilter("record_memory", found, root)["unreadable_manifests"]
+
+    assert [(row["path"], row["error_code"]) for row in inventory["unreadable_manifests"]] == [
+        (manifest_path(), "COLLECTION_STORE_UNAVAILABLE")]
+    assert again == inventory
+    # Anyone else hears that the collection is absent, and so does the owner whose boundary leaves it out; the owner
+    # whose boundary holds it still hears that no service serves it.
+    assert other["unreadable_manifests"] == []
+    assert list(limited.values()) == [[], inventory["unreadable_manifests"]]
+
+
+def test_an_unserved_notice_cannot_restore_a_tombstone_or_escape_a_blocked_policy(tmp_path, monkeypatch):
+    from test_governance_egress import write_rule, write_scope
+
+    from evermatter.governance import lifecycle, policy
+
+    root = _served_vault(tmp_path, monkeypatch)
+    with coordinator(tmp_path / "coordinator.sqlite"), request_scope(OWNER):
+        assert offline_create(root, tmp_path / "c.md", manifest_path(), why="new store collection") == 0
+        sent = record_governance.inventory_collections(root)
+        assert egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+        with monkeypatch.context() as deleted:
+            deleted.setattr(lifecycle, "tombstoned_paths", lambda _: frozenset({manifest_path()}))
+            assert not egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+
+        write_scope(root, paths="**")
+        write_rule(root, ceiling=99)
+        assert policy.load(root).blocked
+        assert not egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+
+
+def test_an_unserved_collection_notice_scrubs_its_manifest_path(tmp_path, monkeypatch):
+    from test_governance_postfilter import AWS_KEY
+
+    from evermatter.governance import scrubber
+
+    root = _served_vault(tmp_path, monkeypatch)
+    path = manifest_path().replace("/Work/", f"/{AWS_KEY}/")
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert offline_create(root, tmp_path / "c.md", path, why="new store collection") == 0
+        inventory = call(root, "record_memory", action="inspect")
+
+    assert AWS_KEY not in str(inventory)
+    assert scrubber.NOTICE in inventory["unreadable_manifests"][0]["path"]
+
+
+@pytest.mark.parametrize(("boundary_holds_the_page", "told"), [(False, False), (True, True)])
+def test_the_owner_hears_that_the_store_withheld_a_page_inside_its_connector_boundary(
+    tmp_path, monkeypatch, boundary_holds_the_page, told,
+):
+    """Defect: an owner whose connector boundary denied any scope never heard that the store refused a command and
+    withheld its pages, also when the command named a page inside the boundary, so the page read as missing."""
+    from test_governance_egress import SCOPE_ID, write_scope
+
+    root = _served_vault(tmp_path, monkeypatch)
+    page = manifest_path().rsplit("/", 1)[0] + "/Entries/entry.md"
+    write_scope(root, paths="Elsewhere/**" if boundary_holds_the_page else manifest_path().rsplit("/", 1)[0] + "/**")
+    with (request_scope(local_owner_principal(surface="mcp")), published_admission.deciding([page, "Notes/Visible.md"]),
+          monkeypatch.context() as boundary):
+        boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
+        ))
+        class Offline:
+            @staticmethod
+            def read_beside(*_args, **_kwargs):
+                raise CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", "the store refused")
+
+        boundary.setattr(runtime, "projection_route", lambda _root, path: Offline if path == page else None)
+        assert preview.presentation_label(root, page) == (True, None)
+
+        assert preview.pages_unavailable(root) is told
 
 
 def test_public_progress_review_compares_file_intent_with_canonical_outcomes(service):
