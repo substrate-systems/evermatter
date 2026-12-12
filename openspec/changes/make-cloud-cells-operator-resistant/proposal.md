@@ -48,7 +48,7 @@ Strict end-to-end encryption does not fit, because the product is server-side se
 - **Terraform:** one B2 bucket with Object Lock in compliance mode.
 - **Admin credential custody:** presence-gated encryption of the provider, datastore, snapshot, Terraform, escrow and registry credentials.
 - **Control plane (separate repository):** the tenant unlock flow with PRF passkeys, the unlock password, the recovery and contact codes and the unwrap ceremony; the tested and deny lists; the secret-less re-key notices; the content-free lock emails; the tenant access log view; and the privacy copy.
-- **Sign-in (separate repository):** account recovery by the recovery or contact code together with the account's email, which revokes every passkey, removes any TOTP and ends every session; optional TOTP enrolment and its check on unlock; as `cloud-cell-key-custody` requires.
+- **Sign-in (separate repository):** account recovery by the recovery or contact code together with the account's email, which revokes every passkey, removes any TOTP and ends every session; optional TOTP enrolment and its check on unlock; under the tenant lock, Home's sign-in factor changes need the unwrap ceremony; as `cloud-cell-key-custody` requires.
 - **Other changes:**
   - `add-cloud-media-store` wraps its media key bundle under the backup master key. This change re-roots that bundle under the cell root key.
   - `move-cloud-cells-to-local-storage` encrypts at the node level and lists per-tenant keys as a non-goal. Its cutover must add a per-volume LUKS2 layer first.
