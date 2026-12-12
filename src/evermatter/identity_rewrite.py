@@ -38,6 +38,7 @@ ROLLBACK_MODE = "rollback-identity"
 RECORD_FILE = "identity-rewrite.jsonl"
 
 _CLOUD_OPERATOR_WRITE: ContextVar[bool] = ContextVar("cloud_operator_identity_rewrite", default=False)
+CLOUD_OPERATOR_SURFACE = "cloud-identity-operator"
 
 
 @contextmanager
@@ -405,7 +406,7 @@ def _on_cloud() -> bool:
     return cloud_cell.cloud_mode_enabled() or cloud_cell.hosted_mode_enabled()
 
 
-def _require_operator_start() -> None:
+def require_operator_start() -> None:
     # Design D3 and task 3.4: on Cloud the operator runs the rewrite, one cell at a time after a
     # notice to its users. Only the serving process's break-glass control wraps the job leaf.
     if _on_cloud() and not _CLOUD_OPERATOR_WRITE.get():
@@ -426,7 +427,7 @@ def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | Non
     """
     direction = _ROLLBACK if mode == ROLLBACK_MODE else _REWRITE
     if direction is _REWRITE and not dry_run:
-        _require_operator_start()
+        require_operator_start()
     root = Path(vault_root).resolve()
     maintenance_jobs.checkpoint("planning")
     record = _Record(root)

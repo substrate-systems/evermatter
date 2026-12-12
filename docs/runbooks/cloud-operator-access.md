@@ -425,11 +425,11 @@ Run this procedure after the Cloud host move, during the approved window for one
 1. Send the approved maintenance notice to this cell’s users. Confirm the notice names the identity field and the window.
 2. Open break-glass for this cell. Confirm the currently serving pod is healthy and serves writes.
 3. In the serving container, run `python -m evermatter.cloud_identity_operator <cell-id> preview rewrite-identity`. Retain the run ID.
-4. Run `python -m evermatter.cloud_identity_operator <cell-id> status <run-id>`. Confirm that the preview completed. Check the planned and skipped totals.
-5. Run `python -m evermatter.cloud_identity_operator <cell-id> start <run-id> --why "approved identity rename"`. Retain the write run ID.
-6. Read the write run’s status. Expect `completed`, zero unknown outcomes, and a healthy serving pod before advancing.
+4. Run `python -m evermatter.cloud_identity_operator <cell-id> status <run-id>`. Check the completed preview's mode and its planned and skipped totals.
+5. Run `python -m evermatter.cloud_identity_operator <cell-id> start rewrite-identity <run-id> --why "approved identity rename"`. Retain the write run ID.
+6. Read the write run’s status. Expect `completed`, no skipped changes or unknown outcomes, and a healthy serving pod before advancing.
 
-If the plan is stale, take a fresh preview and check it before starting again. If the run failed or stopped, keep its receipt and check the cell before you retry. If the operator authorises rollback, use `preview rollback-identity` followed by the same status and start steps.
+If the start reply is lost, repeat the same start command to recover its receipt. If the plan is stale or pages were skipped, take a fresh preview and check it before starting again. If the run failed or stopped, keep its receipt and check the cell before you retry. If the operator authorises rollback, use `rollback-identity` for both the preview and start.
 
 ## Find break-glass use in the audit log
 

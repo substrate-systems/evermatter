@@ -20,7 +20,7 @@ from .governance import principal
 # Linux abstract sockets belong to the pod's network namespace and leave no file after a restart.
 _LIMIT = 4096
 _TIMEOUT = 5
-_SURFACE = "cloud-identity-operator"
+_SURFACE = identity_rewrite.CLOUD_OPERATOR_SURFACE
 _PEER_CREDENTIALS = struct.Struct("3i")
 _MODES = (identity_rewrite.REWRITE_MODE, identity_rewrite.ROLLBACK_MODE)
 
@@ -77,7 +77,7 @@ class IdentityRewriteControl:
                 raise OpError("NOT_FOUND", "No operator identity rewrite has this run ID.")
             if operation == "status":
                 result = {key: view[key] for key in (
-                    "run_id", "state", "progress", "error_code", "planned", "committed", "skipped_changed",
+                    "run_id", "mode", "preview", "state", "progress", "error_code", "planned", "committed", "skipped_changed",
                     "outcome_unknown",
                 )}
                 report = view.get("receipt", {}).get("result") or {}
@@ -93,14 +93,17 @@ class IdentityRewriteControl:
                 raise OpError("CLOUD_CELL_READ_ONLY", "Wait until the cell serves writes.")
             if not view["preview"] or view["state"] != maintenance_jobs.COMPLETED:
                 raise OpError("MAINTENANCE_PLAN_REQUIRED", "Use the run ID of a completed preview.")
+            if request.get("mode") != view["mode"]:
+                raise OpError("MAINTENANCE_MODE_MISMATCH", "Name the mode shown in the reviewed preview.")
             why = request.get("why")
             if not isinstance(why, str) or not why.strip():
                 raise ValueError("a start needs a reason")
             return self._start(
-                view["mode"], dry_run=False, plan_id=view["receipt"]["result"]["plan_id"], why=why.strip(),
+                view["mode"], dry_run=False, preview_run_id=run_id,
+                plan_id=view["receipt"]["result"]["plan_id"], why=why.strip(),
             )
 
-    def _start(self, mode: str, *, dry_run: bool, **arguments: Any) -> dict[str, Any]:
+    def _start(self, mode: str, *, dry_run: bool, preview_run_id: str | None = None, **arguments: Any) -> dict[str, Any]:
         from . import capabilities, commands
 
         command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "maintain_memory")
@@ -110,11 +113,12 @@ class IdentityRewriteControl:
                 return command.leaf(*args, **kwargs)
 
         descriptor = capabilities.ActiveSurfaceDescriptor(_SURFACE, "full", True, (command.name,))
-        with capabilities.active_surface(descriptor):
+        with capabilities.active_surface(descriptor), identity_rewrite.cloud_operator_write():
             start = maintenance_jobs.start_leaf(
                 replace(command, leaf=leaf) if mode == identity_rewrite.REWRITE_MODE and not dry_run else command,
                 (self._vault_root,),
                 {"mode": mode, "dry_run": dry_run, **arguments},
+                preview_run_id=preview_run_id,
             )
             handle = start()
         return {key: handle[key] for key in ("run_id", "state", "started")}
@@ -142,16 +146,23 @@ def main() -> None:
     operations.add_parser("preview").add_argument("mode", choices=_MODES)
     operations.add_parser("status").add_argument("run_id")
     start = operations.add_parser("start")
+    start.add_argument("mode", choices=_MODES)
     start.add_argument("run_id", help="the completed preview's run ID")
     start.add_argument("--why", required=True)
     arguments = vars(parser.parse_args())
     request = json.dumps(arguments).encode() + b"\n"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(_TIMEOUT)
-        peer.connect(_address(arguments["cell_id"]))
-        peer.sendall(request)
-        with peer.makefile("rb") as reply:
-            result = json.loads(reply.readline(_LIMIT))
+        try:
+            peer.connect(_address(arguments["cell_id"]))
+        except OSError:
+            raise SystemExit("The control is unavailable. Check that you are in the serving cell container.") from None
+        try:
+            peer.sendall(request)
+            with peer.makefile("rb") as reply:
+                result = json.loads(reply.readline(_LIMIT))
+        except (OSError, ValueError):
+            raise SystemExit("No control reply arrived. Repeat the same command to recover the outcome.") from None
     print(json.dumps(result))
     if "error" in result:
         raise SystemExit(1)
