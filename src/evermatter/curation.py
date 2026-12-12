@@ -6683,10 +6683,11 @@ class CurationStore:
         root = root.resolve()
         vault_root = self.vault_root.resolve()
         state_root = state_paths.state_store_root().resolve()
-        if root.is_relative_to(vault_root) or root.is_relative_to(state_root):
-            raise ValueError("the temporary directory must be outside the vault and state root")
+        directory = vault._private_lock_directory(parent=root)
+        if directory.is_relative_to(vault_root) or directory.is_relative_to(state_root):
+            raise ValueError("the lock directory must be outside the vault and state root")
         key = _digest([str(vault_root), str(state_root), intent])
-        return vault._private_lock_directory(parent=root) / f"{key}.unstarted"
+        return directory / f"{key}.unstarted"
 
     def create_publication_record(self, run_identity: str, intent: Mapping[str, Any]) -> Path:
         """Create one native attempt's publication record in its intent form; it lives as long as the run."""
