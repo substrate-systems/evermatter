@@ -35,8 +35,9 @@ REPLY = "Pushed the reconciliation fix for the depot ledger and confirmed that e
 class _Service:
     """A loopback stand-in for the REST door: answers scripted packets and records each request's headers and body."""
 
-    def __init__(self, packets: list[dict]) -> None:
+    def __init__(self, packets: list[dict | None]) -> None:
         self.packets = list(packets)
+        self.release = threading.Event()
         self.requests: list[dict] = []
         service = self
 
@@ -48,7 +49,11 @@ class _Service:
                     self.send_response(409)
                     self.end_headers()
                     return
-                payload = json.dumps({"success": True, "data": service.packets.pop(0)}).encode()
+                packet = service.packets.pop(0)
+                if packet is None:
+                    service.release.wait(10)
+                    return
+                payload = json.dumps({"success": True, "data": packet}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
@@ -66,6 +71,7 @@ class _Service:
         return self
 
     def __exit__(self, *exc) -> bool:
+        self.release.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
@@ -204,6 +210,27 @@ def test_a_failed_fetch_leaves_the_stored_level_in_force(tmp_path):
     assert _both_levels(env) == ("maximal", "maximal")
 
 
+@pytest.mark.parametrize("compact", [True, False], ids=["recovery", "older service"])
+def test_slow_session_recovers_the_choice_then_resumes_full_fetches(tmp_path, compact):
+    recovery = _carried("light", hook_cadence_only=True) if compact else _carried("light", continuity="renewed")
+    with _Service([{"continuity": "held"}, None, recovery, None, _carried("balanced")]) as service:
+        env = _env(tmp_path, service.port)
+        _prompt(env)
+        _prompt(env)
+        assert _stored(tmp_path) is None
+        assert _prompt(env)
+        assert _both_levels(env) == ("light", "light")
+        _prompt(env)
+        _prompt(env)
+
+    header = hook_cadence_carrier.ONLY_HEADER
+    assert [r["headers"].get(header) for r in service.requests] == [None, None, "1", None, None]
+    assert service.requests[3]["body"]["continuity"] == ("held" if compact else "renewed")
+    assert _both_levels(env) == ("balanced", "balanced")
+    log = (tmp_path / "state" / "evermatter-retrieve-nudge.log").read_text()
+    assert ("session=cadence" in log) == compact
+
+
 def test_a_saved_off_still_asks_the_service_so_a_later_change_arrives(tmp_path):
     """The failure: `off` stops the hook asking, so turning involvement back up never reaches it."""
     with _Service([_carried("off"), _carried("light", continuity="TOKEN-AT-OFF")]) as service:
@@ -220,6 +247,7 @@ def test_a_saved_off_still_asks_the_service_so_a_later_change_arrives(tmp_path):
 
     assert injected == ""
     assert len(service.requests) == 2
+    assert service.requests[1]["headers"][hook_cadence_carrier.ONLY_HEADER] == "1"
     assert _both_levels(env) == ("light", "light")
     # The off-path fetch must not mark anything as shown that the agent never saw.
     assert not checkpoint.activation_token_path(tmp_path / "state", "claude", SESSION).exists()
