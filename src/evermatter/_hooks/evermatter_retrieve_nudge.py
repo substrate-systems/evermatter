@@ -3145,28 +3145,33 @@ def _agenda_row_text(row: dict) -> str:
     return f"{title}{place}" + (f" ({facts})" if facts else "") + (f" [{row['id']}]" if row.get("id") else "")
 
 
-def _agenda_lines(block: object) -> tuple[list[str], int]:
-    """The owner's dated agenda, counts first and then one whole line per item, and the items no line shows.
-
-    An agenda the server could not read leads with why, so a missing agenda is never read as an empty day. The
-    block's own part names are its closed shape: a part in the order below renders its items, any other key is not
-    an item list.
-    """
-    if not isinstance(block, dict):
-        return [], 0
+def _agenda_heading(block: dict, *, compact: bool = False) -> str:
     if block.get("available") is False:
-        return [_packet_line("agenda (unavailable)", str(block.get("reason") or "it could not be read"), "")], 0
+        if compact:
+            return "- agenda: unavailable."
+        return _packet_line("agenda (unavailable)", str(block.get("reason") or "it could not be read"), "")
     counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
     tally = ", ".join(f"{counts[part]} {part.replace('_', ' ')}" for part in (*_AGENDA_PARTS, _AGENDA_ENDED)
                       if counts.get(part))
     unchecked = block["unchecked"] if isinstance(block.get("unchecked"), dict) else {}
-    checked = "; ".join(
-        f"{name.replace('_', ' ')} {', '.join(map(str, found)) if isinstance(found, list) else found}"
-        for name, found in unchecked.items())
-    day = str(block.get("day") or "")
-    head = (f"{day}: " if day else "") + (tally or "nothing dated, waiting or overdue") + (
+
+    def detail(found: list | int) -> str | int:
+        if isinstance(found, list):
+            return len(found) if compact else ", ".join(map(str, found))
+        return found
+
+    checked = "; ".join(f"{name.replace('_', ' ')} {detail(found)}" for name, found in unchecked.items())
+    day = str(block.get("day") or "") if not compact else ""
+    head = (f"{day}: " if day else "") + (tally or "no dated, waiting or overdue items found") + (
         f". Not fully checked: {checked}" if checked else "")
-    lines = [_packet_line("agenda", head, "")]
+    return _packet_line("agenda", head, "")
+
+
+def _agenda_lines(block: dict) -> tuple[list[str], int]:
+    """The agenda heading, each item on its own line, and the number of items the server did not include."""
+    lines = [_agenda_heading(block)]
+    if block.get("available") is False:
+        return lines, 0
     for part in _AGENDA_PARTS:
         for row in block.get(part) or ():
             if isinstance(row, dict):
@@ -3187,9 +3192,18 @@ def _format_agenda_block(block: object, max_chars: int) -> str:
     if not isinstance(block, dict):
         return ""  # no agenda in the packet: a caller that is not the owner, or an older service
     lines, unlisted = _agenda_lines(block)
-    return _cut_whole_lines(
-        lines, unlisted, max_chars, leading=1,
-        none_shown=lambda items: f"- agenda: {items} dated {'item' if items == 1 else 'items'} not shown." if items else "")
+
+    def no_rows_shown(items: int) -> str:
+        heading = _agenda_heading(block, compact=True)
+        if items:
+            heading += f". {items} dated {'item' if items == 1 else 'items'} not shown."
+        if len(heading) <= max_chars:
+            return heading
+        if block.get("unchecked"):
+            return "- agenda: check incomplete."
+        return "- agenda: details did not fit."
+
+    return _cut_whole_lines(lines, unlisted, max_chars, leading=1, none_shown=no_rows_shown)
 
 
 def _record_row_text(row: dict) -> str:

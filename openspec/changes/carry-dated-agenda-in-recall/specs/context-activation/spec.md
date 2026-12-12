@@ -68,6 +68,14 @@ keeps its collections in files has no date index and SHALL get no block; a store
 SHALL get an unavailable one. It SHALL never present an unknown as an
 empty list.
 
+#### Scenario: Some collections live in files
+- **WHEN** a store vault also holds a file-backed plan or a file-backed Records collection that declares `dated`
+- **THEN** the agenda names the file collections as unchecked and excludes them from its counts
+
+#### Scenario: The Planning status registry could not be read
+- **WHEN** the Planning status registry is unavailable
+- **THEN** the agenda names the affected plans as unchecked and excludes their rows from its counts
+
 #### Scenario: A day with nothing dated
 - **WHEN** nothing is dated for the day and nothing is waiting or overdue
 - **THEN** the agenda says so plainly, still names what it could not check, and invents nothing
@@ -90,6 +98,7 @@ unchecked MAY exceed the cap, so the block never vanishes for lack of room.
 ### Requirement: The agenda is read first
 The agenda block SHALL follow `positions` and precede every other block. `user_summary` SHALL carry one line of
 the agenda's counts. The compact reply SHALL keep the agenda, including its warming and unavailable states.
+If collection names do not fit the hook's ceiling, the hook SHALL keep the unchecked state in a shorter heading.
 
 #### Scenario: Order and summary
 - **WHEN** a recall carries positions, an agenda and a map

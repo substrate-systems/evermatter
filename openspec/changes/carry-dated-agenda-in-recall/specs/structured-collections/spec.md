@@ -31,13 +31,17 @@ one of them.
 - **THEN** the manifest is refused with a message that names `called-off` and the choices
 
 ### Requirement: Plans have a date default and Records opt in
-A Planning collection whose schema has `window_start`, and whose manifest declares no `dated`, SHALL be read as
-declaring `starts: window_start`, and `ends: window_end` when the schema has it. A Records collection without
+A Planning collection with `window_start` and no declared `starts` or `ends` SHALL use `window_start` for its start.
+It SHALL use `window_end` for its end when present and retain any declared `due`. A Records collection without
 `dated` SHALL contribute no dated rows.
 
 #### Scenario: A plan gets the window default
 - **WHEN** a Planning collection's schema has `window_start` and `window_end` and its manifest declares no `dated`
 - **THEN** its items are indexed with those fields as start and end
+
+#### Scenario: A due declaration leaves the default window intact
+- **WHEN** a Planning manifest declares only `due` and the schema has window fields
+- **THEN** the agenda reads the default window and the declared deadline
 
 #### Scenario: A plan with a start only
 - **WHEN** a Planning collection's schema has `window_start` and no `window_end`

@@ -37,7 +37,7 @@ def cause_text(cause: str) -> str:
 
 
 def effective(manifest) -> collections.DatedDeclaration | None:
-    """The declaration a collection is indexed by: its own `dated`, else a plan's window default, else None.
+    """Index a plan's default window when its declaration gives no window roles.
 
     A Planning row's status always rides along, so a plan that declares only `due` still lists its waiting
     items. Nothing here names a Records field: its declaration does.
@@ -48,12 +48,12 @@ def effective(manifest) -> collections.DatedDeclaration | None:
         return manifest.dated
     from .. import planning
 
-    declared = manifest.dated or planning.default_dated(manifest.schema)
-    if declared is None:
-        # A plan with no window and no declaration still has statuses worth listing.
-        declared = collections.DatedDeclaration()
+    declared = manifest.dated or collections.DatedDeclaration()
+    window = declared
+    if declared.starts is None and declared.ends is None:
+        window = planning.default_dated(manifest.schema) or declared
     return collections.DatedDeclaration(
-        declared.starts, declared.ends, declared.due, planning.STATUS_FIELD, (), planning.TITLE_FIELD
+        window.starts, window.ends, declared.due, planning.STATUS_FIELD, (), planning.TITLE_FIELD
     )
 
 
@@ -186,7 +186,7 @@ def revise(conn, current, proposed) -> None:
     new = effective(proposed)
     if new is None:
         conn.execute("DELETE FROM item_date_state WHERE collection_id=?", (cid,))
-        conn.execute("DELETE FROM item_dates WHERE collection_id=?", (cid,))
+        _clear_entries(conn, proposed)
         return
     if current is None:
         conn.execute(
@@ -197,8 +197,14 @@ def revise(conn, current, proposed) -> None:
         if _state(conn, cid) is None:
             _warm(conn, cid, DECLARATION)
         return
-    conn.execute("DELETE FROM item_dates WHERE collection_id=?", (cid,))
+    _clear_entries(conn, proposed)
     _warm(conn, cid, DECLARATION)
+
+
+def _clear_entries(conn, manifest) -> None:
+    # The family and collection identify a range on the date indexes, even for an undated collection.
+    conn.execute("DELETE FROM item_dates WHERE family=? AND collection_id=?",
+                 (family(manifest), manifest.collection_id))
 
 
 def _warm(conn, collection_id: str, cause: str) -> None:
@@ -218,7 +224,7 @@ def backfill(conn, manifest, *, limit: int = 128) -> bool:
     cid = manifest.collection_id
     if declaration is None:
         conn.execute("DELETE FROM item_date_state WHERE collection_id=?", (cid,))
-        conn.execute("DELETE FROM item_dates WHERE collection_id=?", (cid,))
+        _clear_entries(conn, manifest)
         return False
     state = _state(conn, cid)
     if state is None:

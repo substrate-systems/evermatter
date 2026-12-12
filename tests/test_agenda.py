@@ -123,6 +123,64 @@ def test_an_end_with_no_start_is_a_due_date_the_week_before_on_its_day_and_after
     assert block["counts"]["ended_open"] == 0 and "Book the venue" not in str(block)
 
 
+def test_a_due_declaration_keeps_the_planning_window_default(vault):
+    root, writer = vault
+    declaration = dated_plan().replace(
+        "{starts: window_start, ends: window_end, due: deadline}", "{due: deadline}"
+    )
+    writer.revise_collection(CID, manifest_text=declaration, why="declare deadlines",
+                             **writer.inspect_collection(CID)["lifecycle_guards"])
+    plan(writer, 1, "Book a trainer", window_start="2026-12-11", window_end="2026-12-11")
+    plan(writer, 2, "File the return", deadline="2026-12-09")
+
+    block = agenda.prepare(root, 6000)
+
+    assert titles(block, "today") == ["Book a trainer"]
+    assert titles(block, "overdue") == ["File the return"]
+
+
+def test_an_unreadable_planning_registry_cannot_reopen_a_settled_item(vault):
+    from evermatter.planning_values import registry_path
+
+    root, writer = vault
+    overlay = registry_path(root)
+    overlay.write_text("schema_version: 1\nentries:\n  status.waiting: {attributes: {class: done}}\n", encoding="utf-8")
+    plan(writer, 1, "Await the quote", status="waiting", kind="outcome", commitment="committed",
+         window_start="2026-12-11")
+    assert agenda.prepare(root, 6000)["counts"]["today"] == 0
+    overlay.write_text("entries: [", encoding="utf-8")
+    visit(writer, 2, "Dentist", "2026-12-11T12:00:00Z")
+
+    block = agenda.prepare(root, 6000)
+
+    assert titles(block, "today") == ["Dentist"]
+    assert block["counts"]["waiting"] == 0 and not block.get("plans")
+    assert any("could not read plan statuses" in text for text in block["unchecked"]["unavailable"])
+
+
+def test_a_mixed_vault_names_the_file_plan_it_cannot_check(vault):
+    from test_planning_mutation import _manifest
+
+    from evermatter import planning
+    from evermatter.plan_memory import plan_memory
+
+    root, _ = vault
+    path = "Knowledge Base/Planning/Trips/_collection.md"
+    manifest = _manifest().replace("title: Planning work", "title: Trips").replace(
+        "    area:\n      type: string\n", "    area:\n      type: string\n    window_start: {type: date}\n"
+    )
+    planning.create_collection(root, path, manifest, why="make a file plan")
+
+    plan_memory(root, "add", collection=path, item={"title": "Book a trainer", "window_start": "2026-12-11"},
+                why="capture the visit")
+    assert plan_memory(root, "query", collection=path)["rows"][0]["title"] == "Book a trainer"
+
+    block = agenda.prepare(root, 6000)
+
+    assert "Trips (kept in files)" in block["unchecked"]["unavailable"]
+    assert "Trips" not in block.get("plans", [])
+
+
 def test_a_start_with_no_end_is_on_its_day_and_never_ended(vault):
     """Ending a start-only item on its start day would ask the owner, every day after, whether it happened."""
     root, writer = vault
@@ -269,7 +327,7 @@ def test_an_owner_whose_connector_has_a_ceiling_is_told_the_agenda_is_unavailabl
 
     root, writer = vault
     plan(writer, 1, "Paint the fence", window_start="2026-12-11")
-    monkeypatch.setattr(connector_boundary, "unrestricted", lambda *_: False)
+    monkeypatch.setattr(connector_boundary, "unrestricted", lambda *_, **__: False)
     packet = recall(root, turn="What do I have on today?", max_chars=6000)
     assert packet["agenda"]["available"] is False and "ceiling" in packet["agenda"]["reason"]
     assert "today" not in packet["agenda"] and "Paint the fence" not in str(packet)
@@ -302,6 +360,16 @@ def test_the_hook_says_when_the_agenda_could_not_be_read():
 
     text = hook._format_agenda_block({"available": False, "reason": "The access boundary could not be read."}, 400)
     assert "agenda (unavailable)" in text and "access boundary could not be read" in text
+
+
+def test_the_hook_keeps_warming_visible_when_collection_names_do_not_fit():
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+
+    names = ["A long collection name " * 24]
+    text = hook._format_agenda_block({"counts": {"today": 0}, "unchecked": {"warming": names}}, 400)
+
+    assert "Not fully checked" in text and "warming 1" in text
+    assert names[0] not in text
 
 
 def test_the_hook_renders_the_agenda_when_the_packet_abstained():

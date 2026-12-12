@@ -2858,15 +2858,18 @@ def visible_collection_titles(
     return titles, unserved
 
 
-def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
-    """The `(title, manifest_path, collection_id)` of each visible file collection of this profile.
-
-    It is the file half of `visible_collection_titles`, for a caller that already holds the ownership
-    proof and has read the store's own collections: no store collection is read again.
-    """
+def visible_file_manifests(vault_root: Path, proof):
+    """Read visible file declarations and report unreadable ones without opening any rows."""
     root = Path(vault_root)
+    unreadable: list[collections.UnreadableManifest] = []
     with authorization_pass(root):
-        manifests = collections.discover_file_manifests(root, proof, lambda path: _authorize(root, path), [])
+        manifests = collections.discover_file_manifests(root, proof, lambda path: _authorize(root, path), unreadable)
+    return manifests, unreadable
+
+
+def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
+    """The `(title, manifest_path, collection_id)` of each visible file collection of this profile."""
+    manifests, _ = visible_file_manifests(vault_root, proof)
     return tuple((manifest.title, manifest.path, manifest.collection_id) for manifest in manifests
                  if manifest.semantic_profile == semantic_profile)
 

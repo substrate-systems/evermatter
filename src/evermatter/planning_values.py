@@ -295,14 +295,14 @@ class PlanningValues:
     def status_values(self, *, planning_class: str | None = None, awaits: bool | None = None) -> tuple[str, ...]:
         """The registered status values, narrowed by their `class` and `awaits` attributes.
 
-        Callers that select rows by state pass these as a list, so no caller names a status. A value the
-        vault's definitions make unavailable is absent, never guessed.
+        An unavailable overlay can override a shipped status, so no status class is safe to infer.
         """
         entries: Mapping[str, registry.Entry] = _pack()
         if self.root is not None:
             snapshot = self._overlay()
-            if snapshot is not None:
-                entries = snapshot.entries
+            if snapshot is None:
+                raise Unavailable("status")
+            entries = snapshot.entries
         return tuple(
             key.removeprefix("status.")
             for key, entry in entries.items()
