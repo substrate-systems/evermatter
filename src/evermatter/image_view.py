@@ -61,11 +61,18 @@ _JPEG_QUALITY = 85
 _SHRINK_ATTEMPTS = 4
 # A larger original is read into memory to decode; past this, the person downloads it instead.
 MAX_ORIGINAL_BYTES = 128 * 1024 * 1024
-# Decoded pixels, after JPEG's reduced-scale decode. 50 MP covers 48 MP phone HEIF photos; at
-# "original" one such image peaks at about 0.6 GB in the serving process while it is turned,
-# converted and encoded. A 50 MP camera JPEG asked for at a smaller size decodes at a quarter
-# scale, and a 13,000 px PNG is refused.
-MAX_DECODE_PIXELS = 50_000_000
+# Decoded pixels, after JPEG's reduced-scale decode, for a view of a whole image: 50 mebipixels, which cover
+# the 8192 x 6144 sensors that cameras call 50 MP and 48 MP phone HEIF photos. A whole image is turned,
+# converted and encoded after the decode, so it holds several full-size copies at once, and the decode child's
+# memory budget (`media_brakes.IMAGES_VMDATA_MIB`) bounds this ceiling. A larger JPEG asked for at a smaller
+# size decodes at a reduced scale, and a 13,000 px PNG is refused.
+MAX_DECODE_PIXELS = 50 * 2**20
+# The same ceiling for a region of an image. A region is cut out of the decoded pixels before anything
+# else copies them, so the decode alone sets its peak: three bytes a pixel. Pillow's own
+# decompression-bomb limit (its documented bound on one decode) is the ceiling, so a region of any
+# camera original under it can be read at the original's resolution. A camera raw is refused at the
+# whole-image ceiling before it is demosaiced (`image_codecs.open_image`), because that costs more than a decode.
+MAX_REGION_DECODE_PIXELS = 89_478_485
 # One decode at a time bounds the memory that concurrent image reads can take. On Cloud it
 # serialises the decode children a cell runs.
 _DECODE = threading.Lock()
@@ -217,6 +224,32 @@ def _rgb(image):
     return image if image.mode == "RGB" else image.convert("RGB")
 
 
+# What turns a stored image upright, by EXIF orientation: the table Pillow's `exif_transpose` uses.
+_UPRIGHT = {
+    2: "FLIP_LEFT_RIGHT", 3: "ROTATE_180", 4: "FLIP_TOP_BOTTOM", 5: "TRANSPOSE",
+    6: "ROTATE_270", 7: "TRANSVERSE", 8: "ROTATE_90",
+}
+
+
+def _stored_box(region: Region, stored: tuple[int, int], orientation: int | None) -> tuple[int, int, int, int]:
+    """The pixel box in the stored image that, turned upright, is the region of the upright image."""
+    width, height = stored[::-1] if orientation in _QUARTER_TURNS else stored
+    left = min(round(region.x * width), width - 1)
+    top = min(round(region.y * height), height - 1)
+    right = min(width, max(left + 1, round((region.x + region.width) * width)))
+    bottom = min(height, max(top + 1, round((region.y + region.height) * height)))
+    stored_width, stored_height = stored
+    return {
+        2: (stored_width - right, top, stored_width - left, bottom),
+        3: (stored_width - right, stored_height - bottom, stored_width - left, stored_height - top),
+        4: (left, stored_height - bottom, right, stored_height - top),
+        5: (top, left, bottom, right),
+        6: (top, stored_height - right, bottom, stored_height - left),
+        7: (stored_width - bottom, stored_height - right, stored_width - top, stored_height - left),
+        8: (stored_width - bottom, left, stored_width - top, right),
+    }.get(orientation, (left, top, right, bottom))
+
+
 def _render(
     source: BinaryIO, suffix: str, max_side: int | None, region: Region | None, inline_bytes: int, inline_side: int,
     *, pixels_only: bool = False,
@@ -238,28 +271,29 @@ def _render(
                     opened.draft("RGB", (math.ceil(stored[0] * scale), math.ceil(stored[1] * scale)))
         # The header names the decode size. Check it before anything that loads pixels:
         # Pillow decodes a whole PNG to read EXIF that follows the image data.
-        if opened.size[0] * opened.size[1] > MAX_DECODE_PIXELS:
+        ceiling = MAX_DECODE_PIXELS if region is None else MAX_REGION_DECODE_PIXELS
+        if opened.size[0] * opened.size[1] > ceiling:
             # Only JPEG decodes at a reduced scale, so only there does a smaller request help.
             raise _TooLarge(smaller_helps=opened.format == "JPEG")
         exif = opened.getexif()
-        original = stored if exif.get(_ORIENTATION) not in _QUARTER_TURNS else stored[::-1]
+        orientation = exif.get(_ORIENTATION)
+        original = stored if orientation not in _QUARTER_TURNS else stored[::-1]
         taken_at = _taken_at(opened)
-        image = ImageOps.exif_transpose(opened)
+        if region is None:
+            image = ImageOps.exif_transpose(opened)
+        else:
+            # Cut the region out in the stored orientation, then turn only the cut: turning first would copy
+            # the whole decoded image.
+            image = opened.crop(_stored_box(region, opened.size, orientation))
+            transpose = _UPRIGHT.get(orientation)
+            if transpose is not None:
+                image = image.transpose(Image.Transpose[transpose])
         # Pillow shrinks bilevel and palette images by nearest neighbour, which drops thin
         # strokes in scans; give them a mode that LANCZOS resamples.
         if image.mode == "1":
             image = image.convert("L")
         elif image.mode == "P":
             image = image.convert("RGBA" if "transparency" in image.info else "RGB")
-        if region is not None:
-            width, height = image.size
-            left = min(round(region.x * width), width - 1)
-            top = min(round(region.y * height), height - 1)
-            image = image.crop((
-                left, top,
-                min(width, max(left + 1, round((region.x + region.width) * width))),
-                min(height, max(top + 1, round((region.y + region.height) * height))),
-            ))
         # Shrink before the remaining conversions, so they copy the small image.
         if max_side is not None:
             image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
