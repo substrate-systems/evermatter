@@ -19517,13 +19517,16 @@ def naming_in_fields(
     return found
 
 
-def naming_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> dict[str, set[str]] | None:
+def naming_in_field(
+    vault_root: Path, field: str, rel_paths: Iterable[str]
+) -> dict[str, set[str]] | None:
     """The pages that name each of `rel_paths` in their frontmatter `field`, by named page.
 
-    None while the graph cannot say. The core pack binds the field to a relation and a direction, so the named
-    page is one end of each edge that the field projects (`_page_level_edges`), and the edge records its declaring
-    page (`source_path`). Only that field's edges count, whatever else links the pages. A page that no page names
-    is absent from the result.
+    None while the graph cannot say. The core pack binds the field to a relation and a
+    direction, so the named page is one end of each edge that the field projects
+    (`_page_level_edges`), and the edge records its declaring page (`source_path`). Only
+    that field's edges count, whatever else links the pages. A page that no page names is
+    absent from the result.
     """
     binding = relation_registry.core_registry().frontmatter_fields().get(field)
     if binding is None:
