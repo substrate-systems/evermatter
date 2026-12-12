@@ -57,17 +57,20 @@ async def test_packs_multi_select_persists_across_visits(make_app, fake_backend)
 
 
 async def test_an_installed_domain_pack_shows_in_the_list_and_never_joins_the_selection(make_app, fake_backend):
+    fake_backend.pack_warnings = ["Use pack.list for all installed domain packs."]
     fake_backend.domain_packs = [{"kind": "domain", "id": "reading-list", "version": "1.0.0", "state": "disabled"}]
     app = make_app()
     async with app.run_test(size=(100, 30)) as pilot:
         await _open(app, pilot, "packs")
         selection_list = app.screen.query_one("#packs-list")
+        assert "pack.list" in _text(app, "#packs-status")
         assert selection_list.option_count == 4
         assert "reading-list 1.0.0" in str(selection_list.get_option_at_index(3).prompt)
         await pilot.press("a")
         await _settle(app, pilot)
         applied = [call for call in fake_backend.calls if call[0] == "apply_packs"]
         assert sorted(applied[0][1]["pack_ids"]) == ["business", "technical"]
+        assert "pack.list" in _text(app, "#packs-status")
 
 
 async def test_packs_error_recovers(make_app, fake_backend):

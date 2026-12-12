@@ -36,6 +36,7 @@ class PacksScreen(EvermatterScreen):
         super().__init__()
         self._catalog: list[dict] = []
         self._persisted: list[str] = []
+        self._warnings: list[str] = []
 
     def compose(self) -> ComposeResult:
         yield AppHeader(self.SCREEN_TITLE)
@@ -71,6 +72,7 @@ class PacksScreen(EvermatterScreen):
         skin = self.app.skin
         self._catalog = list(state.get("catalog") or [])
         self._persisted = list(state.get("selected") or [])
+        self._warnings = list(dict.fromkeys(state.get("warnings") or []))
         selection_list = self.query_one("#packs-list", SelectionList)
         selection_list.clear_options()
         for pack in self._catalog:
@@ -104,6 +106,9 @@ class PacksScreen(EvermatterScreen):
             )
         block = Text("\n  ")
         block.append_text(line)
+        for warning in self._warnings:
+            for part in wrap(warning, self.content_budget() - 2):
+                block.append(f"\n  {part}", style=skin.warn)
         self.query_one("#packs-status", Static).update(block)
 
     def _on_error(self, error: BackendError) -> None:

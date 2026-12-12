@@ -94,6 +94,7 @@ class FakeBackend:
         self.triaged: list[dict] = []
         self.selected_packs: list[str] = ["technical", "business"]
         self.domain_packs: list[dict] = []
+        self.pack_warnings: list[str] = []
         self.existing_vaults: set[str] = set()
         #: When true, remember_note demands the governed relation review first.
         self.require_relation_review = False
@@ -274,6 +275,7 @@ class FakeBackend:
             "selected": list(self.selected_packs),
             "manifest_present": True,
             "domain_packs": list(self.domain_packs),
+            "warnings": list(self.pack_warnings),
         }
 
     def apply_packs(self, pack_ids: list[str]) -> dict:
