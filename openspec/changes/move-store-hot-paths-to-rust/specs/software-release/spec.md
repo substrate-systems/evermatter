@@ -18,11 +18,11 @@ The main distribution SHALL ship a pure wheel and an sdist that need no Rust too
 - **WHEN** the managed install runs on a musl Linux host with a published musllinux companion wheel
 - **THEN** it installs the main distribution with the `native` extra from that wheel
 
-#### Scenario: A platform without a companion wheel installs the Python engines
+#### Scenario: A platform without a companion wheel serves the Python admitted ranking
 
 - **WHEN** a user installs the release on a platform with no companion wheel
 - **THEN** the main distribution installs from its pure wheel without a Rust toolchain
-- **AND** the service serves the Python store engine and the Python admitted ranking
+- **AND** the service serves the Python admitted ranking
 - **AND** status reports that the native companion is missing
 
 ### Requirement: Every image runs the qualified companion wheels
@@ -33,3 +33,12 @@ Every image target that a release builds SHALL install the companion from that r
 
 - **WHEN** the release builds its lean, ml, cuda and cloud images for each architecture
 - **THEN** each image installs the companion wheel whose hash qualification bound
+
+### Requirement: No native module in the serving process links SQLite
+
+A native module that the serving process loads SHALL NOT link a SQLite library and SHALL NOT open a SQLite file. The build check for native modules SHALL fail when such a module links one.
+
+#### Scenario: A native module that links SQLite fails the build
+
+- **WHEN** a build of a native module for the serving process links a SQLite library
+- **THEN** the build check fails and names the module

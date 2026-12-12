@@ -19,16 +19,16 @@ The store code is large. `collection_store/` and `vault_store/` hold about 81,00
 **Goals**
 - Requests keep priority over warm and maintenance work in the serving process, as the interim's contention drill measures it.
 - A read stage keeps its time beside busy Python threads, within its share of the activation bar.
-- Queue wait does not dominate a save's acknowledgement under parallel uploads. "Dominates" means more than half of the acknowledgement p95.
+- Spike 2 shows which store shape keeps views fresh and stops queue wait from dominating a save's acknowledgement under parallel uploads. Here "dominates" means more than half of the acknowledgement p95.
 - Each step has a before and after measurement on the same workload and build, with repeats. A failed measurement stops the step.
 - The simplest shape that meets the bars ships. Rust ships only where it beats the same shape in Python by a stated margin.
-- Every change of engine is per vault, behind a switch, and reversible without data conversion.
 
 **Non-Goals**
 - No rewrite of model-facing work: embeddings, reranking, OCR, ASR and media stay in Python.
 - No port of governance or admission. `_request_admitted_paths` stays in Python.
 - No change to the vocabulary registries, derivation parsing, or the MCP and HTTP surface.
-- No change to the store schema, its migrations or the tokenizer, with one exception. D10 adds one table of drop records, with its migration and rollback.
+- No change to the store schema, its migrations or the tokenizer.
+- No store process, store command or store engine in production. Spike 2's code stays on a branch that never merges (D9).
 - No change to find's `EVERMATTER_LEXICAL_BACKEND` values or to the ranking of unrestricted callers.
 - No fix for disk waits or write volume. "Where store-mode disk waits come from" names their sources and the levers outside this change.
 - No free-threaded interpreter (D7).
@@ -37,7 +37,7 @@ The store code is large. `collection_store/` and `vault_store/` hold about 81,00
 
 ### D1. A store of its own runs as a separate process, not as a PyO3 module
 
-When the store leaves the serving process, it runs as a separate process that the serving process starts and supervises. That process owns the vault's store writer. The serving process sends it typed commands (D4) and keeps reading beside it on its own SQLite connections. SQLite's WAL mode supports this one-writer, many-reader case. Spike 2 (D3) decides whether that process runs Python or Rust.
+When the store leaves the serving process, it runs as a separate process that the serving process starts and supervises. That process owns the vault's store writer. The serving process sends it commands (D4) and keeps reading beside it on its own SQLite connections. SQLite's WAL mode supports this one-writer, many-reader case. Spike 2 (D3) measures this shape in Python and in Rust.
 
 Reasons:
 - **SQLite copies.** CPython reads the store through its built-in `sqlite3` module. A PyO3 module with rusqlite would bring a second SQLite library into the same process, opening the same files. SQLite's "How To Corrupt An SQLite Database File" names multiple copies of SQLite in one application as a cause of lost POSIX locks and corruption.
@@ -47,12 +47,13 @@ Reasons:
 
 A pure-compute stage may still be a PyO3 module when it releases the GIL for its whole call and opens no SQLite file. Spike 1's native call (D2) is such a module. A build check fails when a native module for the serving process links SQLite.
 
-**What the process boundary breaks.** Three couplings assume that the writer lives in the serving process. Each needs a replacement before a store process serves a real vault:
-- **Commit hooks.** Derivation calls `find.on_store_commit` in the serving process to update its caches (`vault_store/derivation.py`). Replacement: the store process sends a commit notice with the revisions around the commit and its changed paths, and the serving process runs the hook. A notice only speeds up the caches, and a lost one costs latency, not correctness (D10).
-- **Own-write reads.** `StoreServer._await_own_writes` scopes a busy read by the in-process queue. Replacement: each command's reply carries its commit revision, and the read waits for that revision.
-- **Kept view decisions.** The writer's release cache (`collection_store/governance.py`) drops kept view decisions by the rule of `make-vault-store-canonical` D14. It learns each commit's accounting in process (`ReleaseCache.begin`, `account`, `touch` and `wrote_views`). `KeptProjections` then stops reuse while a commit is in flight and drops decisions after it. That order needs the writer and the kept map in one process. A commit of another connection drops every kept decision, so each commit of a store process would void them all. Replacement: each commit writes a drop record in its own transaction (D10). A reader checks the records in its own snapshot before it reuses a decision. D14 names the risk that this guards: a stale kept decision can release bytes that a fresh decision withholds.
+**What the process boundary breaks.** Four couplings assume that the writer lives in the serving process. Spike 2 handles each only as far as a fair measurement needs (D4). The follow-up change must settle each one for production (D9).
+- **Commit hooks.** Derivation calls `find.on_store_commit` in the serving process to update its caches (`vault_store/derivation.py`). In the spike, the store process sends a notice for each commit. The notice carries the revisions around the commit, its changed paths and its resolver delta (`entries` and `deleted`). The serving process runs the hook from the notice.
+- **Own-write reads.** `StoreServer._await_own_writes` scopes a busy read by the in-process queue. In the spike, each reply carries its commit revision, and an own-write read waits for that revision.
+- **Kept view decisions.** The writer's release cache (`collection_store/governance.py`) drops kept view decisions by the rule of `make-vault-store-canonical` D14. A commit of another connection drops every kept decision, so each commit of a store process would void them all. D14 names the risk that the rule guards: a stale kept decision can release bytes that a fresh decision withholds.
+- **The release cache across ticks.** A view tick resumes its history sweep from the writer's release cache. The same rule clears that whole cache at each commit of another connection, so a tick in another process would always start cold.
 
-Spike 2's process arms run with these replacements in place, so their costs show in its result.
+In the spike, commit notices keep each Python process's release cache current, kept decisions included (D4). That is safe only on a vault with no other reader, which is why the spike's branch never merges. Spike 2's process arms carry these shortcuts, so their costs show in its result.
 
 Alternatives considered:
 - **PyO3 module with rusqlite.** Rejected for the two SQLite copies, the GIL on callbacks and the shared crash.
@@ -102,7 +103,7 @@ The spike builds the postings store first as an in-memory index: term to sorted 
 4. The index update per page write is no slower than today's write of the same page's lexical rows.
 5. Beside two upload threads, the native engine serves at least 95% of the queries.
 
-**Stop rule.** When attribution stops the spike or any criterion fails, group 2 does not start. The native lexical requirements then leave this change's delta before archive. When criterion 1's ratio is above 0.7, other in-process native stages stop too. Spike 1's verdict does not gate the store work: group 5 depends on spike 2 alone.
+**Stop rule.** When attribution stops the spike or any criterion fails, group 2 does not start. The native lexical requirements then leave this change's delta before archive. When criterion 1's ratio is above 0.7, other in-process native stages stop too. Spike 1's verdict does not gate spike 2.
 
 Alternatives considered:
 - **Write acknowledgement first.** Rejected as the first spike. A save waits mostly in the store queue and then on disk. Neither changes with the language, and bounded derivation slices target the queue wait directly.
@@ -112,25 +113,34 @@ Alternatives considered:
 
 ### D3. Spike 2 compares three store shapes with the same turn mix
 
-The spike runs three arms on one synthetic vault that the store load drill generates (`.github/workflows/store-load-drill.yml`). Each arm runs two parallel uploads at the save rate of the store load target (`make-vault-store-canonical` D13). Every arm runs the same turns: saves, derivation, view and anchor ticks, and checkpoints.
+Spike 2 is a diagnostic measurement. Its code lives on a branch that never merges, and its verdict decides whether a follow-up change proposes a store process (D9). The spike runs three arms on one synthetic vault that the store load drill generates (`.github/workflows/store-load-drill.yml`). The spike adds one collection whose history spans more than 64 pages. Each arm runs two parallel uploads at the save rate of the store load target (`make-vault-store-canonical` D13). Every arm runs the same turns: saves, derivation, view and anchor ticks, and checkpoints.
 - **Arm A: today's store thread** in the serving process, after bounded derivation slices ship.
-- **Arm B: a Python store process.** Today's store code serves the first typed commands (D4) as the vault's writer, in a process of its own.
+- **Arm B: a Python store process.** Today's store code serves the spike's commands (D4) as the vault's writer, in a process of its own.
 - **Arm C: a Rust store process.** One tokio writer task owns the vault's one rusqlite write connection and takes commands from a bounded queue.
 
-In Arms B and C, one separate Python worker process runs derivation and view ticks. Derivation sends its rows as applies, and each view tick runs as a reserved unit (D4). The two arms then differ only in the writer's language. Both keep the couplings of D1 through their replacements. All arms run on one build and one scratch filesystem, so each disk lever applies to every arm alike. The spike does not price the worker split on its own. A follow-up change that proposes Arm B can measure a Python writer that runs derivation itself.
+In Arms B and C, one separate Python worker process runs derivation and view ticks (D4). The two arms then differ only in the writer's language. All arms run on one build and one scratch filesystem, so each disk lever applies to every arm alike. The spike does not price the worker split on its own. A follow-up change that proposes Arm B can measure a Python writer that runs derivation itself.
+
+**Scratch vaults only.** Spike 2 runs on scratch vaults with no reader outside its own turns. Its shortcuts therefore need to keep the measurement fair, not to guard disclosure. D4 names each shortcut, and the report lists them. A real vault needs the production rules that D9 leaves to the follow-up change.
 
 **Save mixes.** Each arm runs two save mixes, because the stamp depends on keep-saves' S2 decision (D4).
-- **The stamped mix.** One save in five is stampless: a restricted caller, unmatched status dependencies or a stale definitions witness. The other saves carry a stamp of keep-saves' keys, which the store checks. One in five is a stress choice with no measured source: it makes reservations frequent enough to price. When keep-saves reports the live share of saves that ran whole, the stamped mix uses that share instead.
-- **The whole mix.** Every save runs whole under a reservation, as every save would if keep-saves closes S2.
+- **The stamped mix.** One save in five is stampless: a restricted caller, unmatched status dependencies or a stale definitions witness. The other saves carry a stamp of keep-saves' keys, which the store checks. One in five is a stress choice with no measured source: it makes lent locks frequent enough to price. When keep-saves reports the live share of saves that ran whole, the stamped mix uses that share instead.
+- **The whole mix.** Every save runs whole under a lent write lock, as every save would if keep-saves closes S2.
 
 In Arm A, a stampless or whole save runs on the store thread, as it does today.
 
-**Metrics.** Each arm reports its acknowledgement p50 and p95, queue wait, derivation lag and checkpoint time. It also reports the command round trip, every refusal by code, and stale refusals with their retries. For each reservation it reports how long the reservation holds the queue, with view ticks apart from whole saves. It also reports the queue wait of the derivation applies and checkpoints behind reservations. Arms B and C also report stale applies, notice gaps and merges, and the cost and table size of drop records. They also report the share of reuses that D10's case 4 decides afresh. The arms run as five repeats in the alternating order of D2.
+**Metrics.** Each arm reports its acknowledgement p50 and p95, queue wait, derivation lag and checkpoint time. It also reports the command round trip, every refusal by code, and stale refusals with their retries. For each lent lock, it reports how long the store waits for the lock's return, with view ticks apart from whole saves. It also reports the queue wait of the derivation applies and checkpoints behind lent locks. Arms B and C also report stale applies, lend overruns and the largest notice backlog. In Arm A, the same holds are the store thread's view-tick and whole-save turns. The arms run as five repeats in the alternating order of D2.
 
-**Verdict.** The verdict uses the mix that matches keep-saves' S2 decision. Until keep-saves decides S2, it uses both mixes, and an outcome holds only when both mixes give it. When the mixes give different outcomes, the verdict takes the one that comes later in the list below. Each ratio compares acknowledgement p95 over the median of five repeats. The verdict has three outcomes, checked in this order:
-1. **Arm C wins** when its p95 is at most 0.7 times Arm B's and at most 0.7 times Arm A's. It must also show no more refusals than Arm B, and queue wait must not dominate. Group 5 proceeds.
-2. **Arm B wins** when its p95 is at most 0.7 times Arm A's and queue wait no longer dominates. A follow-up change proposes the Python store process, and group 5 stops.
-3. **Arm A wins** in every other case. The store stays in the serving process, typed commands stop at the first slice, and group 5 stops.
+**View freshness.** Each arm also reports how fresh its views stay:
+- **View lag:** the time from a commit to the publication of the views that it moved, as p50 and p95.
+- **Pending views:** the views still pending at the end of each repeat.
+- **History sweep progress:** the pages that each tick queues, and the ticks that the long history's sweep takes to complete.
+
+The history check passes when the long history's sweep completes under the upload load within the repeat.
+
+**Verdict.** The verdict uses the mix that matches keep-saves' S2 decision. Until keep-saves decides S2, it uses both mixes, and an outcome holds only when both mixes give it. When the mixes give different outcomes, the verdict takes the one that comes later in the list below. Each ratio compares acknowledgement p95 over the median of five repeats. A process arm wins only when its history check passes. Its view lag p95 must also be no worse than Arm A's, within the spread of the repeats. The verdict has three outcomes, checked in this order:
+1. **Arm C wins** when its p95 is at most 0.7 times Arm B's and at most 0.7 times Arm A's. It must also show no more refusals than Arm B, and queue wait must not dominate. A follow-up change then proposes the Rust store process (D9).
+2. **Arm B wins** when its p95 is at most 0.7 times Arm A's and queue wait no longer dominates. A follow-up change then proposes the Python store process (D9).
+3. **Arm A wins** in every other case. The store stays in the serving process, and no follow-up store change opens.
 
 Arm B may well be the simpler shape that delivers fast, steady saves sooner. It reuses today's store code and needs no second engine. The spike exists to show whether Rust adds enough on top of it.
 
@@ -139,40 +149,43 @@ Alternatives considered:
 - **Derivation inside Arm B's writer.** Rejected for the verdict: Arm C would then win on topology, not on language.
 - **Derivation in Rust.** Rejected: derivation parsing stays in Python with the vocabulary registries.
 
-### D4. Typed store commands come in two slices
+### D4. Spike 2 drives its store processes through four commands
 
-A store process cannot run a Python closure, so it takes typed commands. One schema file defines every command and reply. Python and Rust bind to it through generated types, and a test fails when either side drifts from it.
+A store process cannot run a Python closure, so Arms B and C take commands. On the spike branch, one schema file defines the spike's commands and replies. Python and Rust bind to it through generated types. The commands are commit, apply derived rows, checkpoint and lend the write lock. Production call sites do not change, and the branch never merges (D9).
 
-**First slice, for spike 2.** The commands commit, apply derived rows, checkpoint and reserve. Apply derived rows carries derivation writes. A view tick is a reserve command followed by a commit with the reserved revision. The commands serve Arms B and C on the spike branch, and production call sites do not change.
+**Derivation.** The worker derives rows at its own snapshot and sends them as an apply. The apply carries each page's revision in `store_derivation_queue`, which a later save of the page moves. The store refuses the apply as retryable, with nothing changed, when a revision has moved. The worker then derives the newer revision.
 
-**Work from the worker.** In Arms B and C, the worker runs derivation and view ticks outside the store. Today both run inside the store thread's transaction, so no commit falls between their reads and their writes.
-- **Derivation.** The worker derives rows at its own snapshot and sends them as an apply. The apply carries each page's revision in `store_derivation_queue`, which a later save of the page moves. The store refuses the apply as retryable, with nothing changed, when a revision has moved. The worker then derives the newer revision.
-- **View ticks.** A view tick is not a row apply. `reconcile_views` runs inside `Writer._mutation`, where it reads view files, stages publications, runs `_precommit` and rechecks every path guard before its commit. Its decisions also read vault pages that collection-free commits change, which no `txns` key sees.
+**View ticks run under a lent write lock.** A view tick reads its own writes. `reconcile_views` runs inside `Writer._mutation`, which stages publications, runs `_precommit` and rechecks every path guard before its commit. On the way, `history.queue_pages` marks history pages in `projection_state`. `PublicationBatch.previous` then reads that table again on the same connection. So a tick cannot read beside the store and send its writes at the end without a rewrite. Instead, the worker borrows the write lock:
+1. The worker sends a lend command. The store process finishes its current command, holds no transaction, and replies.
+2. The worker runs `Writer._mutation` and `reconcile_views` unchanged, in its own `BEGIN IMMEDIATE` on its own write connection.
+3. The worker commits, then returns the lock with the collections that it wrote and the history reselections that it made.
+4. The store process sends the commit's notice and takes its next command.
 
-So a view tick runs as a reserved unit. The worker reserves the queue, reads beside the store and reads the view files. It stages its publications and runs `_precommit`. It rechecks every path guard last, then commits with the reserved revision. No other commit falls between, as inside today's transaction. The staged files' intents travel in that commit, so recovery reads them as it does today. A view tick therefore holds the queue for its whole unit, as it holds the store thread today. Its reservation expires after a bound that a setting holds. An expired tick commits nothing, and its views wait for the next tick.
+No other commit falls between the tick's reads and its commit, as inside today's transaction. The staged files' intents travel in that commit, so recovery reads them as it does today. A view tick therefore holds the queue for its whole unit, as it holds the store thread today. Before its `COMMIT`, the holder checks the lend's deadline, which a setting holds. Past the deadline, it rolls back and returns the lock, and its views wait for the next tick. The store process cannot end a lent transaction itself, so the report counts each overrun. When a holder's process exits, SQLite releases its lock and the store process takes the lock back.
 
-**Second slice, gated.** Production call sites move to commands only after two events. Spike 2 must pick Arm B or Arm C, and `keep-saves-off-the-store-thread` must decide its S2 by its D7 rule. When Arm A wins, typed commands stop at the first slice.
+**Whole saves.** In Arms B and C, a stampless save runs today's save code in the serving process under a lent write lock. So does every save of the whole mix. While it holds the lock, the serving process sends that store no other command.
 
-**When keep-saves closes S2.** Then no stamp exists, and every save runs whole under a reservation. Spike 2's whole mix judges that shape. When it still picks Arm B or Arm C, the second slice moves call sites with every save on the whole path. This change does not take over keep-saves tasks 3.0 and 3.6, so a stamp would then need a change of its own.
+**Stamped saves.** The serving process decides a stamped save and sends it as a commit with its stamp. The stamp holds the keys that `keep-saves-off-the-store-thread` task 3.6 defines: the page revisions read, the registry revisions, the configuration entries and the policy generation. The spike adds no key of its own. The store refuses a commit as retryable, with nothing changed, when one of its keys has moved. The serving process then decides the save once more, and after a second refusal it runs the save whole.
 
-**The stamp.** A command carries its principal, policy snapshot and request budget. It also carries the validity stamp that `keep-saves-off-the-store-thread` task 3.6 defines: the page revisions read, the registry revisions, the configuration entries and the policy generation. This change takes that definition from keep-saves tasks 3.0 and 3.6 and adds no key of its own. The store applies a command only when its stamp still holds. Otherwise it refuses the command as retryable with nothing changed.
+**One long-lived release cache in each Python process.** A view tick depends on the writer's release cache across ticks. `queue_pages` resumes the history sweep from `ReleaseCache.queued_history_sweep`, and one tick queues at most 64 pages. A cold cache restarts the sweep at page 1. Today `ReleaseCache.check` clears the whole cache when another connection commits, which in Arms B and C is nearly every commit. A long history would then never complete its sweep. So on the spike branch, the worker keeps one release cache for the whole run, and so does the serving process's writer:
+- Each commit notice carries a commit number, the collections that the commit wrote and its history reselections with their new-row flags.
+- The cache drops its collection states and kept view decisions for each named collection. It replays each reselection through `discard_history`, as the store thread's cache takes it in Arm A.
+- A collection-free commit drops nothing. A commit that names no collection set drops everything, as `clear` does.
+- The lend reply carries the number of the store process's last commit. The holder applies every notice up to that number before it begins. Its cache then skips the `data_version` clear in `check`.
 
-**The whole path.** A save without a stamp runs whole, as keep-saves task 3.7 sets out. Restricted callers, unmatched status dependencies and a stale definitions witness take this path. With a store process, "whole" means a reserve command. The store holds its queue for that one save, for at most the save's remaining budget. The serving process decides under the reservation and commits with the reserved revision, so no other commit falls between. While it holds a reservation, the serving process decides from reads beside the store and sends that store no other command. A decision therefore never waits on work that needs the store queue. A reservation that expires commits nothing and returns a retryable refusal, so the expiry bounds a decision that overruns.
+A reader could reuse a kept decision between a commit and its notice. That is unsafe on a real vault, and the spike has no such reader (D3). The notice channel has no bound on the spike branch, and the report shows its largest backlog.
 
-No wait under a reservation forms a cycle:
-- While it holds a reservation, the store waits only for the reserved commit or the expiry. It asks the serving process nothing.
-- The holder, a whole save's decision or a view tick, reads beside the store. In WAL mode, a reader never waits for the writer's lock.
-- The store never waits until the serving process reads a commit notice (D10).
-- Reserve commands queue in arrival order, so a second reservation waits at most until the first one expires.
-
-**Bounded retries.** After a stale refusal, the serving process decides the save again once. A second stale refusal sends the save down the whole path. Stale refusals stay at or under 1% of saves in the contended cell, the bar of keep-saves. Above that bar, the design changes before more call sites move.
-
-**Parity coverage.** One adapter serves the command interface over both engines. A black-box suite drives the store only through commands and observes only replies and stored rows. Before any real vault switches, every `store-engine` scenario has a black-box test on both engines. So does every canonical scenario that names the collection store or store mode. The tests of Python internals stay as they are and cover the Python engine only.
+No wait under a lent lock forms a cycle:
+- While it lends the lock, the store process waits only for the lock's return or the holder's exit. It asks the serving process nothing.
+- The holder sends the store no command while it holds the lock. Before it begins, it waits only for notices that the store process has already sent.
+- The store process never waits until a process reads a notice.
+- Lend commands queue in arrival order, so a second lend waits at most until the first lock returns.
 
 Alternatives considered:
+- **Read beside the store, then send a view tick's writes.** Rejected: a tick reads its own writes on the write connection, so this needs a rewrite of `reconcile_views`.
+- **A statement session through the store's connection.** Rejected for the spike: every statement's round trip would enter the tick's hold, and Arm C would need a SQL proxy. The follow-up change may still choose it.
+- **A fresh release cache for each tick.** Rejected: the history sweep would restart at page 1 at each tick. Arms B and C would then show a stall that Arm A does not have.
 - **Port the closures as they are.** Rejected: a closure needs the Python interpreter on the store side.
-- **Move every call site before spike 2.** Rejected: spike 2 needs only the first slice, and Arm A may make the rest unnecessary.
-- **A staleness key of this change's own.** Rejected: a command decided under a stale registry overlay or configuration would commit.
 
 ### D5. Background work gives way to requests now, in Python
 
@@ -195,13 +208,13 @@ Each treatment has a setting that returns its thread to today's behaviour.
 - **Detection moves, import stays.** In store mode the freshness reconcile runs `_sweep_store`, whose walk and manifest comparison are the read-heavy part. The child runs that walk and its hashing, reading beside the store. It sends the changed and deleted paths over the pipe, and the serving process imports them as it does today. So `importer.sweep()` splits into its hashing walk and its import. The first pass after start keeps its current path until the inventory moves it.
 - **A build moves, and its product lands in the child's own file.** A pass whose product lives in the serving process's memory, such as the corpus warm-up, builds that product in the child. The child writes it to a derived file of its own in the state root. That file holds no canonical data, and the child can rebuild it from the store. The serving process reads it read-only in bounded steps. `keep-saves-off-the-store-thread` owns the corpus context itself, so this change moves only where its build runs.
 
-A child gets a progress floor, so a busy service slows background work but never stops it. Spike 2's Arm B extends this shape to derivation and view ticks, which need the typed commands.
+A child gets a progress floor, so a busy service slows background work but never stops it. Spike 2's worker process extends this shape to derivation and view ticks, which need the spike's commands (D4).
 
 **Gate.** A contention drill on a scratch vault measures the interim. It runs a fixed request mix alone, and then beside every inventoried thread at work. The mix holds an activation on the harness's store-mode restricted arm, a find and a save acknowledgement. The interim passes when the drill shows two results over the median of five repeats:
 1. Each request's p95 beside the background work is at most 1.5 times its p95 alone.
 2. Every background job still finishes within its progress floor.
 
-The nightly latency measurements run one repeat of the drill as a trend. Five-repeat runs happen only for a verdict (tasks 1.5, 4.6 and 6.6), on manual dispatch, to spare the shared runner pool. After release, the owner's private evidence checks the live service's slow calls against the background threads that overlapped them.
+The nightly latency measurements run one repeat of the drill as a trend. Five-repeat runs happen only for a verdict (tasks 1.5, 3.5 and 4.6), on manual dispatch, to spare the shared runner pool. After release, the owner's private evidence checks the live service's slow calls against the background threads that overlapped them.
 
 Bounded derivation slices and inventory memoisation are separate work in a separate change, and they ship first. Today the slice checks its deadline between batches, so one slow batch can overrun its slice.
 
@@ -211,11 +224,11 @@ Alternatives considered:
 - **A child that writes through the service's authenticated surface.** Rejected: a second write path for internal work, with attribution and idempotency to prove again.
 - **Yield points alone.** Rejected: a yield helps only between units of work, and a native pool ignores it.
 
-### D6. A Rust store uses rusqlite on the existing schema, not redb
+### D6. Arm C uses rusqlite on the existing schema, not redb
 
-rusqlite keeps the existing schema, the alembic migrations and every SQL statement. Python keeps reading beside the store on its own connections. A rollback to the Python engine opens the same files. The crate builds with its bundled SQLite, so each release pins one SQLite version. A test checks that the store schema uses no SQLite feature that the bundled version or the oldest supported version lacks. CI already pins one job to SQLite 3.45.1. Migrations stay in Python and run before either engine opens the store.
+Arm C's writer uses rusqlite with its bundled SQLite, on the existing schema and with today's SQL statements. Python keeps reading beside it on its own connections. A run can return the vault to Arm A's code on the same files. Migrations stay in Python and run before any arm opens the store.
 
-Both engines open the store with the same durability settings: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `wal_autocheckpoint=0` and the same `journal_size_limit`. Both checkpoint by the same rule. A test reads these settings from each engine's connection, because the black-box suite cannot observe a sync.
+Every arm opens the store with the same durability settings: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `wal_autocheckpoint=0` and the same `journal_size_limit`. Every arm checkpoints by the same rule. A spike check reads these settings from each arm's connection, so a difference in syncs cannot decide the verdict.
 
 Alternatives considered:
 - **redb.** Rejected: every read would go through the Rust process, every store file would need a migration, and a rollback would need a reverse migration.
@@ -224,87 +237,49 @@ Alternatives considered:
 
 A free-threaded interpreter would remove the GIL waits of classes 1 and 2 without Rust. The service's model stack does not support it yet. Several dependencies publish no free-threaded build, and two turn the GIL back on when imported. CPython turns the GIL back on when it imports an extension that does not declare support, and `sys._is_gil_enabled()` reports it. The package list is in "Free-threaded CPython path" below.
 
-The check that reopens this decision: the service profile installs on a free-threaded interpreter, imports every module, and reports the GIL off. Task 6.7 runs that check now, and task 5.1 runs it again before any Rust store work starts. A free-threaded interpreter does not load abi3 wheels, so the companion distribution would then need free-threaded builds too.
+The check that reopens this decision: the service profile installs on a free-threaded interpreter, imports every module, and reports the GIL off. Task 4.7 runs that check now. The follow-up change runs it again before any Rust store work starts (D9). A free-threaded interpreter does not load abi3 wheels, so the companion distribution would then need free-threaded builds too.
 
 ### D8. Native code ships in an optional companion distribution
 
-The native lexical module and the store binary ship in one companion distribution, built with maturin. The main distribution names it as an extra, `evermatter[native]`. Its wheels cover manylinux and musllinux on x86_64 and aarch64, win_amd64 and macOS arm64. The PyO3 `abi3-py311` feature gives one wheel per platform for every supported Python. The store binary has no Python ABI but needs the same platform matrix. The main distribution's wheel stays pure on every platform, and its sdist needs no Rust toolchain.
+The native lexical module ships in a companion distribution, built with maturin. The main distribution names it as an extra, `evermatter[native]`. Its wheels cover manylinux and musllinux on x86_64 and aarch64, win_amd64 and macOS arm64. The PyO3 `abi3-py311` feature gives one wheel per platform for every supported Python. The main distribution's wheel stays pure on every platform, and its sdist needs no Rust toolchain.
 
-PEP 508 markers cannot tell glibc from musl, so the main distribution never requires the companion through markers. The managed install adds the extra only when the platform's tags match a published companion wheel. It refuses to build the companion from source. A runtime probe reports a missing companion, and the Python engines serve. Platforms without a companion wheel keep the pure install: Linux armv7, Windows arm64, macOS x86_64, and glibc older than the manylinux baseline.
+PEP 508 markers cannot tell glibc from musl, so the main distribution never requires the companion through markers. The managed install adds the extra only when the platform's tags match a published companion wheel. It refuses to build the companion from source. A runtime probe reports a missing companion, and the Python admitted ranking serves. Platforms without a companion wheel keep the pure install: Linux armv7, Windows arm64, macOS x86_64, and glibc older than the manylinux baseline.
 
 Every install path gets the companion the same way:
-- **Images.** Every image target (lean, ml, cuda and cloud, for each architecture that it builds) installs the companion from the release's `build-artifacts` wheels through `--find-links`. Each image build refuses a source build of the companion. A contributor's `docker build .` without those wheels builds an image without the extra, which serves the Python engines.
+- **Images.** Every image target (lean, ml, cuda and cloud, for each architecture that it builds) installs the companion from the release's `build-artifacts` wheels through `--find-links`. Each image build refuses a source build of the companion. A contributor's `docker build .` without those wheels builds an image without the extra, which serves the Python admitted ranking.
 - **CI.** Each workflow builds the companion once per platform and passes the wheel to every job that installs the extra. Jobs that do not need it run `uv run --frozen` without the extra and build no Rust.
 - **Worktrees.** A plain `uv sync` needs no Rust toolchain. A contributor who works on Rust builds the companion with maturin.
-- **Licences.** The companion wheel carries the licence notices of its statically linked crates and of the bundled SQLite, generated at build time.
-
-The Python store engine is a second copy of the store's rules while both engines exist. It stays temporary. The black-box suite (D4) is its parity test, and the open question asks when it retires. The macOS arm64 wheel serves CI and contributors, although the write path has no held-filesystem backend on macOS.
+- **Licences.** The companion wheel carries the licence notices of its statically linked crates, generated at build time.
 
 Alternatives considered:
 - **A required companion with environment markers.** Rejected: on musl Linux the marker matches, the install resolves to the sdist, and it fails without a Rust toolchain.
 - **One distribution built with maturin.** Rejected: its sdist would need a Rust toolchain on every platform without a wheel, so those platforms would stop installing.
 - **A Rust builder stage in the images.** Rejected: the image would run bytes that release qualification never saw.
 
-### D9. The engine is chosen per vault and rolls back
+### D9. This change stops at spike 2's verdict
 
-The host configuration holds a store engine setting for each vault: `python` (default) or `rust`. An operator command sets it, and the service applies it at the vault's next store start. Both engines use the same schema, files and durability settings (D6), so switching back needs no data conversion and loses no acknowledged write. The switch is not a one-way change and adds no upgrade barrier entry. A later change that lets the Rust engine write anything the Python engine cannot read is one-way and needs an entry.
+The owner's agreed order is design, then spike, then measure. This change therefore carries spike 2 as a diagnostic measurement on a branch that never merges. It ships no store process, store command or store engine. A follow-up change proposes production store work only with spike 2's verdict and measurements. When Arm A wins, no such change opens.
 
-When the Rust store process exits unexpectedly, the serving process refuses that vault's store requests as retryable and restarts the process. After repeated exits within a window, the serving process first proves that no old store process holds the writer. It then serves the vault on the Python engine for the rest of its life. Status names the engine in use and the reason.
+Production semantics across processes need the most design: kept view decisions, the release cache, restore and retention. Spike 2 needs none of them to measure fairly, and its verdict may make them unnecessary.
 
-### D10. Each commit records the kept view decisions that it drops
-
-**The record.** A commit that drops kept view decisions writes one drop record in its own transaction. The record holds a store-wide drop sequence and either the collections that the commit names or a mark that drops every decision. The drop rule of `make-vault-store-canonical` D14 decides which:
-- A collection-free commit drops nothing and writes no record.
-- A commit that accounts for every change and names its collections records those collections. That record also drops every decision with no owning collection, because a written collection may start to own an unowned path.
-- An unaccounted commit, and a commit that names no collection without being collection-free, record a drop of every decision.
-
-The record commits or rolls back with its transaction. A rolled-back command leaves no record and needs none, because no snapshot outside its transaction read its rows. Every engine writes the records, the Python engine included, so the stored rows match across engines (D4). The Python writers write the record where `ReleaseCache.committing` runs today, just before `COMMIT`.
-
-**Unaccounted keeps today's meaning.** A commit is unaccounted when its connection made a change that no writer statement counted, or when the store moved outside the writer. Each writer detects both as `ReleaseCache` does today:
-- The writer counts each statement that it runs for a command as the change in the connection's total changes around it. That count includes trigger changes, as `account(conn.total_changes - before)` counts them today. The Rust writer does not use the return of rusqlite's `execute`, which leaves trigger changes out. Before `COMMIT`, the writer compares its count with the connection's total changes.
-- At the start of each transaction, it compares the connection's `data_version` and schema cookie with its last check. A move means another connection's commit or a schema change.
-
-The Python writers already do both through `ReleaseCache.account` and `check`, and the Rust writer counts the same way. Neither writer attributes statements to collections. Each command declares the collections that its statements write, and the writer trusts the declaration, as `wrote_views` trusts its names today. The black-box suite (D4) checks each command's declaration against the collection rows that the command changed. It reads the collection tables from `collection_store/schema.py`, the one source of the schema.
-
-A command can carry rows for collection tables, as apply derived rows and commit do. Then the writer also checks each row's collection id against the declared set at runtime. A row outside the set makes the commit record a drop of every decision. The command schema file takes the collection tables and their collection-id columns from `collection_store/schema.py`, so both languages read one list (D4). This check validates input; it does not attribute statements.
-
-Another connection's commit records a drop of every decision at the writer's next transaction. That keeps today's gap, which this change reports as old debt. A foreign raw write that moves no `txns` head stays shareable until the writer next checks.
-
-**The reader's check.** A kept decision holds the newest drop sequence that its deciding snapshot read. Before a reader reuses it, the reader checks the drop records in its own snapshot. It decides afresh in four cases:
-1. A record after the decision's names the decision's collection or drops every decision.
-2. The decision has no owning collection, and any record follows the decision's.
-3. The reader's newest record is older than the decision's, so the reader may read the state before a drop.
-4. Pruning removed records after the decision's, so the reader's oldest record is newer than the decision's.
-
-A snapshot that reads a commit also reads its record. Snapshot isolation therefore gives the order that `KeptProjections` gives in process today, and it holds for readers in any process. The check takes at most two index seeks per decision and snapshot, cached as `KeptView` caches its probe of `txns` today.
-
-**Binding and tenure.** Each record holds a chained hash of the previous record's hash, its own rows and the writer's tenure id. The writer draws that id at random when its tenure starts. A kept decision holds the sequence and hash of the newest record that its snapshot read. A reader reuses it only when its own snapshot holds that record with that hash. A store restored to an older state, which then reuses sequences, therefore never matches a decision from the replaced history.
-- Today's checks of the store's identity, schema cookie and file identity stay.
-- The serving process closes the kept map whenever the store's writer tenure ends. A store process exit, a restart, a fallback to the Python engine and a restore each end it.
-- The clocks and the count of commits in flight go only after the release-cache tests pass unchanged on the records path (task 3.6).
-
-**Storage and retention.** A record is one row per drop sequence and named collection, or one row that marks a drop of every decision. An index on collection and sequence makes case 1 one seek for the collection and one for the mark. Records arrive at view-tick rate, because every view tick names its collection.
-- The serving process reports, with its commands, the sequence of its oldest live kept decision.
-- The writer keeps every record at or after that sequence. It also keeps a minimum number of the newest records, which a setting holds.
-- It deletes older records in its own transactions.
-
-A late report costs only fresh decisions (case 4), never a stale one. Spike 2 reports the table's size, each record's cost and the share of reuses that case 4 decides afresh.
-
-**Commit notices are a hint.** The store process still sends a notice for each commit, so that `find.on_store_commit` advances the serving process's caches before their next reader. A notice carries the revisions before and after its commit, its changed paths and its resolver delta (`entries` and `deleted`). The hook takes the same arguments today. The resolver delta comes from the worker's apply. The store process never waits until the serving process reads a notice. When their buffer is full, it merges consecutive notices into one notice for their range. The merged notice keeps the first before revision, the last after revision, every path, and the deltas merged in commit order. A merge that would pass the buffer's bound becomes a gap instead.
-- A notice whose before revision is not the after revision of the last applied notice shows a gap. A store restart is a gap too.
-- On a gap, the serving process runs no hook for the missing commits. Each resident cache catches up from the store's recorded commits, as a reader does today. The corpus context reads the audit log since its point (`semantic_contract.advance_corpus_to_audit_point`), and the recall resolver rebuilds at its next reader.
-- A lost notice therefore costs latency only. It never changes what a reader may disclose, because the drop records decide that.
-
-**The schema change.** The drop records need one new table, the one exception to the non-goal on the store schema.
-- Migration: one Alembic revision in `collection_store/migrations/versions/`, numbered in `collection_store/schema.py` as each store migration is. It adds the empty table and one index. It runs as every store migration runs, before any engine opens the store for writes.
-- Page reads: the table is not one that a store-mode page read reads, so `VAULT_STORE_READ_SCHEMA_VERSION` stays. Until the migration runs, a reader shares no kept decision.
-- Rollback: a vault set back to the `python` engine needs no conversion, because that engine writes and reads the same table. A release older than the migration refuses the migrated store through its compatibility id, as for every store migration. No store migration has a downgrade, and this one adds none.
-- Reach: the migration lands with the first slice on the spike branch. It reaches production only with the second slice, so it never ships when Arm A wins.
+**What the follow-up must settle.** Spike 2's shortcuts are not safe on a real vault. The follow-up change settles each item below before a store process serves one. The labels in brackets name findings of this change's design review.
+1. **Production commands.** Every call site of `StoreServer.call`, `call_store_unit`, `call_record_request` and `read_write_terminal` moves to a typed command. One schema file defines them, and a test fails when a binding drifts from it.
+2. **Saves.** Commands take the validity stamp of `keep-saves-off-the-store-thread` task 3.6, or every save runs whole if keep-saves closes S2. The serving process decides a stale save again once, within keep-saves' bar of 1% stale refusals.
+3. **Kept view decisions across processes.** The candidate design writes a drop record in each commit's own transaction. A reader checks the records in its own snapshot before it reuses a decision. This design rejects announce-and-acknowledge: it puts the serving process's GIL on the writer's critical path and guards one process only.
+4. **Retention of drop records** [N1]. A decision pins the oldest record that it read for its whole life, which can be the writer's whole tenure. A clean check rebinds the decision to the newest record, and a cap bounds retention. A pruned record then costs a fresh decision, never a stale one.
+5. **Carried rows and a schema map** [N2, M4-3]. A runtime check of carried rows against declared collections needs one constant in `collection_store/schema.py`. It maps each collection table to its collection column, or to its `row_id` path through `item_rows`. The check resolves `row_id` rows at runtime, including rows that the same command inserts.
+6. **Restore and tenure** [M4-2]. Each kept decision binds to its store's history, so a restored store that reuses sequences never matches an older decision. The kept map closes whenever the writer's tenure ends.
+7. **View ticks in production** [V1']. The follow-up chooses the write mechanism. The options are a lent write lock, a statement session through the store's connection, or a rewrite of `reconcile_views` into a write set. The worker's release cache needs an invalidation that does not trust a lossless notice stream. It keeps the new-row rule of `_history_reselection`. A lent-lock commit must not drop every decision as another connection's commit.
+8. **Reads under a reservation** [L2]. A production unit may decide from reads beside the store under a reservation. Its reads then begin after the store grants the reservation, so its snapshot shows the reserved revision. A Python connection can keep a read transaction open across that point.
+9. **The reader's cost** [L1]. The reuse check of an owned decision takes three index seeks: the binding, the collection and the drop-all mark. The follow-up prices it at three.
+10. **Tests and archive** [L3, L5]. The release-cache tests pass unchanged with the in-process clocks and the in-flight count both off, before either goes. Every store requirement has a merged production task, not only a spike-branch task.
+11. **Per-statement attribution** [L4]. The standard library's `sqlite3` exposes no pre-update hook, which is the reason to reject attribution. The runtime check of item 5 needs the table map either way.
+12. **Notices and own-write reads.** The notice buffer gets a bound. A full buffer merges notices, and an overflow or a restart counts as a gap. After a gap, each cache catches up from the store's recorded commits. An own-write read waits for its command's commit revision.
+13. **The schema change.** Drop records need one store table and its migration. Store migrations have no downgrade, and an older release refuses a migrated store through its compatibility id.
+14. **The Rust engine, if Arm C wins.** D7's free-threading check runs again first. The bundled SQLite of rusqlite pins one version, and a check holds the schema to the oldest supported SQLite. The serving process supervises and restarts the store process, and returns a vault to Python after repeated exits. An operator chooses the engine per vault, and a rollback needs no data conversion. The store binary joins the companion distribution. A black-box suite proves parity on both engines, because most store test modules mock Python internals. File projection stays in Python. The owner decides when the Python store engine retires.
 
 Alternatives considered:
-- **Announce before `COMMIT`, then wait for an acknowledgement.** The store process would announce each dropping commit, and the serving process would stop reuse and acknowledge. Rejected for three reasons. The acknowledgement puts the serving process, and its GIL, on the writer's critical path while the writer holds its write lock. A store exit or a transport failure after the acknowledgement leaves the commit's outcome unknown, so the serving process must drop everything. The protocol also guards only readers in the serving process.
-- **Per-statement attribution to collections.** A pre-update hook or a changeset would name each statement's collections. Rejected: it is new work in both writers, needs a list of collection tables that both languages read, and today's writer does not do it. The black-box suite's check of declarations covers the same risk at test time.
-- **No store schema change.** Rejected: an in-memory window cannot cross the process boundary without an acknowledgement, and the acknowledgement is the first alternative.
+- **Specify production cross-process semantics before measuring.** Rejected: each production rule would wait on a measurement that may remove the need for it. Spike 2 needs none of those rules to measure fairly.
 
 ## Where store-mode disk waits come from
 
@@ -361,14 +336,11 @@ Two parts lose their case:
 - **The native stage may show no contention gain.** The stage's readiness proof and admission still run Python before the native call. The spike measures the whole stage and each sub-span, so this shows as a failed criterion, not as a hidden cost.
 - **Score parity may fail on the last bit.** The idf floor depends on summation order and the platform's `log`. The spike reports whether scores match exactly. A mismatch fails criterion 3 until a fix lands. Relaxing `tests/test_admitted_ranking_equivalence.py` would be a contract change for the owner.
 - **Memory.** An in-memory index adds resident memory per vault. The spike reports it, and tantivy's on-disk postings are the fallback.
-- **The coupling replacements cost work.** A drop record adds one row to each commit that drops kept decisions, and the reader's check adds one indexed probe per reuse. Revision waits add a round trip to each own-write read. Commit notices cost hook work in the serving process but never hold a commit. Spike 2's process arms carry them, so their cost shows in the verdict.
-- **A command that declares too few collections keeps a stale decision.** The writer trusts each command's declaration, as `wrote_views` does today. It checks the rows that a command carries at runtime, and the black-box suite checks every command's declaration against the collection rows that it changed.
-- **View ticks still hold the store queue.** In Arms B and C, a view tick holds a reservation for its whole unit, as it holds the store thread today. The process arms may therefore cut less queue wait than moving derivation alone suggests. Spike 2 reports view-tick reservation holds apart, so the verdict shows it.
-- **The typed command work is large.** It touches every store call site in about 93,000 lines of store and lease code. Its second slice waits for spike 2 and keep-saves' S2 decision, and each command lands with its black-box tests.
-- **Two engines are two copies of the store's rules.** The black-box suite catches a divergence in what it covers. Every engine change runs it on both engines. The Python engine retires when the owner answers the open question.
+- **Spike 2's shortcuts cost less than production rules.** Notices, revision waits and the lent lock price a process boundary without its disclosure guards. The follow-up change prices its own rules, starting from spike 2's lend holds and notice backlog.
+- **View ticks still hold the store queue.** In Arms B and C, a view tick holds the lent lock for its whole unit, as it holds the store thread today. The process arms may therefore cut less queue wait than moving derivation alone suggests. Spike 2 reports lend holds with view ticks apart, so the verdict shows it.
+- **Production store work is large.** It touches every store call site in about 93,000 lines of store and lease code, and most store test modules mock Python internals. This change therefore stops at spike 2's verdict (D9).
 - **Build cost.** Every pull request that touches Rust pays a mostly cold build on six platforms. Pull requests that change no Rust reuse main's build. Rust review goes through the same blind review, and its compile and test loop is slower.
 - **Windows toolchains.** The MSVC target builds on the hosted Windows runners. GNU-target toolchains need extra linker tools, so the build uses MSVC only.
-- **File projection stays in Python.** The held-filesystem layer has separate Linux and Windows backends (`_held_fs_posix.py`, `_held_fs_windows.py`). The store process therefore sends projection work to Python and writes no vault file itself.
 - **Background work finishes later under load.** A moved, yielding or waiting thread delivers its product later while requests run. The progress floor bounds the delay, and status shows each pass's age.
 
 ## Migration Plan
@@ -376,13 +348,10 @@ Two parts lose their case:
 1. Ship the interim (D5) once its contention drill passes, and the separate slice and memoisation change. Each treatment has a setting that returns its thread to today's behaviour.
 2. Ship the disk code levers as separate work, before spike 2 runs.
 3. Run spike 1's attribution. If statistics, postings or scoring hold the time, build the native call and judge it. On a pass, ship group 2 behind `EVERMATTER_NATIVE_LEXICAL`.
-4. Build the first slice of typed commands, the drop-record migration and the derivation worker on the spike branch. Then run spike 2's three arms on both save mixes.
-5. If Arm B or Arm C wins, this change moves the remaining call sites after keep-saves decides S2 (tasks 3.3 to 3.6). It ships the drop-record migration with them. If Arm C won, build the Rust engine next. If Arm B won, a follow-up change proposes running the Python store process in production. If Arm A wins, the store stays in the serving process.
-6. With the Rust engine, run the black-box suite on both engines in CI and meet D4's coverage target.
-7. Switch synthetic vaults in CI and the store load drill, then the owner's own vault, then Cloud cells one cell at a time.
-8. Roll back any vault by setting its engine to `python` and restarting its store. The store files need no conversion.
-9. Retire the Python engine only when the owner answers the open question.
+4. On a branch that never merges, build the spike's commands, the worker and Arms B and C. Then run spike 2's three arms on both save mixes.
+5. If Arm B or Arm C wins, propose the follow-up change with the verdict and the measurements (D9). If Arm A wins, the store stays in the serving process.
+6. Roll back the native lexical stage with `EVERMATTER_NATIVE_LEXICAL=off`, and each interim treatment with its own setting.
 
 ## Open Questions
 
-1. When every vault runs the Rust store, does the Python store engine retire? Recommendation: retire it one minor release after the default install and every Cloud cell run the Rust engine. From then, the write path refuses on platforms without a native build, as it does on macOS today.
+None in this change. D9 lists what the follow-up change must settle, including when a Python store engine would retire.
