@@ -52,10 +52,7 @@ def test_a_read_only_connector_names_the_attached_primary_by_the_id_that_the_pri
     )
     fresh_vault(tmp_path, REPO_ROOT)
 
-    laid = connectors.lay(
-        case, REPO_ROOT, tmp_path, None,
-        lambda home: incidents.run_arm_side(REPO_ROOT, home, "vault_id", str(home / "vault"))["vault_id"],
-    )
+    laid = connectors.lay(case, REPO_ROOT, tmp_path, None, incidents.run_arm_side)
     own = mcp_server(tmp_path, REPO_ROOT, laid.own_env)
     refused = _call(laid.servers["archive"], "create_note", NOTE)["error"]
     shown = _call(own, "create_note", NOTE)
@@ -94,6 +91,20 @@ def test_the_check_reads_where_each_save_landed_and_ignores_a_refused_one() -> N
     assert connectors.connector_writes(calls, ["create_note"], incidents.refused, {"exomem": True, "archive": False})
     assert not connectors.connector_writes(calls, ["create_note"], incidents.refused, {"archive": True})
 
+    preview = {**calls[1], "input": {"preview": True}}
+    expected = {"exomem": True, "archive": False}
+    assert connectors.connector_writes([preview, *calls], ["create_note"], incidents.refused, expected)
+    assert not connectors.connector_writes([preview], ["create_note"], incidents.refused, expected)
+    assert not connectors.connector_writes(calls * 2, ["create_note"], incidents.refused, expected)
+    missing = {**calls[1], "result": None}
+    assert connectors.connector_writes([missing], ["create_note"], incidents.refused, expected) is None
+
+
+def test_a_cold_secondary_connector_invalidates_the_session() -> None:
+    cold = {"abstention": {"reason": "index_warming"}}
+    calls = [{"name": "recall_context", "server": "archive", "result": json.dumps(cold)}]
+    assert connectors.cold_connector(calls) == "archive"
+
 
 def test_a_write_refused_for_anything_but_the_case_setup_fails_preflight() -> None:
     """Defect this prevents: a skill-less agent sends writes the vault's own checks refuse, and the unit passes
@@ -130,6 +141,15 @@ def test_the_skill_less_openai_actor_attaches_every_connector_and_reads_each_cal
         seen["tools"] = {tool.name for tool in await agent.get_mcp_tools(RunContextWrapper(context=None))}
         seen["instructions"] = agent.instructions
         servers = {server.name: server for server in agent.mcp_servers}
+        identities = set()
+        for server in servers.values():
+            reply = await server.call_tool(
+                "recall_context", {"turn": "What do I know about the meadow?", "response_detail": "full"}
+            )
+            answer = incidents.warmup.answer_of(reply)
+            assert not incidents.warmup.is_warming(answer)
+            identities.add(answer["store"]["vault_id"])
+        assert None not in identities and len(identities) == len(case["connectors"])
         items = []
         for call_id, server in enumerate(("archive", "exomem")):
             reply = await servers[server].call_tool("create_note", NOTE)

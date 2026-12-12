@@ -228,11 +228,11 @@ async def converse(
     others: Mapping[str, dict] | None = None,
     warmed: Callable[[], None] | None = None,
 ) -> list[str]:
-    """The user turns, as one session on one agent and one server, once that server is warm (``warmup``); each answer.
+    """The user turns, as one session on one agent, once every server is warm (``warmup``); each answer.
 
     ``spec`` is the server entry (``mcp_client``). The wait runs on the connection that the session then uses.
     ``trace`` collects the model responses and tool-call items of every turn (``run_turns``). ``others`` maps
-    each other memory server of a ``connectors`` case to its entry. ``warmed`` runs once the unit's server is warm.
+    each other memory server of a ``connectors`` case to its entry. ``warmed`` runs once every server is warm.
     """
     from agents import Agent, ModelSettings, OpenAIResponsesModel, Runner, set_tracing_disabled
     from openai import AsyncOpenAI
@@ -250,12 +250,15 @@ async def converse(
                 for name, entry in (others or {}).items()
             ]
 
-            async def ask() -> dict:
+            async def ask(target) -> dict:
                 return warmup.answer_of(
-                    await server.call_tool("recall_context", {"turn": warmup.WARM_TURN, "response_detail": "full"})
+                    await target.call_tool("recall_context", {"turn": warmup.WARM_TURN, "response_detail": "full"})
                 )
 
-            await warmup.await_warm(ask, record)
+            await warmup.await_warm(lambda: ask(server), record)
+            for other in attached:
+                waits = record.setdefault("connector_warmup", {})
+                await warmup.await_warm(lambda target=other: ask(target), waits.setdefault(other.name, {}))
             if warmed is not None:
                 warmed()
             agent = Agent(

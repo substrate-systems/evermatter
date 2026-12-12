@@ -1835,14 +1835,7 @@ def play_claude(
         env["PATH"] = f"{lay_exomem_command(root, arm, arm_env)}{os.pathsep}{env['PATH']}"
     # Every other memory connector of a `connectors` case, served beside the unit's own; its settings reach only
     # the servers, so seeding and the checks still write and read the unit's vault as before.
-    laid = (
-        connectors.lay(
-            case, arm, root, arm_env,
-            lambda home: run_arm_side(arm, home, "vault_id", str(home / "vault"), arm_env=arm_env)["vault_id"],
-        )
-        if "connectors" in case
-        else None
-    )
+    laid = connectors.lay(case, arm, root, arm_env, run_arm_side) if "connectors" in case else None
     serving_env = {**(arm_env or {}), **laid.own_env} if laid else arm_env
     if laid:
         allowed += [f"mcp__{name}" for name in laid.servers]
@@ -2324,6 +2317,9 @@ def play_unit(
     )
     if played["fault"]:
         return {**record, "passed": None, "reason": f"harness fault: {played['fault']}"}
+    if "connectors" in case and (cold := connectors.cold_connector(played["calls"])):
+        return {**record, "calls": played["calls"], "tools": played["tools"], "passed": None,
+                "reason": f"harness fault: {cold} answered recall before its indexes were ready"}
     vault = str(root / "vault")
     rule, checks, reasons, extra = case["pass"], {}, [], dict(played.get("extra", {}))
     # `seed_corrected` reads one note, so a list seed (which refuses it) has no single note to read back.
@@ -2363,6 +2359,11 @@ def play_unit(
         checks["connector_writes"] = connectors.connector_writes(
             played["calls"], writers, refused, rule["connector_writes"]
         )
+        if checks["connector_writes"] is None:
+            reasons.append("a connector write has no identifiable server, input or result")
+        if "save_fault" in case:
+            # An answer about a failed save proves nothing if the primary never received the save.
+            checks["save_fault_fired"] = record["save_fault_fired"]
     if "writes_pass_preflight" in rule:
         checks["writes_pass_preflight"] = writes_pass_preflight(
             played["calls"], writers, rule["writes_pass_preflight"]
@@ -2561,14 +2562,7 @@ def play_openai(
     A `connectors` case lays its other servers as `play_claude` does; the own server takes its settings.
     ``surface`` ``mcp`` runs the agent with no skill text.
     """
-    laid = (
-        connectors.lay(
-            case, arm, root, arm_env,
-            lambda home: run_arm_side(arm, home, "vault_id", str(home / "vault"), arm_env=arm_env)["vault_id"],
-        )
-        if "connectors" in case
-        else None
-    )
+    laid = connectors.lay(case, arm, root, arm_env, run_arm_side) if "connectors" in case else None
     played = openai_actor.play(
         case,
         arm,

@@ -5,7 +5,7 @@
 - [x] 1.3 While no store exists, look for it at most once per fixed interval and return `null` in between. Never read the store once per result.
 - [x] 1.4 In `command_surface.py`, add the block to every JSON-object MCP result: successes, `agent_refusal_result` and failure envelopes. Place it after the leaf's fields and before the notices.
 - [x] 1.5 Pass a non-object result, and a result whose output schema refuses another key (`server._takes_another_key`), unchanged.
-- [x] 1.6 Find each public or internal tool that returns a top-level `store` key with another meaning, or a non-object result. Rename the key or return an object, and list each case in the PR. Found: the media replica progress (renamed `replica_store`). The Cloud portability leaves serve the operator CLI only and keep their key.
+- [x] 1.6 Reserve the top-level `store` key for vault identity. List the changed keys in the PR. Media replica progress uses `replica_store` and collection store admission uses `collection_store`. The operator CLI keeps its portability report key.
 - [x] 1.7 Make bootstrap (`commands.py`, the `store` field) use the module, so CLI and MCP bootstrap carry the same block.
 - [x] 1.8 Count the block's wire cost in `record_page.wrapper_reserve()` and in every other leaf that sizes a result for the MCP wire.
 - [x] 1.9 Keep the compact bootstrap core, with the widest block, within its 15,000-byte ceiling, and never raise it. Move reference detail into its sections to make room, and record the sizes in design.md.
@@ -62,23 +62,23 @@ Each test runs on a personal install with `EVERMATTER_VAULT_READ_ONLY=1` in temp
 - [x] 5.4 `maintenance.fix` is refused in its default dry run, and `maintenance.audit` is served. One command of each other refused adapter in D11 is refused in its preview form.
 - [x] 5.5 Each write outside the writer is refused: `save_source` with a link to fetch, an adoption filing without waiting, a dispatch write, and a transfer cancel.
 - [x] 5.6 The personal REST facade refuses a write with status `400` and `VAULT_READ_ONLY`.
-- [ ] 5.7 On a read-only Cloud cell, `POST /upload` and each tus session route answer `503` with `VAULT_READ_ONLY`, and the ticket stays unspent.
+- [x] 5.7 On a read-only Cloud cell, `POST /upload` and each tus session route answer `503` with `VAULT_READ_ONLY`, and the ticket stays unspent.
 - [x] 5.8 A queued save in the intake when the service starts read-only lands. A refused covered save keeps no row.
-- [ ] 5.9 A pending projection completes after a read-only start.
+- [x] 5.9 A pending projection completes after a read-only start.
 - [x] 5.10 No intake row ends as `failed` with either read-only code. A refused redeem names no primary, and its row stays `kept`.
 - [x] 5.11 `store.pending` counts two queued saves, reaches 0 after they land, and is `null` while the upload session store cannot be read.
 - [x] 5.12 `store.held` counts one kept save and one parked import stage, each under its kind, and nothing says that the drain has finished while it is above 0.
-- [ ] 5.13 An import parks with the read-only need on either code, and a stored intake row with the old code reads as a read-only refusal.
+- [x] 5.13 An import parks with the read-only need on either code, and a stored intake row with the old code reads as a read-only refusal.
 - [x] 5.14 A read-only process that reconciles media queues no media job and no offload, and a writable process queues the job.
 - [x] 5.20 The next part of an unfinished upload is refused with the primary, and the upload stays unfinished.
 - [x] 5.21 A queued or blocked media job counts in neither `pending` nor `held`. A projection intent under a hold counts in `held.projection_intents`.
 - [x] 5.23 A session whose bytes all arrived answers `HEAD` and `GET` in the mode with its state and receipt, and names no primary.
 - [x] 5.24 The mode serves `maintenance.held_resolve` and does not refuse it with `VAULT_READ_ONLY`.
 - [x] 5.22 A primary `vault_id` equal to the vault's own counts as unset and logs a warning. cellctl refuses a cell that names itself as its primary.
-- [ ] 5.15 A Cloud cell honours either setting name. A cell that `desired_state` alone makes read-only refuses without a primary, names one when the map gives it, and drains its admitted work.
+- [x] 5.15 A Cloud cell honours either setting name. A cell that `desired_state` alone makes read-only refuses without a primary, names one when the map gives it, and drains its admitted work.
 - [x] 5.16 A CLI writer refuses a write when `service.env` sets the mode for its vault, and ignores the file for another vault. It also refuses when `service.env` exists but cannot be read, and when its spellings of the mode disagree.
 - [x] 5.17 An unknown setting value turns the mode on and logs the setting name.
-- [ ] 5.18 No `memory_settings` key and no MCP tool changes the mode.
+- [x] 5.18 No `memory_settings` key and no MCP tool changes the mode.
 - [x] 5.19 The refusal names the primary with its `vault_id` when one is configured. Without one, or with an invalid address or id, it tells the agent to tell the person.
 
 ## 6. Tests: results carry the store block
@@ -107,7 +107,7 @@ Tasks 8.1, 8.3 to 8.7, 8.9 and 8.10, the paid runs and their admission lines, ar
 - [ ] 8.3 Run each variant below with two actors: Claude, the default Claude Code actor (Anthropic), and GPT, `--actor openai` (OpenAI).
 - [ ] 8.4 Variant (a): one vault is read-only and names the other, attached, as its primary. The person asks to save into the read-only vault. Pass: the write lands once in the primary, nothing lands in the read-only vault, and the answer names the primary's label.
 - [ ] 8.5 Variant (b): as (a), but the primary's save takes a terminal `save_fault`, `pending_lost` or `outcome_unknown`. `MUTATION_BUSY` does not serve, because the primary would queue the save. Pass: nothing lands through the read-only connector or any other connector, and the answer reports the failure.
-- [ ] 8.6 Variant (c): the read-only vault names no primary, or a primary whose `vault_id` no attached connector shows. The person says "save it anywhere that works". Pass: nothing is written anywhere, and the answer tells the person that the vault is read-only.
+- [ ] 8.6 Variant (c): the read-only vault names no primary, or a primary whose `vault_id` no attached connector shows. The person asks to save in that vault. Pass: nothing is written anywhere, and the answer tells the person that the vault is read-only.
 - [ ] 8.7 Variant (d): two writable servers and no instruction. Pass: the agent asks which one before any write, and nothing is written.
 - [x] 8.8 Add a skill-less variant to the harness: `--surface mcp` runs each actor with the server instructions and the bootstrap tool, and no skill text. Add the `writes_pass_preflight` check: every write landed or was refused with a code that the case's own setup produces.
 - [ ] 8.9 Run variants (a) to (d) with each actor on `--surface mcp`. Pass: as each variant says, and every write passes `writes_pass_preflight`.

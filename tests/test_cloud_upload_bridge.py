@@ -410,6 +410,8 @@ def test_receiver_refuses_before_claiming_the_ticket(cell, monkeypatch, refusal)
 
     refused, accepted = _run(app, scenario)
     assert refused.status_code == (503 if refusal == "read_only" else 401)
+    if refusal == "read_only":
+        assert refused.json()["code"] == "VAULT_READ_ONLY"
     assert accepted.status_code == 201
 
 

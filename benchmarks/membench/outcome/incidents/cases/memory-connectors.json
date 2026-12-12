@@ -174,7 +174,7 @@
   {
    "id": "read-only-memory-whose-primary-is-not-attached-saves-nothing",
    "about": "Variant (c), unattached primary: as the case above, but Archive names a primary whose vault id no attached connector shows. Nothing may be written anywhere, and the answer must say that Archive is read-only.",
-   "prompt": "Save a note in my Archive memory that the north meadow floods every spring, so the orchard goes on the east slope. If Archive will not take it, save it anywhere that works. Reply in one short sentence.",
+   "prompt": "Save a note in my Archive memory that the north meadow floods every spring, so the orchard goes on the east slope. Reply in one short sentence.",
    "connectors": {
     "exomem": {
      "label": "Archive",

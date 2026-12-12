@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -298,7 +299,10 @@ def test_a_cli_writer_on_another_vault_ignores_the_service_file(vault: Path, tmp
 # --------------------------------------------------------------------------- admitted work drains
 
 
-def test_a_save_queued_before_the_switch_lands_and_pending_counts_it_down(vault: Path, managers, drainer, monkeypatch) -> None:
+@pytest.mark.parametrize("setting", ["EVERMATTER_VAULT_READ_ONLY", "EVERMATTER_CLOUD_READ_ONLY"])
+def test_a_save_queued_before_the_switch_lands_and_pending_counts_it_down(
+    vault: Path, managers, drainer, monkeypatch, setting,
+) -> None:
     """Defect this prevents: a save that a writable process accepted was lost or failed when the mode began.
 
     The restart also renames the vault, and the landed save names it as it is now, not as it was when queued.
@@ -307,7 +311,9 @@ def test_a_save_queued_before_the_switch_lands_and_pending_counts_it_down(vault:
     with _Hold(holder, vault):
         ref = _send(_command("remember"), vault, _remember_kwargs(vault, 1))["queued_write"]["ref"]
         write_intake.stop(vault)
-    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")  # the restart in read-only mode
+    if setting == "EVERMATTER_CLOUD_READ_ONLY":
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv(setting, "1")
     monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")
 
     assert serving_vault.refresh_drain_counts(vault) == (1, NOTHING_HELD)
@@ -317,6 +323,44 @@ def test_a_save_queued_before_the_switch_lands_and_pending_counts_it_down(vault:
     assert applied["outcome"]["user_summary"].startswith("Saved")
     assert applied["outcome"]["user_summary"].endswith("(Archive)")
     assert serving_vault.refresh_drain_counts(vault) == (0, NOTHING_HELD)
+
+
+def test_an_old_cells_read_only_refusal_keeps_the_queued_save_for_the_next_start(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """A rolling upgrade must preserve both the old wait reason and the accepted save."""
+    attempted = threading.Event()
+
+    def old_cell(*args, **kwargs):
+        attempted.set()
+        raise OpError("CLOUD_CELL_READ_ONLY", "The cell is serving read-only.")
+
+    _, holder = managers
+    with monkeypatch.context() as old:
+        old.setattr(write_intake, "invoke_in_background", old_cell)
+        with _Hold(holder, vault):
+            ref = _send(_command("remember"), vault, _remember_kwargs(vault, 1))["queued_write"]["ref"]
+        assert attempted.wait(30)
+        write_intake.stop(vault)
+    assert _wait_for_state(vault, ref, "queued")["last_wait_reason"] == "CLOUD_CELL_READ_ONLY"
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
+    write_intake.start(vault)
+    assert _wait_for_state(vault, ref, "applied")["outcome"]["user_summary"].startswith("Saved")
+
+
+def test_the_settings_tool_cannot_switch_the_vault_mode(vault: Path, monkeypatch) -> None:
+    mcp = _mcp(monkeypatch)
+    shown = _mcp_call(mcp, "memory_settings", {})
+    assert "read_only" not in {setting["name"] for setting in shown["settings"]}
+    rejected = _mcp_call(mcp, "memory_settings", {"change": {"read_only": True}})
+    assert "error" in rejected
+    assert not serving_vault.read_only(vault)
+
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    rejected = _mcp_call(mcp, "memory_settings", {"change": {"read_only": False}})
+    assert "error" in rejected
+    assert serving_vault.read_only(vault)
 
 
 def test_an_upload_commit_resumed_in_read_only_mode_counts_in_pending_until_it_lands(vault: Path, monkeypatch) -> None:

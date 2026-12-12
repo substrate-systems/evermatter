@@ -902,10 +902,18 @@ def test_cloud_call_trace_omits_a_distinctive_query_phrase(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("cloud_switch", "has_primary"), [(True, False), (True, True), (False, True)])
 def test_cloud_read_only_refuses_a_write_but_serves_a_read(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, cloud_switch: bool, has_primary: bool,
 ) -> None:
-    mcp, _ = _build_cloud_server(monkeypatch, read_only=True)
+    primary = {"label": "Home", "address": "https://memory.example/mcp", "vault_id": "cccccccccccccccc"}
+    if has_primary:
+        monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_LABEL", primary["label"])
+        monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ADDRESS", primary["address"])
+        monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ID", primary["vault_id"])
+    if not cloud_switch:
+        monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    mcp, _ = _build_cloud_server(monkeypatch, read_only=cloud_switch)
     try:
         app = mcp.http_app(stateless_http=True, json_response=True)
 
@@ -940,6 +948,7 @@ def test_cloud_read_only_refuses_a_write_but_serves_a_read(
         assert write_result["isError"] is False, write_result
         write_structured = write_result["structuredContent"]
         assert write_structured["error"]["code"] == "VAULT_READ_ONLY", write_structured
+        assert write_structured["error"].get("primary") == (primary if has_primary else None)
         assert read.status_code == 200, read.text
         assert read.json()["result"]["isError"] is False
     finally:

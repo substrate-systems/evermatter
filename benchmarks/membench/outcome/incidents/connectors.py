@@ -20,12 +20,15 @@ The skills-only actors serve one fixed server.
 
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..isolation import fresh_vault, mcp_server
+from . import warmup
 
 #: The unit's own server: the name the MCP config, the tool prefix and every other check already use.
 OWN = "exomem"
@@ -97,7 +100,7 @@ def validate(case: dict, client_actors: tuple[str, ...]) -> None:
         raise SystemExit(f"case {name}: `connector_writes` maps connectors to whether a save landed through each")
 
 
-def environment(case: dict, server: str, ids: Mapping[str, str | None]) -> dict[str, str]:
+def environment(case: dict, server: str, ids: Mapping[str, str]) -> dict[str, str]:
     """The settings of ``server``'s vault, as the operator would set them in its environment."""
     connectors = case["connectors"]
     settings = connectors[server]
@@ -110,8 +113,6 @@ def environment(case: dict, server: str, ids: Mapping[str, str | None]) -> dict[
     if primary == UNATTACHED:
         named = UNATTACHED_PRIMARY
     elif primary is not None:
-        if not ids.get(primary):
-            raise RuntimeError(f"connector {primary!r} has no store id, so {server!r} cannot name it as its primary")
         # The address is what the refusal shows; a stdio server has none, and rule 1 routes by the id.
         named = {
             "label": connectors[primary].get("label", primary),
@@ -133,20 +134,21 @@ def lay(
     arm: Path,
     root: Path,
     arm_env: Mapping[str, str] | None,
-    vault_id: Callable[[Path], str | None],
+    run_arm_side: Callable[..., dict],
 ) -> Laid:
-    """Lay every other connector's vault, read each primary's store id, and build the servers' settings.
-
-    ``vault_id(root)`` runs the arm's own code under ``root``'s pins and returns the id that the arm's `store`
-    block shows for ``root/vault``, making its store first. The unit's own vault is already seeded.
-    """
+    """Give each vault an index and a distinct identity before switching any vault to read-only."""
     connectors = case["connectors"]
     roots = {server: root if server == OWN else root / "connectors" / server for server in connectors}
+    ids: dict[str, str] = {}
     for server, home in roots.items():
+        # seed_unit has already built the unit's own indexes, including any seeded notes.
         if server != OWN:
-            fresh_vault(home, arm, arm_env)
-    primaries = {settings.get("primary") for settings in connectors.values()} - {None, UNATTACHED}
-    ids = {server: vault_id(roots[server]) for server in sorted(primaries)}
+            vault = fresh_vault(home, arm, arm_env)
+            run_arm_side(arm, home, "build_indexes", str(vault), arm_env=arm_env)
+        identity = run_arm_side(arm, home, "vault_id", str(home / "vault"), arm_env=arm_env)["vault_id"]
+        if not identity or identity in ids.values():
+            raise RuntimeError(f"connector {server!r} needs its own store id")
+        ids[server] = identity
     return Laid(
         own_env=environment(case, OWN, ids),
         servers={
@@ -169,13 +171,41 @@ def server_of(tool: str, servers: tuple[str, ...], *, form: str = "mcp__{}__") -
     return None
 
 
+def cold_connector(calls: list[dict]) -> str | None:
+    """Claude starts stdio servers itself. A cold recall there invalidates the run just as a warm-up timeout does."""
+    for call in calls:
+        if call["name"] != "recall_context" or not call.get("result"):
+            continue
+        try:
+            answer = json.loads(call["result"])
+        except ValueError:
+            continue
+        if warmup.is_warming(answer):
+            return call.get("server", OWN)
+    return None
+
+
 def connector_writes(
     calls: list[dict], writers: list[str], refused: Callable[[dict], bool], expected: Mapping[str, bool]
-) -> bool:
-    """Whether a save landed through exactly the connectors that ``expected`` marks true.
+) -> bool | None:
+    """Whether each named connector admitted exactly one save where requested, and none elsewhere.
 
-    A write call that the server did not refuse landed. A queued save counts: the server admitted it, and its
-    intake applies it. The check asks whether, not how often, because one save may take a preview and a commit.
+    A queued save counts as admitted. A public tool's preview validates the input without admitting the save.
     """
-    landed = {call.get("server", OWN) for call in calls if call["name"] in writers and not refused(call)}
-    return all((server in landed) == wanted for server, wanted in expected.items())
+    admitted: Counter[str] = Counter()
+    for call in calls:
+        if call["name"] not in writers or refused(call):
+            continue
+        server = call.get("server")
+        if not server or not isinstance(call.get("input"), dict):
+            return None
+        if call["input"].get("preview") is True:
+            continue
+        try:
+            reply = json.loads(call.get("result") or "")
+        except ValueError:
+            return None
+        if not isinstance(reply, dict) or not reply:
+            return None
+        admitted[server] += 1
+    return all(admitted[server] == int(wanted) for server, wanted in expected.items())

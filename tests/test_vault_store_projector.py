@@ -489,7 +489,8 @@ def test_the_read_only_drain_counts_an_intent_under_a_hold_as_held(stored, write
     assert mode.queued_projections(stored) == (1, 1)
 
 
-def test_the_service_starts_the_projector_only_for_a_store_mode_vault(vault, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("read_only", [False, True])
+def test_the_service_starts_the_projector_only_for_a_store_mode_vault(vault, monkeypatch, read_only):  # noqa: F811
     """A service that starts a projector thread for a file-mode vault, or one that never writes a
     committed page of a store-mode vault to its disk."""
     assert server_runtime._start_vault_projector(vault) is None
@@ -534,6 +535,9 @@ def test_the_service_starts_the_projector_only_for_a_store_mode_vault(vault, mon
 
     monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", measure_wait)
+    if read_only:
+        # A switch after the commit must still let the next service project the page to disk.
+        monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
     reserved_paths.schedule_identity_catalogue_warm(vault, defer_projections=True)
     worker = server_runtime._start_vault_projector(vault)
     try:

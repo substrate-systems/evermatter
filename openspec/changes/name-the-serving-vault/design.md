@@ -111,7 +111,7 @@ A new module, for example `src/evermatter/serving_vault.py`, owns the settings, 
 
 - `command_surface` adds the block to every JSON-object result of a public or an internal tool: successes, MCP refusals and failure envelopes.
 - The block follows the leaf's fields and comes before the service, disk and update notices. It never leads, because `user_summary` and an `activate_context` packet's `positions` lead.
-- A leaf's own top-level `store` key is replaced, so no leaf may give `store` another meaning. The search for such keys found one that reaches MCP: the replicate progress of `process_media` and `change_media`. It now names its store `replica_store`. The operator portability report keeps its `store` key, because it is a CLI module and reaches no MCP result.
+- The result layer replaces a leaf's top-level `store` key with the serving vault. Media replica progress in `process_media` and `change_media` uses `replica_store`. Collection store admission returns the result of opening an in-sync store under `collection_store`. The operator portability report keeps `store` because only the CLI serves that report.
 - A result that is not a JSON object passes unchanged, as the notices do today. A tool whose output schema refuses another key also passes unchanged.
 - The public tools declare no output schema, except `recall_context`, whose object schema accepts another key. Their leaves return the dispatcher's objects, so these gaps cover only internal tools.
 - Bootstrap builds the same block inside its leaf, so CLI bootstrap carries it too. Over MCP the seam replaces it with an identical copy.
@@ -175,7 +175,7 @@ The guard keeps its place in the decorator chain, before the write intake, the w
 - A selector value that the registry marks as a read is served, whatever its name, for example `collections-cutover`. The registry stays the one classification.
 - The registry marks each `structure-preview` value as data, in `_SELECTOR_ADAPTERS`, and the curation previews in `curation.PREVIEW_ACTIONS`. The guard reads both; it holds no command list.
 - A refusal of a call that acts on state held only on this vault names no primary: a redeem of a kept save and a cancel of held uploads. The refusal says that the item stays held here.
-- The table lists every refused form with its read counterpart. Every refused form has one. A write has none, and needs none.
+- The table gives a read counterpart for each refused preview. A write needs no read counterpart.
 
 ### D12. The mode freezes new work, then drains admitted work
 
