@@ -108,6 +108,7 @@ async function mockApi(page, calls, controls = {}) {
           : {items: inboxItems, shown: 2, total: 5, truncated: 3, upstream_truncated: 1, note: "3 more not shown"};
       }
     } else if (name === "review_item_context") {
+      if (controls.context) return route.fulfill({json: await controls.context(body)});
       const item = [...inboxItems, ...activationItems].find((candidate) => candidate.ref === body.ref) || inboxItems[0];
       data = contextFor(item);
     } else if (name === "connect_memory") {
@@ -210,6 +211,51 @@ test("Inbox reaches later held parts through an empty page in the same review st
   await page.getByRole("button", {name: "Back to inbox"}).click();
   await expect(page.getByText("First measured conclusion")).toBeVisible();
 });
+
+for (const outcome of ["success", "error"]) {
+  test(`late context ${outcome} from a previous pack page cannot redirect a dismissal`, async ({page}) => {
+    const calls = [];
+    const barrier = governedResponseBarrier();
+    const category = "pack_part_held";
+    const [first, second] = inboxItems.map((item, index) => ({
+      ...item, ref: `evermatter://review/pack/reading/part-${index}`, categories: [category],
+    }));
+    await connect(page, calls, {
+      worklist: ({categories, continuation}) => {
+        if (!categories) return {total: null, items: [], meta: {pack_worklist: category}};
+        if (!continuation) return {total: null, items: [first], meta: {continuation: "later"}};
+        return {total: null, items: [second]};
+      },
+      context: async ({ref}) => {
+        if (ref === first.ref) {
+          await barrier.hold();
+          if (outcome === "error") return {success: false, error: {code: "REVIEW_ITEM_CHANGED", message: "Earlier hold changed."}};
+        }
+        return {success: true, data: contextFor(ref === first.ref ? first : second)};
+      },
+    });
+    await page.getByRole("button", {name: "Show held parts"}).click();
+    await page.getByText(first.title).click();
+    await barrier.arrived;
+    await page.getByRole("button", {name: "Next pack page"}).click();
+    await page.getByText(second.title).click();
+    await page.getByRole("button", {name: "Dismiss"}).click();
+    await expect(page.getByRole("dialog")).toContainText(second.ref);
+    const late = page.waitForResponse("**/api/review_item_context");
+    barrier.release();
+    await (await late).finished();
+    await expect(page.locator("#item-title")).toHaveText(second.title);
+    const beforeConfirm = calls.length;
+    await page.getByRole("button", {name: "Confirm dismiss"}).click();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(page.locator("#workspace-error")).toBeHidden();
+    const expected = {ref: second.ref, expected_fingerprint: second.fingerprint};
+    const recheck = calls.slice(beforeConfirm).find(({name}) => name === "review_item_context");
+    const decisions = calls.filter(({name}) => name === "triage_memory").map(({body}) => body);
+    expect(recheck?.body).toMatchObject(expected);
+    expect(decisions).toMatchObject([{...expected, action: "dismiss"}]);
+  });
+}
 
 test("activation stays separate and governed relation requires confirmation", async ({page}) => {
   const calls = [];

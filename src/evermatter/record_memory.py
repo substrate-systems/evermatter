@@ -754,14 +754,14 @@ def collection_manifests_for_export(vault_root: Path, selectors: list[str], *, p
                 if len(candidates) != 1:
                     raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
                 value = candidates[0]
-            manifest, text = _file_manifest_for_export(vault_root, value, limit)
+            manifest, text = bounded_file_manifest(vault_root, value, limit)
         if identity and manifest.collection_id != identity:
             raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
         result.append((record_governance.require_records_profile(manifest, "inspect"), text))
     return result
 
 
-def _file_manifest_for_export(vault_root: Path, collection: str, limit: int):
+def bounded_file_manifest(vault_root: Path, collection: str, limit: int):
     from .governance import egress
 
     path = structured_collections._reference_key(vault_root, collection)  # noqa: SLF001 - the same exact path spelling as Records

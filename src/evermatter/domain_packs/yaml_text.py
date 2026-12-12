@@ -168,6 +168,13 @@ def require_decoded_shape(value: object, *, where: str, code: str, **detail: Any
     _require_few_links(openings, where=where, code=code, **detail)
 
 
+def field_path(parent: str, field: str | int) -> str:
+    """Pack mappings have string keys. Numbers are list positions."""
+    if isinstance(field, int):
+        return f"{parent}[{field}]"
+    return f"{parent}.{field}" if parent else field
+
+
 def strings(value: object, *, keys: bool = False) -> Iterator[str]:
     """Visit decoded scalars. Shape checks cover keys too, but only values carry prose."""
     if isinstance(value, str):

@@ -1866,6 +1866,33 @@ class OperationAuthorization:
                 self.points[identity] = subject
         return self.membership(subject) if subject else None
 
+    def released_manifests(self, collection_ids, *, store_id, limit: int):
+        """Bound the selected declaration bytes and apply their release checks in this operation's snapshot."""
+        from .. import request_budget
+
+        found = {}
+        self._load_grants()
+        for subject, _, text, _ in manifest_catalogue(
+            self, collection_ids, store_id=store_id, check=request_budget.checkpoint, text_limit=limit,
+        ):
+            cid = subject.collection_id
+            connection.track_release_collection(self.conn, cid)
+            decision = self.decision(subject, mutation=False)
+            if decision.level < egress.LEVEL_FULL or decision.release_strip:
+                self.refuse()
+            if text is None:
+                raise collections.CollectionError(collections.MANIFEST_READ_REFUSED, "the manifest exceeds the requested byte limit")
+            manifest = collections.parse_manifest_bytes(
+                self.root, subject.basis.identity, text.encode(), planning_values=PlanningValues(self.root, server_side=True),
+            )
+            declared = types.type_for_manifest(manifest)
+            if (manifest.collection_id != cid or manifest.manifest_version.hash != subject.basis.manifest_hash
+                    or (declared.name, declared.version) != (subject.basis.type_name, subject.basis.type_version)
+                    or not self.holds_every_field(manifest)):
+                self.refuse()
+            found[cid] = manifest, text
+        return found
+
     def _load_grants(self):
         if self.grants_loaded:
             return

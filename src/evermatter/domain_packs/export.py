@@ -347,16 +347,16 @@ def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
 
         front = _symbolise_fields(part, front, part_of, findings)
         body, links = symbols.symbolise_prose(part.body, part_of)
-        findings += [_outside_link(part, line, page) for line, page in links]
+        findings += [_outside_link(part, f"body line {line}", page) for line, page in links]
         part.front, part.body = front, body
         part.text = symbols.render_document(front, body, {})
     return findings
 
 
 def _symbolise_fields(part: _Part, front: dict[str, Any], part_of: Callable[[str], str | None], findings: list[Finding]) -> dict[str, Any]:
-    def field_links(value: str) -> str:
+    def field_links(where: str, value: str) -> str:
         result, outside = symbols.symbolise_prose(value, part_of)
-        findings.extend(_outside_link(part, None, page) for _line, page in outside)
+        findings.extend(_outside_link(part, where, page) for _line, page in outside)
         return result
 
     return symbols.map_prose(front, field_links)
@@ -370,8 +370,8 @@ def _outside_manifest(part: _Part, where: str, value: str) -> Finding:
                    "Add the referenced collection to the export, or remove the reference from the field.")
 
 
-def _outside_link(part: _Part, line: int | None, page: str) -> Finding:
-    return Finding(REFUSED, "link_outside", part.id, f"body line {line}" if line else "frontmatter", page,
+def _outside_link(part: _Part, where: str, page: str) -> Finding:
+    return Finding(REFUSED, "link_outside", part.id, where, page,
                    "Use an exact vault path to a selected part, include that part in the export, or remove the link.")
 
 

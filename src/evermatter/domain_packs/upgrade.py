@@ -443,11 +443,11 @@ class _UpgradeRun(install._Run):
             landed.base_hash = apply.edit_skill(self.root, landed, part, bindings, why=why,
                                                 expected_content=expected_content)
         else:
-            refused = apply.revise_collection(self.root, str(landed.target), part, bindings, step=f"pack:{self.pack.id}:{part.id}",
-                                              why=why, expected_content=expected_content)
-            if refused is not None:
-                return refused
-            landed.base_hash = apply.stored_collection_hash(self.root, str(landed.target))
+            result = apply.revise_collection(self.root, str(landed.target), part, bindings, page=self.plan.part(part.id).page,
+                                             step=f"pack:{self.pack.id}:{part.id}", why=why, expected_content=expected_content)
+            if isinstance(result, apply.Refused):
+                return result
+            landed.base_hash = result
         landed.base_version = self.pack.version
         return None
 

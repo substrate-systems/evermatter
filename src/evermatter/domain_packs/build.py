@@ -145,7 +145,7 @@ def collection_hash(part: Part, identities: Mapping[str, str], methods: Mapping[
 
 def skill_content(part: Part, links: Mapping[str, str], *, status: str | None) -> tuple[dict[str, Any], str]:
     """A skill page's frontmatter and body, with ``status`` as the status that the page carries (None: none)."""
-    front = symbols.map_prose(dict(part.frontmatter), lambda text: symbols.resolve_prose(text, links))
+    front = symbols.resolve_fields(part.frontmatter, links)
     front.pop(canonical.STATUS_KEY, None)
     if status is not None:
         front[canonical.STATUS_KEY] = status

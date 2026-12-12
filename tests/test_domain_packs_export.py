@@ -177,6 +177,8 @@ def test_install_and_upgrade_read_a_file_collection_by_its_recorded_path(vault, 
 
     assert shown["plan_id"]
     assert next(item["action"] for item in shown["parts"] if item["part"] == "notes") == "apply"
+    result = pack_upgrade.upgrade(vault, source, plan_id=shown["plan_id"], surface="local")
+    assert result["held"] == [] and "Daily notes" in (vault / NOTES_PAGE).read_text()
 
 
 def test_upgrade_preview_leaves_a_moved_collection_unconfirmed_while_the_index_is_cold(vault, tmp_path, monkeypatch):
@@ -244,6 +246,14 @@ def test_a_method_and_a_link_that_leave_the_selection_refuse_the_export_and_name
     assert found["method_outside"]["where"] == "capture.method" and "Add the skill" in found["method_outside"]["fix"]
     assert found["link_outside"]["where"] == "body line 2" and found["link_outside"]["found"] == "Some other page"
     assert result["not_covered"]
+
+
+def test_an_outside_link_in_a_skill_names_the_exact_field_to_edit(vault):
+    write_skill(vault, "note-keeper", "Keep notes in [[Records/Outside/_collection]].", "Keep a short note.")
+    identify_owner(vault)
+    result = export(vault, collections=[])
+    assert not result["written"]
+    assert [(item["kind"], item["where"]) for item in result["refused"]] == [("link_outside", "description")]
 
 
 def test_a_url_is_listed_with_an_id_and_the_zip_is_written_only_on_the_call_that_accepts_it(vault):

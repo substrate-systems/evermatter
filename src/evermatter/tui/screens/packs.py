@@ -41,6 +41,7 @@ class PacksScreen(EvermatterScreen):
         self._catalog: list[dict] = []
         self._persisted: list[str] = []
         self._warnings: list[str] = []
+        self._cursor: str | None = None
         self._next_cursor: str | None = None
         self._page_label = ""
 
@@ -67,6 +68,7 @@ class PacksScreen(EvermatterScreen):
     def on_screen_resume(self) -> None:
         # Refresh on every visit, not just first mount — installed screens
         # keep their instance across navigation.
+        self._cursor = None
         self.refresh_data()
 
     def action_scroll_packs(self, direction: int) -> None:
@@ -105,7 +107,9 @@ class PacksScreen(EvermatterScreen):
         if state.get("domain_warnings"):
             self._warnings.append("Unreadable pack records. Restore from backup and refresh.")
         selection_list = self.query_one("#packs-list", SelectionList)
-        selected = selection_list.selected if cursor else self._persisted
+        # Returning to the first page has no destination cursor but still carries unsaved guidance choices.
+        selected = selection_list.selected if cursor or self._cursor else self._persisted
+        self._cursor = cursor
         selection_list.clear_options()
         for pack in self._catalog:
             pack_id = str(pack.get("id") or "")

@@ -261,7 +261,7 @@ class _Run:
                 self._create(part, str(item.page), leave_out)
             identity = self.identities[part_id]
             self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, identity,
-                                            base_hash=apply.stored_collection_hash(self.root, str(item.page)), base_version=self.pack.version))
+                                            base_hash=apply.stored_collection_hash(self.root, str(item.page), identity), base_version=self.pack.version))
         for part_id, closing in order.closing.items():
             self._close(self.pack.part(part_id), self.identities[part_id], closing)
 
@@ -309,14 +309,14 @@ class _Run:
         if current_hash != landed.base_hash:
             raise _unexpected(part.id, "the owner edited the collection before the pack could close its references")
         revised = build.revision_text(part, text, identities=self.identities, methods=self.plan.methods, links=self.plan.links)
-        guards = record_memory.record_memory(self.root, action="validate", collection=collection_id, manifest_text=revised)["lifecycle_guards"]
+        guards = record_memory.record_memory(self.root, action="validate", collection=manifest.path, manifest_text=revised)["lifecycle_guards"]
         landed.closing_hash = canonical.collection(*build.page_parts(revised))
         self.land(landed)
         with writer_lease.mutation_step(f"pack:{self.pack.id}:{part.id}:close"):
-            record_memory.record_memory(self.root, action="revise", collection=collection_id, manifest_text=revised,
+            record_memory.record_memory(self.root, action="revise", collection=manifest.path, manifest_text=revised,
                                         why=why_of(self.plan, f"install {part.id}: add the references that close a cycle"), **guards)
         landed = self.entry.parts[part.id]
-        landed.base_hash, landed.closing_hash = apply.stored_collection_hash(self.root, manifest.path), None
+        landed.base_hash, landed.closing_hash = apply.stored_collection_hash(self.root, manifest.path, collection_id), None
         self.land(landed)
 
     def _full_hash(self, part: Any) -> str:

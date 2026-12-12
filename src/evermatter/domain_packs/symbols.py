@@ -96,13 +96,17 @@ def document_targets(front: Mapping[str, Any], body: str) -> Iterator[str]:
                 yield page
 
 
-def map_prose(value: Any, transform: Callable[[str], str]) -> Any:
+def map_prose(value: Any, transform: Callable[[str, str], str], where: str = "") -> Any:
     """Rewrite decoded string values before serialisation, preserving types and field names."""
-    if isinstance(value, dict):
-        return {key: map_prose(child, transform) for key, child in value.items()}
+    if isinstance(value, Mapping):
+        return {key: map_prose(child, transform, yaml_text.field_path(where, key)) for key, child in value.items()}
     if isinstance(value, list):
-        return [map_prose(child, transform) for child in value]
-    return transform(value) if isinstance(value, str) and "[[" in value else value
+        return [map_prose(child, transform, yaml_text.field_path(where, index)) for index, child in enumerate(value)]
+    return transform(where, value) if isinstance(value, str) and "[[" in value else value
+
+
+def resolve_fields(front: Mapping[str, Any], links: Mapping[str, str]) -> dict[str, Any]:
+    return map_prose(front, lambda _where, text: resolve_prose(text, links))
 
 
 def resolve_prose(text: str, links: Mapping[str, str]) -> str:
@@ -175,7 +179,7 @@ def resolve_manifest(
     page. ``leave_out`` names the part ids whose references are dropped, which is how install creates a collection
     in a reference cycle without the references that close the cycle.
     """
-    resolved = map_prose(dict(frontmatter), lambda text: resolve_prose(text, links))
+    resolved = resolve_fields(frontmatter, links)
     for _location, spec in reference_holders(resolved):
         declared = spec.get("references")
         if not isinstance(declared, dict) or _REFERENCE_KEY not in declared:

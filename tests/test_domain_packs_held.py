@@ -15,7 +15,7 @@ from test_domain_packs_install import (
     manifest_of,
 )
 
-from evermatter import attention, audit, commands, review_state
+from evermatter import attention, audit, commands, review_context, review_state
 from evermatter.domain_packs import held
 from evermatter.domain_packs import record as pack_record
 from evermatter.domain_packs.errors import PackError
@@ -37,6 +37,35 @@ def held_mapped_books(service, tmp_path):  # noqa: F811
     return source
 
 
+def test_moved_collection_review_never_compares_the_replacement_at_its_old_path(vault, tmp_path, monkeypatch):
+    from test_domain_packs_switch import MY_NOTES, install, my_notes
+
+    from evermatter import memory_refs
+
+    identity = my_notes(vault)
+    install(vault, tmp_path, {"notes": {"map": MY_NOTES}})
+    original = vault / MY_NOTES
+    moved = original.parent.with_name("Moved") / original.name
+    original.parent.rename(moved.parent)
+    my_notes(vault)
+    original.write_text(original.read_text().replace("My notes", "An unrelated collection"))
+    ref = "evermatter://review/pack/note-pack/notes"
+
+    def comparison():
+        opened = commands.op_review_item_context(vault, ref)
+        return opened["item"]["reasons"][0]["meta"]["diff"]["base_to_yours"]
+
+    monkeypatch.setattr(memory_refs, "owners_without_walk", lambda *_: None)
+    assert comparison().get("unreadable")
+
+    def verified(_root, reference):
+        assert reference == memory_refs.memory_ref(identity)
+        return (moved.relative_to(vault).as_posix(),)
+
+    monkeypatch.setattr(memory_refs, "owners_without_walk", verified)
+    assert any("My notes" in line for line in comparison()["lines"])
+
+
 def test_a_held_part_is_one_review_item_with_both_versions_and_the_calls_that_resolve_it(service, tmp_path, monkeypatch):  # noqa: F811
     held_mapped_books(service, tmp_path)
 
@@ -54,11 +83,19 @@ def test_a_held_part_is_one_review_item_with_both_versions_and_the_calls_that_re
     meta = detail["reasons"][0]["meta"]
     assert meta["part"] == "books" and meta["pack"] == "reading-list"
     # The pack's text declares an optional field that the user's collection lacks, so it is a removal from the pack's text to theirs.
-    assert any("author" in line and line.startswith("-") for line in meta["diff"]["base_to_yours"]["lines"])
+    lines = meta["diff"]["base_to_yours"]["lines"]
+    assert any("My books" in line for line in lines)
+    assert any("author" in line and line.startswith("-") for line in lines)
     assert meta["diff"]["base_to_pack"]["lines"] == []
     for verb in ("take_pack", "keep_mine", "accept_differences"):
         assert verb in item.proposed_fix
     assert "pack.preview" in item.proposed_fix and "pack.install" in item.proposed_fix
+
+    # A pending file edit can withhold the whole public reply. The comparison itself must use the canonical revision.
+    projection = service.root / BOOKS_PAGE
+    projection.write_text(projection.read_text().replace("My books", "Pending edit"))
+    assembled = review_context.assemble(service.root, ref=item.ref, expected_fingerprint=item.fingerprint)
+    assert assembled["item"]["reasons"][0]["meta"]["diff"]["base_to_yours"]["lines"] == lines
 
 
 def test_a_dismissed_item_leaves_the_part_held_and_only_a_resolution_clears_it(service, tmp_path):  # noqa: F811

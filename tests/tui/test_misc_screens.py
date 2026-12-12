@@ -71,8 +71,10 @@ async def test_an_installed_domain_pack_shows_in_the_list_and_never_joins_the_se
         assert "Unreadable pack" in status and "pack.list" not in status
         assert selection_list.option_count == 4
         assert "reading-list 1.0.0 — domain pack, disabled, incomplete install" in str(selection_list.get_option_at_index(3).prompt)
-        await pilot.press("space")
-        chosen = sorted(selection_list.selected)
+        await pilot.press("down", "down", "down", "space")
+        chosen = ["business", "creative", "technical"]
+        assert sorted(selection_list.selected) == chosen
+        first_page = fake_backend.domain_packs
         fake_backend.pack_cursor = None
         fake_backend.pack_warnings = []
         fake_backend.domain_packs = [{"id": "reading-log", "version": "2.0.0", "state": "installed"}]
@@ -81,11 +83,20 @@ async def test_an_installed_domain_pack_shows_in_the_list_and_never_joins_the_se
         assert ("packs_state", {"cursor": "later"}) in fake_backend.calls
         assert "reading-log 2.0.0" in str(selection_list.get_option_at_index(3).prompt)
         assert "next page" not in _text(app, "#packs-status")
+        assert "first page" in _text(app, "#packs-status")
+        assert sorted(selection_list.selected) == chosen
+        fake_backend.pack_cursor = "later"
+        fake_backend.domain_packs = first_page
+        await pilot.press("u")
+        await _settle(app, pilot)
+        assert "reading-list 1.0.0" in str(selection_list.get_option_at_index(3).prompt)
+        assert sorted(selection_list.selected) == chosen
+        assert "creative" not in fake_backend.selected_packs
         await pilot.press("a")
         await _settle(app, pilot)
         applied = [call for call in fake_backend.calls if call[0] == "apply_packs"]
         assert sorted(applied[0][1]["pack_ids"]) == chosen
-        assert "first page" in _text(app, "#packs-status")
+        assert "next page" in _text(app, "#packs-status")
 
 
 async def test_a_full_pack_page_keeps_navigation_visible_and_the_last_disabled_row_reachable(make_app, fake_backend):

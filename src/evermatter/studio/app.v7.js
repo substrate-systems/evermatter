@@ -181,6 +181,8 @@ function showPackPage(packs) {
   route = routePatch(route, {ref: "", category: ""});
   writeRoute(route, {replace: true});
   replaceChildren(reviewList);
+  context = null;
+  workspaceError.hidden = true;
   byId("workspace-content").hidden = true;
   byId("workspace-empty").hidden = false;
   return loadWorklist({packs});
@@ -278,6 +280,9 @@ function renderReviewItem(item) {
 
 async function selectItem(item, {push = true} = {}) {
   route = routePatch(route, {ref: item.ref});
+  // Every navigation replaces the route, even a return to the same ref with a new fingerprint.
+  const selection = route;
+  context = null;
   if (push) writeRoute(route);
   for (const card of document.querySelectorAll(".review-card")) {
     card.setAttribute("aria-current", String(card.dataset.ref === item.ref));
@@ -288,10 +293,13 @@ async function selectItem(item, {push = true} = {}) {
   workspaceError.textContent = "";
   status.textContent = "Loading bounded review context…";
   try {
-    context = await command("review_item_context", {ref: item.ref, expected_fingerprint: item.fingerprint});
+    const data = await command("review_item_context", {ref: item.ref, expected_fingerprint: item.fingerprint});
+    if (route !== selection) return;
+    context = data;
     renderContext(context);
     status.textContent = worklistStatus();
   } catch (error) {
+    if (route !== selection) return;
     if (error instanceof ApiError && error.code === "REVIEW_ITEM_CHANGED") {
       route = routePatch(route, {ref: ""});
       writeRoute(route, {replace: true});
@@ -450,12 +458,13 @@ function focusItem(ref) {
 
 function openTriage(action) {
   if (!context) return;
-  dialogAction = {kind: "triage", action};
-  restoreRef = context.item.ref;
+  const {ref, fingerprint} = context.item;
+  dialogAction = {kind: "triage", action, target: {ref, expected_fingerprint: fingerprint}};
+  restoreRef = ref;
   byId("dialog-kicker").textContent = "Governed triage";
   byId("dialog-title").textContent = `${label(action)} this review signal?`;
   const target = context.target?.title || context.target?.path || context.item.path;
-  byId("dialog-description").textContent = target ? `${target} · ${context.item.ref}` : context.item.ref;
+  byId("dialog-description").textContent = target ? `${target} · ${ref}` : ref;
   const fields = [];
   if (action === "snooze") {
     const labelNode = element("label", "Snooze through");
@@ -589,7 +598,7 @@ function prepareReplacePreview() {
 async function submitDialog(event) {
   event.preventDefault();
   if (!dialogAction) return;
-  if (dialogAction.kind === "triage") await submitTriage();
+  if (dialogAction.kind === "triage") return submitTriage();
   if (dialogAction.kind === "relation") await submitRelation();
   if (dialogAction.kind === "relation-accept") await submitRelationAccept();
   if (dialogAction.kind === "relation-choose") await submitRelationChoose();
@@ -599,17 +608,17 @@ async function submitDialog(event) {
 }
 
 async function submitTriage() {
+  const {target, action} = dialogAction;
   const confirm = byId("dialog-confirm");
   confirm.disabled = true;
   const data = new FormData(byId("dialog-form"));
   try {
-    await command("review_item_context", {ref: context.item.ref, expected_fingerprint: context.item.fingerprint});
+    await command("review_item_context", target);
     await command("triage_memory", {
-      ref: context.item.ref,
-      action: dialogAction.action,
+      ...target,
+      action,
       until: data.get("until") || null,
       why: data.get("why") || null,
-      expected_fingerprint: context.item.fingerprint,
     });
     dialog.close();
     context = null;
@@ -617,7 +626,7 @@ async function submitTriage() {
     writeRoute(route, {replace: true});
     byId("workspace-content").hidden = true;
     byId("workspace-empty").hidden = false;
-    await loadWorklist({focusRef: restoreRef, packs: packPage});
+    await loadWorklist({focusRef: target.ref, packs: packPage});
   } catch (error) {
     if (error instanceof ApiError && error.code === "REVIEW_ITEM_CHANGED") {
       showError(byId("dialog-error"), new ApiError("The review signal changed. Nothing was written; refresh and inspect the current context."));

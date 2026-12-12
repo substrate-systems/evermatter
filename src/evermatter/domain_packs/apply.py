@@ -157,12 +157,12 @@ def _trimmed(text: str) -> str:
     return "\n".join(text.replace("\r\n", "\n").strip("\n").splitlines())
 
 
-def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bindings, *, step: str, why: str,
+def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bindings, *, page: str | None, step: str, why: str,
                       expected_content: str | None = None, expected_hash: str | None = None,
-                      optional_fields: list[str] | None = None) -> Refused | None:
-    """Revise the collection to the pack's manifest when the revise's dry run accepts it, else return the refusal and change nothing."""
+                      optional_fields: list[str] | None = None) -> Refused | str:
+    """Return the landed hash or the refusal. Use the same verified page for the checks, write and readback."""
     try:
-        manifest, text = record_memory.collection_manifest(root, collection_id)
+        manifest, text = collisions.Inventory(root).resolve(collection_id, recorded_page=page)
         if ((expected_content is not None and canonical.collection(*build.page_parts(text)) != expected_content)
                 or (expected_hash is not None and vault.content_hash(text) != expected_hash)):
             return Refused("PACK_PART_CHANGED", "the collection changed after the pack checked it")
@@ -170,9 +170,9 @@ def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bind
             revised = automatic_collection.with_added_fields(text, mapped.confirmed_fields(part.frontmatter, optional_fields))
         else:
             revised = build.revision_text(part, text, identities=bindings.identities, methods=bindings.methods, links=bindings.links)
-        checked = record_memory.record_memory(root, action="validate", collection=collection_id, manifest_text=revised)
+        checked = record_memory.record_memory(root, action="validate", collection=manifest.path, manifest_text=revised)
         with writer_lease.mutation_step(step):
-            record_memory.record_memory(root, action="revise", collection=collection_id, manifest_text=revised, why=why,
+            record_memory.record_memory(root, action="revise", collection=manifest.path, manifest_text=revised, why=why,
                                         expected_manifest_hash=manifest.manifest_version.hash,
                                         expected_container_hash=checked["lifecycle_guards"]["expected_container_hash"])
     except CollectionError as refusal:
@@ -182,9 +182,13 @@ def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bind
         if refusal.code == BUSY_CODE:
             raise
         return Refused(refusal.code, refusal.message)
-    return None
+    return stored_collection_hash(root, manifest.path, collection_id)
 
 
-def stored_collection_hash(root: Path, reference: str) -> str:
-    """The canonical hash of the collection's manifest as the store holds it now."""
-    return canonical.collection(*build.page_parts(record_memory.collection_manifest(root, reference)[1]))
+def stored_collection_hash(root: Path, page: str, collection_id: str) -> str:
+    """Use the verified destination without discovering other file collections."""
+    manifest, text = record_memory.collection_manifest(root, page)
+    if manifest.collection_id != collection_id:
+        raise PackError("PACK_PART_CHANGED", f"The collection at {page} changed during the operation.",
+                        "Restore the original collection at its path, then repeat the pack operation.")
+    return canonical.collection(*build.page_parts(text))

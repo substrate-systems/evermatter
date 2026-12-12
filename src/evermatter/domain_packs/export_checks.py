@@ -52,7 +52,7 @@ NOT_COVERED = (
     "a name written with a letter that has no accent decomposition (such as ł, ø or đ) in its plain-letter spelling, a name in a script without spaces, and a name in reversed order ('Smith, Alice') are not matched",
     "a name with an invisible character inside it, such as a soft hyphen, is not matched",
     "the owner's one-word name or alias is matched in the case it is registered in, and a name of two words or more in any case",
-    "a collection identity is found only in references.collection, and a page link only in a body",
+    "the check finds collection identities in references.collection and page links in the body and frontmatter values",
 )
 
 # A drive-absolute Windows path: the grammar (a drive letter, a colon, a separator) is fixed by the operating system, and the
@@ -189,13 +189,13 @@ def _strings(part: str, node: object, where: str) -> Iterator[Text]:
         yield Text(part, where, node)
     elif isinstance(node, Mapping):
         for key, child in node.items():
-            here = f"{where}.{key}" if where else str(key)
+            here = yaml_text.field_path(where, str(key))
             # A field, view or vocabulary key is where a personal name most often sits in a manifest, so keys are read too.
             yield Text(part, here, str(key))
             yield from _strings(part, child, here)
     elif isinstance(node, (list, tuple)):
         for index, child in enumerate(node):
-            yield from _strings(part, child, f"{where}[{index}]")
+            yield from _strings(part, child, yaml_text.field_path(where, index))
 
 
 def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding]:

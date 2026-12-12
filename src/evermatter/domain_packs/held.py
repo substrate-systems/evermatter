@@ -18,12 +18,13 @@ from typing import Any
 from .. import context_refs, review_state, vault
 from ..audit import AuditFinding
 from ..cli_ops import OpError
+from ..collection_store.connection import CollectionStoreError
 from ..governance import egress
 from ..governance.principal import effective_principal
 from ..structured_collections import CollectionError
 from . import HOLD_REVIEW_CATEGORY as CATEGORY
 from . import HOLD_REVIEW_NAMESPACE as NAMESPACE
-from . import apply, build, canonical, compare, switch, symbols
+from . import apply, build, canonical, collisions, compare, switch, symbols
 from . import record as record_mod
 from .errors import PackError, checkpoint
 from .format import KIND_SKILL, MAX_PART_BYTES, Pack
@@ -81,9 +82,9 @@ def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: r
         names = detail.get("optional_fields", [])
         if names:
             refused = apply.revise_collection(root, str(landed.target), part, apply.bindings_from_record(root, pack, entry),
-                                              step=f"pack:{pack.id}:{landed.id}", why=f"{why}: add {', '.join(names)}",
+                                              page=page, step=f"pack:{pack.id}:{landed.id}", why=f"{why}: add {', '.join(names)}",
                                               expected_hash=before_hash, optional_fields=names)
-            if refused is not None:
+            if isinstance(refused, apply.Refused):
                 return (f"Your {landed.id} collection stays held. No fields were added. {refused.reason} "
                         "Revise the collection yourself or review and accept the differences.")
             said = f"Added {', '.join(names)} to your {landed.id} collection."
@@ -126,11 +127,12 @@ def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed:
         landed.skill_base_fields = build.skill_fields(part)
         landed.declared_status = build.declared_status(part)
     else:
-        refused = apply.revise_collection(root, str(landed.target), part, bindings, step=f"pack:{pack.id}:{landed.id}",
-                                          why=f"{why}: take the pack's version of {landed.id}", expected_hash=before_hash)
-        if refused is not None:
-            return refused
-        landed.base_hash = apply.stored_collection_hash(root, str(landed.target))
+        result = apply.revise_collection(root, str(landed.target), part, bindings, page=entry.part_pages().get(landed.id),
+                                         step=f"pack:{pack.id}:{landed.id}", why=f"{why}: take the pack's version of {landed.id}",
+                                         expected_hash=before_hash)
+        if isinstance(result, apply.Refused):
+            return result
+        landed.base_hash = result
     landed.base_version = pack.version
     landed.base_skill_paths = apply.base_skill_paths(part, entry)
     return None
@@ -316,9 +318,11 @@ def _user_lines(root: Path, entry: record_mod.PackRecord, part: record_mod.PartR
         if part.kind == KIND_SKILL:
             found = switch.find_skill(root, part, limit=MAX_PART_BYTES) if part.skill_identity else None
             return _lines(*build.page_parts(found[1])) if found else None
-        raw, _ = vault.read_bounded_guarded_bytes(root, _page_of(entry, part), limit=MAX_PART_BYTES)
-        return _lines(*build.page_parts(raw.decode("utf-8")))
-    except (CollectionError, OpError, OSError, ValueError, vault.VaultPathError):
+        if not part.target:
+            return None
+        _, text = collisions.Inventory(root).resolve(part.target, recorded_page=entry.part_pages().get(part.id), limit=MAX_PART_BYTES)
+        return _lines(*build.page_parts(text))
+    except (CollectionError, CollectionStoreError, OpError, OSError, ValueError, vault.VaultPathError):
         return None
 
 
