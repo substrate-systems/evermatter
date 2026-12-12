@@ -1729,6 +1729,24 @@ def test_an_add_with_an_invalid_canonical_argument_gets_the_commit_refusal_from_
     assert page.read_bytes() == before
 
 
+@pytest.mark.parametrize("invalid", [
+    {"tags": ["bad tag!"]},
+    {"category": "9 lives"},
+    {"relations": [{"kind": "supports"}]},
+    {"as_of": "2026-07-02", "until": "2026-07-01"},
+], ids=["tag", "category", "relation", "date-order"])
+def test_an_insert_with_an_invalid_canonical_argument_is_refused_at_the_call_as_an_add_is(invalid: dict) -> None:
+    """Defect: an insert writes a new unit as an add does, but the call left its arguments to the replay, so a bad
+    one queued behind a busy boundary. The call reads no vault mode; a valid insert still passes it
+    (`test_vault_store_unit_anchors`)."""
+    add = {"operation": "add", "category": "rule", "content": "A rule", **invalid}
+
+    from_the_call = observe_memory.argument_refusal({**add, "operation": "insert", "unit": "first-rule"})
+
+    assert from_the_call is not None
+    assert str(from_the_call.leaf_error()) == str(observe_memory.argument_refusal(add).leaf_error())
+
+
 @pytest.mark.parametrize("stated", [
     {"kind": "claim"},
     {"kind": "claim", "verdict": "not-a-verdict"},

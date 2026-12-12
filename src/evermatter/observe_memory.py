@@ -2143,13 +2143,12 @@ def _require_edit_request(
             "INVALID_OBSERVE_INPUT",
             f"validate_only previews a supersede or assess; preview {op} as operation validate",
         )
-    if op == "insert":
-        if store_edges is None:
-            return False
-        if not store_edges:
-            raise ObserveMemoryError(
-                "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
-            )
+    # Unlike the drift guards below, the vault mode gates no later check of an insert, so a call that cannot read
+    # the mode still checks the rest of its arguments; the commit refuses the insert in a file-mode vault first.
+    if op == "insert" and store_edges is False:
+        raise ObserveMemoryError(
+            "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
+        )
     if unit is not None and unit_ref:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
@@ -2275,7 +2274,7 @@ def argument_refusal(
         )
         if not complete:
             return None
-        if _writes_new_unit(
+        if writes_new_unit(
             op, validate_only=bool(arguments.get("validate_only")),
             unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
         ):
@@ -2354,10 +2353,10 @@ def refusal_before_page(
 
     `observe_memory` reaches this refusal only after it has found and read the page, and finding a
     page by memory ref can walk the whole vault. A new unit's kind and governed fields are all in
-    the arguments, so the caller refuses before it looks the page up. Only an add qualifies: an
-    update keeps the unit's own kind and form, which only the page knows. Every refusal that
-    `observe_memory` decides from the arguments before this one (category, tags, context, relations,
-    dates and date order) is left to it, so it still wins. A call that also passes relations gets
+    the arguments, so the caller refuses before it looks the page up. Only a new unit qualifies,
+    from an add or an insert: an update keeps the unit's own kind and form, which only the page
+    knows. Every refusal that `observe_memory` decides from the arguments before this one (category,
+    tags, context, relations, dates and date order) is left to it, so it still wins. A call that also passes relations gets
     this refusal too, with only the rich-kind exit, because the metadata condemns the compact unit
     whatever its relations do. A refusal decided by the page (a missing
     path, an unknown reference, a stale hash, the page's verdict vocabulary, relations the page
@@ -2368,7 +2367,7 @@ def refusal_before_page(
     or that cannot be read, gets the core kinds instead.
     """
     op = str(operation or "").strip().lower()
-    if not _writes_new_unit(op, validate_only=validate_only, unit=unit, unit_ref=unit_ref):
+    if not writes_new_unit(op, validate_only=validate_only, unit=unit, unit_ref=unit_ref):
         return None
     if category is None or not str(category).strip() or content is None:
         return None
@@ -2398,16 +2397,19 @@ def refusal_before_page(
     )
 
 
-def _writes_new_unit(
+def writes_new_unit(
     op: str, *, validate_only: bool, unit: str | None, unit_ref: str | None,
 ) -> bool:
     """Whether the call writes a new unit, as `observe_memory` handles it.
 
-    The two operations that write one are `add` and, without a unit reference, `validate`, which
-    previews an add. An update keeps the unit's own kind and form, which only the page knows.
+    The operations that write one are `add`, `insert` and, without a unit reference, `validate`, which
+    previews an add. An insert names by `unit` or `unit_ref` the unit it follows, and its write handles it
+    as an add (`_proposal_mode`). An update keeps the unit's own kind and form, which only the page knows.
     """
+    if validate_only:
+        return False
     # nosemgrep: ep-word-membership -- operation names, fixed by the `ObserveOperation` tool schema
-    return op in ("add", "validate") and not validate_only and unit is None and not unit_ref
+    return op == "insert" or (op in ("add", "validate") and unit is None and not unit_ref)
 
 
 def _canonical_arguments(
@@ -2467,14 +2469,14 @@ def one_line_refusal(
     `kept_text` maps the call's content and context to the text that the commit keeps (the caller
     removes card numbers and credentials). It runs only for a call that this check can judge.
 
-    Only a compact add is judged. A rich unit lands at a heading level that its page chooses, and
-    a unit with governed fields takes its kind from the page's registry, so those stay with the
-    commit. Every other refusal that the arguments decide is left to the commit too, so a call that
+    Only a compact new unit, from an add or an insert, is judged. A rich unit lands at a heading
+    level that its page chooses, and a unit with governed fields takes its kind from the page's
+    registry, so those stay with the commit. Every other refusal that the arguments decide is left to the commit too, so a call that
     this check passes is not necessarily accepted.
     """
     op = str(arguments.get("operation") or "").strip().lower()
     category, content = arguments.get("category"), arguments.get("content")
-    if not _writes_new_unit(
+    if not writes_new_unit(
         op, validate_only=bool(arguments.get("validate_only")),
         unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
     ):

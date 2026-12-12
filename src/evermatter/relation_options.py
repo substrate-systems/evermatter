@@ -87,12 +87,7 @@ def ranked_options(
     return options
 
 
-#: How many relations a refusal names in its own words, as many as an agent reply lists as candidates.
-NAMED_RELATIONS = 5
-
-def named_relations(
-    registry: relation_registry.RelationRegistry, limit: int = NAMED_RELATIONS
-) -> tuple[str, ...]:
+def named_relations(registry: relation_registry.RelationRegistry) -> tuple[str, ...]:
     """The specific relations any page may author to any other page, best first, spelled as a page writes them.
 
     A refusal names these in its own words, so an agent that reads only the message still learns what to write.
@@ -102,7 +97,11 @@ def named_relations(
     `## Relations` bullet. Neither the `associative` nor the `fallback` behaviour applies to it. So it qualifies as
     a typed relation (`semantic_contract.qualify_relation`) and passes the relation barrier without a review.
     These are examples, not the whole set: the refusal's ranked menu (`ranked_options`) lists every admissible one.
+    It names as many as an agent reply lists as candidates (`agent_refusal.MAX_CANDIDATES`).
     """
+    # Imported here: `agent_refusal` imports this module at its top.
+    from .agent_refusal import MAX_CANDIDATES
+
     named: list[str] = []
     for option in ranked_options(registry, None, None, None, limit=None):
         definition = registry.definition(option["key"])
@@ -122,7 +121,7 @@ def named_relations(
         ):
             continue
         named.append(str(option.get("write") or option["key"]))
-        if len(named) == limit:
+        if len(named) == MAX_CANDIDATES:
             break
     return tuple(named)
 

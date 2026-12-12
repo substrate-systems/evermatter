@@ -218,9 +218,10 @@ def enum_listing(options: Iterable[Any]) -> str:
     return listed_within(json.dumps(option, ensure_ascii=False) for option in options)
 
 
-#: The public Planning message cap and inspect's reason cap: a required-field refusal leaves the field's
-#: description out rather than pass it, and the description stays in the declaration.
-_REASON_MAX_BYTES = 512
+#: The Planning spec caps every Planning refusal message at 512 UTF-8 bytes; `plan_memory` reads it from here. A
+#: required-field refusal leaves the field's description out rather than pass it, and the description stays in
+#: the declaration.
+REFUSAL_MESSAGE_MAX_BYTES = 512
 
 
 def required_field_refusal(path: str, spec: FieldSpec, *, gap: str = "missing") -> CollectionError:
@@ -234,7 +235,7 @@ def required_field_refusal(path: str, spec: FieldSpec, *, gap: str = "missing") 
     reason = f"required field is {gap}: {path} ({declared})"
     if spec.description:
         described = f"{reason[:-1]}; description: {' '.join(spec.description.split())})"
-        reason = described if len(described.encode("utf-8")) <= _REASON_MAX_BYTES else reason
+        reason = described if len(described.encode("utf-8")) <= REFUSAL_MESSAGE_MAX_BYTES else reason
     remediation = f"Ask the person for the value of {path}, then send it. Do not fill in a default or a guess."
     return CollectionError("SCHEMA_REQUIRED_FIELD", reason, {"remediation": remediation})
 

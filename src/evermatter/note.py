@@ -50,11 +50,11 @@ from . import (
 from . import (
     capabilities,
     corpus_aware,
-    episode_capture,
     indexes,
     layout,
     memory_refs,
     note_types,
+    one_line,
     relation_registry,
     relation_review,
     semantic_contract,
@@ -1037,7 +1037,7 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
 
 def folded_summary(summary: Any) -> Any:
     """A note summary with its line breaks folded into spaces, as a recap line's are; any other value as given."""
-    return episode_capture.fold_line_breaks(summary) if isinstance(summary, str) else summary
+    return one_line.fold_line_breaks(summary) if isinstance(summary, str) else summary
 
 
 def summary_refusal(summary: Any) -> NoteError | None:

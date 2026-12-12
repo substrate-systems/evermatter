@@ -968,10 +968,6 @@ def replace_old_string(
     return "".join(edited)
 
 
-#: The codes `match_refusal` gives: the refusals that the page's text alone decides for a surgical edit.
-MATCH_REFUSAL_CODES = frozenset({"STRING_NOT_FOUND", "AMBIGUOUS_MATCH"})
-
-
 def match_refusal(
     found: OldStringMatch, replace_all: bool, *, rel_path: str = "", pair_index: int | None = None,
 ) -> EditError | None:

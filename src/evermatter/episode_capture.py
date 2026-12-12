@@ -30,6 +30,7 @@ import yaml
 from . import memory_refs
 from .episode_model import EpisodeError
 from .governance import scrubber
+from .one_line import fold_line_breaks
 from .vault import (
     _FM_PATTERN,
     _YAML_SAFE_LOADER,
@@ -67,10 +68,6 @@ _RETIREMENT_FIELDS = frozenset({"status", "updated", "superseded_by"})
 #: The bidirectional overrides and isolates. Not control characters to `unicodedata`, but
 #: each makes the rendered text read differently from the bytes a reviewer checks.
 _REFUSED_FORMAT_CHARS = frozenset(chr(point) for point in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
-#: A run of CR, LF, tab and the Unicode line and paragraph separators, with the plain spaces
-#: around it: each run folds into one space, so every word stays and only the line layout goes.
-#: A closed set of characters that Unicode fixes, not a reading of what the text means.
-_FOLDED_BREAKS = re.compile("[ ]*[\r\n\t\u2028\u2029]+[ ]*")
 
 #: `<subject>-ep<group>-<order>-<digest>[-n].md`: the episode key's group, the
 #: UTC recording time to the microsecond (lexicographically ordered), and the
@@ -257,14 +254,6 @@ def pre_retirement_content(content: str) -> str | None:
         return None
     expected = {key: value for key, value in before.items() if key not in _RETIREMENT_FIELDS}
     return candidate if after == expected and candidate_body == body else None
-
-
-def fold_line_breaks(text: str) -> str:
-    """`text` as one line: each run of line breaks and tabs becomes one space, and the ends are trimmed.
-
-    The one fold for every one-line field an agent writes: recap lines here and a note's summary.
-    """
-    return _FOLDED_BREAKS.sub(" ", text).strip()
 
 
 def _line(value: Any, name: str, *, position: int | None = None, maximum: int | None = None) -> str:

@@ -17518,8 +17518,13 @@ def _note_generic_lines(
 def _observation_relation_lines(arguments: Mapping[str, Any]) -> list[tuple[str, str]]:
     """The `relations` of an `observe_memory` save that writes a new unit with a governed `kind`, which typed
     relations need first, read from the call alone; [] for any other save."""
-    # `add` and `insert` are the operations of the leaf's `ObserveOperation` enum that write a new unit.
-    new_unit = (arguments.get("operation") or "add") in {"add", "insert"}  # nosemgrep: ep-word-membership -- enum.
+    operation = str(arguments.get("operation") or "add").strip().lower()
+    # A `validate` preview writes nothing, so the commit refusal that this check stands in for never reaches it.
+    new_unit = operation != "validate" and observe_memory_module.writes_new_unit(
+        operation, validate_only=bool(arguments.get("validate_only")),
+        unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
+    )
+    # A unit reference can choose the page (an insert names its position by one), so only a file path names it here.
     if not new_unit or arguments.get("unit_ref") or not arguments.get("kind"):
         return []
     relations = arguments.get("relations")

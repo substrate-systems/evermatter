@@ -27,16 +27,17 @@ from evermatter import (
 )
 from evermatter.collection_store import connection
 from evermatter.governance.principal import owner_principal
-from evermatter.vault_store import projector
+from evermatter.vault_store import held, projector
 
 PARAGRAPH = "The keeper also notes the swell, which the harbour log needs."
 EDIT = {"kind": "replace_string", "old_string": "logs the tide in [[Beta]].",
         "new_string": f"logs the tide in [[Beta]].\n\n{PARAGRAPH}"}
 RESOLVE = capabilities.active_call_text("maintain_memory", {"mode": held_operation.RESOLVE_MODE})
-# Keep-store on a changed file takes the person's edit out of the file; on a deleted file there is nothing to take.
-KEEP_STORE = ("keep-store, which keeps this save, writes it to the file and moves the person's edit to the "
-              "held-exports folder")
-KEEP_STORE_DELETED = "keep-store, which keeps this save and writes it to the file"
+
+
+def _choices(summary: str) -> set[str]:
+    """The hold choices that a reply's sentence names; the outcome before it names none."""
+    return {choice for choice in held.CHOICES if choice in summary}
 
 
 def _save(root, *, key: str, edit=EDIT, detail: str = "full") -> dict:
@@ -102,11 +103,10 @@ def test_a_page_file_changed_outside_evermatter_is_a_blocker_in_the_outcome_sent
         reply = _save(stored, key="swell-second", edit=second, detail="compact")
         full = _save(stored, key="swell-second", edit=second)
 
+    summary = reply["user_summary"]
     # The second save moved the page past the revision the edit was held on, so keep-mine can no longer commit.
-    assert reply["user_summary"].endswith(
-        "). The page file was changed outside Evermatter, so the file and the save differ until a person picks "
-        f"{KEEP_STORE}, through {RESOLVE}")
-    assert "keep-mine" not in json.dumps(reply)
+    assert _choices(summary) == {held.KEEP_STORE} and held.KEEP_MINE not in json.dumps(reply)
+    assert "changed outside Evermatter" in summary and held.EXPORT_FOLDER in summary and RESOLVE in summary
     assert "catches up" not in json.dumps(reply)
     assert _projection(full)["state"] == "held" and _projection(full)["held"] == [ALPHA]
 
@@ -157,10 +157,10 @@ def test_a_queued_save_on_a_held_page_tells_of_the_hold_on_its_receipt_lookup(st
         projector.Projector(stored).run_pass()
         looked_up = write_intake.read(stored, _applied_queued_save(stored, "6" * 32))
 
+    summary = looked_up["user_summary"]
     # Nothing saved after the hold, so keep-mine still commits, and it would drop this save.
-    assert looked_up["user_summary"].endswith(
-        " The page file was changed outside Evermatter, so the file and the save differ until a person picks "
-        f"{KEEP_STORE}, or keep-mine, which replaces this save with the file, through {RESOLVE}.")
+    assert _choices(summary) == set(held.CHOICES)
+    assert "changed outside Evermatter" in summary and held.EXPORT_FOLDER in summary and RESOLVE in summary
     assert looked_up["diagnostics"]["projection"]["state"] == "held"
 
 
@@ -173,9 +173,10 @@ def test_a_save_on_a_page_whose_file_was_deleted_says_keep_mine_deletes_the_page
         projector.Projector(stored).run_pass()
         looked_up = write_intake.read(stored, _applied_queued_save(stored, "7" * 32))
 
-    assert looked_up["user_summary"].endswith(
-        " The page file was deleted outside Evermatter, so the file and the save differ until a person picks "
-        f"{KEEP_STORE_DELETED}, or keep-mine, which deletes the page, and this save with it, through {RESOLVE}.")
+    summary = looked_up["user_summary"]
+    assert _choices(summary) == set(held.CHOICES) and "deletes the page" in summary
+    # A deleted file leaves keep-store no edit of the person's to move aside.
+    assert "deleted outside Evermatter" in summary and held.EXPORT_FOLDER not in summary and RESOLVE in summary
 
 
 def test_a_projection_read_past_its_budget_is_unknown_and_never_projected(stored, monkeypatch):  # noqa: F811
