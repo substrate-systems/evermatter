@@ -932,18 +932,14 @@ def resolved(surface: str | None = None) -> dict:
 def hook_cadence(surface: str | None) -> dict | None:
     """What the standalone nudge hooks read, for a client that may run them.
 
-    The saved preference lives on the SERVER, per identity. The capture and
-    retrieve nudges are standalone copies deployed into a hook directory on the
-    CLIENT machine, and they resolve from `EVERMATTER_PROMINENCE` and that machine's
-    Evermatter configuration file only — they cannot import this package, and on a
-    remote client there is no credential with which to ask the service. So a user
-    who saves `off` through the agent is told never to write unasked while the
-    Stop hook on their own machine keeps injecting the capture reminder.
-
-    Mirroring the saved level into the client's config file is not the fix: the
-    server writes its own machine's file, which is the client's file only when
-    the two are the same box. What IS available is honesty, so a hook-capable
-    client is told what its hooks read and how to change it where they run.
+    The saved level lives on the SERVER, per identity. The capture and retrieve nudges are standalone
+    copies deployed into a hook directory on the CLIENT machine; they cannot import this package. They
+    resolve from `EVERMATTER_PROMINENCE`, then the saved level that their own session fetch carried
+    (`hook_cadence_carrier`), then that machine's config file. Only a retrieve hook installed in MCP
+    activation mode makes that fetch. A hook installed without it, or one with no credential, never
+    receives one and resolves from environment and config alone; a hook whose lane signs in as another
+    identity receives that identity's level. The block names the MCP activation mode, so an agent does
+    not promise more than the hooks can do; the bootstrap core has no room for the identity limit.
 
     Gated on the CODING context rather than a two-name allowlist. The hookless
     set is the thing actually known here -- a web connector has no filesystem to
@@ -961,15 +957,17 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        "reads": "operator environment, then this client machine's Evermatter config file",
-        "saved_preference_reaches_hooks": False,
+        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block.
+        "reads": (
+            "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+        ),
         # Scoped deliberately. Without the parenthesis an agent reads the CLI as
         # THE way to set the level and starts telling users to run it for
         # everything, which would undo the identity-scoped preference the
         # agent-accessible control exists to offer.
         "change_with": (
-            "evermatter prominence <level> on the client machine "
-            "(changes hook cadence only; a saved preference still decides what is served)"
+            "evermatter prominence <level> on the hook machine "
+            "(hook cadence only, below a saved level; a saved preference still decides what is served)"
         ),
     }
 

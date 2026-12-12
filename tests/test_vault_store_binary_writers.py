@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+from contextvars import Context
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ from test_vault_store_migration import (  # noqa: F401
 )
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
+from evermatter import __main__ as cli
 from evermatter import (
     curation,
     delete_directory,
@@ -43,9 +45,11 @@ from evermatter import (
     recover_from_trash,
     reserved_paths,
     scene_frames,
+    writer_lease,
 )
 from evermatter import init as init_module
 from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import most_restrictive_principal, request_scope
@@ -795,6 +799,7 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
                 puts=(
                     write.PagePut(legacy, source.read_bytes()),
                     write.PagePut("Knowledge Base/index.md", b"# My own index\n"),
+                    write.PagePut("Knowledge Base/Entities/People/Example.MD", b"# Example\n"),
                 ),
             ),
         )
@@ -808,6 +813,7 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
 
     scaffold_index = init_module.scaffold_markdown(init_module._SCAFFOLD / "index.md", Layout.NESTED).encode("utf-8")
     assert read.owned_bytes(stored, "Knowledge Base/index.md") == scaffold_index
+    assert b"People (1)" in read.owned_bytes(stored, "Knowledge Base/Entities/index.md")
     assert "Knowledge Base/index.md" in overlay["created"]
     assert relative in preview["removed"]
     assert applied["removed"] == preview["removed"]
@@ -869,19 +875,70 @@ def test_a_schema_reclaim_removes_the_overlay_folders_that_it_empties_as_file_mo
         assert store_rows(root, "SELECT path FROM store_projection_queue") == []
 
 
-def test_an_offline_overlay_writes_nothing_before_admission_and_commits_a_missing_marker(stored):
-    """An overlay that overwrites a file that a running service reads before the owner's route
-    refuses it, or that writes the migration marker or the activation manifest through the
-    service's path and refuses with a code the operator cannot act on."""
+def test_init_refuses_an_existing_store_without_its_projection(stored, tmp_path, capsys, monkeypatch):
+    (stored / "Knowledge Base").rename(tmp_path / "saved-projection")
+    monkeypatch.setattr(init_module, "NEW_VAULT_LAYOUT", Layout.ROOT)
+    before = revision(stored)
+
+    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored)]) == 1
+
+    assert "already holds a vault" in capsys.readouterr().err
+    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored), "--force"]) == 1
+    assert "Restore the managed folder" in capsys.readouterr().err
+    assert not (stored / "Knowledge Base").exists()
+    assert not (stored / "_Schema").exists()
+    assert revision(stored) == before
+
+
+def test_init_force_keeps_the_store_when_a_shipped_destination_cannot_be_held(stored, capsys, monkeypatch):
+    guidance = init_module.shipped_schema_target(stored) / "SKILL.md"
+    guidance.parent.mkdir(parents=True, exist_ok=True)
+    guidance.write_text("# Existing guidance\n", encoding="utf-8")
+    target = guidance.relative_to(stored).as_posix()
+    before = revision(stored)
+    capture = vault_module.PathGuard.capture
+
+    def cannot_hold_guidance(root, relative, **options):
+        if relative == target:
+            raise vault_module.PathGuardError("PATH_GUARD_UNSAFE", "cannot hold shipped guidance")
+        return capture(root, relative, **options)
+
+    monkeypatch.setattr(vault_module.PathGuard, "capture", staticmethod(cannot_hold_guidance))
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+
+    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored), "--force"]) == 1
+
+    assert "cannot hold shipped guidance" in capsys.readouterr().err
+    assert guidance.read_text(encoding="utf-8") == "# Existing guidance\n"
+    assert revision(stored) == before
+
+
+def test_init_force_refuses_a_migrated_store_with_multi_host_authority(stored, capsys, monkeypatch):
+    guidance = init_module.shipped_schema_target(stored) / "SKILL.md"
+    guidance.parent.mkdir(parents=True, exist_ok=True)
+    guidance.write_text("# Existing guidance\n", encoding="utf-8")
+    before = revision(stored)
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "multi-host")
+
+    assert Context().run(cli._dispatch_main, ["init", "--vault", str(stored), "--force"]) == 1
+
+    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in capsys.readouterr().err
+    assert guidance.read_text(encoding="utf-8") == "# Existing guidance\n"
+    assert revision(stored) == before
+
+
+@pytest.mark.parametrize("handback_fails", [False, True])
+def test_init_force_requires_the_offline_owner_and_commits_missing_store_markers(stored, capsys, handback_fails):
+    """The public command must admit the offline owner before writing and commit missing markers to the store."""
     deployed = init_module.shipped_schema_target(stored) / "SKILL.md"
     deployed.parent.mkdir(parents=True, exist_ok=True)
     deployed.write_bytes(b"# The deployed skill, as the service reads it\n")
     before = tree(stored)
 
-    with pytest.raises(Exception) as refused:
-        init_module.init_vault(stored, force=True)
-
-    assert getattr(refused.value, "code", None) == "SCHEMA_FENCE_OPERATOR_UNAVAILABLE"
+    command = ["init", "--vault", str(stored), "--force"]
+    assert Context().run(cli._dispatch_main, command) == 1
+    assert "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN" in capsys.readouterr().err
     assert tree(stored) == before
     marker = "Knowledge Base/_Schema/workflow-contract-migration.yaml"
     manifest = "Knowledge Base/_Schema/semantic-activation.yaml"
@@ -900,8 +957,31 @@ def test_an_offline_overlay_writes_nothing_before_admission_and_commits_a_missin
 
     with pytest.MonkeyPatch.context() as shell:
         shell.setenv(OPERATOR, OPERATOR_SECRET)
-        overlay = init_module.init_vault(stored, force=True)
+        if handback_fails:
+            close = writer_lease.LeaseManager.close
 
+            def lost_handback(manager, **kwargs):
+                close(manager, **kwargs)
+                raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "The hand-back response was lost.",
+                              "Wait for the writer lease to expire.")
+
+            shell.setattr(writer_lease.LeaseManager, "close", lost_handback)
+        assert Context().run(cli._dispatch_main, command) == 0
+
+    if handback_fails:
+        assert "WRITER_COORDINATOR_UNAVAILABLE" in capsys.readouterr().err
     assert read.owned_bytes(stored, marker) == b"schema_version: 1\nreview_required: true\n"
     assert b"schema_version" in read.owned_bytes(stored, manifest)
-    assert manifest in overlay["created"]
+    assert not (stored / marker).exists()
+    assert not (stored / manifest).exists()
+
+
+def test_an_init_force_rerun_with_nothing_to_change_commits_nothing(stored, monkeypatch):
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    command = ["init", "--vault", str(stored), "--force"]
+    assert Context().run(cli._dispatch_main, command) == 0
+    before = revision(stored)
+
+    assert Context().run(cli._dispatch_main, command) == 0
+
+    assert revision(stored) == before
