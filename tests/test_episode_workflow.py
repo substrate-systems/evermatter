@@ -1605,6 +1605,8 @@ def test_late_native_duplicate_proves_no_effect_and_retries_the_same_operation(v
     assert _candidate(refused, "retry")["leaves"][0]["outcome"] == "proven_uncommitted"
     terminal = curation.CurationStore(vault).reconstruct(leaf["run_id"])["receipts"][0]
     assert terminal["outcome"] == "definite-no-effect"
+    intent = json.loads(_publication_record(vault, leaf, 1).read_bytes())
+    assert not curation.CurationStore(vault).pending_publication(intent).exists()
     assert not (vault / native["allocation"]["artifact"]).exists()
     destination.unlink()
     monkeypatch.setattr(curation, "_dispatch_step", dispatch)
@@ -1792,6 +1794,22 @@ def test_failed_rollback_then_kill_keeps_native_attempt_uncertain(vault, owner, 
     assert (current["outcome"], current["attempts"]) == ("uncertain", 1)
     assert curation.CurationStore(vault).reconstruct(leaf["run_id"])["receipts"] == []
     assert json.loads(_publication_record(vault, leaf, 1).read_bytes())["state"] == "started"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Cloud cells run on Linux")
+def test_a_cloud_volume_clone_cannot_copy_the_unstarted_marker(vault, monkeypatch, tmp_path):
+    import tempfile
+
+    from evermatter import cloud_cell
+
+    # A volume clone includes the cell's normal temporary directory as well as the vault and host state.
+    scratch = tmp_path / "data" / "scratch" / "tmp"
+    scratch.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    marker = curation.CurationStore(vault).pending_publication({"invocation_id": "pending"})
+    assert marker.is_relative_to(Path("/tmp").resolve())
+    assert not marker.is_relative_to(tmp_path.resolve())
 
 
 @pytest.mark.parametrize("record", ["missing", "legacy", "transferred"])

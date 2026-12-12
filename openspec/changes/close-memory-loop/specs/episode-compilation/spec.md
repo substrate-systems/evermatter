@@ -169,7 +169,7 @@ or a native preservation step that holds an unstarted publication record for its
 Before dispatch, curation SHALL create that record once in the run, bound to invocation, operation, episode attempt and prepared effect digest.
 Before the attempt's witnessed batch installs its first destination, the vault SHALL mark the record started in its own write, which rollback SHALL NOT revert.
 For a native step, the recovery proof SHALL NOT read the step's output paths.
-Recovery SHALL require the exact unstarted record and a matching marker that stays outside the vault and its backups.
+Recovery SHALL require the exact unstarted record and a matching marker outside the vault, its backups and any cloned data volume.
 Curation SHALL remove the marker and flush its directory before the first destination install.
 A missing, changed, started, restored or legacy record without this proof SHALL leave the attempt uncertain.
 Other steps SHALL NOT receive a recovery proof.

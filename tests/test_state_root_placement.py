@@ -166,7 +166,6 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "graph-coordination",
     "graph-handoff",
     "graph-rebuild",
-    "curation-pending",
     "graph-receipts",
     "graph-reset",
     "graph-store",

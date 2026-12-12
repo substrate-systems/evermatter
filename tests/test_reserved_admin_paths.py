@@ -337,7 +337,6 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         cell_lease,
         claims,
         compiled_history,
-        curation,
         deferred_index,
         due_state,
         epistemic_graph,
@@ -377,7 +376,6 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "collection-audit-spool",
         "collection-migration",
         "compiled-history",
-        "curation-pending",
         "connector-boundary",
         "consolidation-tree",
         "deferred-index-store",
@@ -441,7 +439,6 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
     token32 = "1" * 32
     claims_from_owners = [
         (root / compiled_history.history_root(), "compiled-history"),
-        (curation.CurationStore(root).pending_publication({}), "curation-pending"),
         (source_custody.manifest_root(root) / "6b1f2c3e-0d4a-4e5f-8a9b-1c2d3e4f5a6b.json", "source-custody"),
         (source_imports.receipt_root(root) / ("a" * 64 + ".json"), "source-imports"),
         (state_paths.vault_state_dir(root) / source_imports._PREPARED_STORE / ("a" * 64 + ".json"),
@@ -4960,7 +4957,6 @@ def test_every_generic_command_path_role_routes_every_private_family() -> None:
         "idempotency-store": "Knowledge Base/.idempotency.jsonl",
         "voice-profile-store": "Knowledge Base/.voice_profiles.json",
         "graph-handoff": "Knowledge Base/.graph-sync-floor.json",
-        "curation-pending": "Knowledge Base/.curation-pending/" + "a" * 64,
         "graph-receipts": (
             "Knowledge Base/.graph-commit-receipts/" + "1" * 24 + ".json"
         ),

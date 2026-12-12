@@ -242,7 +242,7 @@ Records/Planning step whose serving store holds no transaction for its request i
 Curation creates that per-attempt record as `intent` before dispatch, and the vault rewrites it to `started` in its own write before the first destination install; rollback keeps it.
 The proof never reads the core paths because anyone can move a vault file.
 A synced intent can reach another host before `started`. The native step needs an unconsumed local marker for that exact intent.
-Before the first install, curation removes the marker and flushes the directory. Backups exclude the marker, so restoring the intent cannot authorize a retry.
+Before the first install, curation removes the marker and flushes the directory. The marker lives outside the backup and clone volumes (canonical vault store D15). Losing it leaves the attempt uncertain.
 Persist one closed distinguishable terminal in the existing curation receipt path, binding invocation,
 plan, operation, prepared effect digest and closed reason/evidence. Generic failed receipts, absent
 witnesses alone, matching bytes and mutable progress cannot prove noncommit. A late duplicate may

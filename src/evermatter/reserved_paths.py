@@ -65,7 +65,6 @@ ORIGINAL_POOL_OWNER = "original_pool"
 UPLOAD_STAGE_DIRNAME = "_UploadStage"
 UPLOAD_STAGE_DESCRIPTOR_ID = "upload-stage"
 WRITE_INTAKE_INPUTS_DIRNAME = ".write-intake-inputs"
-CURATION_PENDING_DIRNAME = ".curation-pending"
 MEDIA_PREVIEWS_DIRNAME = ".media-previews"
 # Closed portable security artifact; its contents carry no connector authority.
 CONNECTOR_BOUNDARY_DESCRIPTOR_ID = "connector-boundary"
@@ -976,12 +975,6 @@ _REGISTRY = (
             ".graph-sync-recovery.json",
         ),
         migrates_from_vault=True,
-    ),
-    InternalStateDescriptor(
-        "curation-pending", "curation", StatePlacement.EXTERNAL_STATE,
-        # Restoring a pre-install marker could authorize a second publication. Its absence keeps a retry uncertain.
-        trees=(CURATION_PENDING_DIRNAME,),
-        rebuildable=True,
     ),
     InternalStateDescriptor(
         "graph-receipts",

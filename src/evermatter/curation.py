@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import stat
+import tempfile
 import threading
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -31,7 +32,7 @@ from . import (
     held_fs,
     note_types,
     private_state,
-    reserved_paths,
+    state_paths,
     trash_metadata,
     vault,
 )
@@ -5316,7 +5317,7 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
             pending = store.pending_publication(intent)
             if not stat.S_ISDIR(pending.lstat().st_mode):
                 return
-        except (CurationError, OSError):
+        except (CurationError, OSError, ValueError):
             return
     receipt = _no_effect_receipt(
         store, run, ordinal=ordinal, step=step, operation=operation, invocation=invocation,
@@ -5324,10 +5325,13 @@ def _record_recovery_proof(vault_root: Path, state: Mapping[str, Any], candidate
         evidence=_no_effect_evidence(reason, run=run, step=step, binding=sealed, operation=operation),
     )
     writer_lease.validate_active_write_fence()
-    store.create_receipt(run, ordinal, str(step["step_id"]), receipt)
     if reason == RECOVERY_PUBLICATION_NOT_STARTED:
-        with suppress(OSError):
+        try:
             pending.rmdir()
+            private_state.sync_directory(pending.parent)
+        except OSError:
+            return
+    store.create_receipt(run, ordinal, str(step["step_id"]), receipt)
     store.write_state(run, store.reconstruct(run))
 
 
@@ -5683,6 +5687,8 @@ def _execute_step(
         ):
             raise _error("CURATION_OUTCOME_UNCERTAIN", "native no-effect terminal is invalid") from error
         store.create_receipt(run_identity, ordinal, step["step_id"], receipt)
+        with suppress(OSError, ValueError):
+            store.pending_publication(intent).rmdir()
         final = store.reconstruct(run_identity)
         store.write_state(run_identity, final)
         return {**final, "mutated": True, "step": receipt}
@@ -6670,7 +6676,17 @@ class CurationStore:
 
     def pending_publication(self, intent: Mapping[str, Any]) -> Path:
         """One empty, local directory per unstarted attempt. Losing it only prevents an automatic retry."""
-        return private_state.store(self.vault_root, reserved_paths.CURATION_PENDING_DIRNAME) / _digest(intent)
+        from . import cloud_cell
+
+        # A cell's TMPDIR shares the cloned data volume. Its /tmp emptyDir belongs to this pod alone.
+        root = Path("/tmp") if cloud_cell.cloud_mode_enabled() else Path(tempfile.gettempdir())
+        root = root.resolve()
+        vault_root = self.vault_root.resolve()
+        state_root = state_paths.state_store_root().resolve()
+        if root.is_relative_to(vault_root) or root.is_relative_to(state_root):
+            raise ValueError("the temporary directory must be outside the vault and state root")
+        key = _digest([str(vault_root), str(state_root), intent])
+        return vault._private_lock_directory(parent=root) / f"{key}.unstarted"
 
     def create_publication_record(self, run_identity: str, intent: Mapping[str, Any]) -> Path:
         """Create one native attempt's publication record in its intent form; it lives as long as the run."""
@@ -6678,8 +6694,11 @@ class CurationStore:
         self._write_json(path, dict(intent), create_only=True)
         try:
             self.pending_publication(intent).mkdir(mode=0o700)
-        except OSError as error:
-            raise _error("CURATION_STORE_WRITE_FAILED", "the local publication marker could not be created") from error
+        except (OSError, ValueError) as error:
+            raise _error(
+                "CURATION_STORE_WRITE_FAILED",
+                "use a writable private temporary directory outside the vault and state root, then check the attempt",
+            ) from error
         return path
 
     def mark_publication_started(
