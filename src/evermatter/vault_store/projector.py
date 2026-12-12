@@ -587,7 +587,8 @@ class Projector:
             ).fetchone()
             if cursor is None or cursor[0] != intent.revision or view.page_meta(page.path) != page:
                 raise Deferred("the page projection changed while it was prepared")
-            lines = tuple(relationship_files.projection_lines(view.connection, page.path))
+            blocks = relationship_files.projection_blocks(view.connection, {page.path: page.frontmatter_json})
+            lines = tuple(blocks.get(page.path, ()))
             artifact = staged.enter_context(relationship_files.prepare_file(
                 view.connection, page.path, intent.revision,
                 canonical_sha256=page.sha256 if lines else None,
@@ -595,7 +596,8 @@ class Projector:
             if not lines:
                 obsolete = related_path if artifact is None and cursor[1] else None
                 return None, artifact, obsolete
-            return _render_block(view, page, lines), artifact, None
+            stored = view.page(page.path)
+            return _render_block(stored.body if stored else None, page, lines), artifact, None
 
     def _apply_write(
         self,
@@ -1296,18 +1298,14 @@ def preview_holds(
     # Every path here has a queued intent, or is a queued move's old path, which is all that
     # ``moves_away`` stands for in a judgement; no listing of the queue's move sources is needed.
     facts = _facts_for(view, [*written, *removed], moving=set(removed))
+    observed = {**removed, **written}
+    _recognise_renderings(view, facts, observed)
     held = set()
-    for rel, sha256 in written.items():
-        if facts[rel].page is not None:
-            observed = _recognise_rendering(view, facts[rel], sha256)
-            if _judge_write(observed, sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
-                held.add(rel)
-    for rel, sha256 in removed.items():
+    for rel, sha256 in observed.items():
         if facts[rel].page is not None:  # a page stored again here is written, as a pass writes it
-            observed = _recognise_rendering(view, facts[rel], sha256)
-            if _judge_write(observed, sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
+            if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
                 held.add(rel)
-        elif _judge_removal(facts[rel], sha256) is Removal.HOLD:
+        elif rel in removed and _judge_removal(facts[rel], sha256) is Removal.HOLD:
             held.add(rel)
     return held
 
@@ -1315,33 +1313,40 @@ def preview_holds(
 # -- store reads ----------------------------------------------------------------------------------
 
 
-def _render_block(view: read.StoreSnapshot, page: read.PageMeta, lines: tuple[str, ...]) -> bytes:
-    stored = view.page(page.path)
-    if stored is None or hashlib.sha256(stored.body).hexdigest() != page.sha256:
+def _render_block(body: bytes | None, page: read.PageMeta, lines: tuple[str, ...]) -> bytes:
+    if body is None or hashlib.sha256(body).hexdigest() != page.sha256:
         raise Deferred("the stored page does not match its recorded hash")
-    return relationship_files.splice_block(stored.body, lines)
+    return relationship_files.splice_block(body, lines)
 
 
-def _recognise_rendering(view: read.StoreSnapshot, facts: Facts, observed: str | None) -> Facts:
+def _recognise_renderings(
+    view: read.StoreSnapshot, facts: dict[str, Facts], observed: dict[str, str | None],
+) -> None:
     """A watcher or rollback preview can beat the projector to a file flushed just before a crash."""
-    page = facts.page
-    if (
-        observed is None or page is None or facts.held or facts.intent is None
-        or facts.intent.operation != "write" or observed == page.sha256 or observed in facts.own_hashes
-        or not ownership.is_markdown(page.path)
-    ):
-        return facts
     from ..cli_ops import OpError
 
-    lines = tuple(relationship_files.projection_lines(view.connection, page.path))
-    if lines:
+    candidates = {}
+    for rel, digest in observed.items():
+        known = facts[rel]
+        page = known.page
+        if (
+            digest is not None and page is not None and not known.held and known.intent is not None
+            and known.intent.operation == "write" and digest != page.sha256 and digest not in known.own_hashes
+            and ownership.is_markdown(rel)
+        ):
+            candidates[rel] = page.frontmatter_json
+    if not candidates:
+        return
+    blocks = relationship_files.projection_blocks(view.connection, candidates)
+    for rel, body in view.iter_bodies(blocks):
+        page = facts[rel].page
+        assert page is not None
         try:
-            rendered = _render_block(view, page, lines)
+            rendered = _render_block(body, page, tuple(blocks[rel]))
         except (OpError, Deferred):
-            return facts  # No proof. Keep an unrecognised file for review.
-        if hashlib.sha256(rendered).hexdigest() == observed:
-            return replace(facts, rendered_sha256=observed)
-    return facts
+            continue  # No proof. Keep an unrecognised file for review.
+        if hashlib.sha256(rendered).hexdigest() == observed[rel]:
+            facts[rel] = replace(facts[rel], rendered_sha256=observed[rel])
 
 
 def read_facts(vault_root: Path, rel: str, *, observed: OnDisk | None = None) -> Facts:
@@ -1353,7 +1358,9 @@ def read_facts(vault_root: Path, rel: str, *, observed: OnDisk | None = None) ->
         extra = observed.size - facts.page.size
         if not 0 < extra <= relationship_files.MAX_BLOCK_BYTES:
             return facts
-        return _recognise_rendering(view, facts, observed.sha256)
+        batch = {rel: facts}
+        _recognise_renderings(view, batch, {rel: observed.sha256})
+        return batch[rel]
 
 
 def _facts_for(

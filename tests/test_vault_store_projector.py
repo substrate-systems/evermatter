@@ -757,8 +757,11 @@ def test_the_watcher_and_rollback_recognise_a_flushed_block_before_its_manifest_
         assert projecting.run_pass().busy
     published = (stored / ALPHA).read_bytes()
     assert published != GROWN and relationship_files.strip_block(published) == GROWN
+    # A copy on a different queued page carries a real block but does not belong to that page.
+    (stored / BETA).write_bytes(published)
     with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
-        assert ALPHA not in rollback.inspect(stored, reader).edited
+        edited = rollback.inspect(stored, reader).edited
+        assert ALPHA not in edited and BETA in edited
 
     watcher = importer.Importer(stored, run=lambda work: work(writer))
     assert watcher.import_paths([ALPHA]).unchanged == 1

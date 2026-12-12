@@ -327,7 +327,7 @@ def store_notice(vault_root, authorize_path):
     return lambda path: owner(path) or (path is not None and authorize_path(path))
 
 
-def _owner_hears(vault_root) -> Callable[[str | None], bool]:
+def _owner_hears(vault_root, principal=None) -> Callable[[str | None], bool]:
     """The paths of which this caller hears as the vault's owner, by the release's own test (`egress._unplaced`).
 
     An owner with unrestricted content access hears of every path. An owner whose connector boundary is restricted
@@ -336,7 +336,7 @@ def _owner_hears(vault_root) -> Callable[[str | None], bool]:
     from ..governance import connector_boundary, raw_protection
     from ..governance.principal import effective_principal
 
-    root, who = Path(vault_root), effective_principal()
+    root, who = Path(vault_root), principal if principal is not None else effective_principal()
     if not raw_protection.has_unrestricted_access(root, who):
         return lambda _path: False
     if connector_boundary.unrestricted(root, who):
@@ -345,27 +345,27 @@ def _owner_hears(vault_root) -> Callable[[str | None], bool]:
     return lambda path: path is not None and connector_boundary.permits(root, path, who, resolve_bytes=False)
 
 
-def keep_unserved_notices(sent, released, vault_root):
-    """Admit only the owner's fixed notice to the artifact and credential checks after the path walk."""
-    if not isinstance(sent, Mapping) or not isinstance(released, Mapping):
-        return released
-    rows, kept = sent.get("unreadable_manifests"), released.get("unreadable_manifests")
-    if not isinstance(rows, list) or not isinstance(kept, list) or len(kept) >= len(rows):
-        return released
-    named = {row.get("path") for row in kept if isinstance(row, Mapping)}
-    hears = _owner_hears(vault_root)
-    notices = []
-    for row in rows:
-        path = row.get("path") if isinstance(row, Mapping) else None
-        if not isinstance(path, str) or path in named:
-            continue
-        notice = {"path": path, "error_code": collections.STORE_UNAVAILABLE, "message": UNSERVED}
-        if row == notice and hears(path):
-            notices.append(notice)
-            named.add(path)
-    if not notices:
-        return released
-    return {**released, "unreadable_manifests": [*kept, *notices]}
+def unserved_notice_path(entry) -> str | None:
+    """Only the fixed notice can name a manifest without releasing the manifest's contents."""
+    path = entry.get("path") if isinstance(entry, Mapping) else None
+    if isinstance(path, str) and entry == {"path": path, "error_code": collections.STORE_UNAVAILABLE, "message": UNSERVED}:
+        return path
+    return None
+
+
+def owner_notice_paths(vault_root, principal) -> frozenset[str]:
+    """Bind notices to the current unserved store and the owner's connector boundary once per release."""
+    from ..cli_ops import OpError
+    from . import ownership, runtime
+
+    if runtime.served(vault_root):
+        return frozenset()
+    try:
+        entries = ownership.current(vault_root).entries
+    except (CollectionStoreError, RuntimeError, OpError):
+        return frozenset()
+    hears = _owner_hears(vault_root, principal)
+    return frozenset(path for entry in entries if hears(path := entry["manifest_path"]))
 
 
 def pages_unavailable(vault_root):

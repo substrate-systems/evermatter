@@ -252,7 +252,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                     origin=_resend_origin(command, injected, resend_leaf))
             return reply
         # An unknown outcome, or a fault past the dispatch: only the owner settles it (decision 12).
-        _finish(vault_root, intake_id, claim, _unknown(error))
+        _finish(vault_root, intake_id, claim, _unknown(error, overrides))
         raise
     finally:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
@@ -585,7 +585,12 @@ def _returned(error: Exception, overrides: Any = None) -> _Ending:
         if refusal.get(name) is not None
     }
     if overrides:
-        stored[write_intake_kept.OVERRIDES_NOT_KEPT] = True
+        # A validator's message can quote the discarded value. Only the caller's immediate reply may repeat it.
+        stored = {
+            "code": refusal.get("code") or "OP_ERROR",
+            "message": "The save was refused. Correct the input and send your overrides again.",
+            write_intake_kept.OVERRIDES_NOT_KEPT: True,
+        }
     return write_intake_kept.KEPT, str(refusal.get("code") or "OP_ERROR"), stored, None
 
 
@@ -598,12 +603,13 @@ def _wrote_nothing() -> _Ending:
     return write_intake_kept.KEPT, write_intake_settle.NOT_LANDED_CODE, reason, None
 
 
-def _unknown(error: Exception) -> _Ending:
+def _unknown(error: Exception, overrides: Any = None) -> _Ending:
     """An outcome nobody can tell: the row fails as outcome unknown and keeps its input."""
     from . import cli_ops, write_intake, write_intake_access
 
     refusal = cli_ops.public_refusal(error) or {}
-    stored = {name: refusal[name] for name in ("code", "message") if refusal.get(name) is not None}
+    fields = ("code",) if overrides else ("code", "message")
+    stored = {name: refusal[name] for name in fields if refusal.get(name) is not None}
     return (
         write_intake.FAILED,
         write_intake_access.UNKNOWN_EFFECT,

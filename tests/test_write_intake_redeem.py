@@ -617,6 +617,20 @@ def _kept_remember(vault: Path, number: int) -> str:
     return refused.value.kept["ref"]
 
 
+def test_a_refused_note_type_is_not_kept_in_the_validation_message(vault: Path, monkeypatch) -> None:
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 89)
+    correction = "rejected-override-type"
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": correction}))["error"]
+    assert correction in error["message"]
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert correction not in str(conn.execute("SELECT * FROM intake").fetchall())
+    applied = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))
+    assert applied["redeemed"]["state"] == "applied"
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert correction not in str(conn.execute("SELECT * FROM intake").fetchall())
+
+
 def test_a_preview_override_leaves_the_original_save_available_to_redeem(vault: Path, monkeypatch) -> None:
     """A preview of a corrected save must not close the row or erase its only input."""
     mcp = _mcp(monkeypatch)

@@ -220,6 +220,26 @@ def test_the_owners_inventory_names_a_store_collection_that_no_service_serves(tm
     assert list(limited.values()) == [[], inventory["unreadable_manifests"]]
 
 
+def test_an_unserved_notice_cannot_restore_a_tombstone_or_escape_a_blocked_policy(tmp_path, monkeypatch):
+    from test_governance_egress import write_rule, write_scope
+
+    from evermatter.governance import lifecycle, policy
+
+    root = _served_vault(tmp_path, monkeypatch)
+    with coordinator(tmp_path / "coordinator.sqlite"), request_scope(OWNER):
+        assert offline_create(root, tmp_path / "c.md", manifest_path(), why="new store collection") == 0
+        sent = record_governance.inventory_collections(root)
+        assert egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+        with monkeypatch.context() as deleted:
+            deleted.setattr(lifecycle, "tombstoned_paths", lambda _: frozenset({manifest_path()}))
+            assert not egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+
+        write_scope(root, paths="**")
+        write_rule(root, ceiling=99)
+        assert policy.load(root).blocked
+        assert not egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+
+
 def test_an_unserved_collection_notice_scrubs_its_manifest_path(tmp_path, monkeypatch):
     from test_governance_postfilter import AWS_KEY
 

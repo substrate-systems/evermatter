@@ -294,19 +294,25 @@ def recovery_endpoints(tx: Connection) -> str:
 def projection_lines(tx: Connection, page: str) -> Iterator[str]:
     """Describe the highest counts and a small, deterministic sample from one snapshot."""
     row = tx.execute("SELECT frontmatter_json FROM store_pages WHERE path=?", (page,)).fetchone()
-    if row is None:
-        return
-    parent_ref = store.page_reference(row[0])
-    groups = store.projection_groups(tx, page, parent_ref, 41)
-    if not groups:
-        return
-    yield "### Stored relationships"
-    for anchor, kind, incoming, count in groups[:40]:
-        yield _group_line(anchor, kind, incoming, count)
-    if len(groups) > 40:
-        yield "- The relations file carries more relationship groups."
-    for anchor, kind, incoming, target, fragment in store.projection_samples(tx, page, parent_ref, 12):
-        yield _sample_line(anchor, kind, incoming, target, fragment)
+    if row is not None:
+        yield from projection_blocks(tx, {page: row[0]}).get(page, ())
+
+
+def projection_blocks(tx: Connection, frontmatter: dict[str, str | None]) -> dict[str, list[str]]:
+    """Render the same bounded block for one page or a rollback batch, omitting pages with no edges."""
+    pages = {path: store.page_reference(fields) for path, fields in frontmatter.items()}
+    blocks: dict[str, list[str]] = {}
+    groups = 40
+    for path, anchor, kind, incoming, count in store.projection_groups(tx, pages, groups + 1):
+        lines = blocks.setdefault(path, ["### Stored relationships"])
+        if len(lines) - 1 < groups:
+            lines.append(_group_line(anchor, kind, incoming, count))
+        else:
+            lines.append("- The relations file carries more relationship groups.")
+    if blocks:
+        for path, anchor, kind, incoming, target, fragment in store.projection_samples(tx, pages, 12):
+            blocks[path].append(_sample_line(anchor, kind, incoming, target, fragment))
+    return blocks
 
 
 def _group_line(anchor: str | None, kind: str, incoming: int, count: int) -> str:
