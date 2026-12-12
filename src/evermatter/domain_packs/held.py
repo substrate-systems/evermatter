@@ -49,7 +49,7 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
         if item.action != RESOLVE or item.id in entry.completed:
             continue
         checkpoint()
-        entry.completed[item.id] = resolve_part(root, pack, entry, entry.parts[item.id], plan.resolutions[item.id][0],
+        entry.completed[item.id] = resolve_part(root, pack, record, entry.parts[item.id], plan.resolutions[item.id][0],
                                                 item.detail, page=item.page, why=f"pack {pack.id} {pack.version}")
         record = record_mod.write(root, record)
         entry = record.installed()
@@ -65,15 +65,29 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
     return {"outcome": outcome, "held": held, "diagnostics": {"plan_id": plan.plan_id, "switch": summary}}
 
 
-def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, verb: str,
+def resolve_part(root: Path, pack: Pack, record: record_mod.Record, landed: record_mod.PartRecord, verb: str,
                  detail: dict[str, Any], *, page: str | None, why: str) -> str:
     """Apply one resolution to a held part and say what it did. A change that the part's own rules refuse leaves the part held."""
+    entry = record.installed()
     part = pack.part(landed.id)
     before_hash = detail.get("before_hash")
     accepted = detail.get("accepted", [])
     mapped_part = landed.disposition == record_mod.MAPPED
+    pending = entry.taking
+    entry.taking = {}
+    resumed = None
     if verb in (TAKE_PACK, ACCEPT) and (before_hash is None or apply.part_content_hash(root, landed, page=page) != before_hash):
-        return f"Your {landed.id} part changed after preview and stays held. Preview the resolution again."
+        if (verb != TAKE_PACK or pending.get("id") != landed.id
+                or apply.part_content_hash(root, landed, page=page, canonical_manifest=True) != pending["after"]):
+            return f"Your {landed.id} part changed after preview and stays held. Preview the resolution again."
+        resumed = pending["base"]
+
+    def remember(after: str, base: str) -> None:
+        # Keep the exact intended result across the gap between a governed edit and its completion record.
+        entry.taking = {"id": landed.id, "after": after, "base": base}
+        record.guard = record_mod.write(root, record).guard
+        entry.taking = {}
+
     if verb == ACCEPT:
         landed.accepted_differences = sorted({*landed.accepted_differences, *accepted})
         said = (f"Accepted {len(accepted)} difference(s) for {landed.id}: the pack's skill may fail to write rows "
@@ -81,9 +95,11 @@ def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: r
     elif verb == TAKE_PACK and mapped_part:
         names = detail.get("optional_fields", [])
         if names:
-            refused = apply.revise_collection(root, str(landed.target), part, apply.bindings_from_record(root, pack, entry),
-                                              page=page, step=f"pack:{pack.id}:{landed.id}", why=f"{why}: add {', '.join(names)}",
-                                              expected_hash=before_hash, optional_fields=names)
+            refused = None if resumed else apply.revise_collection(
+                root, str(landed.target), part, apply.bindings_from_record(root, pack, entry),
+                page=page, step=f"pack:{pack.id}:{landed.id}", why=f"{why}: add {', '.join(names)}",
+                expected_hash=before_hash, optional_fields=names, remember=remember,
+            )
             if isinstance(refused, apply.Refused):
                 return (f"Your {landed.id} collection stays held. No fields were added. {refused.reason} "
                         "Revise the collection yourself or review and accept the differences.")
@@ -91,7 +107,7 @@ def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: r
         else:
             said = f"The pack has no optional field to add to your {landed.id} collection. It was left as it is."
     elif verb == TAKE_PACK:
-        refused = _apply_created(root, pack, entry, landed, part, before_hash, why)
+        refused = _apply_created(root, pack, entry, landed, part, before_hash, why, remember, resumed)
         if refused is not None:
             landed.held = {**(landed.held or {}), "reason": compare.NEEDS_NEW_COLLECTION if refused.needs_new_collection else compare.REVISE_REFUSED,
                            "note": refused_note(landed.id, refused)}
@@ -114,27 +130,31 @@ def refused_note(part_id: str, refused: apply.Refused) -> str:
 
 
 def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, part: Any,
-                   before_hash: str | None, why: str) -> apply.Refused | None:
+                   before_hash: str | None, why: str, remember: Callable[[str, str], None], resumed: str | None) -> apply.Refused | None:
     """Give a part that the pack created its new version and record the part as the vault now stores it."""
     bindings = apply.bindings_from_record(root, pack, entry)
     if landed.kind == KIND_SKILL:
         try:
-            landed.base_hash = apply.edit_skill(root, landed, part, bindings, expected_content=before_hash,
-                                                why=f"{why}: take the pack's version of {landed.id}")
+            landed.base_hash = resumed or apply.edit_skill(
+                root, landed, part, bindings, expected_content=before_hash, remember=remember,
+                why=f"{why}: take the pack's version of {landed.id}",
+            )
         except PackError as error:
             # The page writer refuses some skill edits that a create accepts. The part is held with the reason; it never strands the call.
             return apply.Refused(error.code, error.reason)
         landed.skill_base_fields = build.skill_fields(part)
         landed.declared_status = build.declared_status(part)
     else:
-        result = apply.revise_collection(root, str(landed.target), part, bindings, page=entry.part_pages().get(landed.id),
-                                         step=f"pack:{pack.id}:{landed.id}", why=f"{why}: take the pack's version of {landed.id}",
-                                         expected_hash=before_hash)
+        result = resumed or apply.revise_collection(
+            root, str(landed.target), part, bindings, page=entry.part_pages().get(landed.id),
+            step=f"pack:{pack.id}:{landed.id}", why=f"{why}: take the pack's version of {landed.id}",
+            expected_hash=before_hash, remember=remember,
+        )
         if isinstance(result, apply.Refused):
             return result
         landed.base_hash = result
     landed.base_version = pack.version
-    landed.base_skill_paths = apply.base_skill_paths(part, entry)
+    apply.bind_base(landed, part, entry)
     return None
 
 
@@ -148,7 +168,7 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
     else:
         landed.base_hash = canonical.collection(build.resolved_front(part, identities, methods, links), symbols.resolve_prose(part.body, links))
     landed.base_version = pack.version
-    landed.base_skill_paths = apply.base_skill_paths(part, entry)
+    apply.bind_base(landed, part, entry)
 
 
 # --- the review family ----------------------------------------------------------------------------------------------
@@ -260,13 +280,21 @@ def _finding(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -
     held = part_record.held or {}
     page = _page_of(entry, part_record)
     reason = held.get("reason")
+    label = str(reason or "part mismatch").replace("_", " ")
+    if reason == switch.BLOCKING and not held.get("differences"):
+        label = "mapped collection unverified"
+    elif reason == compare.REVISE_REFUSED:
+        label = "update refused"
+    detail = f"Pack {entry.id} {entry.version} · part {part_record.id} · {label}"
+    if part_record.base_version and part_record.base_version != entry.version:
+        detail += f" · base {part_record.base_version}"
     skills_off = reason == switch.BLOCKING or (part_record.kind != KIND_SKILL and part_record.disposition == record_mod.CREATED)
     return AuditFinding(
         category=CATEGORY, severity="warn", path=page,
-        detail=(f"Pack {entry.id} {entry.version} holds part {part_record.id}: {held.get('note') or reason or 'it differs from the pack'}"
-                + (", so managed skills stay off." if skills_off else ".")),
+        detail=detail + (" · managed skills off" if skills_off else ""),
         proposed_fix=_how_to_resolve(part_record, held),
         meta={**_signal(entry.id, entry.version, part_record.id, part_record.base_version, held),
+              **({"note": held["note"]} if held.get("note") else {}),
               "reason": reason, "blocking": held.get("blocking", []), "proposed": held.get("proposed", {})},
     )
 
@@ -291,8 +319,7 @@ def _how_to_resolve(part_record: record_mod.PartRecord, held: Mapping[str, Any])
     first = (f'Call pack.preview with the pack source and the resolution {{"{part_record.id}": {{"take_pack": true}}}}, then pack.install with its '
              "plan_id; with a source of a higher version, call pack.upgrade instead. ")
     if held.get("reason") == switch.BLOCKING and not held.get("differences"):
-        # The mapped collection is gone: none of the three resolutions can release the hold, so name what can.
-        return ("Restore the collection that this part was mapped onto, then call pack.enable; or leave the pack switched off.")
+        return "Check access to the mapped collection. Restore it if missing, then call pack.enable to check it again."
     if held.get("reason") == switch.BLOCKING:
         blocking = ", ".join(held.get("blocking", [])) or "the differences"
         return (f'{first}Use "take_pack" to add the pack\'s optional fields to your collection, "keep_mine" to keep it as it is, '
@@ -375,6 +402,7 @@ def _diff(old: list[str] | None, new: list[str] | None, new_name: str, *sources:
         return {"lines": [], "cut": 0, "unreadable": " ".join((f"{new_name} or the kept source could not be read.", *remedies))}
     if max(len(old), len(new)) > DIFF_INPUT_LINES:
         # The diff costs the product of the two lengths; DIFF_LINES bounds the output only.
-        return {"lines": [], "cut": 0, "unreadable": f"{new_name} is too long to compare here (over {DIFF_INPUT_LINES} lines); read both versions in full."}
+        side = "Base" if len(old) > DIFF_INPUT_LINES else new_name.capitalize()
+        return {"lines": [], "cut": 0, "unreadable": f"{side} over {DIFF_INPUT_LINES} lines · compare both versions in full"}
     lines = list(difflib.unified_diff(old, new, "base", "other", n=1, lineterm=""))
     return {"lines": lines[:DIFF_LINES], "cut": max(0, len(lines) - DIFF_LINES)}

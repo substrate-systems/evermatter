@@ -7,7 +7,7 @@ accepts the new manifest against the rows the collection holds now.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,7 +34,7 @@ from ..structured_collections import CollectionError
 from . import build, canonical, collisions, mapped
 from . import record as record_mod
 from .errors import PackError
-from .format import KIND_SKILL, Pack, Part
+from .format import KIND_COLLECTION, KIND_SKILL, Pack, Part
 
 #: The records module's own refusal of a revision that would move a collection's natural key, storage or schema version.
 REPRESENTATION_CODE = "IMMUTABLE_COLLECTION_REPRESENTATION"
@@ -53,15 +53,26 @@ def bindings_from_record(root: Path, pack: Pack, entry: record_mod.PackRecord) -
     return Bindings(*build.symbols_from_record(root, pack, entry))
 
 
-def base_skill_paths(part: Part, entry: record_mod.PackRecord) -> dict[str, str]:
-    return {key: landed.target for key in part.depends_on if (landed := entry.parts.get(key)) is not None
-            and landed.kind == KIND_SKILL and landed.target}
+def bind_base(landed: record_mod.PartRecord, part: Part, entry: record_mod.PackRecord) -> None:
+    pages = entry.part_pages()
+    landed.base_skill_paths = {}
+    landed.base_collections = {}
+    for key in part.depends_on:
+        target = entry.parts.get(key)
+        if target is None or not target.target:
+            continue
+        if target.kind == KIND_SKILL:
+            landed.base_skill_paths[key] = target.target
+        elif target.kind == KIND_COLLECTION and key in pages:
+            landed.base_collections[key] = {"id": target.target, "page": pages[key]}
 
 
 def base_bindings(landed: record_mod.PartRecord, bindings: Bindings) -> Bindings:
     old_links = {key: build.link_target(path) for key, path in landed.base_skill_paths.items()}
     old_methods = {key: f"[[{link}]]" for key, link in old_links.items()}
-    return Bindings(bindings.identities, {**bindings.methods, **old_methods}, {**bindings.links, **old_links})
+    old_ids = {key: target["id"] for key, target in landed.base_collections.items()}
+    old_links.update({key: build.link_target(target["page"]) for key, target in landed.base_collections.items()})
+    return Bindings({**bindings.identities, **old_ids}, {**bindings.methods, **old_methods}, {**bindings.links, **old_links})
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +88,7 @@ class Refused:
 
 
 def part_content_hash(root: Path, landed: record_mod.PartRecord, *, inventory: collisions.Inventory | None = None,
-                      page: str | None = None) -> str | None:
+                      page: str | None = None, canonical_manifest: bool = False) -> str | None:
     if landed.target is None:
         return None
     try:
@@ -85,7 +96,8 @@ def part_content_hash(root: Path, landed: record_mod.PartRecord, *, inventory: c
             text, _ = vault.read_guarded_text(root, root / landed.target)
             return canonical.skill(*build.page_parts(text)) if matches_skill_identity(landed, text) else None
         resolve = (inventory or collisions.Inventory(root)).resolve
-        return vault.content_hash(resolve(landed.target, recorded_page=page)[1])
+        text = resolve(landed.target, recorded_page=page)[1]
+        return canonical.collection(*build.page_parts(text)) if canonical_manifest else vault.content_hash(text)
     except (OSError, UnicodeError, vault.VaultPathError, vault.PathGuardError, OpError, CollectionError):
         return None
 
@@ -95,11 +107,11 @@ def matches_skill_identity(landed: record_mod.PartRecord, text: str) -> bool:
 
 
 def edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings: Bindings, *,
-               why: str, expected_content: str | None = None) -> str:
+               why: str, expected_content: str | None = None, remember: Callable[[str, str], None] | None = None) -> str:
     """Land the new body and pack-owned fields in one guarded edit of the skill page."""
     page = str(landed.target)
     try:
-        return _edit_skill(root, landed, part, bindings, why, expected_content)
+        return _edit_skill(root, landed, part, bindings, why, expected_content, remember)
     except edit.EditError as error:
         if error.code == "STALE_EDIT":
             raise PackError("PACK_PLAN_CHANGED", f"{page} changed since the pack was checked.", "Preview the pack again.") from error
@@ -109,7 +121,7 @@ def edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings: 
 
 
 def _edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings: Bindings,
-                why: str, expected_content: str | None) -> str:
+                why: str, expected_content: str | None, remember: Callable[[str, str], None] | None) -> str:
     editable = edit.load_editable(root, str(landed.target), expected_hash=None)
     if not matches_skill_identity(landed, editable.original_text):
         raise edit.EditError("STALE_EDIT", ["path"], f"{editable.rel_path} no longer holds the installed skill.")
@@ -143,6 +155,9 @@ def _edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings:
         warnings.extend(link_warnings)
         changed.append("body")
     new_text = edit.render_editable(editable, body, fields.removesuffix("\n"))
+    if remember is not None:
+        final, final_body = build.page_parts(new_text)
+        remember(canonical.skill(final, final_body), canonical.skill({k: final[k] for k in wanted_front if k in final}, final_body))
     edit.commit_edit(root, abs_path=editable.abs_path, rel_path=editable.rel_path, new_text=new_text,
                      date_iso=date_iso, why=why, changed=changed, extra_warnings=warnings,
                      expected_before_hash=editable.raw_hash, auxiliary_writes=auxiliary)
@@ -159,7 +174,8 @@ def _trimmed(text: str) -> str:
 
 def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bindings, *, page: str | None, step: str, why: str,
                       expected_content: str | None = None, expected_hash: str | None = None,
-                      optional_fields: list[str] | None = None) -> Refused | str:
+                      optional_fields: list[str] | None = None,
+                      remember: Callable[[str, str], None] | None = None) -> Refused | str:
     """Return the landed hash or the refusal. Use the same verified page for the checks, write and readback."""
     try:
         manifest, text = collisions.Inventory(root).resolve(collection_id, recorded_page=page)
@@ -171,6 +187,9 @@ def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bind
         else:
             revised = build.revision_text(part, text, identities=bindings.identities, methods=bindings.methods, links=bindings.links)
         checked = record_memory.record_memory(root, action="validate", collection=manifest.path, manifest_text=revised)
+        if remember is not None:
+            after = canonical.collection(*build.page_parts(revised))
+            remember(after, after)
         with writer_lease.mutation_step(step):
             record_memory.record_memory(root, action="revise", collection=manifest.path, manifest_text=revised, why=why,
                                         expected_manifest_hash=manifest.manifest_version.hash,

@@ -47,6 +47,7 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
         entry.switch_pending = action
         entry.dropped = incomplete
         entry.completed.clear()
+        entry.taking.clear()
         record = record_mod.write(root, record)
         entry = record.installed()
     try:

@@ -132,11 +132,15 @@ class _Run:
         if existing is not None and existing.state == self.STATE:
             self.resume(record, existing)
             return
-        parts = dict(existing.parts) if existing is not None else {}
+        # The current transition marks its drops. Older bases carry their own bindings and the archives keep the history.
+        parts = {key: part for key, part in existing.parts.items() if part.in_pack} if existing is not None else {}
         for item in plan.parts:
             landed = parts.get(item.id)
             if self.KEEPS_RECORDED_PARTS and landed is not None and landed.in_pack:
-                if landed.kind == KIND_SKILL and landed.disposition == record_mod.CREATED and item.target != landed.target:
+                if item.action == plan_mod.GONE:
+                    # Even a stopped upgrade must leave a dropped page under the owner's control.
+                    parts[item.id] = record_mod.PartRecord(landed.id, landed.kind, landed.disposition, landed.target, in_pack=False)
+                elif landed.kind == KIND_SKILL and landed.disposition == record_mod.CREATED and item.target != landed.target:
                     # The verified location belongs to the confirmed plan and must survive an interrupted upgrade.
                     parts[item.id] = replace(landed, target=item.target)
                 continue
@@ -145,9 +149,11 @@ class _Run:
                 parts[item.id] = record_mod.PartRecord(item.id, item.kind, record_mod.MAPPED, item.target, base_version=pack.version)
             elif item.action == SKIP_ACTION:
                 parts[item.id] = record_mod.PartRecord(item.id, item.kind, record_mod.SKIPPED)
-        earlier = dict(existing.earlier_sources) if existing else {}
-        if existing and (digest := existing.source_digest(existing.version)):
-            earlier[existing.version] = digest
+        earlier = {}
+        if existing:
+            for part in parts.values():
+                if part.base_version and (digest := existing.source_digest(part.base_version)):
+                    earlier[part.base_version] = digest
         record.entry = record_mod.PackRecord(
             pack.id, pack.version, self.STATE, plan.plan_id or "", plan.record_form(),
             [capability.as_dict() for capability in pack.capabilities], record_mod.source_rel(pack.id, pack.version), parts,
@@ -336,7 +342,7 @@ class _Run:
             if landed is None or landed.kind == KIND_VOCABULARY or landed.disposition == record_mod.SKIPPED:
                 continue
             part = pack.part(item.id)
-            landed.base_skill_paths = apply.base_skill_paths(part, self.entry)
+            apply.bind_base(landed, part, self.entry)
             if landed.disposition != record_mod.MAPPED:
                 continue
             if landed.kind == KIND_COLLECTION:

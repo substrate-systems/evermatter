@@ -1,7 +1,6 @@
 """Disable and enable: one switch rule decides every skill status, and neither operation touches data.
 
-A temporary file vault is enough here: a pack whose collection declares no reference installs without the store, and
-these operations read only pages, the record and the kept source.
+Most cases use a temporary file vault. A mapped store collection reads its current manifest from the store.
 """
 
 from __future__ import annotations
@@ -10,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from domain_pack_support import files_of, write_folder  # noqa: F401
+from test_collection_store_writer import store  # noqa: F401
 
 from evermatter import (
     capture_method,
@@ -146,6 +146,41 @@ def test_enable_with_a_held_part_clears_the_mark_and_keeps_the_skill_off(vault, 
     assert record_of(vault).state == "installed" and enabled["held"] == ["notes"]
     assert status_of(vault) == lifecycle_statuses.pack_status_for_class("retired")
     assert "skills stay off" in enabled["outcome"] and "notes" in enabled["outcome"]
+
+
+def test_enable_checks_more_mapped_collections_without_more_store_queries(store, tmp_path):  # noqa: F811
+    from test_collection_store_writer import CID, OTHER, create, manifest_path, manifest_text
+
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    create(store)
+    home = manifest_text().replace(CID, OTHER).replace("Work", "Home").replace("    count: {type: integer}\n", "")
+    store.create_collection(manifest_path().replace("Work", "Home"), home, why="capture", scaffold=False)
+    store.reconcile_views()
+
+    def queries(pack_id, targets):
+        manifest = NOTES_PACK["collections/notes.md"].replace(b"note_key", b"title").replace(
+            b"mood: {type: string}", b"count: {type: integer}")
+        header = f"pack_format: 1\nid: {pack_id}\nversion: 1.0.0\ntitle: Counts\ndescription: Track counts.\nparts:\n"
+        parts = "".join(f"  - {{id: {key}, kind: collection, file: {key}.md, path: Records/{key}}}\n" for key in targets)
+        files = {f"{key}.md": manifest for key in targets}
+        files["pack.yaml"] = (header + parts).encode()
+        install(store.root, tmp_path / pack_id, {key: {"map": cid} for key, cid in targets.items()}, files)
+        pack_disable.disable(store.root, pack_id)
+        calls = []
+        store.connection.set_trace_callback(calls.append)
+        try:
+            result = pack_disable.enable(store.root, pack_id)
+        finally:
+            store.connection.set_trace_callback(None)
+        assert result["held"] == (["home"] if "home" in targets else [])
+        return sum(sql.lstrip().upper().startswith("SELECT") for sql in calls)
+
+    with request_scope(owner_principal(surface="mcp")), preview_store(store.root, store.handle):
+        one = queries("single", {"work": CID})
+        both = queries("pair", {"work": CID, "home": OTHER})
+        assert 0 < both <= one, (one, both)
 
 
 def skill_without_status(status_line: bytes) -> dict:
@@ -292,6 +327,63 @@ def test_a_disable_waits_for_a_moved_skill_and_resumes_after_its_path_is_verifie
     assert original.read_text() == replacement
 
 
+@pytest.mark.parametrize("later_edit", [False, True])
+def test_a_confirmed_skill_replacement_survives_a_stop_without_claiming_an_owners_later_edit(vault, tmp_path, monkeypatch, later_edit):
+    install(vault, tmp_path)
+    page = vault / SKILL_PAGE
+    page.write_text(page.read_text().replace("Add the note", "Keep my annotation with the note"))
+    source = write_folder(tmp_path, {
+        **NOTES_PACK,
+        "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0"),
+        "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"].replace(b"Add the note", b"Review the note"),
+    }, "new")
+    shown = pack_plan.preview(vault, source, surface="local")
+    assert pack_upgrade.upgrade(vault, source, plan_id=shown["plan_id"], surface="local")["held"] == ["keeper"]
+    choices = {"keeper": {"take_pack": True}}
+    confirmed = pack_plan.preview(vault, source, choices, surface="local")["plan_id"]
+    commit = edit.commit_edit
+
+    def stop_after_commit(*args, **kwargs):
+        commit(*args, **kwargs)
+        raise OpError(BUSY_CODE, "Stopped after writing the skill")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(edit, "commit_edit", stop_after_commit)
+        with pytest.raises(OpError):
+            pack_install.install(vault, source, choices, confirmed, surface="local")
+    assert "Review the note" in page.read_text()
+    if later_edit:
+        page.write_text(page.read_text().replace("Review the note", "My later edit"))
+    before = page.read_bytes()
+
+    resumed = pack_install.install(vault, source, plan_id=confirmed, surface="local")
+    assert resumed["held"] == (["keeper"] if later_edit else [])
+    assert page.read_bytes() == before
+
+
+def test_disabling_mid_enable_still_allows_the_next_enable(vault, tmp_path, monkeypatch):
+    install(vault, tmp_path)
+    pack_disable.disable(vault, "note-pack")
+    record_path = vault / pack_record.record_rel("note-pack")
+    skill_path = vault / SKILL_PAGE
+    write = switch.vault.batch_atomic_write
+
+    def stop_between_files(writes, *args, **kwargs):
+        if {record_path, skill_path} <= {item.path for item in writes}:
+            write([item for item in writes if item.path == record_path], vault_root=vault)
+            raise OpError(BUSY_CODE, "Stopped before writing the skill status")
+        return write(writes, *args, **kwargs)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(switch.vault, "batch_atomic_write", stop_between_files)
+        with pytest.raises(OpError):
+            pack_disable.enable(vault, "note-pack")
+    pack_disable.disable(vault, "note-pack")
+    assert status_of(vault) == switch.off_status()
+    pack_disable.enable(vault, "note-pack")
+    assert status_of(vault) == "active"
+
+
 def test_an_interrupted_upgrade_lands_the_whole_new_skill_and_resumes(vault, tmp_path, monkeypatch):
     previous = skill_without_status(b"status: active\nexample: Old pack instruction.\n")
     install(vault, tmp_path, files=previous)
@@ -424,6 +516,13 @@ def test_held_diff_follows_a_moved_skill_and_keeps_the_link_to_a_removed_part(va
     shown = pack_plan.preview(vault, source, surface="local")
     result = pack_upgrade.upgrade(vault, source, plan_id=shown["plan_id"], surface="local")
     assert result["held"] == ["keeper"]
+
+    # A later release retires the drop marker but the held base still needs its original link.
+    files["pack.yaml"] = files["pack.yaml"].replace(b"2.0.0", b"3.0.0")
+    source = write_folder(tmp_path, files, "third")
+    shown = pack_plan.preview(vault, source, surface="local")
+    assert pack_upgrade.upgrade(vault, source, plan_id=shown["plan_id"], surface="local")["held"] == ["keeper"]
+    assert "notes" not in record_of(vault).parts and (vault / PACK_NOTES).exists()
 
     moved = page.parent.with_name("moved") / page.name
     moved.parent.mkdir()

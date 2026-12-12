@@ -59,6 +59,8 @@ class PartRecord:
     skill_base_fields: list[str] = field(default_factory=list)
     #: A base keeps the paths its skill symbols resolved to, even after those skills move.
     base_skill_paths: dict[str, str] = field(default_factory=dict)
+    #: Old references must resolve even after their collection leaves the active pack.
+    base_collections: dict[str, dict[str, str]] = field(default_factory=dict)
     #: A file-mode batch can stop between the record and the skill. This binds the skill's original bytes.
     switch_before_hash: str | None = None
     #: Vocabulary keys that this pack added, each with its canonical entry hash.
@@ -78,6 +80,10 @@ class PartRecord:
         paths = raw.get("base_skill_paths", {})
         if not isinstance(paths, dict) or any(not isinstance(path, str) for path in paths.values()):
             raise ValueError("base skill paths must be text")
+        targets = raw.get("base_collections", {})
+        if not isinstance(targets, dict) or not all(isinstance(item, dict) and isinstance(item.get("id"), str)
+                                                   and isinstance(item.get("page"), str) for item in targets.values()):
+            raise ValueError("base collection bindings need a collection id and page")
         names = {item.name for item in fields(cls)}
         return cls(**{name: value for name, value in raw.items() if name in names})
 
@@ -105,6 +111,8 @@ class PackRecord:
     earlier_sources: dict[str, str] = field(default_factory=dict)
 
     title: str | None = None
+    #: One confirmed replacement can land before its completion reaches the record.
+    taking: dict[str, str] = field(default_factory=dict)
     #: A retry must reach the next part even if rechecking earlier decisions would exhaust the request.
     completed: dict[str, str] = field(default_factory=dict)
 
@@ -293,6 +301,9 @@ def pack_document(raw: Any) -> dict[str, Any]:
         raise ValueError("a pack plan must name each part once")
     if raw.get("dropped") not in (None, "install", "upgrade"):
         raise ValueError("a dropped marker names the install or the upgrade")
+    taking = raw.get("taking", {})
+    if not isinstance(taking, dict) or (taking and not all(isinstance(taking.get(k), str) for k in ("id", "after", "base"))):
+        raise ValueError("a pending replacement needs its part and both result hashes")
     pending = raw.get("switch_pending")
     if raw["state"] in (INSTALLING, UPGRADING) or pending in ("install", "upgrade"):
         if any(part["action"] == CREATE and part["kind"] in (KIND_SKILL, KIND_COLLECTION) and part["id"] not in identities

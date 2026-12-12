@@ -348,7 +348,7 @@ class _UpgradeRun(install._Run):
 
     def _starting_identities(self) -> dict[str, str]:
         return {key: value.target for key, value in self.entry.parts.items()
-                if value.kind == KIND_COLLECTION and value.target and value.disposition != record_mod.SKIPPED}
+                if value.in_pack and value.kind == KIND_COLLECTION and value.target and value.disposition != record_mod.SKIPPED}
 
     # -- vocabulary (step 3): keys that this version adds to a part that landed before --
 
@@ -383,13 +383,10 @@ class _UpgradeRun(install._Run):
             if landed is None or not landed.in_pack:
                 continue
             checkpoint()
-            if item.action == GONE:
-                landed.in_pack, landed.held = False, None
-                said = "left in place as your own"
-            elif landed.kind == KIND_VOCABULARY:
+            if landed.kind == KIND_VOCABULARY:
                 continue
             elif item.action == RESOLVE:
-                said = held.resolve_part(self.root, pack, self.entry, landed, self.plan.resolutions[item.id][0], item.detail,
+                said = held.resolve_part(self.root, pack, self.record, landed, self.plan.resolutions[item.id][0], item.detail,
                                          page=item.page, why=install.why_of(self.plan, "upgrade"))
             else:
                 said = self._reconcile(landed, pack.part(item.id))
@@ -428,7 +425,7 @@ class _UpgradeRun(install._Run):
         elif what == compare.KEEP:
             landed.base_version = self.pack.version
         if what != compare.LEAVE_DELETED:
-            landed.base_skill_paths = apply.base_skill_paths(part, self.entry)
+            apply.bind_base(landed, part, self.entry)
         if what != compare.LEAVE_DELETED and landed.kind == KIND_SKILL and landed.disposition == record_mod.CREATED:
             # The status that the pack's file declares may change between versions without the text changing.
             landed.declared_status = build.declared_status(part)

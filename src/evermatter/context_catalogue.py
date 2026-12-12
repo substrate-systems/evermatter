@@ -223,6 +223,11 @@ def sidecar_path(vault_root: Path) -> Path:
     return vault_state_dir(Path(vault_root)) / SIDECAR_NAME
 
 
+def _skill_index_current(conn: sqlite3.Connection) -> bool:
+    # The original index could seek a name but had to scan every retired skill with that name.
+    return any(column == "lifecycle_class" for _, _, column in conn.execute("PRAGMA index_info(entries_skill)"))
+
+
 class ContextCatalogue:
     """One vault's catalogue sidecar. Every write that changes a row bumps the token."""
 
@@ -323,7 +328,12 @@ class ContextCatalogue:
             conn.execute("ALTER TABLE entries ADD COLUMN entity_type TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_stance ON entries(stance) WHERE stance = 1")
-        conn.execute("CREATE INDEX IF NOT EXISTS entries_skill ON entries(skill) WHERE skill != ''")
+        if not _skill_index_current(conn):
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if not _skill_index_current(conn):
+                    conn.execute("DROP INDEX IF EXISTS entries_skill")
+                    conn.execute("CREATE INDEX entries_skill ON entries(skill, lifecycle_class, path) WHERE skill != ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_profile ON entries(profile) WHERE profile = 1")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_self_mark ON entries(self_mark) WHERE self_mark = 1")
         for table, column in (
@@ -487,30 +497,29 @@ class ContextCatalogue:
         try:
             with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
                 conn.execute("BEGIN")
-                if conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != ("1",):
+                if not _skill_index_current(conn) or conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != ("1",):
                     return found, False
                 complete = conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is None
-                # Each name seeks the skill index and has its own cap. The batch shares one read transaction.
+                eligible = [key for key in (None, *sorted(lifecycle_statuses.CLASSES)) if not vault_skills.switched_off(key)]
+                # IS also seeks the NULL class when the registry could not classify a skill.
                 for name, encoded in conn.execute(
                     """
                     SELECT wanted.value, (
-                        SELECT json_group_array(json_array(path, lifecycle_class)) FROM (
-                            SELECT path, lifecycle_class FROM entries
-                            WHERE skill != '' AND skill = wanted.value
+                        SELECT json_group_array(path) FROM (
+                            SELECT entries.path FROM json_each(?) AS eligible
+                            CROSS JOIN entries INDEXED BY entries_skill
+                            WHERE skill != '' AND skill = wanted.value AND lifecycle_class IS eligible.value
                             AND NOT EXISTS (SELECT 1 FROM pending WHERE pending.path = entries.path)
                             LIMIT ?
                         )
                     )
                     FROM json_each(?) AS wanted
                     """,
-                    (limit + 1, json.dumps(sorted(set(names)))),
+                    (json.dumps(eligible), limit + 1, json.dumps(sorted(set(names)))),
                 ):
                     rows = json.loads(encoded)
                     complete = complete and len(rows) <= limit
-                    found[name] = [
-                        path for path, lifecycle_class in rows[:limit]
-                        if vault_skills.is_skill_file(path) and not vault_skills.switched_off(lifecycle_class)
-                    ]
+                    found[name] = [path for path in rows[:limit] if vault_skills.is_skill_file(path)]
         except sqlite3.Error:
             return {}, False
         return found, complete

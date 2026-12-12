@@ -4389,6 +4389,16 @@ def _install_hook_main(argv: list[str]) -> int:
 # --------------------------------------------------------------------------- #
 # Simple product actions (friendly CLI aliases over canonical registry commands)
 # --------------------------------------------------------------------------- #
+def _bind_alias_vault(argv: list[str]) -> list[str]:
+    """Pass the alias's --vault to the registry command through its environment."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--vault", default=None)
+    chosen, rest = parser.parse_known_args(argv)
+    if chosen.vault:
+        os.environ["EVERMATTER_VAULT_PATH"] = str(Path(chosen.vault).expanduser())
+    return rest
+
+
 def _faces_main(argv: list[str]) -> int:
     """`evermatter faces on|off|status|set|name|delete ...`: `on` here; the rest through the registry command `manage_faces`."""
     # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
@@ -4403,12 +4413,7 @@ def _faces_main(argv: list[str]) -> int:
     head, rest = argv[0], argv[1:]
     if head == "on":
         return _faces_on_main(rest)
-    # Every faces command takes `--vault` as `on` does; the registry commands read the vault from the environment.
-    vault_parser = argparse.ArgumentParser(add_help=False)
-    vault_parser.add_argument("--vault", default=None)
-    chosen, rest = vault_parser.parse_known_args(rest)
-    if chosen.vault:
-        os.environ["EVERMATTER_VAULT_PATH"] = str(Path(chosen.vault).expanduser())
+    rest = _bind_alias_vault(rest)
     if head == "off":
         return _core_op_main(["manage_faces", "--action", "set", "--state", "off", *rest])
     return _core_op_main(["manage_faces", "--action", head, *rest])
@@ -4427,13 +4432,7 @@ def _pack_main(argv: list[str]) -> int:
             "those of `evermatter manage_packs --help`."
         )
         return 0 if argv else 2
-    action, rest = argv[0], argv[1:]
-    # Every pack command takes `--vault`; the registry commands read the vault from the environment.
-    vault_parser = argparse.ArgumentParser(add_help=False)
-    vault_parser.add_argument("--vault", default=None)
-    chosen, rest = vault_parser.parse_known_args(rest)
-    if chosen.vault:
-        os.environ["EVERMATTER_VAULT_PATH"] = str(Path(chosen.vault).expanduser())
+    action, rest = argv[0], _bind_alias_vault(argv[1:])
     # The one word after the action names what it works on, so a person never writes JSON for it.
     if rest and not rest[0].startswith("-"):
         target, rest = rest[0], rest[1:]

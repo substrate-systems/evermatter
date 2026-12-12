@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property, partial
 from itertools import islice
@@ -44,6 +45,19 @@ class Inventory:
         except (collections.CollectionError, OpError):
             return {"manifest_path": page}
         return {"collection_id": manifest.collection_id, "manifest_path": manifest.path, "title": manifest.title}
+
+    def mapped_store_texts(self, targets: Iterable[str]) -> dict[str, str | None]:
+        """Only store-owned targets. A refused batch must never fall back to projected files."""
+        selected = [target for target in dict.fromkeys(targets) if self.proof.selected(self.root, target) is not None]
+        if not selected:
+            return {}
+        try:
+            manifests = record_memory.collection_manifests_for_export(
+                self.root, selected, proof=self.proof, limit=collections._MAX_MANIFEST_BYTES,
+            )
+        except (collections.CollectionError, OpError):
+            return dict.fromkeys(selected)
+        return {target: text for target, (_, text) in zip(selected, manifests, strict=True)}
 
     def resolve(self, reference: str, *, recorded_page: str | None = None, limit: int | None = None):
         read_manifest = (partial(record_memory.collection_manifest, self.root) if limit is None else

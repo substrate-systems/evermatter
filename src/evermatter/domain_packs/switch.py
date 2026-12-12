@@ -41,19 +41,25 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
     inventory = collisions.Inventory(root)
     pages = entry.part_pages()
     identities, methods, links = build.symbols_from_record(root, pack, entry)
-    for part_record in entry.parts.values():
-        if part_record.kind != KIND_COLLECTION or part_record.target is None or not part_record.in_pack:
-            continue
+    active = [(part, part.target) for part in entry.parts.values()
+              if part.kind == KIND_COLLECTION and part.target is not None and part.in_pack]
+    stored = inventory.mapped_store_texts(target for part, target in active if part.disposition == record_mod.MAPPED)
+    for part_record, target in active:
         if part_record.disposition != record_mod.MAPPED:
             if part_record.held:
                 held.append(part_record.id)
             continue
         part = pack.part(part_record.id)
-        try:
-            _manifest, text = inventory.resolve(part_record.target, recorded_page=pages.get(part_record.id))
-        except (CollectionError, OpError):
+        if target in stored:
+            text = stored[target]
+        else:
+            try:
+                _manifest, text = inventory.resolve(target, recorded_page=pages.get(part_record.id))
+            except (CollectionError, OpError):
+                text = None
+        if text is None:
             part_record.held = {"reason": BLOCKING, "differences": [], "blocking": [],
-                                "note": "the mapped collection no longer exists", "proposed": {}}
+                                "note": "the mapped collection could not be verified", "proposed": {}}
             held.append(part_record.id)
             continue
         front = build.resolved_front(part, identities, methods, links)
@@ -106,6 +112,8 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
         current = _page_status(text)
         interrupted = part_record.switch_before_hash is not None and part_record.switch_before_hash == guard.expected_content_hash
         if current == wanted and (current == part_record.written_status or interrupted):
+            # A superseding switch may keep the pre-write bytes after only the earlier record landed.
+            part_record.written_status = current
             part_record.switch_before_hash = None
             continue
         if current == part_record.written_status or interrupted:

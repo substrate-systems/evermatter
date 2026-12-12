@@ -253,4 +253,5 @@ def test_a_held_part_too_long_to_compare_says_so_and_does_not_run_the_diff():
 
     shown = held._diff(long, [*long, "more"], "reading")
 
-    assert shown["lines"] == [] and "too long to compare" in shown["unreadable"]
+    assert (shown["lines"] == [] and f"{held.DIFF_INPUT_LINES} lines" in shown["unreadable"]
+            and "compare both versions in full" in shown["unreadable"])
