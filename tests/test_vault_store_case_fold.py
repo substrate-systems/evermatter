@@ -224,6 +224,36 @@ def test_a_path_variants_move_and_a_delete_resolve_the_pairs_the_count_names(sto
     assert figures["case_twins"]["count"] == 0
 
 
+INSIDE_SPLIT = {
+    # The folder also differs where the write opens it: a split that a merge of `Garden/` never folds.
+    f"{NOTES}/Garden/SUB/d.md": f"`{NOTES}/Garden/SUB/` differs only by case from `{NOTES}/garden/Sub/`",
+    # No split holds `Shed/` yet, so the write opens one.
+    f"{NOTES}/Shed/Sub/d.md": f"`{NOTES}/Shed/Sub/` differs only by case from `{NOTES}/shed/Sub/`",
+    # A merge of the held split opens `Garden/Sub/` while `garden/Sub/` still holds a page.
+    f"{NOTES}/Garden/Sub/d.md": None,
+}
+
+
+def test_a_new_folder_is_no_new_split_only_where_it_differs_inside_a_split_the_store_holds(served, writer):  # noqa: F811
+    """Defect: a merge of `Garden/` and `garden/` opened `Garden/Sub/` beside `garden/Sub/` and was refused for a split
+    the store already held. A relaxation that ignored where the folders differ would let a new split through."""
+    held = (f"{NOTES}/Garden/a.md", f"{NOTES}/garden/Sub/b.md", f"{NOTES}/shed/Sub/b.md")
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split", puts=tuple(write.PagePut(rel, BODY) for rel in held),
+    ))
+
+    for rel, twin in INSIDE_SPLIT.items():
+        validation = read.case_refusal(served, rel)
+        if twin is None:
+            assert validation is None, rel
+            write.commit(writer, put(rel, BODY))
+        else:
+            assert validation is not None and twin in validation.message, rel
+            assert refused(writer, put(rel, BODY)) == str(validation)
+
+    assert rows(served, "SELECT path FROM store_pages WHERE path GLOB ?", f"{NOTES}/*/*/d.md") == [(f"{NOTES}/Garden/Sub/d.md",)]
+
+
 TWINS = (f"{NOTES}/Twins/X.md", f"{NOTES}/Twins/x.md")
 
 
