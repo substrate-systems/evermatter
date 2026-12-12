@@ -181,6 +181,8 @@ ITEM_KEEP = frozenset(
         # A domain register's tied keys and the count it left out.
         "keys",
         "keys_omitted",
+        # A cited recording's timed lines, which the lead's own text leaves out.
+        "recording_passage",
     }
 )
 

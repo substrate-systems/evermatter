@@ -155,10 +155,17 @@ spec:
               value: {{ .Values.cloudGateway.trustedIngressSourceValue | quote }}
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_MCP_URL
               value: {{ printf "https://%s%s" .Values.cloudGateway.hostname .Values.cloudGateway.mcpPath | quote }}
+            {{- $hosts := prepend (default (list) .Values.cloudGateway.additionalHostnames) .Values.cloudGateway.hostname }}
+            {{- with .Values.cloudGateway.preferredMcpHostname }}
+            {{- if not (has . $hosts) }}
+            {{- fail "cloudGateway.preferredMcpHostname must be cloudGateway.hostname or one of cloudGateway.additionalHostnames" }}
+            {{- end }}
+            {{- /* Discovery order changes independently of the primary ingress and control URL. */}}
+            {{- $hosts = prepend (without $hosts .) . }}
+            {{- end }}
             {{- if .Values.cloudGateway.additionalHostnames }}
-            {{- /* Every resource URL the gateway accepts, in order: the first is the one discovery offers new clients. Unset, only the CLOUD_MCP_URL setting above is accepted. */}}
-            {{- $mcpUrls := list (printf "https://%s%s" .Values.cloudGateway.hostname .Values.cloudGateway.mcpPath) }}
-            {{- range .Values.cloudGateway.additionalHostnames }}
+            {{- $mcpUrls := list }}
+            {{- range $hosts }}
             {{- $mcpUrls = append $mcpUrls (printf "https://%s%s" . $.Values.cloudGateway.mcpPath) }}
             {{- end }}
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_MCP_URLS
