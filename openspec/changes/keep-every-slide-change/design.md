@@ -1,17 +1,17 @@
 ## Context
 
-**What exists (`video-scene-frames`, behind `EXOMEM_VIDEO_SCENE_FRAMES`):**
+**What exists (`video-scene-frames`, behind `EVERMATTER_VIDEO_SCENE_FRAMES`):**
 - **Detection.** `embeddings.embed_video_scenes` runs in the media worker's picture-search step (`media_worker._run_clip`):
   1. `_iter_iframe_metrics` decodes I-frames at 64×64 grayscale, thinned to one per `max(2, duration/900)` seconds.
   2. `detect_scenes` cuts a boundary when the average-hash distance exceeds 10 of 64 bits or the histogram distance exceeds 0.35. Boundaries closer than 4 s merge. Above the keyframe cap, the weakest boundaries merge first.
   3. `_decode_frames_at` decodes one full-size frame per scene. The worker holds every decoded frame through the picture-search encode, the face scan (when faces are on) and the JPEG encode.
-- **Keyframe cap.** `MAX_VIDEO_KEYFRAMES` is 40. `EXOMEM_MAX_VIDEO_KEYFRAMES` overrides it for both samplers, with no bound on the commit hold.
+- **Keyframe cap.** `MAX_VIDEO_KEYFRAMES` is 40. `EVERMATTER_MAX_VIDEO_KEYFRAMES` overrides it for both samplers, with no bound on the commit hold.
 - **Frames.** Each frame is `<video>.frames/scene-NNN-t<ms>ms.jpg` with a page that holds `parent_media` and `frame_ts`. The name follows from the scene's index and time. The image path OCRs the page. A frame has no picture-search row of its own: the video owns one vector per scene, at the frame's time.
 - **Commit hold.** The frame set commits in one batch under the vault boundary. `keep-derivation-out-of-media-holds` measured that hold growing faster than the frame count. It names a linear recheck schedule as a separate follow-up. That follow-up has no change yet.
 - **Replacement.** On a vault that is not exact-v4, `commit_scene_frames` clears the stored set and then writes the new set, in one hold. On an exact-v4 vault it refuses ("requires a removal successor"). `backfill-media` skips a video with frames (`_scenes_done`). The `reprocess` operation re-extracts the transcript only.
 - **Search.** `find_candidates.collapse_frame_children` maps each frame candidate onto its video before fusion, in every lane. The hit carries `scene_frame` and `scene_match_at`. A speech match or a picture match attaches the nearest stored frame (`find.py`).
 - **Next action.** A video hit gets `read_media(media="video", path=…)` with no window (`read_next_action._viewable`). `read_media` accepts `start_sec` and `end_sec`, and returns frames with their times. It returns no transcript text.
-- **Settings.** `mode.int_setting` reads `EXOMEM_<NAME>`, then the install's configuration file, then the default. `EXOMEM_VIDEO_SCENE_THRESHOLD` and `EXOMEM_VIDEO_SCENE_MIN_SECS` are environment-only. The histogram threshold is a constant.
+- **Settings.** `mode.int_setting` reads `EVERMATTER_<NAME>`, then the install's configuration file, then the default. `EVERMATTER_VIDEO_SCENE_THRESHOLD` and `EVERMATTER_VIDEO_SCENE_MIN_SECS` are environment-only. The histogram threshold is a constant.
 
 **Serving paths.** The code selects one of three paths for a vault:
 - **Exact-v4 catalog.** `projection_runtime.load_active_projection_runtime` serves search from the governed catalog when all of these hold:
@@ -23,7 +23,7 @@
 - **File mode.** Every other vault.
 
 Three facts follow for an exact-v4 vault:
-- `projection_timing.model_runtime_profile_from_environment` certifies two profiles, and both set `EXOMEM_DISABLE_CLIP=1`. Any other environment on an enrolled vault refuses search.
+- `projection_timing.model_runtime_profile_from_environment` certifies two profiles, and both set `EVERMATTER_DISABLE_CLIP=1`. Any other environment on an enrolled vault refuses search.
 - The service's picture-search step returns at once when CLIP is disabled (`media_worker._run_clip`). So a served exact-v4 vault detects no scenes in its service. Its frames can come only from a process with another environment, such as an offline backfill.
 - The catalog holds at most 40 picture samples for one item (`projected_retrieval.MAX_PROJECTED_CLIP_SAMPLES_PER_VARIANT`).
 
@@ -41,7 +41,7 @@ A Cloud cell's video read keeps its own contract (`cloud-video-frame-reads`) and
 
 **Capabilities.** `video-frames` owns the `read_media` video read, so D1 and D2 change that capability. D3 to D5 change `video-scene-frames`.
 
-**Load target:** 20,000 pages and 100,000 visual rows (`add-face-search` design). **Latency bars** (`src/exomem/request_latency_contract.json`): `governed-hybrid` 200 ms p95, `governed-stage-clip` 10 ms p95, `governed-stage-hydration` 8 ms p95.
+**Load target:** 20,000 pages and 100,000 visual rows (`add-face-search` design). **Latency bars** (`src/evermatter/request_latency_contract.json`): `governed-hybrid` 200 ms p95, `governed-stage-clip` 10 ms p95, `governed-stage-hydration` 8 ms p95.
 
 **Sources consulted, by problem:**
 - What an agent needs in front of it: Anthropic, "Effective context engineering for AI agents" (2025).
@@ -91,7 +91,7 @@ A Cloud cell's video read keeps its own contract (`cloud-video-frame-reads`) and
 
 **D3. Detection thresholds are configuration.**
 - Settings: `video_scene_threshold`, `video_scene_hist_threshold` and `video_scene_min_secs`.
-- Each is read as `EXOMEM_<NAME>`, then from the install's configuration file (`mode.read_config`), then from its default. A float reader sits beside `mode.int_setting`.
+- Each is read as `EVERMATTER_<NAME>`, then from the install's configuration file (`mode.read_config`), then from its default. A float reader sits beside `mode.int_setting`.
 - The two existing environment names keep working, because they already have this form.
 - A value that does not parse, or that is outside its valid range, reads as the default.
 - A changed setting applies to videos processed after the change. A stored video changes only through D5.
@@ -167,7 +167,7 @@ A Cloud cell's video read keeps its own contract (`cloud-video-frame-reads`) and
 **Withdrawn decisions.**
 - **Slide text joined into the video's segment chunks.** Reasons:
   - The joined text depends on each frame page's membership, which the code evaluates at read time (`membership.py`). A policy edit re-indexes nothing, so the stored text fails open.
-  - Segment chunks exist only with `EXOMEM_SEMANTIC_SEGMENTS` (`embeddings._chunks_for_page`), and they feed the vector lane only. The lexical lanes read page text. The exact-v4 catalog measures projection text (`catalog_publication._target_vector_measurements`).
+  - Segment chunks exist only with `EVERMATTER_SEMANTIC_SEGMENTS` (`embeddings._chunks_for_page`), and they feed the vector lane only. The lexical lanes read page text. The exact-v4 catalog measures projection text (`catalog_publication._target_vector_measurements`).
   - Search already maps frame matches and speech matches onto one video hit. The loss on a split query is unmeasured.
   - The baseline measures it. A join gets its own change only if "both" questions miss.
 - **Spoken lines on a frame page read.** D2 serves the lines from the video's own page under that page's release. A frame read needs the video's release decided for a reader of another item.

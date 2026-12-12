@@ -36,7 +36,7 @@ With scene frames enabled, the system SHALL choose a video's CLIP keyframes by a
 
 ### Requirement: Soft-Fail Degradation
 
-The scene-frame path SHALL soft-fail. A frame-write failure (unwritable directory, encode error) SHALL be logged and MUST NOT prevent the video's CLIP vectors from being indexed; a total detection failure SHALL fall back to the uniform sampler. Scene processing SHALL only run when the CLIP path is available (`EXOMEM_DISABLE_CLIP` unset and CLIP importable). A detection setting that is unparseable or outside its valid range SHALL fall back to its built-in default.
+The scene-frame path SHALL soft-fail. A frame-write failure (unwritable directory, encode error) SHALL be logged and MUST NOT prevent the video's CLIP vectors from being indexed; a total detection failure SHALL fall back to the uniform sampler. Scene processing SHALL only run when the CLIP path is available (`EVERMATTER_DISABLE_CLIP` unset and CLIP importable). A detection setting that is unparseable or outside its valid range SHALL fall back to its built-in default.
 
 #### Scenario: Frame write fails but vectors persist
 

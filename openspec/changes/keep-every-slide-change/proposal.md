@@ -2,7 +2,7 @@
 
 Many kept videos are presentations: a talk, a course, a call with shared slides. The person wants to find a moment by what was on screen or by what was said, then see it and read it.
 
-`video-scene-frames` (behind `EXOMEM_VIDEO_SCENE_FRAMES`) already keeps one OCR'd frame per detected scene. It searches frame text and pictures, and returns one hit per video with the matched frame and time. Four gaps remain:
+`video-scene-frames` (behind `EVERMATTER_VIDEO_SCENE_FRAMES`) already keeps one OCR'd frame per detected scene. It searches frame text and pictures, and returns one hit per video with the matched frame and time. Four gaps remain:
 
 - **A long presentation loses slides.** Scene mode keeps 40 frames per video by default and merges the weakest changes above that.
 - **A stored video keeps its old frames.** No action re-detects it after a setting changes.
