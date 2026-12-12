@@ -53,7 +53,8 @@ time of `lexical.query` and of each of its stages (`lexical.query.admission`, `.
 `.match`, `.statistics`, `.postings`, `.scoring`), read from the same call trace the service
 records. `other` is `lexical.query` less its stages: choosing the units and building the SQL.
 A stage that a path does not run is `None`, never 0. `rss_peak_mib` is the process's peak
-resident set. Native serve share and index update cost have no native path to measure today.
+resident set. Each condition's `window` holds its UTC start and end and the host's 1-minute load
+and CPU count at both: a number measured beside other work on the host says so. Native serve share and index update cost have no native path to measure today.
 
 The run reads and writes nothing outside its scratch root, which lives under `TMPDIR`: set that
 to choose where. `--json` lists every path it opened outside that root as `outside_reads`
@@ -64,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import io
 import itertools
 import json
@@ -861,6 +863,15 @@ def _time_shape(arm: _Arm, cases, repeat: int, *, bounded: bool) -> dict[str, An
     return summary
 
 
+def _host_state() -> dict[str, Any]:
+    """The time and the host's load now: UTC time, the 1-minute load average and the CPU count."""
+    return {
+        "utc": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "load_1m": round(os.getloadavg()[0], 2),
+        "cpus": os.cpu_count(),
+    }
+
+
 def _spread(values: list[float | None]) -> dict[str, float] | None:
     """min, median and max over the pairs that know the value; None when none does."""
     known = [value for value in values if value is not None]
@@ -883,6 +894,7 @@ def _compare(
     """
     busy, uploads = CONTENTIONS[contention]
     raw: list[dict[str, Any]] = []
+    window = _host_state()
     for pair in range(pairs):
         order = SHAPES if pair % 2 == 0 else SHAPES[::-1]
         record: dict[str, Any] = {"pair": pair + 1, "order": list(order), "load": {}}
@@ -899,7 +911,16 @@ def _compare(
         shape: {metric: _spread([r[shape][metric] for r in raw]) for metric in raw[0][shape]}
         for shape in SHAPES
     }
-    return {"busy_threads": busy, "upload_threads": uploads, "pairs": pairs, **spread, "raw": raw}
+    return {
+        "busy_threads": busy,
+        "upload_threads": uploads,
+        "pairs": pairs,
+        # What else the machine was doing while this condition ran: a number measured beside a
+        # loaded host says so, and a reader can judge it.
+        "window": {"start": window, "end": _host_state()},
+        **spread,
+        "raw": raw,
+    }
 
 
 def run(
@@ -1003,8 +1024,11 @@ def _print_report(report: dict) -> None:
         f"switch interval {report['switch_interval_ms']} ms, peak RSS {report['rss_peak_mib']['end']} MiB)"
     )
     for name, condition in report["conditions"].items():
+        window = condition["window"]
         print(
             f"\n  contention {name}: {condition['pairs']} A/B pairs, min/median/max; A unbounded, B bounded"
+            f"\n  window {window['start']['utc']} to {window['end']['utc']}, host load (1 min) "
+            f"{window['start']['load_1m']} then {window['end']['load_1m']} on {window['start']['cpus']} CPUs"
         )
         print(f"  {'':>22}  {'A':>26}  {'B':>26}")
         for label, metric, digits in _TEXT_ROWS:
