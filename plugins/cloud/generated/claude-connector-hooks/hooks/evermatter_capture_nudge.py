@@ -391,28 +391,45 @@ def _product_name() -> str:
     return "exomem" if any(os.path.lexists(path) for path in old_locations) else "evermatter"
 
 
+def _canonical_level(value):
+    if not value or not isinstance(value, str):
+        return None
+    v = value.strip().lower()
+    if v in _PROMINENCE_PRESETS:
+        return v
+    return _PROMINENCE_ALIASES.get(v)
+
+
+def _stored_cadence() -> dict | None:
+    """The saved level this hook home's session fetch last carried, or None. Never raises."""
+    try:
+        stored = _state_core().stored_hook_cadence(_hook_home())
+    except Exception:  # noqa: BLE001 - a partial hook update must keep the hook usable
+        return None
+    level = _canonical_level(stored.get("level")) if stored else None
+    return {"level": level, "source": stored["source"]} if level else None
+
+
 def _prominence() -> str:
-    """Active level: `EVERMATTER_PROMINENCE` env -> config file -> balanced.
+    """Active level: `EVERMATTER_PROMINENCE` env -> stored saved level -> config file -> balanced.
+
+    The stored level is the person's saved involvement, which the retrieve hook's session fetch
+    brought from the service. It outranks this machine's config file, as the saved preference does
+    on the server, and a failed fetch never clears it.
 
     Defaults to `balanced` rather than auto-detecting a surface: if this hook is
     running at all, the client supports hooks, which is exactly the case that wants
     the hook-backed default.
     """
-
-    def _canon(value):
-        if not value or not isinstance(value, str):
-            return None
-        v = value.strip().lower()
-        if v in _PROMINENCE_PRESETS:
-            return v
-        return _PROMINENCE_ALIASES.get(v)
-
-    from_env = _canon(os.environ.get("EVERMATTER_PROMINENCE"))
+    from_env = _canonical_level(os.environ.get("EVERMATTER_PROMINENCE"))
     if from_env:
         return from_env
+    stored = _stored_cadence()
+    if stored:
+        return stored["level"]
     try:
         data = json.loads(_config_path().read_text("utf-8"))
-        from_config = _canon(data.get("prominence")) if isinstance(data, dict) else None
+        from_config = _canonical_level(data.get("prominence")) if isinstance(data, dict) else None
     except Exception:  # noqa: BLE001 — missing/corrupt config must degrade to default
         from_config = None
     return from_config or "balanced"
