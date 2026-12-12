@@ -128,6 +128,8 @@ def test_an_edit_that_adds_a_plain_link_between_two_people_is_refused_and_leaves
 
     assert refused["error"]["code"] == CODE, refused
     assert _page(vault, cy) == before
+    # Between two people only the pair's menu qualifies, so the message names its top relations.
+    assert all(key in refused["error"]["message"] for key in PERSON_RELATIONS[:5])
 
 
 def test_a_preview_of_the_creation_writes_nothing_and_names_the_edge_a_save_leaves_out(

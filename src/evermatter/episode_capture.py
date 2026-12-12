@@ -1,10 +1,11 @@
 """Pure construction of a bounded episode recap. No I/O, no model, no write.
 
 A recap is what the recording agent says a conversation did: what was worked
-on, what was decided, what was left open, and at most a few things the person
-stated. It is never the conversation. Every bound here is enforced after
-normalisation and before anything is written, so a refusal leaves the vault
-exactly as it was.
+on, what was decided, what was left open, and what the person stated. It is a
+summary of a session, never the conversation. Its bounds are the subject cap, the
+Decided cap and one body bound; each line is kept whole, because every reader that
+shows less clips its own view. Every bound is enforced after normalisation and
+before anything is written, so a refusal leaves the vault exactly as it was.
 
 The server authors nothing in a recap. It renders the agent's own fields into a
 fixed shape, digests them, and derives the filename from the episode key, the
@@ -29,6 +30,7 @@ import yaml
 from . import memory_refs
 from .episode_model import EpisodeError
 from .governance import scrubber
+from .one_line import fold_line_breaks
 from .vault import (
     _FM_PATTERN,
     _YAML_SAFE_LOADER,
@@ -40,19 +42,20 @@ from .vault import (
 EPISODE_KEY_RE = re.compile(r"^ep-[0-9a-f]{32}$")
 CLIENT_LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 
+#: The subject becomes the page title and the file name, which lists and links show whole.
 MAX_SUBJECT_CHARS = 120
-MAX_SUMMARY_CHARS = 180
-MAX_ITEMS = 5
-MAX_ITEM_CHARS = 200
-MAX_SAID = 3
-MAX_SAID_CHARS = 300
+#: Coverage asks the agent to compile or dismiss every Decided item, so that work stays bounded.
+MAX_DECIDED = 20
 MAX_ABOUT = 3
 #: The most `about` entries read before the page refs are counted; the rest are refused unread.
 MAX_ABOUT_ENTRIES = MAX_ABOUT * 4
-#: The whole rendered recap, in UTF-8 bytes. Binding even when every field is
-#: inside its own cap: fifteen wide-script items fit their character caps and
-#: still add up to a transcript by another name.
-MAX_BODY_BYTES = 4096
+#: The longest `about` entry read; a page ref is far shorter.
+_MAX_ABOUT_ENTRY_CHARS = 2048
+#: The summary and the rendered body together, in UTF-8 bytes: a summary of a session, not
+#: its transcript. The summary counts because it is stored beside the body. Every reader of a
+#: recap clips or pages what it shows, and `read_page` serves this much in its first window
+#: (`extraction_parts.WINDOW_CHARS`), so no reader needs a smaller bound.
+MAX_BODY_BYTES = 32 * 1024
 _SUBJECT_SLUG_CHARS = 40
 _FALLBACK_SLUG = "episode"
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
@@ -62,12 +65,9 @@ _ORDER_FORMAT = "%Y%m%dt%H%M%S%f"
 # These fields are fixed by the recorder's atomic retirement protocol, not vault vocabulary.
 _RETIREMENT_FIELDS = frozenset({"status", "updated", "superseded_by"})
 
-#: Line and paragraph separators and the bidirectional overrides. Not control
-#: characters to `unicodedata`, but each either breaks the one-line rule or
-#: makes the rendered text read differently from the bytes a reviewer checks.
-_REFUSED_FORMAT_CHARS = frozenset(
-    chr(point) for point in (0x2028, 0x2029, *range(0x202A, 0x202F), *range(0x2066, 0x206A))
-)
+#: The bidirectional overrides and isolates. Not control characters to `unicodedata`, but
+#: each makes the rendered text read differently from the bytes a reviewer checks.
+_REFUSED_FORMAT_CHARS = frozenset(chr(point) for point in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
 
 #: `<subject>-ep<group>-<order>-<digest>[-n].md`: the episode key's group, the
 #: UTC recording time to the microsecond (lexicographically ordered), and the
@@ -256,33 +256,63 @@ def pre_retirement_content(content: str) -> str | None:
     return candidate if after == expected and candidate_body == body else None
 
 
-def _line(value: Any, name: str, maximum: int) -> str:
+def _line(value: Any, name: str, *, position: int | None = None, maximum: int | None = None) -> str:
+    """One line of a recap, its breaks folded and its spaces collapsed, or a named refusal.
+
+    `position` counts the item in its list from 1, so a refusal names the one item to change.
+    """
+    where = name if position is None else f"{name} item {position}"
     if not isinstance(value, str):
-        raise _error("EPISODE_INVALID", f"{name} must be a string")
-    text = value.strip()
+        raise _error("EPISODE_INVALID", f"{where} must be a string")
+    text = fold_line_breaks(value)
     if not text:
-        raise _error("EPISODE_INVALID", f"{name} must not be empty")
-    if any(
-        unicodedata.category(char) == "Cc" or char in _REFUSED_FORMAT_CHARS for char in text
-    ):
-        raise _error("EPISODE_INVALID", f"{name} must be one line without control characters")
-    # After the refusals, which see the raw text: no-break, narrow and runs of
-    # spaces collapse to one, so every line accepted here is one the Source
+        raise _error("EPISODE_INVALID", f"{where} must not be empty")
+    refused = next(
+        (char for char in text if unicodedata.category(char) == "Cc" or char in _REFUSED_FORMAT_CHARS),
+        None,
+    )
+    if refused is not None:
+        raise _error(
+            "EPISODE_INVALID",
+            f"{where} holds the character U+{ord(refused):04X}, which a recap line may not hold; remove it",
+        )
+    # After the refusals, which see the raw text less its folded breaks: no-break, narrow and
+    # runs of spaces collapse to one, so every line accepted here is one the Source
     # writer's one-line rule accepts too.
     text = " ".join(text.split())
-    if len(text) > maximum:
-        raise _error("EPISODE_TOO_LARGE", f"{name} exceeds {maximum} characters")
+    if maximum is not None and len(text) > maximum:
+        raise _error("EPISODE_TOO_LARGE", f"{where} holds {len(text)} characters, past the cap of {maximum}")
     return text
 
 
-def _lines(value: Any, name: str, *, count: int, maximum: int) -> tuple[str, ...]:
+def _lines(value: Any, name: str, *, count: int | None = None, maximum: int | None = None) -> tuple[str, ...]:
     if value is None:
         return ()
     if not isinstance(value, (list, tuple)):
         raise _error("EPISODE_INVALID", f"{name} must be a list of strings")
-    if len(value) > count:
-        raise _error("EPISODE_TOO_LARGE", f"{name} holds at most {count} entries")
-    return tuple(_line(item, name, maximum) for item in value)
+    if count is not None and len(value) > count:
+        raise _error("EPISODE_TOO_LARGE", f"{name} holds {len(value)} items, past the cap of {count}")
+    return tuple(_line(item, name, position=index, maximum=maximum) for index, item in enumerate(value, 1))
+
+
+def _sections(supplied: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """The three lists of a recap; only the Decided list has a count cap."""
+    return {
+        name: _lines(supplied.get(name), name, count=MAX_DECIDED if name == "decided" else None)
+        for name, _heading in _SECTIONS
+    }
+
+
+def _body_refusal(summary: str, body: str) -> EpisodeError | None:
+    """`EPISODE_TOO_LARGE` when the summary and the body together pass the body bound."""
+    size = len(summary.encode("utf-8")) + len(body.encode("utf-8"))
+    if size <= MAX_BODY_BYTES:
+        return None
+    return _error(
+        "EPISODE_TOO_LARGE",
+        f"the summary and the recap body hold {size} bytes, past the bound of {MAX_BODY_BYTES} bytes; "
+        "shorten the summary or the longest lines until they fit",
+    )
 
 
 def _about(value: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -291,7 +321,7 @@ def _about(value: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
     The links are optional and the recap is the durable record, so an entry that names no page
     (a project anchor, a map ref, a path) is set aside for the caller's warning, not refused.
     """
-    refs = _lines(value, "about", count=MAX_ABOUT_ENTRIES, maximum=2048)
+    refs = _lines(value, "about", count=MAX_ABOUT_ENTRIES, maximum=_MAX_ABOUT_ENTRY_CHARS)
     # Keyed by id: one page spelled in both schemes is one entry.
     by_id: dict[str, str] = {}
     refused: list[str] = []
@@ -303,7 +333,7 @@ def _about(value: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
         by_id.setdefault(memory_id, ref)
     unique = tuple(by_id.values())
     if len(unique) > MAX_ABOUT:
-        raise _error("EPISODE_TOO_LARGE", f"about holds at most {MAX_ABOUT} refs")
+        raise _error("EPISODE_TOO_LARGE", f"about holds {len(unique)} page refs, past the cap of {MAX_ABOUT}")
     return unique, tuple(refused)
 
 
@@ -333,6 +363,9 @@ def parse(body: str) -> ParsedRecap | None:
     body is accepted only if it renders back to the same bytes, so a recap that
     anyone edited by hand yields nothing.
     """
+    # The body bound only, never a writer cap, so every body that `prepare` writes reads back.
+    if len(body.encode("utf-8")) > MAX_BODY_BYTES:
+        return None
     items: dict[str, list[str]] = {name: [] for name, _heading in _SECTIONS}
     said: list[str] = []
     bins = {heading: items[name] for name, heading in _SECTIONS}
@@ -348,11 +381,8 @@ def parse(body: str) -> ParsedRecap | None:
         elif line:
             return None
     try:
-        sections = {
-            name: _lines(items[name], name, count=MAX_ITEMS, maximum=MAX_ITEM_CHARS)
-            for name, _heading in _SECTIONS
-        }
-        statements = _lines(said, "said", count=MAX_SAID, maximum=MAX_SAID_CHARS)
+        sections = {name: _lines(items[name], name) for name, _heading in _SECTIONS}
+        statements = _lines(said, "said")
     except EpisodeError:
         return None
     # Recaps written before the Said section became a list quote each item. They stay on disk
@@ -383,8 +413,11 @@ def prepare(
 ) -> Recap:
     """Validate, render and digest one recap revision, or refuse it.
 
-    Refusal codes: `EPISODE_KEY_INVALID`, `EPISODE_INVALID` (shape, newline or
-    control character), `EPISODE_TOO_LARGE` (any cap, the body's included),
+    Refusal codes: `EPISODE_KEY_INVALID`, `EPISODE_INVALID` (shape, a control
+    character or a bidirectional override, named with its field, item and code
+    point; a line break or tab folds into a space instead), `EPISODE_TOO_LARGE`
+    (the subject cap, the Decided cap, the `about` cap or the body bound, each
+    named with the size that passed it),
     `EPISODE_EMPTY` (nothing worked on, decided or left open) and
     `EPISODE_CREDENTIAL` (a credential-shaped value anywhere the agent wrote
     prose, or as the `client` label). An otherwise invalid `client` label is
@@ -398,14 +431,10 @@ def prepare(
     else:
         raise _error("EPISODE_KEY_INVALID", "episode must be an ep- key of 32 lowercase hex")
 
-    title = _line(subject, "subject", MAX_SUBJECT_CHARS)
-    line = _line(summary, "summary", MAX_SUMMARY_CHARS)
-    supplied = {"worked_on": worked_on, "decided": decided, "open": open}
-    sections = {
-        name: _lines(supplied[name], name, count=MAX_ITEMS, maximum=MAX_ITEM_CHARS)
-        for name, _heading in _SECTIONS
-    }
-    statements = _lines(said, "said", count=MAX_SAID, maximum=MAX_SAID_CHARS)
+    title = _line(subject, "subject", maximum=MAX_SUBJECT_CHARS)
+    line = _line(summary, "summary")
+    sections = _sections({"worked_on": worked_on, "decided": decided, "open": open})
+    statements = _lines(said, "said")
     refs, refused = _about(about)
     # Scrubbed whatever its shape: a valid-looking label is written to the page.
     if isinstance(client, str) and scrubber.scrub_text(client)[1]:
@@ -419,8 +448,8 @@ def prepare(
         raise _error("EPISODE_CREDENTIAL", "a recap may not carry credential-shaped text")
 
     body = _render(sections, statements)
-    if len(body.encode("utf-8")) > MAX_BODY_BYTES:
-        raise _error("EPISODE_TOO_LARGE", f"the recap exceeds {MAX_BODY_BYTES} bytes")
+    if (refusal := _body_refusal(line, body)) is not None:
+        raise refusal
 
     digest = hashlib.sha256(
         json.dumps(

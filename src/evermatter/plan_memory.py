@@ -22,9 +22,6 @@ from .structured_collections import CollectionError, collection_remediation
 
 _QueryFilters = public_filter_annotation()
 
-#: The Planning spec caps every Planning refusal message at 512 UTF-8 bytes.
-_REFUSAL_MESSAGE_MAX_BYTES = 512
-
 # A busy save may spend this much SQL proving its first refusal. Full collection authorisation
 # can grow with held candidates. If it needs more work, leave the refusal to the normal writer.
 
@@ -497,7 +494,7 @@ def _invalid_arguments(detail: str | None = None, *, accepted: str | None = None
         message = f"{message}: {detail}"
     # The accepted-argument list is help, not the refusal itself: drop it
     # rather than exceed the Planning message cap.
-    if accepted and len(f"{message}; {accepted}".encode()) <= _REFUSAL_MESSAGE_MAX_BYTES:
+    if accepted and len(f"{message}; {accepted}".encode()) <= structured_collections.REFUSAL_MESSAGE_MAX_BYTES:
         message = f"{message}; {accepted}"
     raise OpError("INVALID_PLAN_ARGUMENTS", message)
 

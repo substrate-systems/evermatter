@@ -24,6 +24,7 @@ from pydantic_core import PydanticCustomError
 
 from . import prominence
 from .context_refs import parse_ref
+from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
@@ -912,14 +913,15 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class SaveEpisode(Wire):
-    summary: str = Field(max_length=180, description="One line, at most 180 characters.")
+    # Every bound comes from `episode_capture`: a wire bound below the writer's would refuse a valid recap.
+    summary: str = Field(description="One short line.")
     episode: str | None = Field(default=None, description="The episode value from an earlier save in this conversation; omit the first time.")
-    subject: str = Field(max_length=120, description="What this session was about, in a few words.")
-    worked_on: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was worked on, one item per line.")
-    decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
-    open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
-    said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three facts the person stated.")
-    about: list[str] | None = Field(default=None, max_length=3, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
+    subject: str = Field(max_length=MAX_SUBJECT_CHARS, description="What this session was about, in a few words.")
+    worked_on: list[str] | None = Field(default=None, description="What was worked on, one item per line.")
+    decided: list[str] | None = Field(default=None, max_length=MAX_DECIDED, description="What was decided, one item per line.")
+    open: list[str] | None = Field(default=None, description="What was left open.")
+    said: list[str] | None = Field(default=None, description="Facts the person stated, one per line.")
+    about: list[str] | None = Field(default=None, max_length=MAX_ABOUT_ENTRIES, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     detail: Detail | None = _DETAIL
@@ -1400,7 +1402,14 @@ def _memory_settings(wire: dict[str, Any], ctx: Context) -> Translated:
 _FILES_META = {"openai/fileParams": ["files"]}
 
 
-def _tool(name, title, description, model, effect, translate, routes, **kw) -> WireTool:
+#: How to confirm a page save, said once in each page-writing tool's text and in no reply: in a store-mode vault the
+#: page file and the search index catch up after the reply, so only read_page reads the save itself.
+CONFIRM_PAGE_SAVE = "Confirm a save with read_page, not the file, a search or a hash."
+
+
+def _tool(name, title, description, model, effect, translate, routes, *, writes_pages=False, **kw) -> WireTool:
+    if writes_pages:
+        description = f"{description} {CONFIRM_PAGE_SAVE}"
     return WireTool(name, title, description, model, effect, translate, tuple(routes), **kw)
 
 
@@ -1432,7 +1441,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("remember", inverse={"note_type": "type", "suggestions": "suggest_links", **_NOTE_INVERSE},
                  bag="fields", derived=frozenset({"draft_id", "draft_hash", "draft_token"}))],
           example={"title": "Weekly releases beat batch releases", "type": "insight", "content": "Weekly releases cut rollback size.\n\n## Observations\n- [finding] Weekly releases halved rollback size #release\n\n## Relations\n- supports [[Release cadence]]"},
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("add_observation", "Add observation",
           "Add one line (an observation) to an existing note.",
           AddObservation, "write", _add_observation,
@@ -1442,7 +1452,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE})],
           example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "links": [{"relation": "refines", "page": "Event schema v3"}]},
           claims=(("observe_memory", "observation"), ("observe_memory", "add")),
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("edit_note", "Edit note",
           "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span.",
           EditNote, "write", _edit_note,
@@ -1464,34 +1475,39 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("observe_memory", "update"), ("observe_memory", "remove"),
                   ("observe_memory", "supersede"), ("observe_memory", "validate-supersede"),
                   ("observe_memory", "assess"), ("observe_memory", "validate-assess")),
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("supersede_note", "Supersede note",
           "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note.",
           SupersedeNote, "write", _supersede_note,
           [Route("replace_memory", inverse={"old_path": "note", "reason": "why", "note_type": "type", **_NOTE_INVERSE},
                  bag="fields", derived=frozenset({"draft_id", "draft_hash", "draft_token"}))],
           destructive=True,
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("save_source", "Save source",
           "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
           SaveSource, "write", _save_source,
           [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options",
                  derived=frozenset({"fetch_link"}))],
           meta=_FILES_META,
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("save_evidence", "Save evidence",
           "Keep proof as append-only evidence in the turn it arrives: text with a name, or attached files.",
           SaveEvidence, "write", _save_evidence,
           [Route("preserve_evidence", inverse={"filename": "name", "content": "text", "response_detail": "detail"}),
            Route("preserve_artifacts", inverse={"response_detail": "detail"}, bag="options")],
           meta=_FILES_META,
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("save_episode", "Save episode",
           "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows.",
           SaveEpisode, "write", _save_episode,
           [Route("episode_memory", when={"action": "record"}, inverse={"response_detail": "detail"})],
           claims=(("episode_memory", "record"),),
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("upload_files", "Upload files",
           "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. "
           "Follow the reply to send it. Attached evidence with scope and category saves on arrival. "
@@ -1503,7 +1519,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           meta=_FILES_META,
           claims=(("transfer_artifact", "upload"),),
           # An evidence upload with a destination saves on arrival, so it can land the capture the turn needed.
-          captures=True),
+          captures=True,
+          writes_pages=True),
     _tool("download_files", "Download files",
           "Get the original files of pages back out of memory. The reply gives a link or a command that saves each.",
           DownloadFiles, "write", _download_files,

@@ -277,7 +277,7 @@ def test_required_presentation_table_omission_remains_a_schema_failure(tmp_path:
         )
 
     assert missing.value.code == "SCHEMA_REQUIRED_FIELD"
-    assert missing.value.reason == "required field is missing: measurements"
+    assert missing.value.reason == "required field is missing: measurements (type array)"
 
 
 def test_record_queries_project_nested_values_and_expand_the_selected_table(

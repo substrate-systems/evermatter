@@ -218,6 +218,28 @@ def enum_listing(options: Iterable[Any]) -> str:
     return listed_within(json.dumps(option, ensure_ascii=False) for option in options)
 
 
+#: The Planning spec caps every Planning refusal message at 512 UTF-8 bytes; `plan_memory` reads it from here. A
+#: required-field refusal leaves the field's description out rather than pass it, and the description stays in
+#: the declaration.
+REFUSAL_MESSAGE_MAX_BYTES = 512
+
+
+def required_field_refusal(path: str, spec: FieldSpec, *, gap: str = "missing") -> CollectionError:
+    """The refusal of a required field left without a value (`gap` is "missing" or "null"), naming what the
+    field's declaration says it takes: its type, its allowed values and its description.
+
+    A collection field declares no default, so a value the writer filled in would be invented, and one copied
+    from another row would look real and be wrong. The remediation therefore sends the agent to the person.
+    """
+    declared = f"type {spec.type}" + (f"; allowed: {enum_listing(spec.enum)}" if spec.enum else "")
+    reason = f"required field is {gap}: {path} ({declared})"
+    if spec.description:
+        described = f"{reason[:-1]}; description: {' '.join(spec.description.split())})"
+        reason = described if len(described.encode("utf-8")) <= REFUSAL_MESSAGE_MAX_BYTES else reason
+    remediation = f"Ask the person for the value of {path}, then send it. Do not fill in a default or a guess."
+    return CollectionError("SCHEMA_REQUIRED_FIELD", reason, {"remediation": remediation})
+
+
 def _own_operation_text(attempted: str, own: str, action: str | None) -> str:
     """What the profile `own` offers in place of `action` on profile `attempted`, spelled for the serving surface.
 
@@ -1252,7 +1274,7 @@ class ItemSchema:
             # A stored row is checked as it was written, so a read or a legacy migration asks for presence only.
             # The non-null rule for written values lives in `records._collect_schema_issues`.
             if spec.required and name not in value:
-                raise CollectionError("SCHEMA_REQUIRED_FIELD", f"required field is missing: {name}")
+                raise required_field_refusal(name, spec)
             if name in value:
                 _validate_field_value(name, value[name], spec)
         return value
@@ -4232,9 +4254,9 @@ def _validate_field_value(name: str, value: Any, spec: FieldSpec, non_null: bool
         for child, child_spec in spec.properties.items():
             path = f"{name}.{child}"
             if child_spec.required and child not in value:
-                raise CollectionError("SCHEMA_REQUIRED_FIELD", f"required field is missing: {path}")
+                raise required_field_refusal(path, child_spec)
             if child_spec.required and non_null and value[child] is None:
-                raise CollectionError("SCHEMA_REQUIRED_FIELD", f"required field is null: {path}")
+                raise required_field_refusal(path, child_spec, gap="null")
             if child in value:
                 _validate_field_value(path, value[child], child_spec, non_null)
     if spec.type == "link" and type(value) is not str:

@@ -4833,6 +4833,8 @@ class _Issue:
     #: candidate frontmatter round-trips as one block, so naming an empty field
     #: would claim an address the failure does not have.
     scope: str = ""
+    #: What the caller does next, when the refusal says it; kept out of `as_detail`, so a bulk report keeps its shape.
+    remediation: str = ""
 
     def as_detail(self) -> dict[str, str]:
         detail: dict[str, str] = {}
@@ -4852,6 +4854,8 @@ def _issue_refusal(issues: list[_Issue]) -> collections.CollectionError:
     if first.scope:
         details["scope"] = first.scope
     details["issues"] = [issue.as_detail() for issue in issues]
+    if first.remediation:
+        details["remediation"] = first.remediation
     return collections.CollectionError(first.code, first.headline or first.reason, details)
 
 
@@ -4991,13 +4995,14 @@ def _collect_schema_issues(
             value[name] = _exactly_converted(name, value[name], spec, coerced)
         absent = name not in value and name not in kept
         if check_required and spec.required and (absent or (name in value and supplied and value[name] is None)):
-            gap = "missing" if name not in value else "null"
+            refusal = collections.required_field_refusal(name, spec, gap="missing" if name not in value else "null")
             issues.append(
                 _Issue(
                     field=name,
-                    code="SCHEMA_REQUIRED_FIELD",
-                    reason=f"required field is {gap}: {name}",
+                    code=refusal.code,
+                    reason=refusal.reason,
                     received="null",
+                    remediation=collections.collection_remediation(refusal) or "",
                 )
             )
         if name in value:
@@ -5026,6 +5031,7 @@ def _collect_field_issues(
                 code=failure.code,
                 reason=failure.reason,
                 received=_value_class(value),
+                remediation=collections.collection_remediation(failure) or "",
             )
         )
         return
@@ -5036,6 +5042,7 @@ def _collect_field_issues(
                 code=sub_failure.code,
                 reason=sub_failure.reason,
                 received=_value_class(sub_value),
+                remediation=collections.collection_remediation(sub_failure) or "",
             )
         )
 

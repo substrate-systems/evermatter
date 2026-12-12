@@ -24,7 +24,7 @@ absent one, and the menu is built from the writer's own page and the pages the w
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -109,6 +109,39 @@ REMEDIATIONS = {
 #: The refusals of a generic relation or a plain link that a write adds. A weak relation's refusal is not
 #: among them: a reviewed write passes it, and a preview only lists it.
 UNTYPED_CODES = frozenset({CODE, ENTITY_CODE, PLAIN_LINK_CODE})
+
+
+def generic_lines_refusal(
+    registry: relation_registry.RelationRegistry,
+    lines: Iterable[tuple[str, str]],
+    *,
+    writer: str | None = None,
+) -> Refusal | None:
+    """The refusal of a write for the generic relations among its own relation lines, or None.
+
+    `lines` are the (relation, target) pairs that the write authors. `evaluate` refuses a generic relation
+    whatever its target, even a page that does not exist yet, so these lines and the registry decide it. The
+    caller vouches for what else `evaluate` reads: the page is live and is not an entity, and every edge is new.
+    The reason and remediation are the commit's. The options are the registry's menu with neither page known,
+    where the commit ranks the menu for both pages.
+    """
+    generic: dict[tuple[str, str], None] = {}
+    for relation, target in lines:
+        canonical = registry.resolve(relation).canonical
+        if canonical is not None and registry.is_generic(canonical):
+            generic.setdefault((relation, target), None)
+    if not generic:
+        return None
+    relation, target = next(iter(generic))
+    return Refusal(
+        relation_options.ranked_options(registry, None, None, None),
+        relation,
+        target,
+        len(generic),
+        registry.link_key,
+        writer,
+        named=relation_options.named_relations(registry),
+    )
 
 
 def is_untyped_refusal(error: BaseException | None) -> bool:
@@ -218,6 +251,9 @@ class Refusal:
     code: str = CODE
     #: Whether both pages are entities, so no prose link answers the edge.
     entities: bool = False
+    #: The relations the reason names, from the registry alone (`relation_options.named_relations`), so a refusal at
+    #: the call says what the commit says. An edge between two entities names the top of its ranked menu instead.
+    named: tuple[str, ...] = ()
 
     def details(self) -> dict[str, Any]:
         return {
@@ -243,13 +279,14 @@ class Refusal:
         kind = "a plain link" if self.code != CODE else "a generic relation"
         edges = kind if self.count == 1 else f"{self.count} {kind.removeprefix('a ')}s"
         if self.entities:
+            listed = relation_options.such_as(agent_refusal.ranked_without_link(self.options, self.link))
             return (
                 f"the write adds {edges} between two entities; name a "
-                "specific relation, propose one, or leave the edge out"
+                f"specific relation that the evidence states{listed}, propose one, or leave the edge out"
             )
         return (
-            f"the write adds {edges}; name a specific relation, propose one, or keep the "
-            "link in the body as a prose link"
+            f"the write adds {edges}; name a specific relation that the evidence states"
+            f"{relation_options.such_as(self.named)}, propose one, or keep the link in the body as a prose link"
         )
 
     def _routes(self) -> dict[str, Any]:
@@ -683,6 +720,7 @@ def evaluate(
                     writer,
                     code=code,
                     entities=code == ENTITY_CODE or _between_entities(page, corpus, fact),
+                    named=relation_options.named_relations(registry),
                 )
             )
     if not weak_edges:

@@ -5603,7 +5603,17 @@ def read(
             summary = "The commit is unconfirmed. The target matched the save when checked."
         if verified_at_transport:
             delivery.reference_found = True
-        return {"user_summary": summary, "queued_write": view}
+        answer: dict[str, Any] = {"user_summary": summary, "queued_write": view}
+        if view["state"] == APPLIED and isinstance(outcome, dict):
+            # Read at this lookup, not stored with the outcome: the page files keep catching up after it.
+            from .mutation_terminal import projection_report, written_paths
+
+            projection, blocker = projection_report(vault_root, written_paths(outcome))
+            if projection is not None:
+                answer["diagnostics"] = {"projection": projection}
+            if blocker is not None:
+                answer["user_summary"] = f"{summary} {blocker}."
+        return answer
     cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
     details = _stored_details_admitted(vault_root, principal)
     position = 0

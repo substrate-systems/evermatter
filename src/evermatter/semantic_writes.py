@@ -2560,9 +2560,7 @@ def _preflight_existing(
             accepted=accepted_relation,
         )
     if verdict.refusal is not None:
-        raise SemanticWriteError(
-            verdict.refusal.code, verdict.refusal.reason, details=verdict.refusal.details()
-        )
+        raise barrier_error(verdict.refusal)
 
     with mutation_timing_span(timings, "preflight.activation"):
         manifest = activation_manifest.load_manifest(root)
@@ -6169,10 +6167,13 @@ def _judge_relations(
         leave_out=leave_out,
     )
     if verdict.refusal is not None:
-        raise SemanticWriteError(
-            verdict.refusal.code, verdict.refusal.reason, details=verdict.refusal.details()
-        )
+        raise barrier_error(verdict.refusal)
     return verdict
+
+
+def barrier_error(refusal: relation_barrier.Refusal | relation_barrier.ReviewRefusal) -> SemanticWriteError:
+    """The error a write raises for the relation barrier's refusal; a check at the call raises the same one."""
+    return SemanticWriteError(refusal.code, refusal.reason, details=refusal.details())
 
 
 def _entry_commit_generation(root: Path):  # noqa: ANN201 - int | None

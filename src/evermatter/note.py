@@ -54,6 +54,7 @@ from . import (
     layout,
     memory_refs,
     note_types,
+    one_line,
     relation_registry,
     relation_review,
     semantic_contract,
@@ -1034,8 +1035,14 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
     return definition
 
 
+def folded_summary(summary: Any) -> Any:
+    """A note summary with its line breaks folded into spaces, as a recap line's are; any other value as given."""
+    return one_line.fold_line_breaks(summary) if isinstance(summary, str) else summary
+
+
 def summary_refusal(summary: Any) -> NoteError | None:
-    """Check a note summary's wire shape without consulting the vault."""
+    """Check a note summary's wire shape, after its line breaks fold, without consulting the vault."""
+    summary = folded_summary(summary)
     if summary is not None and (
         not isinstance(summary, str)
         or len(summary) > 1_024
@@ -2074,6 +2081,7 @@ def note(
     # write is attributable from service logs alone. Content-free by design.
     write_started = time.perf_counter()
     root = Path(vault_root)
+    summary = folded_summary(summary)
     if (summary_error := summary_refusal(summary)) is not None:
         raise summary_error
     # Before anything is planned: an unknown class refuses the whole write.
@@ -2115,7 +2123,7 @@ def note(
             token_value = semantic_writes.DraftToken.decode(draft_token)
         except semantic_writes.SemanticWriteError as error:
             raise NoteError(error.code, ["draft_token"], error.reason) from error
-        if token_value.writer != "note" or token_value.operation != _preflight_operation:
+        if token_value.writer != WRITER or token_value.operation != _preflight_operation:
             raise NoteError("INVALID_DRAFT_TOKEN", ["draft_token"], "draft token writer mismatch")
         if type_definition is not None and type_definition.partition == "domain":
             if token_value.vocabulary_binding is None:
@@ -2384,7 +2392,7 @@ def note(
             path=destination,
             source=source,
             operation=_preflight_operation,
-            writer="note",
+            writer=WRITER,
             draft_id=identity,
             draft_token=encoded_token,
             registrations=registrations,
@@ -2400,7 +2408,7 @@ def note(
             reviewed_draft_hash=draft_hash,
         )
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
-        raise _note_error(error) from error
+        raise semantic_note_error(error) from error
     preflight = dataclass_replace(
         preflight,
         placement=_placement_block(root, destination, home_set, definition=type_definition, topics=topics or ()),
@@ -2561,7 +2569,7 @@ def note(
                 operation="create",
             )
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
-        raise _note_error(error) from error
+        raise semantic_note_error(error) from error
     warnings.extend(committed.receipt_warnings())
     if topic_plan is not None:
         topic_plan.record_promotions(root)
@@ -2705,12 +2713,12 @@ def commit_prepared_notes(
             operation="create",
         )
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
-        raise _note_error(error) from error
+        raise semantic_note_error(error) from error
     commit_ms = (time.perf_counter() - started) * 1000.0 / len(prepared)
     results: list[NoteResult | Exception] = []
     for index, (item, finish, outcome) in enumerate(zip(prepared, finishes, outcomes, strict=True)):
         if isinstance(outcome, (semantic_writes.SemanticWriteError, relation_review.RelationReviewError)):
-            results.append(_note_error(outcome))
+            results.append(semantic_note_error(outcome))
             continue
         if isinstance(outcome, Exception):
             results.append(outcome)
@@ -2739,7 +2747,12 @@ def commit_prepared_notes(
     return results
 
 
-def _note_error(
+#: The writer name this leaf gives the semantic writer, which a draft token binds and the relation barrier words its
+#: routes for; a check at the call that gives the barrier's refusal names the same writer.
+WRITER = "note"
+
+
+def semantic_note_error(
     error: semantic_writes.SemanticWriteError | relation_review.RelationReviewError,
 ) -> NoteError:
     """The `NoteError` that a semantic-writer error becomes, caused by it."""

@@ -125,6 +125,12 @@ class ObserveMemoryError(ValueError):
         return ValueError(message)
 
 
+def page_refusal(error: edit.EditError) -> ObserveMemoryError:
+    """The refusal an observation gets when `edit.load_editable` refuses its page, such as a page under Sources/."""
+    code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
+    return ObserveMemoryError(code, error.reason)
+
+
 def _legacy_routing_remediation(resolution: dict[str, Any]) -> str:
     """Keep unsupported structural edits with the existing authorized owner."""
     return (
@@ -253,8 +259,7 @@ def observe_memory(
                 _legacy_routing_remediation(resolution),
                 resolution=resolution,
             ) from error
-        code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
-        raise ObserveMemoryError(code, error.reason) from error
+        raise page_refusal(error) from error
 
     if not previewing and (unit is not None or unit_ref is not None or span is not None):
         from .write_intake_bound_target import remember_hash
@@ -613,13 +618,7 @@ def observe_memory(
             until, base_unit, key="until",
             normalize=lambda value: _canonical_date(value, "until"),
         )
-        if (
-            normalized_as_of and normalized_until
-            and dt.date.fromisoformat(normalized_until) < dt.date.fromisoformat(normalized_as_of)
-        ):
-            raise ObserveMemoryError(
-                "INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of",
-            )
+        _require_date_order(normalized_as_of, normalized_until)
         dated_fields = _governed_names(as_of=normalized_as_of, until=normalized_until)
         if (
             kind is None
@@ -2144,13 +2143,12 @@ def _require_edit_request(
             "INVALID_OBSERVE_INPUT",
             f"validate_only previews a supersede or assess; preview {op} as operation validate",
         )
-    if op == "insert":
-        if store_edges is None:
-            return False
-        if not store_edges:
-            raise ObserveMemoryError(
-                "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
-            )
+    # Unlike the drift guards below, the vault mode gates no later check of an insert, so a call that cannot read
+    # the mode still checks the rest of its arguments; the commit refuses the insert in a file-mode vault first.
+    if op == "insert" and store_edges is False:
+        raise ObserveMemoryError(
+            "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
+        )
     if unit is not None and unit_ref:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
@@ -2276,6 +2274,20 @@ def argument_refusal(
         )
         if not complete:
             return None
+        if writes_new_unit(
+            op, validate_only=bool(arguments.get("validate_only")),
+            unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
+        ):
+            # A new unit's arguments are canonicalised from the call alone, and the commit refuses each
+            # invalid one whatever the kind or verdict, so the busy intake gives the refusal at once. A
+            # stated kind or verdict that the vault's vocabulary refuses is checked first at the commit,
+            # so the call can name another fault than the commit would; it never refuses a save that lands.
+            _canonical_arguments(
+                category=arguments.get("category"), tags=arguments.get("tags"),
+                context=arguments.get("context"), relations=arguments.get("relations"),
+                as_of=arguments.get("as_of"), until=arguments.get("until"),
+                check_by=arguments.get("check_by"),
+            )
     except (ObserveMemoryError, OpError) as error:
         return error
     if not include_compact:
@@ -2341,10 +2353,10 @@ def refusal_before_page(
 
     `observe_memory` reaches this refusal only after it has found and read the page, and finding a
     page by memory ref can walk the whole vault. A new unit's kind and governed fields are all in
-    the arguments, so the caller refuses before it looks the page up. Only an add qualifies: an
-    update keeps the unit's own kind and form, which only the page knows. Every refusal that
-    `observe_memory` decides from the arguments before this one (category, tags, context, relations,
-    dates and date order) is left to it, so it still wins. A call that also passes relations gets
+    the arguments, so the caller refuses before it looks the page up. Only a new unit qualifies,
+    from an add or an insert: an update keeps the unit's own kind and form, which only the page
+    knows. Every refusal that `observe_memory` decides from the arguments before this one (category,
+    tags, context, relations, dates and date order) is left to it, so it still wins. A call that also passes relations gets
     this refusal too, with only the rich-kind exit, because the metadata condemns the compact unit
     whatever its relations do. A refusal decided by the page (a missing
     path, an unknown reference, a stale hash, the page's verdict vocabulary, relations the page
@@ -2355,7 +2367,7 @@ def refusal_before_page(
     or that cannot be read, gets the core kinds instead.
     """
     op = str(operation or "").strip().lower()
-    if not _writes_new_unit(op, validate_only=validate_only, unit=unit, unit_ref=unit_ref):
+    if not writes_new_unit(op, validate_only=validate_only, unit=unit, unit_ref=unit_ref):
         return None
     if category is None or not str(category).strip() or content is None:
         return None
@@ -2370,14 +2382,12 @@ def refusal_before_page(
     except provenance.OriginError:
         return None
     try:
-        *_, dates = _canonical_arguments(
+        _canonical_arguments(
             category=category, tags=tags, context=context, relations=relations,
             as_of=as_of, until=until, check_by=check_by,
         )
     except (ObserveMemoryError, ValueError):
-        return None
-    if "as_of" in dates and "until" in dates and dates["until"] < dates["as_of"]:
-        return None  # INVALID_SEMANTIC_DATE_ORDER wins, as `observe_memory` checks order first
+        return None  # an invalid argument or date order wins, as `observe_memory` checks them first
     rel_path = page()
     kinds = (_page_kinds_remediation(vault_root, rel_path, category)
              if vault_root is not None and rel_path is not None else None)
@@ -2387,16 +2397,19 @@ def refusal_before_page(
     )
 
 
-def _writes_new_unit(
+def writes_new_unit(
     op: str, *, validate_only: bool, unit: str | None, unit_ref: str | None,
 ) -> bool:
     """Whether the call writes a new unit, as `observe_memory` handles it.
 
-    The two operations that write one are `add` and, without a unit reference, `validate`, which
-    previews an add. An update keeps the unit's own kind and form, which only the page knows.
+    The operations that write one are `add`, `insert` and, without a unit reference, `validate`, which
+    previews an add. An insert names by `unit` or `unit_ref` the unit it follows, and its write handles it
+    as an add (`_proposal_mode`). An update keeps the unit's own kind and form, which only the page knows.
     """
+    if validate_only:
+        return False
     # nosemgrep: ep-word-membership -- operation names, fixed by the `ObserveOperation` tool schema
-    return op in ("add", "validate") and not validate_only and unit is None and not unit_ref
+    return op == "insert" or (op in ("add", "validate") and unit is None and not unit_ref)
 
 
 def _canonical_arguments(
@@ -2412,18 +2425,27 @@ def _canonical_arguments(
     """The arguments `observe_memory` canonicalises before it renders, checked in its order.
 
     Returns the category, tags, context and the dates the call carries, and raises the refusal of
-    the first one that is invalid. The relations are checked and left to the caller.
+    the first one that is invalid, the date order included. The relations are checked and left to
+    the caller. The page's verdict vocabulary, checked between the context and the dates, is left
+    to the commit.
     """
     canonical_category = _canonical_category(str(category))
     canonical_tags = _canonical_tags(tags or [])
     canonical_context = _canonical_context(context)
-    _canonical_relations(relations or [])
     dates = {
         key: _canonical_date(str(value), key)
-        for key, value in (("as_of", as_of), ("until", until), ("check_by", check_by))
+        for key, value in (("check_by", check_by), ("as_of", as_of), ("until", until))
         if value is not None and str(value).strip()
     }
+    _require_date_order(dates.get("as_of"), dates.get("until"))
+    _canonical_relations(relations or [])
     return canonical_category, canonical_tags, canonical_context, dates
+
+
+def _require_date_order(as_of: str | None, until: str | None) -> None:
+    """Refuse an `until` before its `as_of`; both are canonical ISO dates or None."""
+    if as_of and until and dt.date.fromisoformat(until) < dt.date.fromisoformat(as_of):
+        raise ObserveMemoryError("INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of")
 
 
 def one_line_refusal(
@@ -2447,14 +2469,14 @@ def one_line_refusal(
     `kept_text` maps the call's content and context to the text that the commit keeps (the caller
     removes card numbers and credentials). It runs only for a call that this check can judge.
 
-    Only a compact add is judged. A rich unit lands at a heading level that its page chooses, and
-    a unit with governed fields takes its kind from the page's registry, so those stay with the
-    commit. Every other refusal that the arguments decide is left to the commit too, so a call that
+    Only a compact new unit, from an add or an insert, is judged. A rich unit lands at a heading
+    level that its page chooses, and a unit with governed fields takes its kind from the page's
+    registry, so those stay with the commit. Every other refusal that the arguments decide is left to the commit too, so a call that
     this check passes is not necessarily accepted.
     """
     op = str(arguments.get("operation") or "").strip().lower()
     category, content = arguments.get("category"), arguments.get("content")
-    if not _writes_new_unit(
+    if not writes_new_unit(
         op, validate_only=bool(arguments.get("validate_only")),
         unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
     ):

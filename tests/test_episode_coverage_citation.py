@@ -71,6 +71,28 @@ def test_a_note_that_cited_changed_decided_lines_does_not_cover_the_new_ones(vau
     assert _due(vault) == []
 
 
+def test_a_cited_long_recap_counts_every_decided_line(vault: Path) -> None:
+    """A recap saves in full within its body bound, and coverage reads every Decided line of it:
+    a parser stricter than the writer would read a saved recap as no recap."""
+    decided = [f"Decision {index:02d} " + "d" * 388 for index in range(12)]
+    recorded = _record(
+        vault,
+        summary="s" * 600,
+        decided=decided,
+        said=[f"Statement {index} " + "w" * 488 for index in range(5)],
+    )
+    path = recorded["source"]["path"]
+    body = vault_module.parse_frontmatter((vault / path).read_text(encoding="utf-8"))[1]
+    assert episode_coverage.decided_lines(body) == tuple(decided)
+    (finding,) = _due(vault)
+    assert (finding.meta["decided"], finding.meta["open"]) == (12, 12)
+
+    _cite(vault, path)
+
+    # The audit, not the reply's compile block: that block borrows a warm resolver and reads "unchecked" under load.
+    assert _due(vault) == []
+
+
 def test_a_note_that_cited_unchanged_decided_lines_still_covers_them(vault: Path) -> None:
     """Only a change to the Decided lines reopens them: a revised summary or open item must not
     send an agent back over items a note already compiled."""

@@ -456,7 +456,7 @@ def test_a_note_its_own_arguments_refuse_is_refused_before_it_waits_for_the_stor
     monkeypatch.setattr(store_runtime, "route", no_route)
 
     refused = call("create_note", {
-        "title": "Release timing", "type": "insight", "summary": "Ships Friday.\nOr Monday.",
+        "title": "Release timing", "type": "insight", "summary": "Ships Friday. " * 100,
         "content": "The release ships on Friday.\n",
     })["error"]
 

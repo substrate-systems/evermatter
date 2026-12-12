@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import capabilities, edit_operations, semantic_contract
+from evermatter import capabilities, edit_operations, relation_registry, semantic_contract
 from evermatter.edit_operations import EDIT_OPERATION_ADAPTER
 
 # Every guarded edit kind that can provoke a relation-disposition finding.
@@ -47,6 +47,7 @@ def _remediation(*, existing: bool = True) -> str:
             identity_kind="exomem_id",
         ),
         SimpleNamespace(satisfied=False, kind="stale"),
+        SimpleNamespace(registry_for=lambda _path: relation_registry.core_registry()),
         existing=existing,
     )
     assert finding is not None

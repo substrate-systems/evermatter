@@ -47,9 +47,13 @@ from evermatter import (
     cloud_cell,
     cloud_origin,
     commands,
+    episode_capture,
     mutation_journal,
     observe_memory,
+    relation_options,
+    relation_registry,
     request_budget,
+    semantic_contract,
     semantic_index,
     write_intake,
     write_intake_access,
@@ -2321,7 +2325,7 @@ def test_a_dated_save_behind_the_queue_is_queued_and_applied_as_a_record(
 def test_an_oversized_recap_behind_the_queue_is_refused_at_once_and_never_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Defect: a recap whose item broke a size cap came back queued and failed only at the replay."""
+    """Defect: a recap past its bound came back queued and failed only at the replay."""
     _writer, holder = managers
     observe = _command("observe_memory")
     plain = {
@@ -2333,14 +2337,44 @@ def test_an_oversized_recap_behind_the_queue_is_refused_at_once_and_never_queued
     monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
     with _Hold(holder, vault):
         first = _send(observe, vault, plain)
-    with pytest.raises(ValueError, match="EPISODE_TOO_LARGE"):
+    with pytest.raises(ValueError, match="EPISODE_TOO_LARGE") as refused:
         _send(_command("episode_memory"), vault, {
             "action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.",
-            "decided": ["Keep the cohort steps " + "x" * 300],
+            "decided": ["Keep the cohort steps " + "x" * episode_capture.MAX_BODY_BYTES],
         }, scope="principal:session-b")
+    assert refused.value.kept is not None
     assert [item["ref"] for item in _queue_listing(vault)] == [first["queued_write"]["ref"]]
     paused.set()
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+
+
+def test_a_long_recap_behind_the_queue_queues_and_lands_in_full(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lines past the earlier per-line caps fit the body bound, so the recap queues and lands whole."""
+    _writer, holder = managers
+    observe = _command("observe_memory")
+    plain = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A busy vault must not lose a save",
+    }
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        first = _send(observe, vault, plain)
+    decided = [f"Keep cohort step {index} " + "x" * 380 for index in range(8)]
+    recap = _send(_command("episode_memory"), vault, {
+        "action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps. " + "s" * 400,
+        "decided": decided,
+    }, scope="principal:session-b", injected=(schema_module.load_source_schema(vault),))
+    assert recap["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+    _wait_for_state(vault, recap["queued_write"]["ref"], "applied")
+    (page,) = (vault / "Knowledge Base" / "Sources" / "Episodes").glob("*.md")
+    text = page.read_text(encoding="utf-8")
+    assert all(f"- {line}" in text for line in decided)
 
 
 def test_an_oversized_recap_sent_while_the_store_is_held_is_refused_not_queued(
@@ -2352,7 +2386,7 @@ def test_an_oversized_recap_sent_while_the_store_is_held_is_refused_not_queued(
         with pytest.raises(ValueError, match="EPISODE_TOO_LARGE"):
             _send(_command("episode_memory"), vault, {
                 "action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.",
-                "decided": ["Keep the cohort steps " + "x" * 300],
+                "decided": ["Keep the cohort steps " + "x" * episode_capture.MAX_BODY_BYTES],
             }, injected=(schema_module.load_source_schema(vault),))
     assert _queue_listing(vault) == []
 
@@ -2544,6 +2578,150 @@ def test_an_edit_adding_a_plain_link_queues_behind_a_queued_edit_of_the_same_pag
     _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
 
 
+_COHORT_PAGE = "Knowledge Base/Notes/Insights/cohort-steps.md"
+
+
+def _write_the_cohort_page(vault: Path) -> None:
+    (vault / _COHORT_PAGE).write_text(
+        "---\ntype: insight\nstatus: active\ncreated: 2026-05-22\nupdated: 2026-05-22\nsources: []\n"
+        "tags: [rollout]\n---\n\n# Cohort steps\n\n## Claim\n\nKeep the cohort small.\n\n"
+        "## Notes\n\nKeep the cohort small.\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(("old_string", "code"), [
+    ("A sentence the page never held", "STRING_NOT_FOUND"),
+    ("Keep the cohort small.", "AMBIGUOUS_MATCH"),
+], ids=["absent", "twice"])
+def test_an_edit_whose_text_does_not_match_once_is_refused_at_once_while_nothing_is_open(
+    vault: Path, corpus_cache_on, managers, drainer, old_string: str, code: str,
+) -> None:
+    """The edit matches its text before it waits for the boundary; one that waited first would queue and fail late."""
+    _writer, holder = managers
+    _write_the_cohort_page(vault)
+    call = {"path": _COHORT_PAGE, "why": "fix a sentence", "operation": {
+        "kind": "replace_string", "old_string": old_string, "new_string": "Keep each cohort small."}}
+    _warm_the_corpus(vault)
+    with pytest.raises(ValueError) as committed:
+        commands.op_edit_memory(vault, **call)
+    with _Hold(holder, vault), pytest.raises(ValueError) as refused:
+        _send(_command("edit_memory"), vault, call, scope="principal:session-b")
+    assert str(refused.value).startswith(f"{code}:")
+    assert str(refused.value) == str(committed.value)
+    assert getattr(refused.value, "kept", None) is not None
+    assert _queue_listing(vault) == []
+
+
+def test_an_edit_of_text_not_on_the_page_queues_behind_an_open_save(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queued save may add the text the edit looks for, so the replay judges the match."""
+    _writer, holder = managers
+    _write_the_cohort_page(vault)
+    call = {"path": _COHORT_PAGE, "why": "fix a sentence", "operation": {
+        "kind": "replace_string", "old_string": "A sentence the page never held", "new_string": "Keep it."}}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("edit_memory"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+_EVIDENCE_NOTE = {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "The first reading."}
+
+
+def _build_the_duplicate_index(vault: Path) -> None:
+    """The duplicate index as its background repair leaves it; without it no lookup can tell that a text is new."""
+    from evermatter import lexstore
+
+    assert lexstore.get_store(vault).rebuild_atomic()
+
+
+def test_an_evidence_save_whose_name_is_taken_is_refused_at_once_while_nothing_is_open(
+    vault: Path, managers, drainer,
+) -> None:
+    """Defect: a text preservation waited for a busy boundary, queued, and failed at its replay for a name that
+    the vault already held when it was called."""
+    _writer, holder = managers
+    _build_the_duplicate_index(vault)
+    _send(_command("preserve_evidence"), vault, _EVIDENCE_NOTE)
+    other_text = {**_EVIDENCE_NOTE, "content": "A second reading."}
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("preserve_evidence"), vault, other_text, scope="principal:session-c")
+    with _Hold(holder, vault), pytest.raises((ValueError, OpError)) as refused:
+        _send(_command("preserve_evidence"), vault, other_text, scope="principal:session-b")
+    assert _code_and_message(refused.value) == _code_and_message(committed.value)
+    assert _code_and_message(refused.value)[0] == "ARTIFACT_EXISTS"
+    assert "(missing: ['filename'])" in str(refused.value)
+    assert getattr(refused.value, "kept", None) is not None
+    assert _queue_listing(vault) == []
+
+
+def test_an_evidence_save_of_the_same_text_under_a_taken_name_queues_to_be_reused(
+    vault: Path, managers, drainer,
+) -> None:
+    """The commit reuses a page that holds the same text, so a resend under the same name is never refused."""
+    _writer, holder = managers
+    _build_the_duplicate_index(vault)
+    _send(_command("preserve_evidence"), vault, _EVIDENCE_NOTE)
+    with _Hold(holder, vault):
+        receipt = _send(_command("preserve_evidence"), vault, _EVIDENCE_NOTE, scope="principal:session-b")
+    assert receipt["state"] == "queued"
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+
+def test_an_evidence_save_whose_name_is_taken_queues_behind_an_open_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An open save can store the same text first, which the commit would then reuse, so the replay judges the name."""
+    _writer, holder = managers
+    _build_the_duplicate_index(vault)
+    _send(_command("preserve_evidence"), vault, _EVIDENCE_NOTE)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("preserve_evidence"), vault, {**_EVIDENCE_NOTE, "content": "A second reading."},
+                        scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+_A_SOURCE_PAGE = "Knowledge Base/Sources/Books/2026-05-03-elimination-diet.md"
+
+
+@pytest.mark.parametrize(("command", "call"), [
+    ("observe_memory", {"path": _A_SOURCE_PAGE, "operation": "add", "category": "operating_constraint",
+                        "content": "Keep each step small"}),
+    ("edit_memory", {"path": _A_SOURCE_PAGE, "why": "fix a sentence", "operation": {
+        "kind": "edit_section", "heading": "Notes", "new_string": "A corrected sentence."}}),
+], ids=["observation", "edit"])
+def test_an_edit_of_a_source_page_behind_the_queue_is_refused_at_once(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict,
+) -> None:
+    """Defect: an edit of an append-only Source queued behind another save and failed at its replay. No save makes
+    the page editable, so the call gets the commit's refusal, which names the Source's correction."""
+    _writer, holder = managers
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command(command), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command(command), vault, call, scope="principal:session-b")
+        assert _code_and_message(refused.value) == _code_and_message(committed.value)
+        assert _code_and_message(refused.value)[0] == "INVALID_EDIT"
+        assert "append-only" in str(refused.value)
+        assert getattr(refused.value, "kept", None) is not None
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 def test_a_slow_preview_of_a_busy_edit_queues_the_save_within_the_declared_budget(
     vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2603,9 +2781,40 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     return code, message
 
 
+@pytest.mark.parametrize(("command", "call"), [
+    ("remember", {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- relates_to [[{_OTHER}]]\n"}),
+    ("observe_memory", {"path": f"{_HUB}.md", "operation": "add", "kind": "finding", "category": "finding",
+                        "content": "A staged rollout caught the regression early",
+                        "relations": [{"kind": "relates_to", "target": _OTHER}]}),
+], ids=["note", "observation"])
+def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpus_resident(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict,
+) -> None:
+    """Defect: a note or an observation that named the generic relation queued whenever no corpus was resident,
+    and its replay refused it where no caller could read it. Its commit refuses it whatever the target, so the call
+    gets the commit's refusal, which names relations to use instead."""
+    _writer, holder = managers
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command(command), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        assert not semantic_contract.corpus_is_resident(vault)
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command(command), vault, call, scope="principal:session-b")
+        assert _code_and_message(refused.value) == _code_and_message(committed.value)
+        assert _code_and_message(refused.value)[0] == "GENERIC_RELATION_REFUSED"
+        named = relation_options.named_relations(relation_registry.load_registry(vault))
+        assert named and all(key in str(refused.value) for key in named)
+        assert getattr(refused.value, "kept", None) is not None
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 @pytest.mark.parametrize(("command", "call", "code"), [
-    ("remember", {**_NOTE, "summary": "Two\nlines"}, "INVALID_NOTE"),
-    ("remember", {**_NOTE, "summary": "Two\nlines", "sources": ["_Governance/control.md"]}, "RESERVED_PATH"),
+    ("remember", {**_NOTE, "summary": "s" * 1025}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "summary": "s" * 1025, "sources": ["_Governance/control.md"]}, "RESERVED_PATH"),
     ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
@@ -2619,6 +2828,11 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step\u2028small"}, "INVALID_SEMANTIC_UNIT"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep\u2028- [note] small"},
      "AMBIGUOUS_SEMANTIC_UNIT_CONTENT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "tags": ["bad tag!"]}, "INVALID_SEMANTIC_TAG"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "category": "9 lives"}, "INVALID_SEMANTIC_CATEGORY"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "relations": [{"kind": "supports"}]}, "INVALID_SEMANTIC_RELATION"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "as_of": "2026-07-02", "until": "2026-07-01"},
+     "INVALID_SEMANTIC_DATE_ORDER"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
@@ -2628,11 +2842,13 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md", "response_detail": "full",
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
-    "note-with-a-multiline-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
+    "note-with-an-overlong-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
     "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "observation-of-blank-text", "observation-across-two-lines", "observation-split-by-a-line-separator",
     "observation-split-into-a-second-unit",
+    "observation-with-an-invalid-tag", "observation-with-an-invalid-category",
+    "observation-with-an-invalid-relation", "observation-with-reversed-dates",
     "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault", "record-facade-before-collection-path",
     "record-collection-outside-the-vault-with-full-detail",
@@ -2661,6 +2877,7 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
             assert refused_message.partition(" Remediation: ")[0] == committed_message.partition(" Remediation: ")[0]
         else:
             assert refused_message == committed_message
+        assert getattr(refused.value, "kept", None) is not None
         assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
@@ -2838,7 +3055,7 @@ def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path
 
 
 @pytest.mark.parametrize(("command", "operation", "parameter", "patched", "call"), [
-    ("remember", commands.op_remember, "summary", "Two\nlines", _NOTE),
+    ("remember", commands.op_remember, "summary", "s" * 1_025, _NOTE),
     ("observe_memory", commands.op_observe_memory, "operation", "assess",
      {"path": _FLAG_PAGE, "category": "operating_constraint", "content": "Keep each step small"}),
 ], ids=["remember-summary", "observe-operation"])
