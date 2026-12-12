@@ -614,7 +614,8 @@ A re-key SHALL create a new tenant-locked cell under a new client-minted root wi
 
 - **WHEN** the import into the new cell fails verification
 - **THEN** one transaction marks the new cell `deleted` and clears the re-key marker, and the old cell returns to its prior state, so a cell that was `read_only` stays `read_only`
-- **AND** the tenant's service credentials and OAuth grants stay valid, because the old cell is still not deleted
+- **AND** the tenant's service credentials stay valid, because the old cell is still not deleted
+- **AND** the new cell's deletion signs its deletion grant and revokes the tenant's OAuth grants, as every cell deletion does
 
 ### Requirement: The old cell is read-only during a re-key
 
