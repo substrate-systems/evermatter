@@ -3655,7 +3655,7 @@ class StoreServer:
                 # request first and then derives the next stretch.
                 self._slice_cut = False
                 self._slice_cut = derivation.drain(
-                    self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS, stretch=True
+                    self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS
                 ).cut
         except Exception:  # noqa: BLE001 - the intents stay queued, and a later turn derives them
             # The first failure of a run warns; its repeats, one per retry, log at debug.

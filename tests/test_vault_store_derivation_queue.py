@@ -206,6 +206,8 @@ def name_amber_in_notes(store_writer, count):
     write.commit(store_writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
         write.PagePut(f"Knowledge Base/Notes/Name repair {number:02}.md", source) for number in range(count)
     )))
+    # The commit's own drain derives one slice of its pages; the walks that follow need all of them.
+    derivation.drain(store_writer.root, store_writer, walk_names=False)
 
 
 def queue_amber(store_writer, monkeypatch, raw=AMBER_TEXT):
@@ -1236,7 +1238,7 @@ def test_a_turn_after_a_start_derives_one_slice_of_a_bulk_save_and_later_turns_d
 
     def turn():
         # A turn as the store thread runs it (``StoreServer._derive_owed``).
-        return derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS, stretch=True)
+        return derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
 
     with monkeypatch.context() as patch:
         patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))

@@ -75,12 +75,12 @@ A governed write in store mode SHALL commit every file it changes, one audit row
 - **AND** reconcile settles a kill on either side of the transaction from the store, never from the Markdown projection
 
 ### Requirement: Derived rows follow their page's derivation intent
-In store mode, the store thread SHALL derive the rows of each path that a derivation intent names, from its stored bytes or its unowned file, with the code that file mode uses. Each transaction SHALL take whole revisions in order, up to 32 pages unless one revision holds more, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. The store thread SHALL derive due intents before other work, without the vault mutation boundary.
+In store mode, the store thread SHALL derive the rows of each path that a derivation intent names, from its stored bytes or its unowned file, with the code that file mode uses. Each transaction SHALL take up to 32 pages in revision order, whole revisions where they fit, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. The store thread SHALL derive due intents before other work, without the vault mutation boundary.
 
 #### Scenario: An intent that failed before runs apart from a later write
 - **WHEN** an intent whose derivation failed before falls due beside the intents of a later write
 - **THEN** it derives in a transaction of its own
-- **AND** the later write's pages derive together in one transaction
+- **AND** the later write's pages derive without it, together in one transaction when they fit in one
 
 #### Scenario: A write can cite the page that the write before it created
 - **WHEN** a governed write creates a Source and the next governed write cites it by its reference
@@ -96,12 +96,22 @@ In store mode, the store thread SHALL derive the rows of each path that a deriva
 - **AND** no governed write's commit runs that copy
 
 ### Requirement: A stretch of derivation fits its slice
-A stretch of derivation on the store thread SHALL take only the pages that fit in its time slice, at the cost that a page took in the last transaction, and SHALL split a revision with more pages than fit. It SHALL take at least one page, so that derivation never starves. The first transaction of the stretch after a start SHALL hold one page, since nothing has measured a page yet.
+A drain with a deadline SHALL take only the pages that fit in its time, at the cost that a page took in the last transaction, and at least one page, so that derivation never starves. It SHALL split a revision with more pages than fit, unless it derives an upload's rows on its reserved room or a governed transition's own rows. The first transaction of the store thread's stretch after a start SHALL hold one page, since nothing has measured a page yet.
 
-#### Scenario: A large backlog after a start yields to queued requests
+#### Scenario: A turn after a start derives one slice of a large backlog
 - **WHEN** the store thread starts with due intents that take many slices to derive, one of them failed before
 - **THEN** each turn derives only the pages that fit in one slice, and at least one
-- **AND** a request queued meanwhile is served before the backlog ends, and later turns derive the rest
+- **AND** later turns derive the rest, and the failed intent runs alone
+
+#### Scenario: A request queued behind a large revision is served before the revision is derived
+- **WHEN** the store thread derives one revision with more pages than one slice derives
+- **THEN** it derives that revision over several turns
+- **AND** a request queued meanwhile is served while pages of that revision are still due
+
+#### Scenario: A stop that meets a partly derived revision keeps to its bound
+- **WHEN** the service stops while the store thread has derived part of a revision
+- **THEN** the stop derives only the pages that fit in its bound, and at least one
+- **AND** the rest of the revision stays due for the next start
 
 ### Requirement: Link and identity reads do not trust rows that lag their page
 While a page's derivation intent is pending or failed, every store-mode read of inbound-link or identity rows SHALL take that page's rows from its stored bytes by the rule that its derivation applies, in place of the rows that the store holds for it. No link check, link rewrite or reference resolution then trusts a row that the page no longer gives.
