@@ -716,6 +716,7 @@
         "replicas": {"type": "integer", "minimum": 1, "maximum": 2},
         "hostname": {"type": "string"},
         "additionalHostnames": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"}},
+        "preferredMcpHostname": {"type": "string"},
         "publicBaseUrl": {"type": "string"},
         "siteOrigin": {"type": "string", "pattern": "^(?:https://[a-z0-9](?:[a-z0-9-]{0,62}\\.)+[a-z]{2,63})?$"},
         "openaiAppsChallenge": {"type": "string", "pattern": "^[!-~]{0,512}$"},

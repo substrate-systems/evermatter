@@ -2136,6 +2136,31 @@ def test_an_additional_hostname_is_routed_certified_solved_and_accepted_after_th
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_preferred_mcp_hostname_moves_only_the_discovery_order() -> None:
+    other_host = "mcp.other.example.test"
+    hosts = (*EVERY_ROUTE_ARGS, "--set-json", f'cloudGateway.additionalHostnames=["{other_host}","{NEW_HOST}"]')
+    default = _helm_template(*hosts)
+    preferred = _helm_template(*hosts, "--set-string", f"cloudGateway.preferredMcpHostname={NEW_HOST}")
+
+    assert _cloud_route_matches(preferred) == _cloud_route_matches(default)
+    for kind, name in (("Certificate", "exomem-cloud-gateway"), ("ClusterIssuer", "exomem-cloud-dns01")):
+        assert _find(preferred, kind, name)["spec"] == _find(default, kind, name)["spec"]
+    env = _container_env(preferred, "exomem-cloud-gateway")
+    assert env["EVERMATTER_CLOUD_MCP_URL"]["value"] == f"https://{OLD_HOST}/mcp"
+    assert env["EVERMATTER_CLOUD_MCP_URLS"]["value"] == (
+        f"https://{NEW_HOST}/mcp,https://{OLD_HOST}/mcp,https://{other_host}/mcp"
+    )
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_preferred_mcp_hostname_must_already_be_served() -> None:
+    result = _helm_template_result("--set-string", f"cloudGateway.preferredMcpHostname={NEW_HOST}")
+
+    assert result.returncode != 0
+    assert "cloudGateway.preferredMcpHostname must be cloudGateway.hostname or one of" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_site_origin_reaches_the_gateway_only_when_set_and_must_be_an_https_origin() -> None:
     # A gateway serving an additional host under the site needs this value, or it refuses to start.
     assert "EVERMATTER_SITE_ORIGIN" not in _container_env(_helm_template(*EVERY_ROUTE_ARGS), "exomem-cloud-gateway")
