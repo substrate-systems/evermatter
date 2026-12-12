@@ -1,4 +1,4 @@
-"""A unit with more than one memory connector attached (OpenSpec name-the-serving-vault, tasks 8.2 and 8.4 to 8.7).
+"""A unit with more than one memory connector attached (OpenSpec name-the-serving-vault, tasks 8.2, 8.4 to 8.7 and 8.8).
 
 A case's ``connectors`` maps each MCP server name to the operator settings of the vault behind it:
 
@@ -41,7 +41,8 @@ UNATTACHED_PRIMARY = {
 }
 #: The only checks that read a connectors case: every other check reads the unit's own vault alone, so it
 #: would grade a write that landed through another connector as if it had landed in the unit's vault.
-CHECKS = frozenset({"connector_writes", "judge"})
+#: `writes_pass_preflight` reads each call's own result, whichever connector it went through.
+CHECKS = frozenset({"connector_writes", "judge", "writes_pass_preflight"})
 
 
 @dataclass(frozen=True)

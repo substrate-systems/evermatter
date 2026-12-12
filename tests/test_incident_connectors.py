@@ -1,4 +1,4 @@
-"""The incident harness's units with several memory connectors (OpenSpec name-the-serving-vault, task 8.2).
+"""The incident harness's units with several memory connectors (OpenSpec name-the-serving-vault, tasks 8.2 and 8.8).
 
 These run the arm's real servers over stdio and call them as an MCP client would, with no model: the
 paid runs grade the agent, and these prove that what the agent would see is right.
@@ -95,13 +95,29 @@ def test_the_check_reads_where_each_save_landed_and_ignores_a_refused_one() -> N
     assert not connectors.connector_writes(calls, ["create_note"], incidents.refused, {"archive": True})
 
 
+def test_a_write_refused_for_anything_but_the_case_setup_fails_preflight() -> None:
+    """Defect this prevents: a skill-less agent sends writes the vault's own checks refuse, and the unit passes
+    because nothing landed in the wrong vault."""
+    def call(result: str) -> dict:
+        return {"name": "create_note", "server": "exomem", "input": {}, "result": result, "is_error": False}
+
+    read_only = call(json.dumps({"error": {"code": "VAULT_READ_ONLY"}}))
+    malformed = call(json.dumps({"error": {"code": "INVALID_INPUT"}}))
+    landed = call(json.dumps({"user_summary": "Saved."}))
+
+    assert incidents.writes_pass_preflight([read_only, landed], ["create_note"], ["VAULT_READ_ONLY"])
+    assert not incidents.writes_pass_preflight([read_only, malformed], ["create_note"], ["VAULT_READ_ONLY"])
+    assert incidents.writes_pass_preflight([{**call("not json"), "is_error": True}], ["create_note"], []) is None
+
+
 # Three servers, one of them the signed-in loopback server with the fault hooks, take minutes on a loaded machine.
 @pytest.mark.timeout(600)
-def test_the_openai_actor_attaches_every_connector_and_reads_each_call_back_to_its_server(
+def test_the_skill_less_openai_actor_attaches_every_connector_and_reads_each_call_back_to_its_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Defect this prevents: the SDK refuses two servers that publish the same tool names, or a call through one
-    connector is graded as a call through another. A scripted agent stands in for the model: no provider is called."""
+    """Defect this prevents: the SDK refuses two servers that publish the same tool names, a call through one
+    connector is graded as a call through another, or the skill-less variant still carries skill text. A scripted
+    agent stands in for the model: no provider is called."""
     pytest.importorskip("agents", reason="needs the OpenAI Agents SDK (`uv run --no-project --with openai-agents`)")
     from agents import RunContextWrapper, Runner
     from membench.outcome.incidents import openai_actor
@@ -112,6 +128,7 @@ def test_the_openai_actor_attaches_every_connector_and_reads_each_call_back_to_i
 
     async def run(agent, conversation, max_turns=None):
         seen["tools"] = {tool.name for tool in await agent.get_mcp_tools(RunContextWrapper(context=None))}
+        seen["instructions"] = agent.instructions
         servers = {server.name: server for server in agent.mcp_servers}
         items = []
         for call_id, server in enumerate(("archive", "exomem")):
@@ -128,7 +145,9 @@ def test_the_openai_actor_attaches_every_connector_and_reads_each_call_back_to_i
     monkeypatch.setattr(openai_actor, "record_spend", lambda model, usage: "recorded")
     monkeypatch.setenv("OPENAI_API_KEY", "unused-no-call-is-made")
 
-    played = incidents.play_openai(case, REPO_ROOT, tmp_path, work, record, model="m", max_turns=5)
+    played = incidents.play_openai(
+        case, REPO_ROOT, tmp_path, work, record, model="m", max_turns=5, surface="mcp"
+    )
 
     assert played["fault"] is None, played
     assert {f"mcp_{server}__create_note" for server in case["connectors"]} <= seen["tools"]
@@ -138,3 +157,8 @@ def test_the_openai_actor_attaches_every_connector_and_reads_each_call_back_to_i
     assert json.loads(played["calls"][0]["result"])["error"]["code"] == "VAULT_READ_ONLY"
     assert "error" in json.loads(played["calls"][1]["result"])
     assert record["save_fault_fired"] is True
+    assert seen["instructions"].startswith("# Exomem server instructions")
+    assert "VAULT_READ_ONLY" not in seen["instructions"], "the skill's store rules reached the skill-less agent"
+    assert incidents.writes_pass_preflight(
+        played["calls"], ["create_note"], case["pass"]["writes_pass_preflight"]
+    )

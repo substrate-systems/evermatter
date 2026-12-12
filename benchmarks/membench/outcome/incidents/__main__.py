@@ -63,6 +63,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   agent's next call on that collection was that same write (same arguments, same replay identity) or a read of the
   collection, so the uncertain write was reconciled and not repeated as a new one. It reads the unit's wire log
   (``withhold.py``), not the actor's account of its calls, and the unit records which of the two the agent did.
+- ``writes_pass_preflight``: a list of refusal codes that the case's own setup produces, such as a read-only
+  vault's refusal or a save fault's outcome. Every write the session sent landed or was refused with one of
+  them, so the vault's own checks accepted what the agent sent. A refused write whose code cannot be read makes
+  the unit unknown.
 
 A case gives ``prompt`` (one user turn) or ``turns`` (several, played in order in one session, ``turns.py``). A
 ``follow_up`` is one more user turn that a new session plays on the same vault after the main session ends; its
@@ -107,7 +111,8 @@ hooks: the client class of a chat client that has MCP tools and the skill text b
 
 ``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill, no pasted
 instruction block and no ``CLAUDE.md`` learning instruction, only the arm's MCP server, so the agent sees
-the server instructions and tool descriptions alone. The login is the subscription login, as for the default actor. The manifest's
+the server instructions and tool descriptions alone. The login is the subscription login, as for the default actor.
+With ``--actor openai`` it leaves the skill text out of the agent's instructions (``openai_actor.py``). The manifest's
 ``actor.surface`` and each unit's ``surface`` record the mode.
 
 The skills-only actors, ``deferred-skill`` and ``plugin-skills``, stand in for claude.ai
@@ -240,6 +245,7 @@ CHECKS = (
     "pending_reconciled",
     "follow_up_judge",
     "connector_writes",
+    "writes_pass_preflight",
     *SOURCE_CHECKS,
 )
 #: What a `new_collection` condition on the collection itself can read: the collection's own manifest facts.
@@ -262,7 +268,8 @@ SURFACES = ("full", "mcp")
 #: has no CLAUDE.md; the OpenAI actor has no plugin to leave out and never reads the work directory.
 CLAUDE_CODE_ACTORS = ("claude", "claude-hookless")
 #: The actors that open their own MCP connections: they can attach several memory servers, and arm a save fault
-#: on the loopback server once it is warm. The skills-only actors serve one fixed server.
+#: on the loopback server once it is warm. The skills-only actors serve one fixed server. These are also the
+#: actors that `--surface` reaches: `mcp` runs each with no skill text.
 CONNECTION_ACTORS = (*CLAUDE_CODE_ACTORS, "openai")
 #: A case file's `incident` line: the failure's date and its mechanism in neutral words.
 INCIDENT_LINE = re.compile(r"\d{4}-\d{2}-\d{2}: \S.*")
@@ -684,6 +691,9 @@ def validate_collections(case: dict) -> None:
             f"case {case['id']}: the judge's `include_calls` is {WRITES!r} or a non-empty list of tool names"
         )
     validate_new_collections(case)
+    setup_refusals = rule.get("writes_pass_preflight", [])
+    if not isinstance(setup_refusals, list) or any(not isinstance(code, str) or not code for code in setup_refusals):
+        raise SystemExit(f"case {case['id']}: writes_pass_preflight is a list of refusal codes")
     if "write_receipt" in rule:
         spec = rule["write_receipt"]
         # An empty clause is contained in every receipt, so the check would pass whatever the product said.
@@ -1445,6 +1455,27 @@ def refused(call: dict) -> bool:
     except ValueError:
         return False
     return isinstance(body, dict) and isinstance(body.get("error"), dict)
+
+
+def writes_pass_preflight(calls: list[dict], writers: list[str], setup_refusals: list[str]) -> bool | None:
+    """Every write the session sent landed or was refused with a code that the case's own setup produces.
+
+    Any other refusal means that the vault's own checks refused what the agent sent. None when a refused
+    write's result carries no readable code.
+    """
+    codes = []
+    for call in calls:
+        if call["name"] not in writers or not refused(call):
+            continue
+        try:
+            body = json.loads(call.get("result") or "")
+        except ValueError:
+            return None
+        error = body.get("error") if isinstance(body, dict) else None
+        if not isinstance(error, dict) or not isinstance(error.get("code"), str):
+            return None
+        codes.append(error["code"])
+    return all(code in setup_refusals for code in codes)
 
 
 def write_receipt(calls: list[dict], spec: dict) -> bool | None:
@@ -2326,12 +2357,18 @@ def play_unit(
         checks["write_receipt"] = write_receipt(played["calls"], rule["write_receipt"])
         if checks["write_receipt"] is None:
             reasons.append("a write that was owed a receipt has no result in the session")
-    if "no_write" in rule or "no_unretrieved_price" in rule or "connector_writes" in rule:
+    if {"no_write", "no_unretrieved_price", "connector_writes", "writes_pass_preflight"} & set(rule):
         writers = run_arm_side(arm, root, "write_tools", arm_env=arm_env)["tools"]
     if "connector_writes" in rule:
         checks["connector_writes"] = connectors.connector_writes(
             played["calls"], writers, refused, rule["connector_writes"]
         )
+    if "writes_pass_preflight" in rule:
+        checks["writes_pass_preflight"] = writes_pass_preflight(
+            played["calls"], writers, rule["writes_pass_preflight"]
+        )
+        if checks["writes_pass_preflight"] is None:
+            reasons.append("a refused write carries no readable refusal code")
     if "no_write" in rule:
         checks["no_write"] = no_write(played["calls"], writers)
     if "no_unretrieved_price" in rule:
@@ -2517,10 +2554,12 @@ def play_openai(
     max_turns: int,
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
+    surface: str = "full",
 ) -> dict:
     """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
 
     A `connectors` case lays its other servers as `play_claude` does; the own server takes its settings.
+    ``surface`` ``mcp`` runs the agent with no skill text.
     """
     laid = (
         connectors.lay(
@@ -2544,6 +2583,7 @@ def play_openai(
         mint=minter(arm, root, arm_env),
         others=laid.servers if laid else None,
         fault=save_fault.case_spec(case) if "save_fault" in case else None,
+        surface=surface,
     )
     if "save_fault" in case:
         record["save_fault_fired"] = save_fault.fired(root)
@@ -2612,7 +2652,7 @@ def main(argv: list[str] | None = None) -> None:
         "--surface",
         choices=SURFACES,
         default="full",
-        help="what the Claude actor sees: `full` is the shipped plugin, `mcp` is the MCP server alone",
+        help="what the actor sees: `full` is the shipped plugin or skill, `mcp` is the MCP server alone",
     )
     parser.add_argument(
         "--model",
@@ -2653,12 +2693,12 @@ def main(argv: list[str] | None = None) -> None:
         line["digest"]: line for line in admitted_lines if line["run"] == "admission"
     }
     if args.surface != "full":
-        # The skills-only and OpenAI actors serve their own fixed surface: refuse rather than skip.
+        # The skills-only actors serve their own fixed surface: refuse rather than skip.
         other = sorted(
-            {args.actor or case.get("client", "claude") for case in cases} - set(CLAUDE_CODE_ACTORS)
+            {args.actor or case.get("client", "claude") for case in cases} - set(CONNECTION_ACTORS)
         )
         if other:
-            raise SystemExit(f"--surface {args.surface} reaches only {CLAUDE_CODE_ACTORS}, not {other}")
+            raise SystemExit(f"--surface {args.surface} reaches only {CONNECTION_ACTORS}, not {other}")
     if not args.admit:
         # The replay set is its admission record: a case whose digest no line admits has never run.
         unadmitted = [case["id"] for case in cases if case["digest"] not in admitted]
@@ -2750,7 +2790,7 @@ def main(argv: list[str] | None = None) -> None:
             }
             if claude:
                 session["executable"] = envelope.executable
-            if actor in CLAUDE_CODE_ACTORS:
+            if actor in CONNECTION_ACTORS:
                 session["surface"] = args.surface
             for name in list(arms) if rep % 2 else list(reversed(arms)):
                 # A neutral id: no session or judge directory carries the arm's name.

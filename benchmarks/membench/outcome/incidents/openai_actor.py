@@ -9,6 +9,9 @@ the Claude actor's is (``server.loopback_mcp``: the product's sign-in, one verif
 connects with the SDK's streamable-HTTP client, as a chat client does; only that session can hand a file's bytes
 to Exomem. Any other case runs the arm's own stdio server.
 
+With ``surface`` ``mcp`` the agent gets no skill text: its instructions are the arm's server instructions alone,
+and bootstrap is a tool it may call. It stands in for a client that installed no skill.
+
 A ``connectors`` case attaches every other memory server beside the unit's own (``connectors.py``). Two Evermatter
 servers publish the same tool names, and the SDK refuses such a pair unless the agent names each tool with its
 server. So the agent turns that on, and each call is read back to its server and its bare tool name.
@@ -321,6 +324,7 @@ def play(
     mint: Callable[[dict], str] | None = None,
     others: Mapping[str, dict] | None = None,
     fault: dict | None = None,
+    surface: str = "full",
 ) -> dict:
     """Run the case's session on the seeded vault; returns it as ``__main__.play_claude`` documents.
 
@@ -336,15 +340,15 @@ def play(
     arms them once the main session's server is warm, so the warm-up's own calls never take the fault.
 
     The skill files are read at run time from the arm that is run, and ``server_instructions`` come from its
-    own server, so neither can drift from what the arm's users have.
+    own server, so neither can drift from what the arm's users have. ``surface`` ``mcp`` leaves the skill out.
     """
     # The repository's own skill reader, so this actor and the import-guidance suites show the same text.
     from import_guidance.runner import skill_text
     from import_guidance.scripted_replies import REPLAY_SUITE
 
-    instructions = (
-        f"{skill_text(arm, REPLAY_SUITE)}\n\n# Exomem server instructions\n\n{server_instructions}"
-    )
+    served = f"# Exomem server instructions\n\n{server_instructions}"
+    instructions = served if surface == "mcp" else f"{skill_text(arm, REPLAY_SUITE)}\n\n{served}"
+    record["surface"] = surface
     record["instructions_chars"] = len(instructions)
     http = case.get("transport", "stdio") == "http"
     record["transport"] = "http" if http else "stdio"
