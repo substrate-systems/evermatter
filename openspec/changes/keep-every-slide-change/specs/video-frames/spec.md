@@ -2,7 +2,7 @@
 
 ### Requirement: A Windowed Video Read Returns The Spoken Lines
 
-Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed transcript lines of the video's page that fall in the window. It SHALL return at most 2,000 characters and SHALL mark a cut. It SHALL return lines only when the reader's release of that page is full, without the spans that release withholds. It SHALL state when the page has no timed transcript. It SHALL write nothing to the vault.
+Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed transcript lines of the video's page that fall in the window, up to 2,000 characters, and SHALL mark a cut. It SHALL return lines only when the reader's release of that page is full, without the spans that release withholds. To such a reader it SHALL state why no line is returned: an untimed transcript, unfinished processing, or no transcript. It SHALL write nothing to the vault.
 
 #### Scenario: An agent sees the slide and reads what was said
 
@@ -13,12 +13,17 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 #### Scenario: A reader below full release gets frames only
 
 - **WHEN** a reader may view a video's frames but the release of the video's page is below full
-- **THEN** the answer holds the frames, no spoken line and no reason
+- **THEN** the answer holds the frames, no spoken line and no state, whether or not the page holds a transcript
 
 #### Scenario: A transcript without times names its state
 
 - **WHEN** a reader with full release reads a window of a video whose transcript has no timed lines
 - **THEN** the answer holds the frames and states that the transcript is untimed
+
+#### Scenario: Unfinished processing is not reported as silence
+
+- **WHEN** a reader with full release reads a window of a video whose processing is still pending
+- **THEN** the answer holds the frames and states that processing is pending, not that the video has no transcript
 
 #### Scenario: A long window is cut
 
@@ -37,16 +42,21 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 
 ### Requirement: A Video Hit Opens At Its Moment
 
-When a video hit carries a matched time, its next action's `read_media` call SHALL hold a window of 15 seconds each side of that time. The window SHALL start no earlier than 0, and the call SHALL ask for at most 4 frames. The matched time SHALL be `scene_match_at`, else `clip_match_at`, else `transcript_match_at`. A hit without a matched time SHALL keep the call without a window.
+When a video hit carries a matched time, its next action's `read_media` call SHALL hold a window of 15 seconds each side of that time, starting no earlier than 0, and SHALL ask for at most 4 frames. The matched time SHALL be `transcript_match_at`, else `clip_match_at`, else `scene_match_at`. A hit without a matched time SHALL keep the call without a window. The move's text SHALL tell the agent to window another video hit the same way.
 
-#### Scenario: An agent sees the matched slide
+#### Scenario: An agent hears the matched words
 
-- **WHEN** a search returns a video hit with `scene_match_at` 12:30
+- **WHEN** a search returns a video hit with `transcript_match_at` 12:30 and `scene_match_at` 13:10, the nearest stored frame
 - **THEN** the next action calls `read_media` for that video with `start_sec` 735, `end_sec` 765 and `max_frames` 4
+
+#### Scenario: A frame match opens at its frame
+
+- **WHEN** a video hit carries `scene_match_at` 12:30 and no other matched time
+- **THEN** the next action's window runs from `start_sec` 735 to `end_sec` 765
 
 #### Scenario: A match in the first seconds starts at zero
 
-- **WHEN** a video hit carries `clip_match_at` 0:05 and no `scene_match_at`
+- **WHEN** a video hit carries `clip_match_at` 0:05 and no `transcript_match_at`
 - **THEN** the next action's window runs from `start_sec` 0 to `end_sec` 20
 
 #### Scenario: A hit without a matched time keeps the plain call

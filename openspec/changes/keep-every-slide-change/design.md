@@ -2,16 +2,21 @@
 
 **What exists (`video-scene-frames`, behind `EVERMATTER_VIDEO_SCENE_FRAMES`):**
 - **Detection.** `embeddings.embed_video_scenes` runs in the media worker's picture-search step (`media_worker._run_clip`):
-  1. `_iter_iframe_metrics` decodes I-frames at 64×64 grayscale, thinned to one per `max(2, duration/900)` seconds.
+  1. `_iter_iframe_metrics` decodes I-frames only, at 64×64 grayscale, thinned to one per `max(2, duration/900)` seconds. Detection sees no other frame, so a slide change between two I-frames shows at the next I-frame.
   2. `detect_scenes` cuts a boundary when the average-hash distance exceeds 10 of 64 bits or the histogram distance exceeds 0.35. Boundaries closer than 4 s merge. Above the keyframe cap, the weakest boundaries merge first.
   3. `_decode_frames_at` decodes one full-size frame per scene. The worker holds every decoded frame through the picture-search encode, the face scan (when faces are on) and the JPEG encode.
 - **Keyframe cap.** `MAX_VIDEO_KEYFRAMES` is 40. `EVERMATTER_MAX_VIDEO_KEYFRAMES` overrides it for both samplers, with no bound on the commit hold.
-- **Frames.** Each frame is `<video>.frames/scene-NNN-t<ms>ms.jpg` with a page that holds `parent_media` and `frame_ts`. The name follows from the scene's index and time. The image path OCRs the page. A frame has no picture-search row of its own: the video owns one vector per scene, at the frame's time.
-- **Commit hold.** The frame set commits in one batch under the vault boundary. `keep-derivation-out-of-media-holds` measured that hold growing faster than the frame count. It names a linear recheck schedule as a separate follow-up. That follow-up has no change yet.
-- **Replacement.** On a vault that is not exact-v4, `commit_scene_frames` clears the stored set and then writes the new set, in one hold. On an exact-v4 vault it refuses ("requires a removal successor"). `backfill-media` skips a video with frames (`_scenes_done`). The `reprocess` operation re-extracts the transcript only.
-- **Search.** `find_candidates.collapse_frame_children` maps each frame candidate onto its video before fusion, in every lane. The hit carries `scene_frame` and `scene_match_at`. A speech match or a picture match attaches the nearest stored frame (`find.py`).
-- **Next action.** A video hit gets `read_media(media="video", path=…)` with no window (`read_next_action._viewable`). `read_media` accepts `start_sec` and `end_sec`, and returns frames with their times. It returns no transcript text.
+- **Frames.** Each frame is `<video>.frames/scene-NNN-t<ms>ms.jpg` with a page that holds `parent_media`, `frame_ts` and the video's content hash (`governance_parent_sha256`). The name holds the scene's index and time. Code reads only the time back (`parse_frame_ts`). The image path OCRs the page. The video owns one picture vector per scene, at the frame's time.
+- **Commit hold.** The frame set commits in one batch under the vault boundary. `keep-derivation-out-of-media-holds` measured that hold growing faster than the frame count. It names a linear recheck schedule as a separate follow-up, which has no change yet.
+- **Replacement.** On a vault that is not exact-v4, `commit_scene_frames` clears the stored set and then writes the new set, in one hold.
+  - `clear_scene_frames` unlinks the files. Nothing goes to the trash.
+  - A batch failure after the clear soft-fails to an empty result, so the video keeps no frames.
+  - On an exact-v4 vault the commit refuses ("requires a removal successor").
+- **Backfill.** `backfill-media` skips a video with any stored frame (`_scenes_done`). The `reprocess` operation re-extracts the transcript only.
+- **Search.** `find_candidates.collapse_frame_children` maps each frame candidate onto its video before fusion, in every lane. The hit carries `scene_frame` and `scene_match_at`. A speech match or a picture match attaches the nearest stored frame (`scene_frames.nearest_frame`). Its `scene_match_at` then names that frame's time, not the match's.
+- **Next action.** `read_next_action._media_view_move` gives the first viewable hit `read_media(media="video", path=…)` with no window. Its `say` tells the agent to call another hit by its `media_file`. `read_media` accepts `start_sec` and `end_sec`, and returns frames with their times. It returns no transcript text.
 - **Settings.** `mode.int_setting` reads `EVERMATTER_<NAME>`, then the install's configuration file, then the default. `EVERMATTER_VIDEO_SCENE_THRESHOLD` and `EVERMATTER_VIDEO_SCENE_MIN_SECS` are environment-only. The histogram threshold is a constant.
+- **Cloud.** A Cloud cell makes no scene frames. `cloud-video-frame-reads` keeps persistent scene-frame generation off, and the settings an operator may pass to a cell (`cellctl` `MODEL_ENV_KEYS`) hold no scene setting.
 
 **Serving paths.** The code selects one of three paths for a vault:
 - **Exact-v4 catalog.** `projection_runtime.load_active_projection_runtime` serves search from the governed catalog when all of these hold:
@@ -29,19 +34,18 @@ Three facts follow for an exact-v4 vault:
 
 **What each path gets from this change:**
 
-| Part | File mode | Store mode | Exact-v4 |
-|---|---|---|---|
-| Windowed next action (D1) | yes | yes | yes |
-| Spoken lines (D2) | yes | yes | yes, through the same release gate, with one exact-v4 test |
-| Settings (D3) | yes | yes | yes |
-| Budget above 40 (D4) | yes | yes | no: the catalog's capacity is 40 |
-| Re-detection (D5) | yes | yes | refused: it needs a removal successor |
+| Part | File mode | Store mode | Exact-v4 | Cloud cell |
+|---|---|---|---|---|
+| Windowed next action (D1) | yes | yes | yes | yes, where the cell serves video reads |
+| Spoken lines (D2) | yes | yes | yes, through the same release gate | no: its read keeps its own contract |
+| Settings (D3) | yes | yes | yes | no effect: no scene frames |
+| Budget above 40 (D4) | yes | yes | no: the catalog's capacity is 40 | no effect |
+| Bounded frame batches (D5) | yes | yes | no: one batch, as today | no effect |
+| Re-detection (D6) | yes | yes | refused: it needs a removal successor | no effect |
 
-A Cloud cell's video read keeps its own contract (`cloud-video-frame-reads`) and returns frames only.
+**Capabilities.** `video-frames` owns the `read_media` video read, so D1 and D2 change that capability. D3 to D6 change `video-scene-frames`.
 
-**Capabilities.** `video-frames` owns the `read_media` video read, so D1 and D2 change that capability. D3 to D5 change `video-scene-frames`.
-
-**Load target:** 20,000 pages and 100,000 visual rows (`add-face-search` design). **Latency bars** (`src/evermatter/request_latency_contract.json`): `governed-hybrid` 200 ms p95, `governed-stage-clip` 10 ms p95, `governed-stage-hydration` 8 ms p95.
+**Load target:** 20,000 pages and 100,000 visual rows (`add-face-search` design). **Latency bars** (`src/evermatter/request_latency_contract.json`): `governed-hybrid` 200 ms p95 is established. The `governed-stage-clip` and `governed-stage-hydration` rows are diagnostic.
 
 **Sources consulted, by problem:**
 - What an agent needs in front of it: Anthropic, "Effective context engineering for AI agents" (2025).
@@ -53,39 +57,47 @@ A Cloud cell's video read keeps its own contract (`cloud-video-frame-reads`) and
 **Goals:**
 - An agent that finds a moment sees its frames and reads its speech in one call.
 - An install tunes detection in its configuration file.
-- A long presentation keeps one frame per slide change, up to a ceiling that does not block saves.
-- The owner can re-detect a stored video.
+- A long presentation keeps one frame per slide change, up to a ceiling, and no frame commit holds the vault longer than today's.
+- The owner can re-detect a stored video without losing a frame page that anything links to.
 
 **Non-goals:**
 - Default-on, a new detector or a new decoding dependency.
 - Text copied into vault pages, or slide text joined into the index.
-- Per-tenant, per-collection or per-kind tuning.
+- Scene frames in a Cloud cell.
 - Frame-set replacement and a budget above 40 on an exact-v4 vault.
 
 ## Decisions
 
-### Ships first
+### Ships first: needs no gate
 
 **D1. A video hit opens at its moment.**
 - When a video hit carries a matched time, its next action's `read_media` call adds a window. The window runs 15 s on each side of that time, with `max_frames` 4.
-- The matched time is `scene_match_at`, else `clip_match_at`, else `transcript_match_at`. The first is the time of the stored frame that the hit names, so the window shows that slide.
+- The matched time is `transcript_match_at`, else `clip_match_at`, else `scene_match_at`.
+  - The first two always name the match's own time.
+  - `scene_match_at` names the match's own time only on a frame match. On a speech or picture match it names the nearest stored frame, which can lie half a scene away.
+  - Speech comes first, so D2's lines hold the matched words. A hit that matched a frame and speech centers on the speech. Its `scene_frame` still names the matched frame.
 - `start_sec` is never below 0. The server already clamps `end_sec` to the video's length.
 - The move reads the time with the inverse of `find_types._format_timestamp`, kept beside it. The hit gains no field.
 - The move keeps the video kind of `read_media`. A Cloud cell does not serve the image kind.
+- Only the first viewable hit gets the call. Its `say` tells the agent to give another video hit the same window around that hit's matched time. The text stays within its 240-character bound with every surface's tool names.
 - A hit without a matched time keeps today's call. A video of unknown length refuses a windowed read and names the retry without a window, as today.
 - The move applies to every video hit with a matched time, with scene frames on or off.
 
 **D2. A windowed video read returns the spoken lines.**
 - A `read_media` video read with `start_sec` or `end_sec` adds `spoken` to its metadata block. `spoken` holds the timed transcript lines of the video's page in the window, each with its time and speaker.
-- **Selection.** The read takes the lines whose time falls in the window, and the line in progress at the window's start. It returns at most 2,000 characters, and `spoken_truncated` marks a cut.
+- **Selection.** The read takes the lines whose time falls in the window, and the line in progress at the window's start. It returns at most 2,000 characters, and `spoken_truncated` marks a cut. Selection by time is new code: `_window_extracted_text` windows by character offset.
 - **Source.** The read takes the stored extracted text of the video's own page, with its part pages (`extraction_parts`). It uses the page reader that `read_memory` uses, so it works in file mode and in store mode. It reads no frame page.
 - **Release.** The read returns lines only when `egress.release_level_for` gives the reader full release of that page.
   - It removes the spans that `egress.carrier_spans_for_caller` withholds, and it records the release as a page read does.
   - An excerpt-level reader gets no lines. That level serves 600 characters from the page's start (`egress.page_text_bound`), and a time window would exceed it.
-  - `_window_extracted_text` already windows only a page released in full.
-- **States.** A window without speech returns `spoken: []`. A transcript without timed lines returns `spoken_unavailable: "untimed"`, and a page without a transcript returns `"no_transcript"`. A reader below full release gets neither field, so a withheld page reads as a missing one.
+- **States, for a reader with full release:**
+  - a window without speech returns `spoken: []`;
+  - a transcript without timed lines returns `spoken_unavailable: "untimed"`;
+  - a page whose processing has not completed returns its processing state, as `media_store.processing_status` reads it, such as `pending` or `failed`;
+  - a page whose processing completed without a transcript returns `"no_transcript"`.
+- A reader below full release gets neither field, whatever the page holds. The answer then does not show whether a transcript exists.
 - **Why here.** The read concerns one item: the video and its page. It needs no rule about a frame page that inherits its video's release.
-- **Cost.** The read adds one page read and a line scan to a call that already decodes video. The build measures the call before and after.
+- **Cost.** The read adds a page read, one read per part page it needs, and a line scan. Task 2.5 measures the call before and after. Until then the cost is unmeasured.
 - **Cloud.** A Cloud cell's video read is unchanged. Its frame read has its own release contract, and speech in a Cloud cell has its own change.
 - A read without a window is unchanged. The read writes nothing to the vault.
 
@@ -94,48 +106,61 @@ A Cloud cell's video read keeps its own contract (`cloud-video-frame-reads`) and
 - Each is read as `EVERMATTER_<NAME>`, then from the install's configuration file (`mode.read_config`), then from its default. A float reader sits beside `mode.int_setting`.
 - The two existing environment names keep working, because they already have this form.
 - A value that does not parse, or that is outside its valid range, reads as the default.
-- A changed setting applies to videos processed after the change. A stored video changes only through D5.
-- A Cloud cell's operator sets the values in the cell's environment. No tenant sets them.
+- A changed setting applies to videos processed after the change. A stored video changes only through D6.
+- One value holds for the whole install. Whether an owner needs values per source or per collection is an open question.
 
-### Ships after the linear frame commit
+### Ships when the gate passes
+
+The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they ship first.
 
 **D4. The scene budget follows the video's length.**
 - Scene budget = min(ceiling, max(keyframe cap, minutes × `video_scene_frames_per_minute`)), rounded up.
 - `video_scene_frames_per_minute` defaults to 2. `video_scene_max_frames`, the ceiling, defaults to the keyframe cap. So a default install keeps today's budget.
 - The budget never drops below today's. At the default density, a video of 20 minutes or less keeps the keyframe cap.
 - **Limit.** The ceiling's valid range is any positive whole number, and a ceiling above the built-in frame limit reads as the limit.
-  - The gate (D6) sets the limit to the largest candidate of 80, 120, 160 and 240 that passes.
+  - The gate sets the limit to the largest candidate of 80, 120, 160 and 240 that passes.
   - If no candidate passes, the limit is the keyframe cap, and this decision changes nothing.
-- **Why a limit.** A frame commit holds the vault boundary, and a foreground save waits for it. A foreground save that waits too long behind a background hold is refused (`keep-derivation-out-of-media-holds`). The limit costs an owner the frames above it. Without it, a high ceiling shows up as failed saves in other tools.
-- **Why the gate decides.** A linear commit still grows with the frame count.
-  - That design's measurements show file syncs and write admissions that grow linearly even after the recheck fix.
-  - Scaled to 240 frames, those linear costs alone approach its 40-frame hold, so a limit of 240 is unlikely to pass. A limit above the passing candidate needs frame commits in bounded batches, which are out of scope.
+- **Why a limit.** Each frame adds a page, an OCR run and a picture-search encode, and a face scan when faces are on. Each video hit's hydration lists the video's frames folder (`nearest_frame`), so it grows with the frames per video. The limit bounds these costs per video.
 - **Exact-v4.** On a vault with a schema v4 governance store, the budget never exceeds `MAX_PROJECTED_CLIP_SAMPLES_PER_VARIANT`. Above it the catalog refuses the video's picture samples.
-- **Memory.** The worker decodes representative frames in batches of 8. Each batch passes the picture-search encode, the face scan and the JPEG encode, and then the worker releases it. `prepare_scene_frames` takes the encoded JPEGs. Only JPEG bytes and vectors grow with the frame count.
 - The uniform sampler, its cap and the candidate thinning are unchanged. Up to one hour, the thinning stays at or below the minimum scene length.
 
-**D5. Owner re-detection.**
+**D5. Frames commit in bounded batches.**
+- Outside an exact-v4 vault, the worker commits a video's frames in batches of at most 40, today's default keyframe cap. Each batch takes its own hold of the vault boundary. A foreground save then waits behind at most one batch.
+- A replacement still clears the stored set inside the first batch's hold.
+- An exact-v4 vault commits one batch. Its budget stays at 40, and its catalog binds the video's picture samples to the whole set in one successor.
+- **Why batches, not the linear follow-up.** `keep-derivation-out-of-media-holds` set batches aside because they give up the one rollback set of an exact-v4 catalog successor. That reason does not hold outside exact-v4. Batches also bound today's `EVERMATTER_MAX_VIDEO_KEYFRAMES` override.
+- **Completeness.** A failed batch or a stop between batches leaves a partial set.
+  - A video counts as done only when each of its picture-vector times (`ClipIndex.frame_timestamps`) has a stored frame. `backfill-media` (`_scenes_done`) then processes a partial set again.
+  - In process mode, an interrupted job returns to the queue (`MediaJobStore.recover_interrupted`).
+  - A frame that a moved page's claim skips (`drop_reserved`) leaves its time without a frame. Each `backfill-media` run then processes that video again.
+- **Decoding.** The worker decodes representative frames in batches of 8. Each batch passes the picture-search encode, the face scan and the JPEG encode, and then the worker releases it. `prepare_scene_frames` takes the encoded JPEGs. Only JPEG bytes and vectors grow with the frame count.
+
+**D6. Owner re-detection.**
 - The media command gains the operation `redetect-scenes` for 1 to 32 named videos. It is a `change_media` mutation, authorised as `reprocess` is. Every surface that serves the media command serves it, in file mode and in store mode.
 - The operation refuses, with the reason, when scene frames or the picture-search step are off.
 - The operation queues one media job per video and returns the job ids. The `status` operation reports each job.
+- A stored frame matches a detected scene when its time equals the scene's frame time. The job compares times, not names, because a name holds the scene's index and one new early slide shifts every later index.
 - The job runs these steps:
-  1. Run the metrics pass and `detect_scenes` with the current settings. Hold no boundary.
-  2. Derive the frame names of the detected scenes and compare them with the stored names.
-  3. If the names match, write nothing and report `unchanged`.
-  4. Otherwise run the picture-search step with the detected scenes, as a new upload does. The step replaces the video's picture vectors. It then clears the stored frame set and commits the new set in one hold. It queues OCR for each new frame and the re-embed of the video's page.
-  5. Report the frame count before and after, and name each removed frame page that another page links or that carries owner edits.
-- **Same names.** The step clears the stored set before it writes the new files, so a name in both sets does not collide. Step 3 covers the case where every name matches.
-- **Crash.** In the default process mode the job is durable, and an interrupted job returns to the queue (`MediaJobStore.recover_interrupted`). Its next run finds no stored set, or a different one, and writes the new set. In inline mode the queue is in memory, so the owner runs the operation again.
-- **Busy boundary.** A job that cannot take the vault boundary retries later. It does not report done while the stored set is the old one.
-- **Hold.** The replacement hold is the clear plus the commit, and the gate measures it at each candidate limit. If only the clear makes it fail, the clear moves to its own hold before the commit.
+  1. Run the metrics pass and `detect_scenes` with the current settings and budget. Hold no boundary.
+  2. If any stored frame names other bytes of the video (`governance_parent_sha256`), write nothing and report `video_changed`. Re-processing the changed video replaces its frames, as today.
+  3. If the stored times equal the detected times, write nothing and report `unchanged`.
+  4. Run the picture-search step with the detected scenes, as a new upload does. It replaces the video's picture vectors, and the job commits the frames itself.
+  5. Commit a frame for each detected time that no stored frame has, in D5's batches. Queue OCR for each new frame.
+  6. After every new frame commits, move each unmatched stored frame and its page to the vault trash, at most 40 per hold. Skip a frame that another page links to.
+  7. Queue the re-embed of the video's page. Report the frames kept, added and trashed, and name each linked frame it skipped.
+- **Names.** A kept frame keeps its name and its page, with any owner edits. A new frame takes its scene's index in the new detection. Its time differs from every stored time, so its name is new. A folder listing by name may then leave time order, and code orders frames by time.
+- **Trash.** The job uses the trash that `delete_file` uses, with its recovery record, so the owner can restore a frame. `delete_file` refuses Evidence trees as append-only. A frame is derived from its video, and today's re-processing already removes frames, so the job does not stop there.
+- **Failure.** Step 6 runs only after every batch of step 5 commits. A failed batch removes no stored frame. The job reports the failure and does not report done.
+- **Crash.** In process mode, an interrupted job returns to the queue. Its next run keeps the frames it added, adds the rest and then trashes the unmatched ones. In inline mode the queue is in memory, so the owner runs the operation again. No stop removes a frame before every detected time has one.
+- **Busy boundary.** A job that cannot take the vault boundary retries later. It does not report done while an unmatched frame remains.
 - **Exact-v4.** The operation refuses an exact-v4 vault before it queues a job, with the reason.
-  - Replacement there needs one successor that binds the page removals, the graph deletion and the new set.
-  - `prepare_planned_markdown_batch` passes no removals, and one batch cannot remove and create the same path.
+  - `prepare_scene_frames` requires the picture samples to match the frames it writes, so an added subset cannot publish.
+  - Removal needs one successor that binds the page removals, the graph deletion and the new set. `prepare_planned_markdown_batch` passes no removals.
   - Re-detection on exact-v4 gets its own change when a certified profile runs the picture-search step.
-- **No dry run.** Step 3 makes a repeat free, and step 5 reports the effect. The baseline (D6) reports the frame counts that each candidate limit gives.
-- `backfill-media` is unchanged. It fills a video without frames and skips the rest.
+- **No preview.** An unchanged video gets no write, a linked frame stays, and a removed frame waits in the trash. A preview would decode each video twice for no further protection.
+- `backfill-media` keeps its role: it fills a video whose frame set is incomplete and skips the rest.
 
-**D6. Proving sets, key and gate.**
+**D7. Proving sets, key and gate.**
 - **Sets** (private, outside the repository):
   - long slide presentations, split before any run into a tuning part and a held-out part;
   - ordinary video: phone clips, talking heads, screen recordings with motion.
@@ -146,23 +171,24 @@ A Cloud cell's video read keeps its own contract (`cloud-video-frame-reads`) and
   - A whole video would hold up to 3,600 frames per hour at one per second, and the removal of repeated frames has no proven bound.
   - The lane runs on the subscription, with no metered spend. The key is fixed before any run.
 - **Measures per video, inside the keyed windows:**
+  - I-frame candidates per minute, and the keyed changes that no candidate reaches;
   - slide-change recall at ceilings of 40, 80, 120, 160 and 240, from detection alone;
-  - precision: kept frames that match no keyed change, and duplicates of one slide;
-  - frames per minute on the ordinary set.
+  - precision: kept frames that match no keyed change, and duplicates of one slide.
 - **Measures per run:**
-  - the frame-commit hold and the replacement hold at each candidate limit, interleaved with the 40-frame commit on the same instrument;
+  - the longest boundary hold that a frame commit or a re-detection takes, at each candidate limit;
   - peak worker memory;
-  - worker CPU per video hour: detection, picture-search encode, OCR, page indexing, and face scans when faces are on.
+  - worker CPU per video hour: detection, picture-search encode, OCR, page indexing, and face scans when faces are on;
+  - frames per minute on the ordinary set.
 - **Search cases.** An evaluator lane keys questions from slide text, from speech and from both, with a non-video control set. Each case-by-case difference is reported with its interval.
 - **Baseline.** Task group 1 runs every measure on the current code. It also records each "both" question that misses where its slide form and its speech form hit.
 - **Gate for a candidate limit.** One run on the held-out part decides. All of these must hold:
   - recall at the candidate exceeds recall at 40, with the interval's lower bound above zero;
   - precision does not fall by more than 0.05;
-  - the ordinary set's frames per minute do not exceed those of the 40-frame arm;
-  - the commit hold and the replacement hold at the candidate are no longer than the baseline's 40-frame commit hold;
+  - the longest hold at the candidate is at most the 40-frame commit hold. Both are medians of 5 interleaved runs on the same instrument;
   - peak worker memory stays at or below the baseline's at 40 frames;
   - no search case, the control set included, regresses without a matching gain;
-  - the latency proof under Scale passes at the candidate.
+  - `governed-hybrid` passes at the candidate under Scale's latency proof.
+- The ordinary set's frames per minute and the CPU per video hour are reported, not gated. The budget formula already bounds frames per minute, and the user note states the cost.
 
 **Withdrawn decisions.**
 - **Slide text joined into the video's segment chunks.** Reasons:
@@ -173,29 +199,30 @@ A Cloud cell's video read keeps its own contract (`cloud-video-frame-reads`) and
 - **Spoken lines on a frame page read.** D2 serves the lines from the video's own page under that page's release. A frame read needs the video's release decided for a reader of another item.
 
 **Scale.**
-- Each frame is one page in full text, embeddings, the lexical catalogue and admission, and one visual row. A long video adds at most the ceiling of each.
-- **Assumption:** frame pages take at most half of the page target, which is 10,000 pages. That is 125 long videos at a limit of 80, and 41 at 240.
-- **Latency proof.** The build runs these bars before and after, on a generated vault at the load target with 10,000 frame pages at the candidate limit:
-  - `governed-hybrid`;
-  - `governed-stage-clip`, with the videos' visual rows;
-  - `governed-stage-hydration`, on a result page of video hits. `scene_frames.nearest_frame` lists a video's frames folder for each such hit, so this cost grows with the limit.
+- Each frame is one page in full text, embeddings, the lexical catalogue and admission, and one visual row. A long video adds at most the limit of each.
+- **Frame pages count against the page target like any page.** Nothing caps them across the vault. At the default density, each video hour of slides adds up to 120 pages within the ceiling, so 100 hours can add 12,000. An install that raises the ceiling accepts that cost, and the user note states it.
+- **Latency proof.** The build runs these before and after, on a generated vault at the load target where half the pages are frame pages at the candidate limit:
+  - `governed-hybrid`, which gates;
+  - `governed-stage-clip`, with the videos' visual rows, reported as a diagnostic;
+  - `governed-stage-hydration`, on a result page of video hits, reported as a diagnostic. `nearest_frame` lists a video's frames folder for each such hit, so this cost grows with the limit.
 - **Candidate pools.** The lexical lanes fetch three times the candidate depth before `collapse_frame_children` runs. Many frames of one video can take those places. The control set measures the effect.
 - **Face scans** grow with the frame count when faces are on. The limit bounds them, and task 5.4 adds the cost to `add-face-search`'s estimate.
 
 ## Risks / Trade-offs
 
-- **The linear frame commit has no change yet.** Group 4 cannot start before it merges. Mitigation: groups 1 to 3 ship alone and help at today's cap.
-- **The gate may admit a low limit, or none.** Mitigation: the baseline reports recall at each ceiling. The owner then sees what bounded batches would buy before anyone builds them.
-- **Frame pages crowd the page target.** Mitigation: the limit, the stated share and the latency proof.
-- **A threshold set low fragments ordinary video.** Mitigation: the minimum scene length, the budget and the ordinary-set gate.
-- **Re-detection removes frame pages.** A page that links to a removed frame loses its target. Mitigation: an unchanged set is not replaced, and the job reports both counts.
+- **The gate may admit a low limit, or none.** Mitigation: the baseline reports recall at each ceiling, and the I-frame candidates show how much recall no budget can reach.
+- **Frame pages crowd the page target.** Nothing enforces a share. Mitigation: the default ceiling keeps today's budget, the user note states pages per video hour, and the latency proof covers a vault whose pages are half frames.
+- **A threshold set low fragments ordinary video.** Mitigation: the minimum scene length and the budget bound the frames per minute.
+- **A partial frame set.** A failed batch leaves one until `backfill-media` or a re-run completes it. Search still works on the frames that committed.
+- **Re-detection trashes frame pages.** Mitigation: a linked frame stays, a trashed frame keeps its recovery record, and an unchanged video is left alone.
 - **The spoken lines are a new release of page text.** Mitigation: one gate (`release_level_for`), full release only, the page read's receipt, and a review of D2 as a release surface.
-- **A window can miss the matched speech.** `scene_match_at` is the frame's time, near the middle of its scene. Mitigation: the hit's excerpt holds the matched text, and the agent can widen the window.
+- **A window centered on speech can miss a matched frame.** Mitigation: the hit's `scene_frame` still names that frame, and the agent can read it or widen the window.
 
 ## Migration Plan
 
-No migration. The defaults keep today's detection, budget and hit fields. A stored video changes only when the owner runs D5. Rollback: set the ceiling to the keyframe cap, re-detect, and revert the next action's window.
+No migration. The defaults keep today's detection, budget and hit fields. Commits in batches change no stored data. A stored video changes only when the owner runs D6. Rollback: set the ceiling to the keyframe cap, re-detect, and revert the next action's window.
 
 ## Open Questions
 
-None for this change. These wait for their own changes: default-on, a higher default ceiling, bounded frame batches, re-detection on exact-v4, and an index join if the baseline shows a miss.
+- **For the owner: tuning per client.** This design gives one detection setting per install. Is tuning per source or per collection wanted beyond that? Until the owner answers, the design keeps one value per install.
+- These wait for their own changes: default-on, a higher default ceiling, the linear frame commit, re-detection on exact-v4, scene frames in a Cloud cell, and an index join if the baseline shows a miss.

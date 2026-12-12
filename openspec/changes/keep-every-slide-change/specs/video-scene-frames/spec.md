@@ -48,6 +48,22 @@ The scene-frame path SHALL soft-fail. A frame-write failure (unwritable director
 - **WHEN** a detection setting holds a non-numeric value
 - **THEN** the built-in default is used and processing proceeds
 
+### Requirement: Idempotent Backfill
+
+`backfill-media` SHALL, when scene frames are enabled, regenerate scene frames and scene-aware vectors for videos whose frame set is incomplete, including videos indexed by the earlier uniform sampler. A frame set SHALL count as complete only when each of the video's picture-vector times has a stored frame. It SHALL skip videos whose frame set is complete. Dry-run output SHALL name the pending scene work.
+
+#### Scenario: Legacy video is upgraded once
+
+- **WHEN** `backfill-media` runs twice with scene frames enabled over a video indexed by the old
+  uniform sampler with no persisted frames
+- **THEN** the first run writes frames and replaces the video's ClipIndex rows with scene-aware
+  ones, and the second run makes no changes
+
+#### Scenario: A partial frame set is completed
+
+- **WHEN** a video's frame commit stopped after its first batch, and `backfill-media` runs with scene frames enabled
+- **THEN** the video gets a frame for each of its picture-vector times, and a second run makes no changes
+
 ## ADDED Requirements
 
 ### Requirement: Scene Budget Follows Video Length
@@ -81,6 +97,15 @@ A video's scene budget SHALL be the larger of the keyframe cap and its minutes t
 - **AND** a 90-minute video yields 70 detected scenes
 - **THEN** 40 scenes are kept
 
+### Requirement: Frames Commit In Bounded Batches
+
+Outside an exact-v4 vault, the system SHALL commit a video's frames in batches of at most 40 frames, each in its own hold of the vault boundary. An exact-v4 vault SHALL commit a video's frames in one batch.
+
+#### Scenario: A long video commits in several holds
+
+- **WHEN** a file-mode vault commits 120 frames for one video
+- **THEN** the frames commit in 3 batches, each in its own hold, and a foreground save can commit between two batches
+
 ### Requirement: Detection Settings Are Configuration
 
 Each detection setting SHALL be read from its environment variable, then from the install's configuration file, then from its built-in default. The settings SHALL be the change threshold, the histogram threshold, the minimum scene length, the frames per minute and the ceiling. A changed setting SHALL apply to videos processed after the change and SHALL NOT re-process a stored video.
@@ -102,17 +127,28 @@ Each detection setting SHALL be read from its environment variable, then from th
 
 ### Requirement: Owner Re-Detection Of Stored Videos
 
-The media command SHALL offer a `redetect-scenes` operation that queues one job per named video. A job whose detected frame names equal the stored names SHALL write nothing. Otherwise the job SHALL replace the video's picture vectors and frame set from one detection pass, and SHALL report the frame count before and after. A job that cannot commit SHALL keep the stored frames and retry. An exact-v4 vault SHALL refuse the operation before any change.
+The media command SHALL offer a `redetect-scenes` operation that queues one job per named video. A job SHALL keep each stored frame whose time a detected scene has and add a frame for each other detected time. Only then SHALL it move each unmatched frame to the vault trash, unless another page links to it. A job whose detected times equal the stored times SHALL write nothing. The operation SHALL refuse on an exact-v4 vault, or when scene frames or picture search are off.
 
 #### Scenario: A stored presentation gains its slides
 
 - **WHEN** a video holds 40 stored frames, the install's ceiling is now 120, and the owner re-detects it
-- **THEN** the job reports 40 frames before and the new count after, and the video's frames folder holds only the new frame set and its pages
+- **THEN** the stored frames at detected times keep their names and pages, the other detected times gain frames, and the unmatched frames move to the trash
+- **AND** the job reports the frames kept, added and trashed
+
+#### Scenario: A linked frame stays
+
+- **WHEN** a page links to a stored frame whose time detection no longer keeps, and the owner re-detects the video
+- **THEN** that frame and its page stay, and the job names it
 
 #### Scenario: An unchanged video is left alone
 
-- **WHEN** the owner re-detects a video whose detected frame names equal its stored names
+- **WHEN** the owner re-detects a video whose detected frame times equal its stored frame times
 - **THEN** the job reports `unchanged`, and no file, page or vector changes
+
+#### Scenario: A failed commit removes nothing
+
+- **WHEN** a batch of added frames fails to commit
+- **THEN** every stored frame stays, and the job reports the failure instead of done
 
 #### Scenario: A busy vault delays the job
 
@@ -121,10 +157,15 @@ The media command SHALL offer a `redetect-scenes` operation that queues one job 
 
 #### Scenario: An interrupted job runs again
 
-- **WHEN** media jobs run in process mode and the service stops after the job cleared the stored frames and before it wrote the new ones
-- **THEN** the job returns to the queue and writes the new set on its next run
+- **WHEN** media jobs run in process mode and the service stops after the job committed some added frames
+- **THEN** the job returns to the queue, keeps those frames, adds the rest and then trashes the unmatched frames
 
 #### Scenario: An exact-v4 vault refuses
 
 - **WHEN** the owner re-detects a video on an exact-v4 vault
 - **THEN** the operation refuses with its reason, queues nothing, and the stored frames stay
+
+#### Scenario: Scene frames off refuses
+
+- **WHEN** the owner re-detects a video while scene frames or picture search are off
+- **THEN** the operation refuses with its reason and queues nothing
