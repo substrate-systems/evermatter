@@ -62,7 +62,7 @@ When `projection` reads `held`, `user_summary` SHALL add one blocker sentence: t
 - **WHEN** a save to that page queues and its replay commits
 - **THEN** the replay stores its reply with no projection state, so no reply that the intake stores names the hold
 - **AND** a lookup of the save's receipt adds the blocker sentence to its `user_summary`
-- **AND** no later save or recall reply names the hold, which the follow-up batch owns
+- **AND** no later reply names that queued save's hold, which the follow-up batch owns
 
 #### Scenario: The confirmation rule lives in the tool text only
 

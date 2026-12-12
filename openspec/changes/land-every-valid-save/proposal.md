@@ -42,17 +42,20 @@ The notice also needs one rule for the caller's own failed saves, so that each r
 
 ## Unverified on real models
 
-Decision, open to contest: this change ships now, and its release does not wait for real-model proof. Two fixes ship unproven on real models:
+Decision, open to contest: this change ships now, and its release does not wait for real-model proof. Three fixes ship unproven on real models:
 
-- The relation naming of decision 10 ended level against its base on its real-model case, `an-unlinked-page-lands-on-one-corrected-retry`. It is not worse than the base.
-- The rule to confirm a save with `read_page` has no real-model case yet. It is one added sentence in the save tools' text.
+- The relation naming of decision 10 has a real-model case, `an-unlinked-page-lands-on-one-corrected-retry`, admitted `open`. Its fix run is not recorded in the tree, so the naming is unverified.
+- The rule to confirm a save with `read_page` has no real-model case. It is one added sentence in the save tools' text.
+- The held blocker sentence has no real-model case. It is one added sentence on a reply whose page file a person changed or deleted outside Evermatter.
 
-The other fixes need no such wait: the refusals at the call are deterministic and replace late failures, which tests prove. The follow-up batch owns a real-model case for each unproven fix, and a relation refusal that shows one concrete retry line.
+The other fixes change deterministic behaviour that tests prove: refusals at the call that replace late failures, folds that keep every word, and diagnostics that the agent does not repeat. Three of them also have a real-model case admitted as a regression in `admissions.jsonl`. The follow-up batch owns a real-model case for each unproven fix, and a relation refusal that shows one concrete retry line.
 
-Two known real-model failures stay open, as on the base. The follow-up batch owns both:
+Two known real-model failures stay open. The follow-up batch owns both:
 
-- An agent answers a receipt lookup with a one-word "Saved." (case `busy-receipt-one-word`).
+- An agent answers a receipt lookup with a one-word "Saved." (case `busy-receipt-one-word`, admitted `open`).
 - An unchanged resend after an unknown outcome is refused as a stale relation disposition.
+
+The replays of the earlier cases (task 5.4) that showed them are not recorded in the tree.
 
 ## Reversal
 
@@ -80,13 +83,13 @@ The disclosure basis does not widen. Another client registration's failed saves 
 ## Impact
 
 - `episode_capture.py`, `public_tools.py` and `commands.py`: one definition of the recap bounds, folded line breaks and the named refusal. `episode_coverage.py` reads every recap that the writer writes.
-- `observe_memory.py`: the argument check returns the canonical-argument refusal.
+- `observe_memory.py`: the argument check returns the canonical-argument refusal, for an insert as for an add, through one helper that decides a new unit.
 - `edit.py`: one match helper, which the commit raises and the preview carries, and one append-only refusal, which the commit and the busy check share.
 - `preserve.py`, `evidence_reuse.py`, `page_names.py` and `commands.py`: the taken-filename refusal, the duplicate lookup and the file-path test that the busy check reads, and the target checks in `declared_refusal_before_queueing`.
-- `note.py`: `summary_refusal` folds a line break instead of refusing it.
+- `note.py` and `one_line.py`: `summary_refusal` folds each line break and tab into one space and trims the ends, instead of refusing a line break. `one_line.py` holds the fold that a recap line and a note summary share.
 - `relation_options.py`, `relation_barrier.py`, `semantic_writes.py`, `semantic_contract.py`, `agent_refusal.py` and `commands.py`: the named relations, the shared generic relation refusal and its check at the call. Both relation modules read the authored origins from `relation_registry.AUTHORED_ORIGINS`.
-- `records.py` (`_collect_schema_issues`) and `structured_collections.py`: a one-row write's required-value refusal names the field's declaration. `record_memory.value_refusal` reaches it unchanged. Imports and bulk rejection reports keep their shape.
-- `mutation_terminal.py`, `vault_store/projector.py`, `writer_lease.py`, the receipt lookup in `write_intake.py` and the save tools' text, `upload_files` included: the projection state, read from the reply's own store snapshot with keyed reads of the projection queue and the hold table for the written paths.
+- `records.py` (`_collect_schema_issues`), `structured_collections.py` and `plan_memory.py`: a one-row write's required-value refusal names the field's declaration, within the refusal message cap that `structured_collections` defines and `plan_memory` imports. `record_memory.value_refusal` reaches it unchanged. Imports and bulk rejection reports keep their shape.
+- `mutation_terminal.py`, `vault_store/projector.py`, `writer_lease.py`, the receipt lookup in `write_intake.py` and the save tools' text, `upload_files` included: the projection state, read from a store snapshot that the reply opens for it, apart from the save's, with keyed reads of the projection queue and the hold table for the written paths.
 - `write_intake_notice.py`: the notice names the caller's own registration's failed saves on every reply. The diagnostics count of other registrations' failed saves does not change.
 - The intake adds no table, column, index or setting. No stored data changes, so the change needs no migration and no upgrade barrier.
 - This change archives after `name-every-failed-save`, `keep-every-write-attempt` and `unify-durable-write-receipts`, because it modifies requirements that those changes add or modify.

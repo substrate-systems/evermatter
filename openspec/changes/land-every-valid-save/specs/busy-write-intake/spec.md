@@ -124,7 +124,7 @@ Before accepting a save, the server SHALL apply its argument checks: compact obs
 
 #### Scenario: An observation with an invalid canonical argument behind the queue is refused at once
 
-- **WHEN** an owner sends an `observe_memory` add whose category, tags, context, relation shape, `as_of`, `until`, `check_by` or date order its commit refuses, whatever `kind` or `verdict` it states
+- **WHEN** an owner sends an `observe_memory` add or insert whose category, tags, context, relation shape, `as_of`, `until`, `check_by` or date order its commit refuses, whatever `kind` or `verdict` it states
 - **AND** earlier saves are still queued
 - **THEN** the call returns the refusal that the commit gives that argument, with a kept reference
 - **AND** the intake queues only the earlier saves
