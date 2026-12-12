@@ -34,7 +34,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -48,13 +48,13 @@ from . import (
     context_catalogue,
     context_refs,
     context_roles,
+    domain_profile_selection,
     domain_profiles,
     find_types,
     foreground_priority,
     homes,
     lifecycle_statuses,
     plan_row_release,
-    domain_profile_selection,
     project_keys,
     published_admission,
     request_budget,
@@ -1599,6 +1599,7 @@ def _activation_packet(
             keyed=family is not None,
         )
     catalogue = prepared.catalogue
+    completion_holds = ExitStack()
     try:
         metadata = {
             **generation,
@@ -1697,6 +1698,10 @@ def _activation_packet(
 
             task_block = task_context(prepared.caller, catalogue, reserve, prepare_slice if turn_leads is not None else None)
             packet["task_context"] = context_task.pin(root, prepared.caller, task_block, limit=packet["budget"]["limit_chars"])
+            if isinstance(task_block, dict):
+                completion_holds.enter_context(request_budget.leaving(
+                    context_task.guard_reserve(root, prepared.caller, task_block)
+                ))
             task_chars = context_task.packet_chars(task_block)
             packet["budget"]["used_chars"] += task_chars
             reserve = max(0, reserve - task_chars)
@@ -1744,17 +1749,24 @@ def _activation_packet(
                     try:
                         from . import vocabulary_topics
 
+                        subjects = vocabulary_topics.working_subjects(root, repository=repository, workspace=workspace)
                         with _profile_keyword_basis(root, caller, purpose, snapshot) as lexical:
                             # One reading serves the profiles and, below, the skills catalogue's overflow order.
                             reading = domain_profiles.read(
                                 root, caller, turn=turn, turn_vector=working_set_runtime.remembered_turn_vector(turn),
                                 catalogue=catalogue, lexical=lexical,
-                                subject_domains=vocabulary_topics.working_subject_topics(
-                                    root, repository=repository, workspace=workspace,
-                                ),
+                                subject_domains=tuple(dict.fromkeys(
+                                    topic for subject in subjects for topic in subject.topics
+                                )),
                             )
                             packet["domain_profiles"] = domain_profiles.compile_block(
                                 root, caller, turn=turn, catalogue=catalogue, known_generations=known_profiles, reading=reading,
+                                subjects=[
+                                    domain_profiles.Subject(subject.label, subject.how, frozenset(
+                                        vocabulary_resolution.resolve_topics(reading.taxonomy, subject.topics).resolved
+                                    ))
+                                    for subject in subjects
+                                ],
                             )
                     except Exception:  # noqa: BLE001 - optional profiles must leave the map, stance, skills and turn context available
                         log.warning("domain profiles unavailable", exc_info=True)
@@ -1783,6 +1795,7 @@ def _activation_packet(
         packet.pop("abstention", None)
         return packet
     finally:
+        completion_holds.close()
         if catalogue is not None:
             catalogue.close()
 

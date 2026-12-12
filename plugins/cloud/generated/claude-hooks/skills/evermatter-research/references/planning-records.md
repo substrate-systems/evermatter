@@ -48,6 +48,19 @@ one reply arrives as a `fragment` with an empty `rows`: join the `text` of the f
 the JSON. The row is its `row` member. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
 queries keep their own reply formats and bounds.
 
+**A question that spans collections or computes.** For a join, a computed value, a window or a set operation,
+send one read-only SQL statement with no collection:
+`query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can read is a table
+named by its title and by `ref:<collection id>`. `{"version": 1, "describe": {}}` in place of `sql` lists the
+tables and the rules, and
+`inspect_memory(operation="schema.inspect", arguments={"subject": "query-engine", "name": "sql"})` holds the
+whole contract. Keep the JSON grammar for paged listing, saved views and telling a null from a missing field:
+SQL reads both as NULL. The SQL mode stays off until the machine's owner turns on the setting
+`collections.sql_queries`; until then the call refuses with `QUERY_UNAVAILABLE`, so answer with the JSON grammar.
+A result holds only the rows you may read, and it cannot show whether others exist. Never tell the user that nothing
+was withheld, and never offer a readable row as the one they asked about. When they ask for an entry that does not
+appear, say that it is not available to you.
+
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
 stale id refuses with the current one. Preserve provenance and verify the updated row. Do not infer that a

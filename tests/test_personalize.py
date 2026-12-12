@@ -1,4 +1,4 @@
-"""`exomem personalize` — scan a vault, classify sibling folders, generate _access.yaml.
+"""`evermatter personalize` — scan a vault, classify sibling folders, generate _access.yaml.
 
 Pure-function tests feed synthetic `overview` dicts; integration tests build a tmp vault
 and assert the emitted file is honored by the real `access` layer.
@@ -89,7 +89,7 @@ def test_already_configured_not_reproposed() -> None:
 def test_merge_fresh_file() -> None:
     text = p.merge_access_yaml(None, ["Reference", "Daily"], ["Photos"])
     assert yaml.safe_load(text) == {"readonly": ["Daily", "Reference"], "excluded": ["Photos"]}
-    assert "# exomem access policy" in text
+    assert "# evermatter access policy" in text
 
 
 def test_merge_preserves_existing_and_unknown_keys() -> None:

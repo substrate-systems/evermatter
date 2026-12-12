@@ -24,6 +24,7 @@ from typing import Any
 
 import asyncpg
 import urllib3.exceptions
+import yaml
 from keycustodian.cells import namespace_names
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
@@ -91,8 +92,8 @@ from .exports import HOLD as EXPORT_HOLD
 from .imports import StagedObjects
 from .key_expiry import backup_expiry, key_expiry, retained_inventory
 from .manifests import (
+    ARTIFACT_BROKER_METRICS_PORT,
     ARTIFACT_BROKER_POD_LABEL_VALUE,
-    ARTIFACT_BROKER_PORT,
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
     CLONE_CLAIM_NAME,
@@ -234,10 +235,31 @@ logger = logging.getLogger("cellctl")
 _MEDIA_ENGINE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
-#: The closed names a link-acquisition setting may take: the runtime's provider pack owns them
-#: (`link_providers.COLUMNS`/`ROUTES`), and `test_link_acquisition_setting` asserts this copy
-#: equals it, so a new column or route fails a cellctl test before a fleet value can name it.
-LINK_ACQUISITION_COLUMNS = frozenset({"personal", "hosted", "business"})
+def _link_providers_pack_path() -> Path:
+    """The runtime pack's one source: beside cellctl in its image, or in the repository in a source run."""
+    bundled = Path(__file__).with_name("link-providers.yaml")
+    if bundled.exists():
+        return bundled
+    return Path(__file__).resolve().parents[4] / "src/evermatter/vocabulary/packs/core/link-providers.yaml"
+
+
+def _read_link_acquisition_column_reservations() -> dict[str, str]:
+    """The reservation action of each deployment column, read from the pack rather than copied here."""
+    document = yaml.safe_load(_link_providers_pack_path().read_text(encoding="utf-8"))
+    columns = document.get("columns") if isinstance(document, dict) else None
+    declared = document.get("reservations") if isinstance(document, dict) else None
+    if not isinstance(columns, dict) or not isinstance(declared, list) or not all(
+        isinstance(name, str) and isinstance(value, Mapping) and value.get("reservation") in declared
+        for name, value in columns.items()
+    ):
+        raise ValueError(
+            "link-providers.yaml columns must map each deployment column to a reservation that its "
+            "`reservations` list declares")
+    return {name: value["reservation"] for name, value in columns.items()}
+
+
+_LINK_ACQUISITION_COLUMN_RESERVATIONS = _read_link_acquisition_column_reservations()
+LINK_ACQUISITION_COLUMNS = frozenset(_LINK_ACQUISITION_COLUMN_RESERVATIONS)
 LINK_ACQUISITION_ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
 #: The states an override maps a route or host to, as `acquisition_policy._OVERRIDE_STATES` closes them.
 _LINK_ACQUISITION_OVERRIDE_STATES = frozenset({"off", "link-only"})
@@ -271,10 +293,10 @@ def _check_link_acquisition_setting(setting: object) -> None:
     column = setting.get("column")
     if column is not None and column not in LINK_ACQUISITION_COLUMNS:
         raise ValueError(f"a link acquisition column is one of {', '.join(sorted(LINK_ACQUISITION_COLUMNS))}")
-    if column == "personal":
+    if column is not None and _LINK_ACQUISITION_COLUMN_RESERVATIONS.get(column) == "record":
         raise ValueError(
-            "a cloud cell cannot take the personal column: keeping a reserved page is a personal install's choice, "
-            "and the hosted service never stores one; use hosted or business"
+            f"a cloud cell cannot take the {column} column: keeping a reserved page is a personal install's choice, "
+            "and the hosted service never stores one; use a column whose reservation is link-only"
         )
     unknown = set(setting.get("routes", {})) - LINK_ACQUISITION_ROUTES
     if unknown:
@@ -669,6 +691,10 @@ class ClusterConfig:
     # Every cell receives the same key as its proof key (contain-cloud-controller-compromise D1);
     # only a listed cell also receives it as its upload key, which is the upload switch.
     upload_cell_ids: tuple[str, ...] = ()
+    # add-cloud-upload-sessions D4: the upload cells that also serve sessions, and their cap. A list,
+    # not a switch, so a canary serves sessions before the rest; a cell outside it never does.
+    upload_session_cell_ids: tuple[str, ...] = ()
+    upload_session_max_bytes: int = 0
     upload_public_key: str = ""
     proof_next_public_key: str = ""
     # contain-cloud-controller-compromise D4: the PEM public key that verifies the signed grants of an
@@ -774,6 +800,18 @@ class ClusterConfig:
             or (cell_ids and not self.upload_public_key.strip())
         ):
             raise ValueError("upload activation requires a public key and at most 1024 unique base32 cell IDs")
+        session_cells = self.upload_session_cell_ids
+        if (
+            not isinstance(session_cells, tuple)
+            or not all(isinstance(cell_id, str) for cell_id in session_cells)
+            or len(set(session_cells)) != len(session_cells)
+            or not set(session_cells) <= set(self.upload_cell_ids)
+            or not isinstance(self.upload_session_max_bytes, int)
+            or isinstance(self.upload_session_max_bytes, bool)
+            or self.upload_session_max_bytes < 0
+            or (session_cells and not self.upload_session_max_bytes)
+        ):
+            raise ValueError("upload session cells must be unique upload cells, with a positive byte cap")
         check_operation_key_rotation(
             proof=self.upload_public_key, proof_next=self.proof_next_public_key,
             grant=self.grant_public_key, grant_next=self.grant_next_public_key,
@@ -884,6 +922,10 @@ class ClusterConfig:
         return self.media_slot_url if selected else ""
     def upload_public_key_for_cell(self, cell_id: str) -> str:
         return self.upload_public_key if cell_id in self.upload_cell_ids else ""
+
+    def upload_session_max_bytes_for_cell(self, cell_id: str) -> int:
+        """The session cap a cell gets, or 0: only a listed session cell serves sessions."""
+        return self.upload_session_max_bytes if cell_id in self.upload_session_cell_ids else 0
 
     def media_engines_for_cell(self, cell_id: str) -> str:
         """The value of the cell's media engine switch; "" when nothing selects an engine for it.
@@ -1293,6 +1335,10 @@ def _compute_render_digest(
     upload_key = cluster_config.upload_public_key_for_cell(row.cell_id)
     if upload_key:
         material["upload_public_key"] = upload_key
+    session_max = cluster_config.upload_session_max_bytes_for_cell(row.cell_id)
+    if session_max:
+        # Enabling sessions or changing their cap restarts only that cell, like the upload key.
+        material["upload_session_max_bytes"] = session_max
     engines = cluster_config.media_engines_for_cell(row.cell_id)
     if engines:
         # Only a cell whose engine set changes sees its digest move: a canary restarts
@@ -3106,7 +3152,7 @@ async def _host_alerts(
             await _deliver_alert(cluster, cluster_config, memory, alert, firing, now)
 
 
-# The artifact broker's pod, as the cells' network policies name it (manifests.py); its /metrics is on the Service port.
+# The artifact broker's pod, as the cells' network policies name it (manifests.py); its /metrics is on its own port, not the cells' Service port.
 _BROKER_SELECTOR = f"app.kubernetes.io/name={ARTIFACT_BROKER_POD_LABEL_VALUE}"
 
 
@@ -3124,7 +3170,7 @@ async def _broker_alerts(
         return
     memory.broker_alerts_at = now
     try:
-        scrapes = await asyncio.to_thread(cluster.scrape_pod_metrics, namespace, _BROKER_SELECTOR, ARTIFACT_BROKER_PORT)
+        scrapes = await asyncio.to_thread(cluster.scrape_pod_metrics, namespace, _BROKER_SELECTOR, ARTIFACT_BROKER_METRICS_PORT)
     except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
         logger.error("cellctl: the artifact broker pod could not be listed, so no saturation alert is read: %s",
                      _describe_error(error))
@@ -4387,6 +4433,7 @@ async def _reconcile_row(
             artifact_broker_url=cluster_config.artifact_broker_for_cell(row.cell_id),
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),
             upload_public_key=cluster_config.upload_public_key_for_cell(row.cell_id),
+            upload_session_max_bytes=cluster_config.upload_session_max_bytes_for_cell(row.cell_id),
             proof_public_key=cluster_config.upload_public_key,
             proof_next_public_key=cluster_config.proof_next_public_key,
             # D9: exports and imports are presigned in the staging bucket, so a Job checks its URLs there.

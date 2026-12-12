@@ -175,7 +175,7 @@ def test_a_row_carries_both_the_leaf_and_the_caller_s_wall_clock(
     """`duration_ms` is the leaf; `total_ms` is what the caller waited.
 
     Keeping both is the point: `duration_ms` is what the prose trace and
-    `exomem_tool_duration_ms` have always reported, so redefining it would
+    `evermatter_tool_duration_ms` have always reported, so redefining it would
     silently change a live metric -- but on its own it cannot explain a call
     that was slow *before* the leaf.
     """
@@ -985,7 +985,7 @@ def _remote_session(monkeypatch, *, bound: bool) -> str:
 
     import fastmcp.server.dependencies as dependencies
 
-    from evermatter.session_oauth import ExomemSessionAccessToken
+    from evermatter.session_oauth import EvermatterSessionAccessToken
 
     monkeypatch.setenv("EVERMATTER_BASE_URL", _REMOTE_BASE)
     monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", str(_REMOTE_ID))
@@ -993,7 +993,7 @@ def _remote_session(monkeypatch, *, bound: bool) -> str:
         monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{_REMOTE_ID}")
     else:
         monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT", raising=False)
-    token = ExomemSessionAccessToken(
+    token = EvermatterSessionAccessToken(
         token="synthetic-session-token",
         client_id="synthetic-client",
         scopes=["exomem:read"],
@@ -1402,7 +1402,7 @@ def version_1_row(*, sequence: int, prev_hash: str, tool: str, ts_utc: str) -> d
 def test_an_upgraded_ledger_verifies_across_its_version_1_rows(ledger_dir: Path) -> None:
     """The first image that writes version 2 rows starts on a ledger an older image
     filled. Rejecting those rows, or breaking the chain where the versions meet,
-    would make `exomem ledger verify` report tampering after every upgrade."""
+    would make `evermatter ledger verify` report tampering after every upgrade."""
     from evermatter import obs_cli
 
     first = version_1_row(

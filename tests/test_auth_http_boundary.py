@@ -12,7 +12,7 @@ from pydantic import AnyHttpUrl
 from starlette.responses import JSONResponse
 
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity, SessionStoreUnavailable
-from evermatter.session_oauth import ExomemSessionOAuthProxy, SessionStoreUnavailableMiddleware
+from evermatter.session_oauth import EvermatterSessionOAuthProxy, SessionStoreUnavailableMiddleware
 
 
 class Authority:
@@ -32,8 +32,8 @@ class Verifier:
         raise AssertionError("ordinary session requests must not call GitHub")
 
 
-def _proxy(authority: Authority) -> ExomemSessionOAuthProxy:
-    return ExomemSessionOAuthProxy(
+def _proxy(authority: Authority) -> EvermatterSessionOAuthProxy:
+    return EvermatterSessionOAuthProxy(
         session_authority=authority,
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",
@@ -47,7 +47,7 @@ def _proxy(authority: Authority) -> ExomemSessionOAuthProxy:
     )
 
 
-def _protected_app(proxy: ExomemSessionOAuthProxy) -> Any:
+def _protected_app(proxy: EvermatterSessionOAuthProxy) -> Any:
     async def endpoint(scope: Any, receive: Any, send: Any) -> None:
         await JSONResponse({"ok": True})(scope, receive, send)
 

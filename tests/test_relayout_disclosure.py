@@ -1,4 +1,4 @@
-"""The relayout plan's disclosure diff, read through `exomem store-mode relayout --plan --full`.
+"""The relayout plan's disclosure diff, read through `evermatter store-mode relayout --plan --full`.
 
 The vault is the generated nested vault of `relayout_fixture.py`, with scopes, an access file,
 videos and collection pages added where a case needs them. Every expected value is the

@@ -41,6 +41,10 @@ spec:
             - name: http
               containerPort: 8767
               protocol: TCP
+            # The saturation counters, on a port the Service omits and the policy opens to cellctl alone.
+            - name: metrics
+              containerPort: 8771
+              protocol: TCP
           env:
             {{- $proofKeys := .Values.cellOperations.proofPublicKeys }}
             - name: {{ include "exomem.settingPrefix" $ }}ARTIFACT_BROKER_PUBLIC_KEY
@@ -146,6 +150,7 @@ spec:
           port: 8767
     {{- else if .Values.artifactBroker.cellIds }}
     - from:
+        {{- /* Cell namespace readers accept either prefix, so each listed cell gets one peer per prefix. */}}
         {{- range .Values.artifactBroker.cellIds }}
         - namespaceSelector:
             matchLabels:
@@ -175,13 +180,14 @@ spec:
           port: 8767
     {{- end }}
     # cellctl reads /metrics for the link-fetch saturation alert (acquire-sources-from-links D11), from its pod alone.
+    # The metrics have their own port: the cells' port 8767 above would hand every cell the fleet's saturation counters.
     - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: cellctl
       ports:
         - protocol: TCP
-          port: 8767
+          port: 8771
   egress:
     - to:
         - ipBlock:

@@ -127,10 +127,10 @@ CELL_ONE_WAY = {"id": "cell-format-0.173.0", "version": "0.173.0", "scope": "cel
 
 def env_for(tmp_path: Path) -> dict[str, str]:
     return {
-        "EXOMEM_PLATFORM_VALUES": str(tmp_path / "values.yaml"),
-        "EXOMEM_UPGRADE_DIR": str(tmp_path / "upgrade"),
-        "EXOMEM_CELLCTL_DSN": "postgres://example.invalid/cells",
-        "EXOMEM_REPOSITORY": REPOSITORY,
+        "EVERMATTER_PLATFORM_VALUES": str(tmp_path / "values.yaml"),
+        "EVERMATTER_UPGRADE_DIR": str(tmp_path / "upgrade"),
+        "EVERMATTER_CELLCTL_DSN": "postgres://example.invalid/cells",
+        "EVERMATTER_REPOSITORY": REPOSITORY,
     }
 
 
@@ -330,7 +330,7 @@ def test_the_rendered_retention_sources_reach_helm_after_the_private_values(tmp_
     """Defect: the command passes only the private values, so the chart keeps its empty source list and every
     deleted cell's key-expiry date stays unknown without any step failing."""
     retention = tmp_path / "key-retention-sources.json"
-    env = {**env_for(tmp_path), "EXOMEM_KEY_RETENTION_VALUES": str(retention)}
+    env = {**env_for(tmp_path), "EVERMATTER_KEY_RETENTION_VALUES": str(retention)}
     runner = Recorded(tmp_path)
 
     assert pu.platform_upgrade([TAG], env, runner) == 0
@@ -349,16 +349,16 @@ def test_an_upgrade_without_the_rendered_retention_sources_goes_ahead_and_says_o
     rendered upgrade gets no key-expiry date and nobody learns why; or the upgrade waits on the render."""
     result, _, calls = run_upgrade(tmp_path)
 
-    warnings = [line for line in capsys.readouterr().err.splitlines() if "EXOMEM_KEY_RETENTION_VALUES" in line]
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "EVERMATTER_KEY_RETENTION_VALUES" in line]
     assert result == 0
     assert any(call[:2] == ["helm", "upgrade"] for call in calls)
     assert len(warnings) == 1
     assert "no key-expiry date" in warnings[0]
 
     retention = tmp_path / "rendered" / "key-retention-sources.json"
-    env = {**env_for(tmp_path / "rendered"), "EXOMEM_KEY_RETENTION_VALUES": str(retention)}
+    env = {**env_for(tmp_path / "rendered"), "EVERMATTER_KEY_RETENTION_VALUES": str(retention)}
     assert pu.platform_upgrade([TAG], env, Recorded(tmp_path / "rendered")) == 0
-    assert "EXOMEM_KEY_RETENTION_VALUES" not in capsys.readouterr().err
+    assert "EVERMATTER_KEY_RETENTION_VALUES" not in capsys.readouterr().err
 
 
 def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
@@ -911,13 +911,58 @@ def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:
 
     def local(argv, cwd, stdin):
         assert argv == ["uv", "run", "--frozen", "python", "-m", "cellctl.schema_check",
-                        "--dsn-env", "EXOMEM_CELLCTL_DSN"]
+                        "--dsn-env", "EVERMATTER_CELLCTL_DSN"]
         assert cwd == runner.checkout / "infra/cellctl"
         assert stdin is None
         return pu.Completed(0)
 
     assert pu.schema_check(local, env_for(tmp_path), runner.checkout) == (
-        "the release's schema check passed against EXOMEM_CELLCTL_DSN")
+        "the release's schema check passed against EVERMATTER_CELLCTL_DSN")
+
+
+EARLIER_NAMES = {
+    "EVERMATTER_PLATFORM_VALUES": "EXOMEM_PLATFORM_VALUES", "EVERMATTER_UPGRADE_DIR": "EXOMEM_UPGRADE_DIR",
+    "EVERMATTER_CELLCTL_DSN": "EXOMEM_CELLCTL_DSN", "EVERMATTER_REPOSITORY": "EXOMEM_REPOSITORY",
+    "EVERMATTER_KEY_RETENTION_VALUES": "EXOMEM_KEY_RETENTION_VALUES",
+}
+
+
+def test_an_operator_shell_that_still_exports_the_earlier_names_upgrades_as_before(tmp_path: Path) -> None:
+    """Defect: the rename drops the earlier names, so an operator shell that exports them stops with 'set ...'."""
+    retention = tmp_path / "key-retention-sources.json"
+    new_names = {**env_for(tmp_path), "EVERMATTER_KEY_RETENTION_VALUES": str(retention)}
+    env = {EARLIER_NAMES[name]: value for name, value in new_names.items()}
+    runner = Recorded(tmp_path)
+
+    assert pu.platform_upgrade([TAG], env, runner) == 0
+    upgrade = next(call for call in runner.calls if call[:2] == ["helm", "upgrade"])
+    assert str(retention) in upgrade
+    assert ["gh", "workflow", "run", "cloud-deploy.yml", "--ref", "main", "-R", REPOSITORY] in runner.calls
+    schema = next(call for call in runner.calls if "cellctl.schema_check" in call)
+    assert schema[-2:] == ["--dsn-env", "EXOMEM_CELLCTL_DSN"]
+
+
+def test_two_different_values_for_one_input_stop_the_upgrade_before_any_command_runs(tmp_path: Path, capsys) -> None:
+    """Defect: one name silently wins, so the upgrade renders private values from a file the operator did not mean."""
+    env = {**env_for(tmp_path), "EXOMEM_PLATFORM_VALUES": str(tmp_path / "other-values.yaml")}
+    runner = Recorded(tmp_path)
+
+    assert pu.platform_upgrade([TAG], env, runner) == 1
+
+    message = capsys.readouterr().err
+    assert message.startswith("settings: EVERMATTER_PLATFORM_VALUES and EXOMEM_PLATFORM_VALUES")
+    assert str(tmp_path) not in message
+    assert runner.calls == []
+
+
+def test_the_repository_directory_error_names_the_variable_that_holds_the_path(tmp_path: Path, capsys) -> None:
+    """Defect: the error names EVERMATTER_UPGRADE_DIR while the operator set EXOMEM_UPGRADE_DIR, so they look for a variable they never set."""
+    env = {EARLIER_NAMES[name]: value for name, value in env_for(tmp_path).items()}
+    env["EXOMEM_UPGRADE_DIR"] = str(pu.ROOT / "upgrade-inside-the-repository")
+
+    assert pu.platform_upgrade([TAG], env, Recorded(tmp_path)) == 1
+
+    assert "settings: EXOMEM_UPGRADE_DIR must be outside the repository" in capsys.readouterr().err
 
 
 # The bootstrap runs on the host here, and asserts the pod's Linux /tmp path.
@@ -927,7 +972,7 @@ def test_without_a_local_dsn_the_tag_checks_the_schema_in_the_pod_and_removes_it
     tmp_path: Path, schema_exit: int, capsys
 ) -> None:
     env = env_for(tmp_path)
-    del env["EXOMEM_CELLCTL_DSN"]
+    del env["EVERMATTER_CELLCTL_DSN"]
     runner = Recorded(tmp_path, schema_exit=schema_exit)
 
     result = pu.platform_upgrade([TAG], env, runner)

@@ -312,7 +312,7 @@ def test_a_warm_up_that_cannot_admit_fails_the_measure(
 def _enrol_store(
     module: Any, vault: Path, state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The owner's offline `exomem collections create`, in the coordinator database a run will use."""
+    """The owner's offline `evermatter collections create`, in the coordinator database a run will use."""
     from test_collection_store_s1_gate import coordinator
     from test_collection_store_summary import sqlite_text
     from test_collection_store_writer import manifest_path

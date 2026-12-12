@@ -268,7 +268,7 @@ def _probe(monkeypatch, *, cloud: bool, headers: dict[str, str]) -> dict:
     else:
         monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
-    mcp = server.ExomemFastMCP("caller-probe")
+    mcp = server.EvermatterFastMCP("caller-probe")
 
     @mcp.tool(name="caller_probe")
     def caller_probe() -> dict:

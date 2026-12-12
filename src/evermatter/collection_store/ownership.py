@@ -8,11 +8,14 @@ import json
 import sqlite3
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
+from itertools import zip_longest
 from pathlib import Path
+from types import MappingProxyType
 
 from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths
 from .. import structured_collections as collections
@@ -79,10 +82,44 @@ def enrollment(root):
 
 
 @dataclass(frozen=True)
+class TitleIndex:
+    names: tuple[str, ...]
+    matches: Mapping[str, tuple[str, ...]]
+    revisions: tuple[tuple[str, ...], ...]
+
+
+# These keys identify the canonical snapshot, including a replica newly adopted at the same head.
+_TITLE_STAMP = (schema.META_STORE_ID, schema.META_INSTANCE_ID, schema.META_STORE_HEAD_HASH)
+_DECLARATION_IDS = "c.collection_id,c.manifest_path,c.source_path,c.layout,m.manifest_hash"
+_DECLARATION_ROWS = ("FROM collections c LEFT JOIN collection_manifests m ON m.collection_id=c.collection_id "
+                     "AND m.manifest_version=c.manifest_version ORDER BY c.collection_id")
+
+
+@dataclass(frozen=True)
 class Proof:
     binding: tuple
     marker: dict | None
     admitted: frozenset[str] = frozenset()
+    titles: TitleIndex | None = field(default=None, compare=False, repr=False)
+    title_stamp: tuple[str | None, ...] = field(default=(), compare=False, repr=False)
+
+    def titles_at(self, conn, *, check) -> TitleIndex | None:
+        """The title index of this reader's declarations, including after a row-only commit."""
+        if self.titles is None:
+            return None
+        current = dict(conn.execute("SELECT key,value FROM store_meta WHERE key IN (?,?,?)", _TITLE_STAMP))
+        stamp = tuple(current.get(key) for key in _TITLE_STAMP)
+        # Without a transaction head, only the declaration revisions prove reuse.
+        if stamp == self.title_stamp and stamp[-1] is not None:
+            return self.titles
+        if stamp[:2] != self.title_stamp[:2]:
+            return None
+        revisions = conn.execute(f"SELECT {_DECLARATION_IDS} {_DECLARATION_ROWS}")
+        for expected, actual in zip_longest(self.titles.revisions, revisions):
+            check()
+            if expected != actual:
+                return None
+        return self.titles
 
     @property
     def entries(self):
@@ -119,6 +156,11 @@ _PARSED_LOCK = threading.Lock()
 
 def declarations(root, conn, *, generation=1, check=None):
     """Validate the complete immutable declaration namespace, also at verified ingestion boundaries."""
+    marker, declared, _titles = _indexed_declarations(root, conn, generation=generation, check=check)
+    return marker, declared
+
+
+def _indexed_declarations(root, conn, *, generation=1, check=None):
     sid = conn.execute("SELECT value FROM store_meta WHERE key=?", (schema.META_STORE_ID,)).fetchone()[0]
     if check is not None:
         check()
@@ -126,33 +168,30 @@ def declarations(root, conn, *, generation=1, check=None):
                         (collections._MAX_DISCOVERY_CANDIDATES,)).fetchone() is not None:
             # A retry cannot shrink the catalogue, so this bound has the code discovery's own bound uses.
             raise collections.CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
-    candidates = conn.execute(
-        "SELECT c.collection_id,c.manifest_path,c.source_path,c.layout,m.manifest_text,m.manifest_hash "
-        "FROM collections c LEFT JOIN collection_manifests m ON m.collection_id=c.collection_id "
-        "AND m.manifest_version=c.manifest_version ORDER BY c.collection_id"
-    )
+    candidates = conn.execute(f"SELECT {_DECLARATION_IDS},m.manifest_text {_DECLARATION_ROWS}")
     rows = candidates.fetchall() if check is None else _bounded_rows(candidates, check)
-    if any(text is None or tokens.manifest_hash(text) != digest for _cid, _path, _source, _layout, text, digest in rows):
+    if any(text is None or tokens.manifest_hash(text) != digest for _cid, _path, _source, _layout, digest, text in rows):
         raise unavailable()
     # Every call rereads and rechecks the rows, so a re-proof still sees any change; only the parse of
     # text that matched its hash is reused, across requests. Each caller gets its own marker. A Planning
     # manifest's parse reads the vocabulary overlay, so a hit also needs the overlay it read to be current.
-    key = (str(root), managed_root_rel(), sid, generation, tuple((*row[:4], row[5]) for row in rows))
+    revisions = tuple(row[:-1] for row in rows)  # Keep the identities and hashes, without retaining manifest bodies.
+    key = (str(root), managed_root_rel(), sid, generation, revisions)
     planning_values = PlanningValues(root, server_side=True)
     with _PARSED_LOCK:
         cached = _PARSED.get(key)
         if cached is not None:
             _PARSED.move_to_end(key)
     if cached is not None and planning_values.matches(cached[2]):
-        marker, declared, _overlay = cached
+        marker, declared, _overlay, titles = cached
     else:
-        marker, declared = _declarations(root, sid, rows, generation, planning_values, check=check)
+        marker, declared, titles = _declarations(root, sid, rows, revisions, generation, planning_values, check=check)
         with _PARSED_LOCK:
-            _PARSED[key] = (marker, declared, planning_values.dependency)
+            _PARSED[key] = (marker, declared, planning_values.dependency, titles)
             _PARSED.move_to_end(key)
             while len(_PARSED) > _PARSED_MAX:
                 _PARSED.popitem(last=False)
-    return copy.deepcopy(marker), declared
+    return copy.deepcopy(marker), declared, titles
 
 
 def _bounded_rows(candidates, check):
@@ -162,7 +201,7 @@ def _bounded_rows(candidates, check):
     rows, size = [], 0
     for row in candidates:
         check()
-        text = row[4]
+        text = row[-1]
         length = len(text.encode()) if text is not None else 0
         size += length
         if length > collections._MAX_MANIFEST_BYTES or size > max_bytes:
@@ -171,10 +210,11 @@ def _bounded_rows(candidates, check):
     return rows
 
 
-def _declarations(root, sid, rows, generation, planning_values, *, check=None):
+def _declarations(root, sid, rows, revisions, generation, planning_values, *, check=None):
     entries, declarations = [], []
+    names, matches = [], {}
     # Ownership is caller-independent; vocabulary admission can itself require this unfinished proof.
-    for cid, path, source, layout, text, _digest in rows:
+    for cid, path, source, layout, _digest, text in rows:
         if check is not None:
             check()
         manifest = collections.parse_manifest_bytes(root, path, text.encode(), planning_values=planning_values)
@@ -182,6 +222,8 @@ def _declarations(root, sid, rows, generation, planning_values, *, check=None):
                 authority.store_layout(manifest.storage.strategy)) != (cid, source, layout):
             raise unavailable()
         entries.append(authority.marker_entry(cid, path, sid, manifest.semantic_profile, source, layout))
+        names.append(manifest.title)
+        matches.setdefault(manifest.title.casefold(), []).append(cid)
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
     marker = authority.parse_marker(root, json.dumps({
@@ -189,7 +231,8 @@ def _declarations(root, sid, rows, generation, planning_values, *, check=None):
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",
         "generation": generation}, "collections": entries,
     }), check=check)
-    return marker, tuple(declarations)
+    titles = TitleIndex(tuple(names), MappingProxyType({title: tuple(ids) for title, ids in matches.items()}), revisions)
+    return marker, tuple(declarations), titles
 
 
 _MUTATION_FENCES: ContextVar[dict | None] = ContextVar("collection_ownership_mutation_fences", default=None)
@@ -216,14 +259,28 @@ def _coordinator_fence(client):
 
 
 def _canonical(root, conn, placement, recorded, *, private=False, restored=None, manager=None, status=None,
-               check=None):
+               check=None, empty_only=False):
     if check is not None:
         check()
+    if check is not None or empty_only:
         if conn.execute("SELECT 1 FROM store_meta WHERE key=?", (authority.PENDING_CREATE,)).fetchone():
+            if empty_only:
+                return None
             raise unavailable()
-    meta = legacy_originals.metadata(conn)
+    if empty_only and (private or recorded):
+        # A nonempty store keeps per-path admission. It needs no declaration scan for this shortcut.
+        if conn.execute("SELECT 1 FROM collections LIMIT 1").fetchone():
+            return None
+    if empty_only:
+        # The preflight needs the binding and lineage, even on an empty enrolled store.
+        meta = dict(conn.execute(
+            "SELECT key,value FROM store_meta WHERE key IN (?, ?, ?, ?)",
+            (schema.META_STORE_ID, schema.META_INSTANCE_ID, schema.META_COMMIT_SEQ, schema.META_LINEAGE),
+        ))
+    else:
+        meta = legacy_originals.metadata(conn)
     sid, instance = meta[schema.META_STORE_ID], meta[schema.META_INSTANCE_ID]
-    intent = authority.pending_create(conn) if check is None else None
+    intent = authority.pending_create(conn) if check is None and not empty_only else None
     active = False
     fence = None
     required = None
@@ -255,6 +312,9 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
                     raise unavailable()
         active = fence.enrolled and fence.store_id == sid
         if not fence.enrolled:
+            if empty_only and fence.generation:
+                # Proving retirement reads the export. Leave it to the path checks.
+                return None
             from .export import completed_retirement_binding
 
             completed = completed_retirement_binding(root, manager.client, sid, fence=fence)
@@ -278,8 +338,8 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
     if not active and not private and intent is None and not recorded and restored is None:
         # An incidental dark preview database cannot enroll a file-only vault.
         return Proof((placement, None), None)
-    marker, declared = declarations(root, conn, generation=1 if fence is None else max(1, fence.generation),
-                                    check=check)
+    marker, declared, titles = _indexed_declarations(
+        root, conn, generation=1 if fence is None else max(1, fence.generation), check=check)
     if marker is None:
         if active or intent is not None:
             raise unavailable()
@@ -327,8 +387,10 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
             intent is not None and intent["kind"] == authority.EXPORT and required is not None):
         # An unadmitted backup cannot grant file authority; relevant readers must retry adoption.
         raise unavailable()
+    # An empty enrolled store records its head only after its first transaction.
+    title_stamp = tuple(meta.get(key) for key in _TITLE_STAMP)
     return Proof((placement, sid, instance, None if fence is None else (fence.enrolled, fence.generation),
-                  declared, transition), marker, frozenset(admitted))
+                  declared, transition), marker, frozenset(admitted), titles, title_stamp)
 
 
 def _read_guard(manager, root, operation):
@@ -366,19 +428,20 @@ def read_snapshot(root):
         yield reader, proof
 
 
-def resolve(root, *, conn=None, private=False, path=None, manager=None, check=None):
-    """Read every declaration before any principal filter or candidate limit."""
+def resolve(root, *, conn=None, private=False, path=None, manager=None, check=None, empty_only=False):
+    """Prove ownership before filtering candidates. With `empty_only`, decline if a bounded proof cannot settle it."""
     root = Path(root).resolve()
     try:
         placement, recorded = enrollment(root)
         path = connection.store_path(root) if path is None else Path(path)
         placement = (*placement, str(path.resolve()))
         if conn is not None:
-            starts_snapshot = check is not None and not conn.in_transaction
+            starts_snapshot = (check is not None or empty_only) and not conn.in_transaction
             if starts_snapshot:
                 conn.execute("BEGIN")
             try:
-                return _canonical(root, conn, placement, recorded, private=private, manager=manager, check=check)
+                return _canonical(root, conn, placement, recorded, private=private, manager=manager, check=check,
+                                  empty_only=empty_only)
             finally:
                 if starts_snapshot:
                     conn.execute("ROLLBACK")
@@ -388,7 +451,11 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None, check=No
             from ..vault_portability import _checked_collection_replica_structure
             from . import replica
 
+            source = replica.replica_path(root)
             if recorded:
+                if empty_only:
+                    # A restore or export can require verifying every declaration, outside the preflight's budget.
+                    return None
                 from .export import completed_retirement_binding
 
                 manager = manager or _manager(root)
@@ -397,8 +464,9 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None, check=No
                 completed = completed_retirement_binding(root, manager.client)
                 if completed is not None:
                     return Proof((placement, "exported", completed), None)
-            source = replica.replica_path(root)
             if source.is_file():
+                if empty_only:
+                    return None
                 with _checked_collection_replica_structure(root, source_path=source) as verified:
                     reader = verified.connection
                     # Only the existing verifier's private snapshot reaches this restore admission assessment.
@@ -420,7 +488,7 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None, check=No
         with connection.ownership_reader(path, reader_pool(root, path)) as reader:
             reader.execute("BEGIN")
             return _canonical(root, reader, placement, recorded, private=private, manager=manager, status=status,
-                              check=check)
+                              check=check, empty_only=empty_only)
     except collections.CollectionError as error:
         if error.code == "COLLECTION_DISCOVERY_LIMIT":
             raise  # Only a request-bounded `check` read raises it, and no retry clears it.
@@ -450,13 +518,18 @@ class ReadScope:
         self.store_enrolled = False
         self.finished = False
         self._release_checked = False
+        self._empty_only = False
 
-    def proof(self):
+    def proof(self, *, empty_only=False):
         if self.finished:
             raise unavailable()
         if self.initial is None:
             from .preview import bound_writer, production_bound
 
+            if empty_only and self._empty_only:
+                # The earlier probe left no proof, so this scope keeps the ordinary per-path decision.
+                return None
+            self._empty_only = empty_only
             writer = bound_writer(self.root)
             # A reader snapshot needs no boundary: `finish` re-proves the binding, and a torn or changed read
             # differs there. A bound writer's connection is shared with its transactions, so it keeps the guard.
@@ -467,7 +540,7 @@ class ReadScope:
                 self.initial = resolve(self.root, conn=None if writer is None else writer.connection,
                     private=writer is not None and not production_bound(self.root),
                     path=writer.handle.path if writer is not None and not production_bound(self.root) else None,
-                    check=self.check)
+                    check=self.check, empty_only=empty_only)
         return self.initial
 
     def finish(self):
@@ -500,9 +573,11 @@ class ReadScope:
                     check()
                 writer = bound_writer(self.root)
                 private = writer is not None and not production_bound(self.root)
-                unchanged = self.initial is None or resolve(
-                    self.root, private=private, path=writer.handle.path if private else None, check=self.check
-                ).binding == self.initial.binding
+                current = None if self.initial is None else resolve(
+                    self.root, private=private, path=writer.handle.path if private else None, check=self.check,
+                    empty_only=self._empty_only,
+                )
+                unchanged = self.initial is None or (current is not None and current.binding == self.initial.binding)
                 if unchanged and (self.verify is None or self.verify()):
                     if check is not None:
                         check()
@@ -607,12 +682,22 @@ def file_only(root):
         if scope is not None and scope.store_enrolled:
             return False
         _, recorded = enrollment(root)
-        if "collections-store-v1" in recorded:
+        if recorded & state_migration._COLLECTION_STORE_COMPATIBILITY_IDS:
             if scope is not None:
                 # False keeps the ordinary per-path decision, so the scope can keep it without a proof.
                 scope.store_enrolled = True
             return False
         return current(root).marker is None
+    except Exception:  # noqa: BLE001 - uncertainty retains the ordinary per-path decision
+        return False
+
+
+def routes_no_path(root):
+    """Prove that every path keeps its file answer without reading the full declaration namespace."""
+    try:
+        with read_scope(root) as scope:
+            proof = scope.proof(empty_only=True)
+            return proof is not None and not proof.entries
     except Exception:  # noqa: BLE001 - uncertainty retains the ordinary per-path decision
         return False
 

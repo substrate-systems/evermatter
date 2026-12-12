@@ -13,7 +13,7 @@ from fastmcp.server import dependencies
 
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import egress, policy, principal
-from evermatter.session_oauth import ExomemSessionOAuthProxy
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 ISSUER = "https://memory.example.test"
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -79,7 +79,7 @@ def configured_boundary(vault, tmp_path, monkeypatch):
         async def load():
             bearer, _ = await authority.issue(client_id=client, scopes=["exomem:read", "exomem:write"],
                 identity=SessionIdentity(github_user_id=4242, github_login="fixture-owner"))
-            return await ExomemSessionOAuthProxy.load_access_token(
+            return await EvermatterSessionOAuthProxy.load_access_token(
                 SimpleNamespace(_session_authority=authority), bearer)
         token = asyncio.run(load())
         monkeypatch.setattr(dependencies, "get_access_token", lambda: token)
@@ -345,6 +345,36 @@ def test_capture_namespace_preserves_useful_creation_without_hidden_collision_ob
         "code": "WRITE_REFUSED", "reason": "target is unavailable"}
     assert result.path == "Knowledge Base/Capture/new.md"
     assert "Allowed new note" in (vault / result.path).read_text()
+
+
+def test_a_restricted_source_save_can_append_the_live_log_without_rotating_it(
+    vault, source_schema, sources_inbox_writer, monkeypatch,
+):
+    from evermatter import commands, state_migration
+
+    _, authenticate = sources_inbox_writer
+    (vault / "Knowledge Base/_Governance/scopes/inbox.yaml").write_text(
+        f'governance_version: 1\nid: {INBOX}\npaths: ["Capture/**", "Sources/Inbox/limited/**", "log.md"]\n',
+        encoding="utf-8",
+    )
+    log = vault / "Knowledge Base/log.md"
+    history = "".join(
+        f"## [2026-01-02] note | Notes/Tide report {n}\n\nLow tide moved an hour.\n\n" for n in range(60)
+    )
+    log.write_text("# Activity log\n\n---\n\n" + history, encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "2000")
+    authority = state_migration.assert_offline_migration_authority(source="isolated capture stop window")
+    state_migration.arm_connector_boundary_offline(vault, authority=authority)
+
+    with principal.request_scope(authenticate("limited")):
+        captured = commands.op_capture_source(
+            vault, source_schema, content="Ridge counts, 06:10.", title="Ridge survey", source_kind="session",
+        )
+
+    assert captured["source"]["path"].startswith("Knowledge Base/Sources/Inbox/limited/")
+    updated = log.read_text(encoding="utf-8")
+    assert "Ridge survey" in updated and history in updated
+    assert not list((log.parent / "_archive/logs").glob("*.md"))
 
 
 def test_a_restricted_archive_upload_writes_nothing_and_reveals_no_stored_archive(

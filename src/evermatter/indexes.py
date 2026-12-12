@@ -15,13 +15,21 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any
 
-from . import call_spans, homes, kbdir, markdown_relations, note_types
+from . import (
+    call_spans,
+    homes,
+    kbdir,
+    markdown_regions,
+    markdown_relations,
+    note_types,
+    obsidian_links,
+)
 from .entity_types import EntityTypeRegistry, core_registry, load_entity_types
 from .kbdir import is_managed_root_name, managed_join, managed_relative
 from .vault import (
@@ -31,7 +39,9 @@ from .vault import (
     escape_wikilinks_for_log,
     is_scan_skipped_runtime_name,
     kb_root,
+    obsidian_uses_kb_root,
     read_guarded_text,
+    render_wikilink_target,
     render_wikilinks_for_vault,
 )
 
@@ -750,20 +760,6 @@ def _counts_as_entity(parts: tuple[str, ...] | list[str]) -> bool:
     The type's own index and a page under a ``_`` folder are not.
     """
     return parts[-1] != "index.md" and not any(part.startswith("_") for part in parts[:-1])
-
-
-def count_entity_pages(
-    pages: Iterable[str], registry: EntityTypeRegistry
-) -> dict[str, int]:
-    """``_count_entities`` for a store-mode vault: ``pages`` are its stored pages, relative to the
-    Entities folder. A type with no page has no key, which a reader takes as zero."""
-    out: dict[str, int] = {}
-    for rel in pages:
-        sub, *parts = rel.split("/")
-        definition = None if sub.startswith("_") else registry.by_folder.get(sub.casefold())
-        if definition is not None and parts and _counts_as_entity(parts):
-            out[definition.id] = out.get(definition.id, 0) + 1
-    return out
 
 
 def _count_entities(
@@ -1755,7 +1751,7 @@ def released_listing(
     can type, and each one it missed leaked. Every page name the reader gets is the path that ``released_path`` resolved
     it to, never the stored text: a name can carry text that resolution ignores, such as everything after a `#`.
     ``log.md`` is the scaffold's head and, for each stored entry that ``withholds`` passes and whose names are
-    released, its date and page (`_released_log`). In a `root` vault every link keeps its full path, not the short form.
+    released, its date and page (`_released_log`).
 
     An index is the shipped scaffold page of its kind, refreshed with counts over only the pages that ``keep`` admits,
     so that its rows name only types and folders that hold such a page. The stored page adds only the list items of
@@ -1763,7 +1759,7 @@ def released_listing(
     code, names no folder, and that ``withholds`` passes, with every name released, rebuilt as its leading date and
     those names (`_released_item`). Hand-written text never reaches the reader. ``released_path`` takes a name's
     spellings, as written and under the managed root, and returns the released page it answers to, or None.
-    ``keep`` decides vault-relative paths.
+    ``keep`` decides vault-relative paths. In a `root` vault an index's links keep their full path, not the short form.
     In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
     """
     from .vault_store import mode
@@ -1812,7 +1808,7 @@ def released_listing(
 
     frame = _scaffold_listing(kind, vault_root)
     rebuild = _released_item(
-        withholds=withholds, released_path=released_path, folders=shown_folders | hidden_folders,
+        vault_root, withholds=withholds, released_path=released_path, folders=shown_folders | hidden_folders,
         hidden_folders=hidden_folders,
     )
 
@@ -1825,12 +1821,9 @@ def released_listing(
             built = _with_released_subfolder_rows(built, owners, owned.notes_by_subfolder)
         return built
 
-    built = _rewritten_in_place(text, _rewrite)
-    if kbdir.bound().layout is kbdir.Layout.ROOT:
-        # A `root` vault's short link is the shortest text that no other file shares, withheld files included, so its
-        # length would tell the reader that a withheld page has the same name. The full path names the page alone.
-        return built
-    return render_wikilinks_for_vault(built, vault_root)
+    # A `root` vault's short link is the shortest text that no other file shares, withheld files included, so its
+    # length would tell the reader that a withheld page has the same name. The full path names the page alone.
+    return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root, shorten=False)
 
 
 def _holding(folders: Mapping[Path, Mapping[str, int]]) -> dict[Path, dict[str, int]]:
@@ -1906,9 +1899,9 @@ _ITEM_DATE = re.compile(r"(?:[-*+]|\d+[.)])[ \t]+(\d{4}-\d{2}-\d{2})\b")
 
 def _item_names(line: str) -> tuple[list[str], list[str]]:
     """A list item's page names: its wikilink targets, without alias or heading, and its inline-code spans."""
-    from .vault import find_body_wikilinks
+    from .vault import find_body_wikilinks, split_wikilink_target
 
-    links = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
+    links = [split_wikilink_target(match.group(0))[0] for match in find_body_wikilinks(line)]
     return [link for link in links if link], _code_spans(line)
 
 
@@ -1985,6 +1978,7 @@ def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str,
 
 
 def _released_item(
+    vault_root: Path,
     *,
     withholds: Callable[[str], bool],
     released_path: Callable[[tuple[str, ...]], str | None],
@@ -1998,6 +1992,31 @@ def _released_item(
     path in backticks), and every name must be a page that the reader may read. An item that names a counted folder
     (``folders``) is refused: its text carries the owner's count of the folder's pages, withheld ones included, as
     `adopt` writes it (`copied 2 selected file(s)`)."""
+    kb_relative = kbdir.bound().layout is kbdir.Layout.NESTED and obsidian_uses_kb_root(vault_root)
+
+    def literal(name: str) -> str | None:
+        # Backticks inside a name can pair with another label in the listing's own renderer.
+        if "`" in name:
+            return None
+        code = f"`{name}`"
+        return code if markdown_regions.inline_code(code) == (name,) else None
+
+    def linked_label(path: str) -> str | None:
+        target = obsidian_links.page_text(path)
+        if obsidian_links.names_attachment(target):
+            # A Markdown companion and its original can both exist. Keep the extension even if the original is absent.
+            target = path
+        # A delimiter can change this link or join it to a second label in the same item.
+        if not obsidian_links.LINK_FILENAME_DELIMITERS.isdisjoint(target):
+            return literal(path)
+        displayed = render_wikilink_target(target, vault_root, shorten=False)
+        canonical = managed_join(displayed) if kb_relative else displayed
+        if (
+            canonical == target and displayed == displayed.strip()
+            and released_path((f"[[{displayed}]]",)) == path
+        ):
+            return f"[[{target}]]"  # The final rendering pass produces the spelling checked above.
+        return literal(path)
 
     def _folder(target: str) -> str:
         target = target.strip().rstrip("/")
@@ -2017,19 +2036,24 @@ def _released_item(
             not (links or spans)
             or any(path in line for path in hidden_paths)
             or any(_folder(target) in folders for target in (*links, *spans))
-            or withholds(line)
         ):
             return None
         # One entry for each page, in the form it first appears: a wikilink or inline code.
         names: dict[str, str] = {}
         for name, link in (*((name, True) for name in links), *((name, False) for name in spans)):
-            path = released_path(_spellings(name))
+            # A link keeps its page spelling. Inline code uses the listing's exact path lookup.
+            forms = _spellings(name)
+            path = released_path(tuple(f"[[{form}]]" for form in forms) if link else forms)
             if path is None:
                 return None
             shown = _listing_name(path)
-            # A wikilink names the vault-relative path, as the writers do, so that the listing's renderer writes the
-            # vault's own link form; inline code keeps the managed-relative name that `add` and `note` write.
-            names.setdefault(shown, f"[[{path.removesuffix('.md')}]]" if link else f"`{shown}`")
+            rendered = linked_label(path) if link else literal(shown)
+            if rendered is None:
+                return None
+            names.setdefault(shown, rendered)
+        # A row with an ambiguous link cannot appear. Discard it before checking its prose or link aliases.
+        if withholds(line):
+            return None
         date = _ITEM_DATE.match(line.strip())
         listed = " ".join(names.values())
         return f"- {date.group(1)} — {listed}" if date else f"- {listed}"

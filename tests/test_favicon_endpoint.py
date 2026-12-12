@@ -33,7 +33,7 @@ def _client(
         yield client
     # Health schedules background activation. It must finish before monkeypatch
     # restores the environment, or it can start workers in the next test.
-    activation = mcp._exomem_local_runtime_activation
+    activation = mcp._evermatter_local_runtime_activation
     assert activation._shutdown.is_set()
     assert activation._thread is None or not activation._thread.is_alive()
 

@@ -123,8 +123,8 @@ jobs:
       - name: Run tests (serial timing checks)
         if: steps.scope.outputs.docs_only != 'true'
         env: &core-test-env
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           # Pytest workers own CPU parallelism; avoid a native math pool per interpreter.
           OPENBLAS_NUM_THREADS: &native-math-threads "1"
           EXOMEM_DURATIONS_PATH: *duration-snapshot-path
@@ -135,7 +135,7 @@ jobs:
           EVERMATTER_TEST_TIER: core
           # core-tests installs restic (scripts/ci-install-restic.sh), so its vault-backup tests fail when it is missing.
           # The cross-platform runners do not install it, and their run skips those tests with a reason.
-          EXOMEM_REQUIRE_RESTIC: "1"
+          EVERMATTER_REQUIRE_RESTIC: "1"
           FASTMCP_MCP_CAMELCASE_COMPAT: "false"
         run: >-
           uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q
@@ -262,9 +262,9 @@ jobs:
         timeout-minutes: 5
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_OLDER_READER_VERSION" \
-            "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EXOMEM_TEST_OLDER_READER_PYTHON
+            "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION" \
-            "$RUNNER_TEMP/previous-schema" "$EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256" EXOMEM_TEST_PREVIOUS_SCHEMA_PYTHON
+            "$RUNNER_TEMP/previous-schema" "$EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256" EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON
       - *prepare-duration-snapshot
       - name: Prepare shared bytecode
         # About a minute on a healthy runner; the cache never decides which tests run.
@@ -431,8 +431,8 @@ jobs:
         run: echo "EXOMEM_CHANGED_TESTS=$CHANGED_TESTS" >> "$GITHUB_ENV"
       - name: Run tests (harness tier — benchmark-importing modules)
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           OPENBLAS_NUM_THREADS: *native-math-threads
           EXOMEM_DURATIONS_PATH: *duration-snapshot-path
           PYTHONDONTWRITEBYTECODE: "1"
@@ -544,15 +544,14 @@ jobs:
           }
       - name: Native held-filesystem gate
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
           # The service fixture must not start model loading or cache warmup.
-          EXOMEM_DISABLE_EMBEDDINGS: "1"
-          EXOMEM_DISABLE_WARMUP: "1"
-          EXOMEM_WRITER_LEASE_STATE_DIR: ${{ runner.temp }}\exomem-reserved-state
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_WARMUP: "1"
+          EVERMATTER_WRITER_LEASE_STATE_DIR: ${{ runner.temp }}\exomem-reserved-state
           # The cross-volume tests use this NTFS volume and fail when it is missing.
-          EXOMEM_HELD_ALTERNATE_DIR: ${{ env.HELD_ALTERNATE_TEMP }}
+          EVERMATTER_HELD_ALTERNATE_DIR: ${{ env.HELD_ALTERNATE_TEMP }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q
@@ -580,16 +579,18 @@ jobs:
           tests/test_collection_store_replica.py::test_hard_death_before_ready_retires_the_intent_and_its_proven_stage
           tests/test_collection_store_replica.py::test_recovery_leaves_an_unproved_directory_and_its_contents_untouched
           tests/test_collection_store_replica.py::test_abandoned_predecessor_aside_releases_owners_before_workspace_removal
+          tests/test_collection_store_replica.py::test_folders_whose_only_entry_is_an_empty_stage_do_not_hold_publication
+          tests/test_collection_store_replica.py::test_a_hold_that_an_earlier_release_recorded_for_empty_stages_lifts_at_the_next_attempt
           tests/test_collection_store_runtime.py::test_coalesced_publication_keeps_warm_release_work_bounded
           tests/test_collection_store_runtime.py::test_external_sql_during_publication_invalidates_warm_data_without_a_head_change
           tests/test_collection_store_runtime.py::test_failed_publication_transaction_returns_foreground_ownership_and_keeps_rows
           --session-timeout=600
       - name: Native reserved-path compatibility gate
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_WRITER_LEASE_STATE_DIR: ${{ runner.temp }}\exomem-reserved-state-compat
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_WRITER_LEASE_STATE_DIR: ${{ runner.temp }}\exomem-reserved-state-compat
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q
@@ -674,7 +675,7 @@ jobs:
         timeout-minutes: 5
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_OLDER_READER_VERSION" \
-            "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EXOMEM_TEST_OLDER_READER_PYTHON
+            "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
       # Release evidence pins the rollback application (move-structured-collections-to-sqlite
       # design §10, "Reversal"). The install script checks the wheel against the pinned SHA-256.
       - name: Install the pinned earlier application for the rollback qualification
@@ -684,7 +685,7 @@ jobs:
         timeout-minutes: 5
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION" \
-            "$RUNNER_TEMP/compatible-application" "$EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256" EXOMEM_TEST_COMPATIBLE_PYTHON
+            "$RUNNER_TEMP/compatible-application" "$EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256" EVERMATTER_TEST_COMPATIBLE_PYTHON
       # The one run also drives the S1 summary-collection journey
       # (scripts/e2e_s1_summary_journey.py): installed release capability checks,
       # preserved-source import with a mid-job restart, daily queries
@@ -710,9 +711,9 @@ jobs:
       - name: Cloud frame reads with native codecs
         if: steps.scope.outputs.docs_only != 'true'
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_WARMUP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_WARMUP: "1"
           OPENBLAS_NUM_THREADS: *native-math-threads
           PYTHONDONTWRITEBYTECODE: "1"
           FASTMCP_MCP_CAMELCASE_COMPAT: "false"
@@ -783,7 +784,7 @@ jobs:
         # Runs the embeddings-marked suite (tests/test_retrieval_golden.py):
         # builds the sidecar over the fixture KB and asserts hybrid NDCG@10 / MRR
         # / recall@10 clear their floors. Kept OFF the fast 3-version matrix so
-        # lean CI never pays the torch download. EXOMEM_DISABLE_EMBEDDINGS is
+        # lean CI never pays the torch download. EVERMATTER_DISABLE_EMBEDDINGS is
         # deliberately unset here — the test lifts it and loads the real model.
         run: uv run --frozen --extra embeddings python -m pytest -m embeddings -v
 
@@ -875,11 +876,11 @@ jobs:
           mkdir -p /tmp/vault
           docker run --rm -v /tmp/vault:/vault exomem:pr-smoke init --vault /vault
           docker run -d --name exomem-smoke -p 8765:8765 \
-            -v /tmp/vault:/vault -e EXOMEM_VAULT_PATH=/vault \
-            -e EXOMEM_BASE_URL=http://127.0.0.1:8765 \
+            -v /tmp/vault:/vault -e EVERMATTER_VAULT_PATH=/vault \
+            -e EVERMATTER_BASE_URL=http://127.0.0.1:8765 \
             -e GITHUB_CLIENT_ID=dummy -e GITHUB_CLIENT_SECRET=dummy \
-            -e EXOMEM_GITHUB_USERNAME=dummy -e EXOMEM_GITHUB_USER_ID=1 \
-            -e EXOMEM_JWT_SIGNING_KEY=dummy \
+            -e EVERMATTER_GITHUB_USERNAME=dummy -e EVERMATTER_GITHUB_USER_ID=1 \
+            -e EVERMATTER_JWT_SIGNING_KEY=dummy \
             exomem:pr-smoke
           for i in $(seq 1 30); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/mcp || true)
@@ -926,10 +927,10 @@ jobs:
         run: python scripts/validate-public-artifacts.py --repository
       - name: Prove the pinned pre-v4 binary is externally fenced
         env:
-          EXOMEM_DISABLE_EMBEDDINGS: "1"
-          EXOMEM_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_DISABLE_RANKING: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_RANKING: "1"
           EXOMEM_OLD_V3_PYTHON: ${{ runner.temp }}/exomem-old-v3/bin/python
         run: |
           uv venv "$RUNNER_TEMP/exomem-old-v3" --python 3.13
@@ -967,11 +968,13 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
+      - name: Read the Ruff version
+        run: grep '^RUFF_VERSION=' infra/tool-versions.env >> "$GITHUB_ENV"
       - name: Ruff correctness baseline (required)
-        run: uvx ruff check . --select F
+        run: uvx --from "ruff==${RUFF_VERSION}" ruff check . --select F
       - name: Full Ruff gate for new memory contracts
         run: >-
-          uvx ruff check
+          uvx --from "ruff==${RUFF_VERSION}" ruff check
           src/evermatter/memory_refs.py
           src/evermatter/observe_memory.py
           src/evermatter/memory_context.py

@@ -12,7 +12,7 @@
           "type": "string"
         },
         "text": {
-          "description": "The observation, on one line.",
+          "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
         },
         "tags": {
@@ -236,7 +236,7 @@
           "type": "string"
         },
         "content": {
-          "description": "Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]].",
+          "description": "Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]]. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
         },
         "type": {
@@ -355,10 +355,11 @@
         "outcome": {
           "enum": [
             "landed",
-            "not_landed"
+            "not_landed",
+            "superseded"
           ],
           "type": "string",
-          "description": "For settle, whether the person found the save."
+          "description": "For settle, the earlier save's outcome. Use superseded for a read-first save only when a new message asks for the change again or says to drop it, after you have told the person what the target holds."
         },
         "until": {
           "type": "string",

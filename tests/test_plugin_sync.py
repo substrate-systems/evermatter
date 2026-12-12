@@ -227,7 +227,9 @@ def test_marketplace_moves_an_installed_exomem_plugin_to_the_evermatter_name() -
     marketplace = json.loads(MARKETPLACE.read_text(encoding="utf-8"))
 
     assert marketplace["renames"]["exomem"] == "evermatter"
-    assert marketplace["name"] == "exomem"  # the marketplace id stays: users added it by this name
+    # The name new users add it under; a registration made before keeps `exomem`, and
+    # client_config.MARKETPLACE_NAMES accepts both.
+    assert marketplace["name"] == "evermatter"
     assert manifest["name"] == "evermatter"
     assert set(manifest["mcpServers"]) == {"evermatter"}
 

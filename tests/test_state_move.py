@@ -364,12 +364,12 @@ def test_the_script_mirrors_pick_the_same_name_as_the_package(machine: Machine, 
     _build(machine, state)
 
     shell = subprocess.run(
-        ["bash", "-c", '. "$1/_service-common.sh"; exomem_state_home', "bash", str(ROOT / "scripts")],
+        ["bash", "-c", '. "$1/_service-common.sh"; evermatter_state_home', "bash", str(ROOT / "scripts")],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
 
     assert Path(shell) == machine_paths.resolved_state_home()
-    for hook in ("exomem_capture_nudge", "exomem_retrieve_nudge"):
+    for hook in ("evermatter_capture_nudge", "evermatter_retrieve_nudge"):
         assert _load_hook(hook)._config_path() == mode.config_path(), hook
 
 
@@ -389,7 +389,7 @@ def test_the_powershell_mirror_picks_the_same_name_as_the_package(machine: Machi
         f". '{ROOT / 'scripts' / '_service-common.ps1'}'\n"
         "foreach ($local in @(" + ", ".join(f"'{row}'" for row in rows) + ")) {\n"
         "    $env:LOCALAPPDATA = $local\n"
-        "    Get-ExomemStateHome\n"
+        "    Get-EvermatterStateHome\n"
         "}\n"
     )
 

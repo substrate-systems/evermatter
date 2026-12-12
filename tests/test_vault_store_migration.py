@@ -98,7 +98,7 @@ SHORT_LEASE_TTL = "3"
 
 
 @pytest.fixture
-def vault(tmp_path, monkeypatch, coordinator_url, capsys):  # noqa: F811
+def vault(tmp_path, monkeypatch, coordinator_url, capsys, request):  # noqa: F811
     """A file-mode vault with built indexes, a collection store, and a single-host lease the owner can take."""
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(OPERATOR, raising=False)
@@ -112,7 +112,7 @@ def vault(tmp_path, monkeypatch, coordinator_url, capsys):  # noqa: F811
         # Qualify the real NTFS migration path beyond the shipped platform refusal.
         monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="linux"))
     with library_scope():
-        root = legacy_vault(tmp_path / "vault")
+        root = legacy_vault(tmp_path / "vault", **getattr(request, "param", {}))
         (root / ALPHA).write_text(
             "---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nThe lighthouse keeper logs the tide in [[Beta]].\n"
         )
@@ -138,7 +138,7 @@ def build_indexes(root):
 
 
 def store_mode(root, *arguments, operator=True):
-    """`exomem store-mode ...`, the operator credential set only for the command that applies."""
+    """`evermatter store-mode ...`, the operator credential set only for the command that applies."""
     with pytest.MonkeyPatch.context() as shell:
         if operator:
             shell.setenv(OPERATOR, OPERATOR_SECRET)
@@ -1951,3 +1951,100 @@ def test_a_change_journal_that_cannot_be_created_leaves_the_derivation_going(vau
         assert reader.execute(journal).fetchall() == []
         # The drain derived the page: a failed batch would leave its intent queued for a retry.
         assert reader.execute("SELECT count(*) FROM store_derivation_queue WHERE path = ?", (ALPHA,)).fetchone() == (0,)
+
+
+def lexical_structure(root, rel):
+    with sidecar(lexstore.lexical_path(root)) as lexical:
+        (structure,) = lexical.execute("SELECT structure_json FROM pages WHERE path = ?", (rel,)).fetchone()
+    return json.loads(structure)
+
+
+def test_a_page_that_a_tool_wrote_in_file_mode_migrates_without_a_rebuild(vault, capsys):
+    """The tool's incremental lexical row omits a field that the files' derivation records, so verification refuses
+    a vault that nothing has changed since its own writes."""
+    from evermatter import commands
+
+    created = commands.op_remember(
+        vault, title="Quokka census", status="draft",
+        content="## Observations\n\n- [finding] The quokka population grew near [[Alpha]].\n",
+        summary="A census finding for the test rig.",
+    )["path"]
+    stop_writer()  # the write took the lease as a service would; the owner's step needs it back
+    assert type(lexical_structure(vault, created)["source_body_start"]) is int
+    capsys.readouterr()
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+
+
+
+def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without_its_body_offset(
+    vault, capsys, monkeypatch
+):
+    """Migration's repair must fix legacy rows even with a current checkpoint or a reusable catalogue."""
+    from dataclasses import replace
+
+    from evermatter import commands, semantic_index
+
+    reused = semantic_index.from_semantic_page_state
+    with monkeypatch.context() as earlier_release:
+        # The earlier release's reused parse carried no body offset.
+        earlier_release.setattr(
+            semantic_index, "from_semantic_page_state",
+            lambda *a, **kw: replace(reused(*a, **kw), source_body_start=None),
+        )
+        created = commands.op_remember(
+            vault, title="Quokka census", status="draft",
+            content="## Observations\n\n- [finding] The quokka population grew near [[Alpha]].\n",
+            summary="A census finding for the test rig.",
+        )["path"]
+        stop_writer()
+    assert lexical_structure(vault, created)["source_body_start"] is None
+    capsys.readouterr()
+    assert migrate_apply(vault) == 1
+    assert "VAULT_STORE_VERIFICATION_FAILED" in capsys.readouterr().err
+
+    store = lexstore.get_store(vault)
+    copy_of_live = type(store)._reuse_live_catalog
+    reuses: list[str] = []
+
+    def recording_reuse(self, *args, **kwargs):
+        counts, basis = copy_of_live(self, *args, **kwargs)
+        reuses.append(basis)
+        return counts, basis
+
+    monkeypatch.setattr(type(store), "_reuse_live_catalog", recording_reuse)
+    assert store.rebuild_atomic()
+    assert reuses == ["current"], "the repair must start from a copy of the live search index"
+    assert type(lexical_structure(vault, created)["source_body_start"]) is int
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+
+def test_maintain_reconcile_repairs_an_earlier_body_offset_even_with_a_current_checkpoint(vault, capsys, monkeypatch):
+    """A warm reconcile repairs legacy offsets without scanning all page JSON on every later run."""
+    assert lexstore.refresh(vault) == lexstore.REFRESH_CURRENT
+    structure = lexical_structure(vault, ALPHA)
+    assert type(structure["source_body_start"]) is int
+    structure["source_body_start"] = None
+    with closing(sqlite3.connect(lexstore.lexical_path(vault))) as reader, reader:
+        reader.execute("UPDATE pages SET structure_json = ? WHERE path = ?", (json.dumps(structure), ALPHA))
+
+    assert cli._simple_maintain_main(["--reconcile", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["lexical_status"] == "current"
+    assert type(lexical_structure(vault, ALPHA)["source_body_start"]) is int
+
+    store = lexstore.get_store(vault)
+    connect = type(store)._connect_setup
+    queries = []
+
+    def trace(self):
+        conn = connect(self)
+        conn.set_trace_callback(queries.append)
+        return conn
+
+    monkeypatch.setattr(type(store), "_connect_setup", trace)
+    assert cli._simple_maintain_main(["--reconcile", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["lexical_status"] == "current"
+    assert not [query for query in queries if query.startswith("SELECT path") and "structure_json" in query]
+
+    stop_writer()
+    assert migrate_apply(vault) == 0, capsys.readouterr().err

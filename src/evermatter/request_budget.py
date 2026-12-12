@@ -60,7 +60,7 @@ GRAPH_ENRICH_RESERVE_SECONDS = 5.0
 #: of continuing to spend server time nobody is waiting for: the shipped
 #: auto-activation hook's REST rung times out at 4.0s and its CLI rung at
 #: 5.0s (`REST_TIMEOUT_SECONDS`/`CLI_TIMEOUT_SECONDS` in
-#: `_hooks/exomem_retrieve_nudge.py`).
+#: `_hooks/evermatter_retrieve_nudge.py`).
 ACTIVATION_DOOR_BUDGET_SECONDS = 6.0
 #: Minimum headroom `working_set.budget_exhausted` requires before starting
 #: the NEXT activation stage boundary. Every other budget consumer in this
@@ -70,6 +70,9 @@ ACTIVATION_DOOR_BUDGET_SECONDS = 6.0
 #: one. One constant covers every activation boundary, including the guard;
 #: there is no per-stage tuning.
 ACTIVATION_STAGE_RESERVE_SECONDS = 1.0
+#: Provisional cost of the final guard's exact-byte recheck of one candidate-only source. It is checked
+#: against the guard's `ms` in the activation log.
+GUARD_LIGHT_RECHECK_SECONDS = 0.1
 #: Items of one CPU-bound activation loop between two checks of the budget: often enough that a starved
 #: loop over thousands of rows stops soon after its deadline, rarely enough that the checks cost nothing.
 CHECKPOINT_EVERY = 256

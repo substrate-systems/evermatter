@@ -158,15 +158,16 @@ def test_a_blocked_collection_waits_in_files_and_never_keeps_the_vault_in_file_m
     assert mode.store_mode_active(root)
     assert result["collection_store"] == {"created": True, "collections_migrated": 0}
     assert [row["path"] for row in result["collections"]["collections"] if row["status"] == "blocked"] == [X3]
+    assert not [row["path"] for row in result["collections"]["collections"] if row["status"] == "ready"]
+    assert {WORK, PLANNING} <= {row["path"] for row in result["collections"]["collections"] if row["status"] == "skipped"}
     assert authority.parse_marker(root, authority.read_marker(root))["collections"] == []
     assert {WORK, PLANNING, X3} <= set(result["migration"]["file_collections"]["waiting"])
 
 
-def test_an_empty_staging_left_by_a_stopped_default_migration_never_publishes_for_another_migration(
-    vault_root, monkeypatch
-):
-    """The empty store staged for a blocked collection is only the default migration's: once the
-    collection passes again, `collections migrate --apply` restages from the files and moves every one."""
+def test_a_stopped_default_migration_discards_its_empty_staging_and_never_publishes_it(vault_root, monkeypatch):
+    """The empty store staged for a blocked collection is only the default migration's. A run that stops
+    discards it, so a managed handoff does not request the collections step for it; once the collection
+    passes again, `collections migrate --apply` stages from the files and moves every one."""
     from evermatter.collection_store import migration
 
     root = legacy_vault(vault_root)
@@ -185,6 +186,8 @@ def test_an_empty_staging_left_by_a_stopped_default_migration_never_publishes_fo
     with pytest.raises((CollectionStoreError, OpError)):
         default_migration.migrate_by_default(root, why="stopped before publication")
     assert not connection.store_path(root).exists()
+    # The supervisor requests a handoff's collections step while any staging directory exists.
+    assert connection.migration_staging_directories(root) == []
     log.write_bytes(original)
 
     result = collection_admission.migrate_route(root, step="apply")
@@ -193,6 +196,45 @@ def test_an_empty_staging_left_by_a_stopped_default_migration_never_publishes_fo
     paths = {entry["manifest_path"] for entry in authority.parse_marker(root, authority.read_marker(root))["collections"]}
     assert {WORK, PLANNING, X3} <= paths
 
+
+
+def test_a_stopped_default_migration_keeps_its_own_error_when_its_staging_cannot_be_read(
+    vault_root, monkeypatch, caplog
+):
+    """The empty-staging discard runs after the cutover. A busy store there must not replace the run's own
+    outcome with a database error, and the owner's log says the staging stayed."""
+    import sqlite3
+
+    from evermatter.collection_store import migration
+
+    root = legacy_vault(vault_root)
+    log = root / X3.replace("_collection.md", "Training Log.md")
+    log.write_bytes(log.read_bytes().replace(b"- Tricep Press | blue short | 17\n",
+                                             b"- Tricep Press | blue short | 17\nFelt strong today.\n", 1))
+    _recording_backup(monkeypatch, [])
+    real_check = migration._require_current_coordinator
+    real_stageable = migration._require_stageable
+    stopped = []
+
+    def coordinator_outage(*args, **kwargs):
+        monkeypatch.setattr(migration, "_require_current_coordinator", real_check)
+        stopped.append(True)
+        raise CollectionStoreError("COLLECTION_STORE_BUSY", "the coordinator did not answer")
+
+    def busy_after_the_stop(root_arg):
+        if stopped:
+            raise sqlite3.OperationalError("database is locked")
+        return real_stageable(root_arg)
+
+    monkeypatch.setattr(migration, "_require_current_coordinator", coordinator_outage)
+    monkeypatch.setattr(migration, "_require_stageable", busy_after_the_stop)
+    with caplog.at_level("WARNING", logger=migration.__name__), \
+            pytest.raises((CollectionStoreError, OpError)) as raised:
+        default_migration.migrate_by_default(root, why="stopped before publication")
+
+    assert "COLLECTION_STORE_BUSY" in str(raised.value)
+    assert stopped
+    assert any("staging" in record.getMessage() for record in caplog.records)
 
 def test_a_rerun_after_a_stopped_default_migration_still_names_the_blocked_collection(vault_root, monkeypatch):
     """The empty staging a stopped run left is staged again, so the rerun's report names the
@@ -219,6 +261,24 @@ def test_a_rerun_after_a_stopped_default_migration_still_names_the_blocked_colle
     assert mode.store_mode_active(root)
     assert result["collections"]["blocked"] == [X3]
     assert authority.parse_marker(root, authority.read_marker(root))["collections"] == []
+
+
+def test_a_default_migration_beside_a_collection_store_names_a_collection_that_discovery_blocks(
+    vault_root, monkeypatch
+):
+    """With a store and nothing to move, the collections step does not run, and its result still names the
+    copied collection folder that discovery blocks, so the owner learns what stays in files and why."""
+    root = legacy_vault(vault_root)
+    assert collection_admission.migrate_route(root, step="apply")["status"] == "marker_admitted"
+    copy = root / "Knowledge Base" / "Records" / "Work copy" / "_collection.md"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes((root / WORK).read_bytes())
+    _recording_backup(monkeypatch, [])
+
+    result = default_migration.migrate_by_default(root, why="blocked copy drill")
+
+    assert mode.store_mode_active(root)
+    assert result["collections"]["blocked"] == [copy.relative_to(root).as_posix()]
 
 
 def test_a_backup_refusal_is_first_and_leaves_file_mode_untouched(vault_root, monkeypatch):
@@ -354,6 +414,27 @@ def test_a_supervised_worker_leaves_the_first_start_migration_to_the_supervisor(
     server_runtime._migrate_file_mode_at_first_start(vault_root)
     assert mode.store_mode_active(vault_root)
     assert backups
+
+
+def test_a_cloud_cell_start_leaves_a_file_mode_vault_to_cell_init(vault_root, monkeypatch):
+    """Defect: a Cloud cell's serving start ran the first-start migration outside an upgrade hold, and the refusal
+    of that migration then stopped the cell from serving. Only cell-init changes a cell's mode, on the hold's key."""
+    from evermatter import cloud_cell, server_runtime
+
+    init_vault(vault_root)
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    monkeypatch.setattr(
+        capability,
+        "RELEASED",
+        RELEASED | {capability.VAULT_STORE_FIRST_START_V1},
+    )
+    backups = []
+    _recording_backup(monkeypatch, backups)
+
+    server_runtime._migrate_file_mode_at_first_start(vault_root)
+
+    assert mode.state(vault_root) == mode.FILE_MODE
+    assert backups == []
 
 
 def test_a_second_store_migration_owner_refuses_instead_of_running_a_second_backup(vault_root, monkeypatch):
@@ -531,3 +612,27 @@ def test_the_default_capability_is_the_managed_migration_declaration(monkeypatch
         RELEASED | {capability.VAULT_STORE_DEFAULT_V1, capability.VAULT_STORE_FIRST_START_V1},
     )
     assert capability.VAULT_STORE_FIRST_START_V1 in capability.offline_migrations()
+
+
+def test_the_owner_keeps_referent_counts_after_the_default_migration_enrols_an_empty_collection_store(
+    vault_root, monkeypatch
+):
+    """Design D8: an enrolled collection store that routes no collection owns no path, so the release
+    gate stays open for the owner, who still receives the counts that only the owner may see."""
+    from evermatter import commands, writer_lease
+
+    init_vault(vault_root)
+    for folder, entity_type, title in (("People", "person", "Jane Zephyr"), ("Organizations", "organization", "Acme Corp"),
+                                       ("Organizations", "organization", "Secretco Holdings")):
+        page = vault_root / "Knowledge Base" / "Entities" / folder / f"{title.lower().replace(' ', '-')}.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(f"---\ntype: entity\nentity_type: {entity_type}\ntitle: {title}\nstatus: active\n"
+                        f"---\n# {title}\n\n{title} entity page.\n", encoding="utf-8")
+    _recording_backup(monkeypatch, [])
+    default_migration.migrate_by_default(vault_root, why="empty collection store drill")
+    assert authority.parse_marker(vault_root, authority.read_marker(vault_root))["collections"] == []
+    ask = next(command for command in commands.PRODUCT_COMMANDS if command.name == "ask_memory")
+
+    answer = writer_lease.invoke_command(ask, vault_root, query="which person is Jane Zephyr", detail="full")
+
+    assert answer["referents"]["reasons"]["type_mismatch"] == 2, answer["referents"]

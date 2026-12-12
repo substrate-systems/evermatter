@@ -557,7 +557,7 @@ runpy.run_module("evermatter", run_name="__main__")
 
 
 def test_hook_uses_supplied_or_generated_moves_and_stance_generation():
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     old = {"abstained": True, "abstention": {"reason": "ambiguous"},
            "ambiguity": [{"title": "Sample", "ref": "sample.md"}]}
@@ -731,10 +731,10 @@ def test_final_size_includes_a_late_collection_store_notice(stance_vault, monkey
 
     original = preview.note_withheld_pages
 
-    def unavailable_notice(command, packet, root):
+    def unavailable_notice(command, packet, root, **request):
         with monkeypatch.context() as terminal:
             terminal.setattr(preview, "pages_unavailable", lambda _root: True)
-            return original(command, packet, root)
+            return original(command, packet, root, **request)
 
     monkeypatch.setattr(preview, "note_withheld_pages", unavailable_notice)
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
@@ -753,10 +753,10 @@ def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, m
 
     original = preview.note_withheld_pages
 
-    def unavailable_notice(command, packet, root):
+    def unavailable_notice(command, packet, root, **request):
         with monkeypatch.context() as terminal:
             terminal.setattr(preview, "pages_unavailable", lambda _root: True)
-            return original(command, packet, root)
+            return original(command, packet, root, **request)
 
     monkeypatch.setattr(preview, "note_withheld_pages", unavailable_notice)
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
@@ -815,7 +815,7 @@ def test_method_reset_stance_and_move_fit_the_minimum_public_cap(stance_vault, m
 
 def test_hook_keeps_reset_stance_and_move_when_optional_routes_cannot_fit():
     """Hook framing must not swallow an invalidation while it remembers a fresh token."""
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     packet = {
         "map": {"generation": "map", "ref": "exomem://map", "items": [
@@ -964,7 +964,7 @@ def test_a_ready_stance_takes_nothing_from_the_turn_allowance(stance_vault, monk
 def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_vault, monkeypatch):
     """A first-turn render of a real packet: the stance once took the hook's room and cut the map and the slice."""
     from evermatter import commands, working_set_runtime
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
     from evermatter.writer_lease import invoke_command
 
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
@@ -990,7 +990,7 @@ def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_
 def test_the_hook_stance_cap_is_the_most_a_vault_may_set():
     """A vault budget above the hook's cap would have the hook cut a well-formed stance and re-send it forever."""
     from evermatter import activation_conventions
-    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
 
     assert hook._STANCE_MAX_CHARS == activation_conventions.BUDGET_BOUNDS["stance_max_chars"][1]
 

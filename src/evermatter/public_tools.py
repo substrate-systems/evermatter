@@ -27,6 +27,7 @@ from .context_refs import parse_ref
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
+from .semantic_authoring import LINK_NAMED_IDENTITIES_GUIDANCE
 from .speech_tracks import MAX_TRACKS
 
 
@@ -448,7 +449,10 @@ def _vocabulary(wire: Mapping[str, Any]) -> dict[str, Any]:
 
 class CreateNote(Wire):
     title: str
-    content: str = Field(description="Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]].")
+    content: str = Field(
+        description="Markdown body with a `## Observations` section of `- [category] text` lines. "
+        f"Link a page with [[Title]]. {LINK_NAMED_IDENTITIES_GUIDANCE}"
+    )
     type: str | None = None
     project: str | None = Field(default=None, description="The note's project key; a new one registers itself.")
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
@@ -487,7 +491,7 @@ def _create_note(wire: dict[str, Any], ctx: Context) -> Translated:
 class AddObservation(Wire):
     note: Page
     category: str = Field(description="Observation category, such as decision or finding.")
-    text: str = Field(description="The observation, on one line.")
+    text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
     tags: list[str] | None = None
     context: str | None = None
     links: list[Link] | None = Field(
@@ -1096,33 +1100,44 @@ class QueryRecords(Wire):
     options: dict[str, Any] | None = Field(default=None, description='Options: detail ("full"), aggregate, date_from, date_to, view, output_format, query (typed v1).')
 
 
-def _query_collection(command: str, tool: str, key: str | None):
+def _query_collection(command: str, tool: str, key: str | None, *, sql: bool = False):
     """`key` is the column that names a row: it and the row version make the row id the reply carries.
 
     A call that restricts `columns` gets those two added when `key` is given. A Records collection
     can be a dataset that has no row key, so a Records call gets only the columns it asked for.
+    With `sql`, a call whose options.query holds a SQL statement queries without a collection.
     """
 
     def translate(wire: dict[str, Any], ctx: Context) -> Translated:
+        from .query_engine.validation import sql_requested
+
         collection = wire.get("collection")
         columns = wire.get("columns")
         if columns is not None and key is not None:
             columns = [*columns, *(name for name in (key, "item_version") if name not in columns)]
+        options = wire.get("options")
+        queries = collection is not None or (
+            sql and isinstance(options, dict) and sql_requested(options.get("query")))
         leaf = {
-            "action": "inspect" if collection is None else "query", "collection": collection,
+            "action": "query" if queries else "inspect", "collection": collection,
             "filters": wire.get("filters"), "columns": columns, "sort_by": wire.get("sort_by"),
             "descending": wire.get("descending"), "limit": wire.get("limit"), "continuation": wire.get("more"),
             "timeline": wire.get("timeline"),
         }
         call = _leaf_call(wire, "options", ctx, command, tool, leaf)
-        # No collection lists them all; the other fields then have nothing to select.
-        return command, {"action": "inspect"} if collection is None else call
+        # No collection and no statement lists them all; the other fields then have nothing to select.
+        return command, call if queries else {"action": "inspect"}
     return translate
 
 
 def _query_records(wire: dict[str, Any], ctx: Context) -> Translated:
+    from .query_engine.validation import SQL_CONFLICT_REPAIR, sql_requested
+
     if wire.get("title") is None:
-        return _query_collection("record_memory", "query_records", None)(wire, ctx)
+        return _query_collection("record_memory", "query_records", None, sql=True)(wire, ctx)
+    options = wire.get("options")
+    if isinstance(options, dict) and sql_requested(options.get("query")):
+        raise Refusal("QUERY_ARGUMENT_CONFLICT", SQL_CONFLICT_REPAIR.format("title"))
     arguments = {"title": wire["title"], "collection": wire.get("collection"),
                  "limit": wire.get("limit"), "continuation": wire.get("more")}
     conflicts = sorted(set(_given(wire)) - {"title", "collection", "limit", "more"})
@@ -1316,8 +1331,10 @@ _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decisio
 class DecideReviewItem(Wire):
     review_item: str = Field(description="A list_review_items id, advisory ref or kept-save ref.")
     decision: Decision
-    outcome: Literal["landed", "not_landed"] | None = Field(
-        default=None, description="For settle, whether the person found the save.")
+    outcome: Literal["landed", "not_landed", "superseded"] | None = Field(
+        default=None, description=("For settle, the earlier save's outcome. Use superseded for a read-first save "
+                                   "only when a new message asks for the change again or says to drop it, after you "
+                                   "have told the person what the target holds."))
     until: str | None = Field(default=None, description="Date the snooze ends.")
     why: str | None = None
     relation: str | None = Field(

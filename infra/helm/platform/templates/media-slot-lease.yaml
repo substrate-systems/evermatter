@@ -130,6 +130,7 @@ spec:
   {{- else if .Values.mediaSlotLease.cellIds }}
   ingress:
     - from:
+        {{- /* Cell namespace readers accept either prefix, so each listed cell gets one peer per prefix. */}}
         {{- range .Values.mediaSlotLease.cellIds }}
         - namespaceSelector:
             matchLabels:

@@ -1,4 +1,4 @@
-"""`exomem setup` — one-command guided local onboarding.
+"""`evermatter setup` — one-command guided local onboarding.
 
 Collapses the manual QUICKSTART steps (init → profile → doctor → Claude Code
 registration → skill → hooks) into a single interactive, idempotent wizard.
@@ -26,10 +26,10 @@ import stat
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from . import adopt as adopt_module
-from . import client_config, install_info, prominence, workflow_skills
+from . import client_config, install_info, prominence, workflow_contracts, workflow_skills
 from . import doctor as doctor_module
 from . import init as init_module
 from . import install_hook as hook_module
@@ -38,6 +38,7 @@ from . import knowledge_packs as knowledge_packs_module
 from . import overview as overview_module
 from . import personalize as personalize_module
 from .cli_ops import OpError
+from .collection_store.connection import CollectionStoreError
 from .env_compat import (
     canonical_settings,
     emitted_name,
@@ -48,7 +49,9 @@ from .env_compat import (
 from .governance.principal import library_scope
 from .kbdir import Layout, managed_root_label
 from .layout import LayoutError
+from .vault import PathGuardError, recheck_path_guards
 from .vault_store import cli_fence
+from .vault_store import mode as store_mode
 
 
 def _format_pack_suggestions(packs: list[dict], *, limit: int = 3) -> str:
@@ -127,10 +130,10 @@ def _ask_yn(input_fn, prompt: str, default: bool) -> bool:
 
 def _server_command(which_fn) -> list[str]:
     """How Claude Code should launch the server, most-durable first: uv in a
-    repo checkout; the `exomem` console script for pip/`uv tool` installs;
-    `uvx exomem` as the transient-install escape hatch.
+    repo checkout; the `evermatter` console script for pip/`uv tool` installs;
+    `uvx evermatter` as the transient-install escape hatch.
 
-    Never `sys.executable -m evermatter` for wheel installs: under `uvx exomem
+    Never `sys.executable -m evermatter` for wheel installs: under `uvx evermatter
     setup`, sys.executable points into uvx's ephemeral cache env, so the
     registered server silently breaks when that cache is pruned.
     """
@@ -141,10 +144,31 @@ def _server_command(which_fn) -> list[str]:
             # Release boundary: the command a client config stores can later resolve an installed release from before the rename; the D5 removal review flips it.
             "run", "python", "-m", "exomem", "--transport", "stdio",
         ]
-    console_script = which_fn("exomem")
+    console_script = which_fn("evermatter")
     if console_script:
         return [console_script, "--transport", "stdio"]
-    return ["uvx", "exomem", "--transport", "stdio"]
+    return ["uvx", "evermatter", "--transport", "stdio"]
+
+
+#: The console-script names setup has registered: `exomem` before the rename, `evermatter` since.
+#: Both ship in every install, so a registration under either launches the same server.
+_LAUNCHER_NAMES = frozenset({"evermatter", "exomem"})
+
+
+def _canonical_launch(command: object, args: object) -> tuple[object, object]:
+    """The launch pair with an old launcher name read as the current one.
+
+    An earlier release registered `exomem` or `uvx exomem`; rerunning setup must still
+    recognise that entry as its own, not ask to replace it.
+    """
+    if not isinstance(command, str) or not isinstance(args, list):
+        return command, args
+    if command == "uvx" and args and args[0] in _LAUNCHER_NAMES:
+        return command, ["evermatter", *args[1:]]
+    path = PurePath(command)
+    if path.stem.lower() in _LAUNCHER_NAMES:
+        return str(path.with_name("evermatter" + path.suffix)), args
+    return command, args
 
 
 def _registration_matches(
@@ -152,7 +176,14 @@ def _registration_matches(
 ) -> bool:
     if route.transport == "http":
         return server.get("url") == route.url and server.get("type", "http") == "http"
-    for key, value in route.as_claude_config().items():
+    desired = route.as_claude_config()
+    if _canonical_launch(server.get("command"), server.get("args")) != _canonical_launch(
+        desired["command"], desired["args"]
+    ):
+        return False
+    for key, value in desired.items():
+        if key in ("command", "args"):
+            continue
         if key == "env":
             held = server.get(key)
             if not isinstance(held, dict) or not _held_env_matches(held, value, inherited):
@@ -232,8 +263,8 @@ def _legacy_stdio_plugins(claude: str, run_fn, run_kwargs: dict) -> list[str]:
             continue
         plugin_id = str(plugin.get("id") or plugin.get("name") or "")
         # Only the plugin that carries the MCP server is checked; it takes the server's name, and a
-        # sibling such as `evermatter-self-hosted@exomem` has no server by design.
-        if plugin_id.partition("@")[0].casefold() not in client_config.SERVER_NAMES:
+        # sibling such as `evermatter-self-hosted` has no server by design.
+        if not client_config.ours_plugin_id(plugin_id):
             continue
         entry = client_config.server_entry(plugin.get("mcpServers"))
         if entry is None:
@@ -748,48 +779,57 @@ def run_setup(
     else:
         report("vault", f"[done] {vault_path}")
 
-    # 2. pre-init scan — the "you already have notes here" moment
-    try:
-        adoption = adopt_module.adopt(vault_path)
-        scan = adoption["overview"]
-    except adopt_module.AdoptError as e:
-        report("scan", f"[failed: {e}]")
-        return finish()
-    totals = scan["totals"]
-    print_fn("")
-    print_fn(
-        f"  Scanned: {totals['files']} files ({totals['markdown']} markdown) "
-        f"in {totals['dirs']} folders."
-    )
-    busiest = sorted(
-        (e for e in scan["tree"] if e["path"]),
-        key=lambda e: -e["files_recursive"],
-    )[:3]
-    for entry in busiest:
-        print_fn(f"    {entry['path']}/  ({entry['files_recursive']} files)")
-    junk_total = sum(scan["junk"]["counts"].values())
-    if junk_total:
-        print_fn(f"    {junk_total} junk candidate(s) — zero-byte or sync-conflict copies.")
-    # The process binds the vault's layout only when init runs, so these lines name the layout init gives it.
+    # A store already has a managed layout. Setup refreshes it without an inventory of its pages.
+    existing_store = store_mode.store_mode_active(vault_path)
+    scan = None
+    available_packs = knowledge_packs_module.list_builtin_packs()
     try:
         target_layout, is_vault = init_module.layout_for(vault_path)
     except LayoutError:
         target_layout = None
-    if target_layout is Layout.ROOT:
-        print_fn(f"    The vault root: {'already a vault' if is_vault else 'not a vault yet'}")
+    if existing_store:
+        packs = []
+        report("scan", "[skipped: existing store]")
     else:
-        kb_state = "already present" if scan["kb"]["present"] else "not present yet"
-        print_fn(f"    {managed_root_label(layout=target_layout)}: {kb_state}")
-    packs = adoption.get("pack_suggestions") or []
+        try:
+            adoption = adopt_module.adopt(vault_path)
+            scan = adoption["overview"]
+        except adopt_module.AdoptError as e:
+            report("scan", f"[failed: {e}]")
+            return finish()
+        totals = scan["totals"]
+        print_fn("")
+        print_fn(
+            f"  Scanned: {totals['files']} files ({totals['markdown']} markdown) "
+            f"in {totals['dirs']} folders."
+        )
+        busiest = sorted(
+            (e for e in scan["tree"] if e["path"]),
+            key=lambda e: -e["files_recursive"],
+        )[:3]
+        for entry in busiest:
+            print_fn(f"    {entry['path']}/  ({entry['files_recursive']} files)")
+        junk_total = sum(scan["junk"]["counts"].values())
+        if junk_total:
+            print_fn(f"    {junk_total} junk candidate(s) — zero-byte or sync-conflict copies.")
+        if target_layout is Layout.ROOT:
+            print_fn(f"    The vault root: {'already a vault' if is_vault else 'not a vault yet'}")
+        else:
+            kb_state = "already present" if scan["kb"]["present"] else "not present yet"
+            print_fn(f"    {managed_root_label(layout=target_layout)}: {kb_state}")
+        packs = adoption.get("pack_suggestions") or []
+        available_packs = adoption.get("available_packs") or available_packs
+        report("scan", "[done]")
     if packs:
         print_fn(f"    Likely packs: {_format_pack_suggestions(packs)}")
     print_fn("")
     print_fn(f"  Contract: {overview_module.scope_note(layout=target_layout)}")
     print_fn("  Adoption: run `evermatter adopt` anytime for manifest review, source copy, and compile planning.")
     print_fn("")
-    report("scan", "[done]")
 
     # 3. init — never forced from the wizard
+    from .collection_store import admission
+
     try:
         created = init_module.init_vault(vault_path)
         report("init", f"[done] {managed_root_label()} scaffold created")
@@ -803,16 +843,32 @@ def run_setup(
         # stay live. Only the shipped docs refresh; the per-vault YAML
         # registries the user edits are untouched.
         try:
-            refreshed = init_module.refresh_shipped_schema(vault_path)
+            if store_mode.store_mode_active(vault_path):
+                refresh = admission.store_mode_write(
+                    vault_path, "setup schema refresh",
+                    lambda: {"paths": init_module.refresh_shipped_schema(vault_path)},
+                )
+            else:
+                refresh = {"paths": init_module.refresh_shipped_schema(vault_path)}
         except OSError as exc:
-            report("init", f"[skipped: {managed_root_label()} already exists] (refresh failed: {exc})")
+            report("init", f"[skipped: existing vault] (refresh failed: {exc})")
+        except OpError as error:
+            report("init", f"[failed: {error.message} {error.remediation}]")
+            return finish()
+        except (CollectionStoreError, workflow_contracts.WorkflowContractError) as error:
+            report("init", f"[failed: {error}]")
+            return finish()
         else:
+            refreshed = refresh["paths"]
             suffix = (
                 f"; refreshed {len(refreshed)} shipped schema file(s)"
                 if refreshed
                 else "; shipped schema already current"
             )
-            report("init", f"[skipped: {managed_root_label()} already exists]{suffix}")
+            if note := admission.pending_publication_note(refresh.get("lease_reason")):
+                suffix += f". {note}"
+            status = "existing store" if existing_store else f"{managed_root_label()} already exists"
+            report("init", f"[skipped: {status}]{suffix}")
     except OpError as error:
         # A vault that init cannot create or read (a name it would create, a layout it cannot read)
         # is a failed step with its remedy; the steps after it name the missing vault themselves.
@@ -820,31 +876,75 @@ def run_setup(
 
     # 3b. packs — product guidance for fresh vaults and suggested routes for existing vaults
     try:
+        saved_packs, pack_guard = knowledge_packs_module.selected_pack_state_for_write(vault_path)
+    except (OSError, PathGuardError) as error:
+        report("packs", f"[failed: Could not read the saved pack choices. {error}]")
+        return finish()
+    if saved_packs["warnings"]:
+        report("packs", f"[failed: {saved_packs['warnings'][0]}. Repair {saved_packs['path']} and rerun setup.]")
+        return finish()
+    if saved_packs["manifest_present"]:
+        packs = saved_packs["packs"]
+    try:
         selected_ids = _choose_pack_ids(
             input_fn,
             print_fn,
-            available=adoption.get("available_packs") or knowledge_packs_module.list_builtin_packs(),
+            available=available_packs,
             suggested=packs,
             yes=yes,
         )
-        selection = knowledge_packs_module.write_selected_packs(
-            vault_path,
-            selected_ids,
-            source="setup",
-        )
+        unchanged = (saved_packs["manifest_present"] and list(knowledge_packs_module.normalize_pack_ids(selected_ids))
+                     == saved_packs["selected_pack_ids"])
+        if unchanged:
+            # A rerun records no write, but a choice saved while the prompt was open still wins.
+            try:
+                recheck_path_guards(vault_path, (pack_guard,))
+            except PathGuardError as error:
+                report("packs", f"[failed: The saved pack choices changed while setup ran. {error}. Rerun setup.]")
+                return finish()
+            selection = saved_packs
+        elif store_mode.store_mode_active(vault_path):
+            # A fresh init may already have activated store mode before setup saves these preferences.
+            selection = admission.store_mode_write(
+                vault_path, "setup pack selection",
+                lambda: knowledge_packs_module.write_selected_packs(
+                    vault_path, selected_ids, source="setup", guard=pack_guard,
+                ),
+            )
+        else:
+            selection = knowledge_packs_module.write_selected_packs(
+                vault_path, selected_ids, source="setup", guard=pack_guard,
+            )
         print_fn(f"    Selected packs: {_format_selected_pack_names(selection)}")
         print_fn("    Pack selection is guidance only; no folders or notes were created.")
-        report("packs", f"[done] {', '.join(selection['selected_pack_ids'])}")
-    except knowledge_packs_module.PackSelectionError as e:
+        action = "[skipped: saved choices already current]" if unchanged else "[done]"
+        status = f"{action} {', '.join(selection['selected_pack_ids'])}"
+        if note := admission.pending_publication_note(selection.get("lease_reason")):
+            status += f". {note}"
+        report("packs", status)
+    except OpError as error:
+        report("packs", f"[failed: {error.message} {error.remediation}]")
+        return finish()
+    except PathGuardError as error:
+        report("packs", f"[failed: Could not save the selected packs. {error}. Rerun setup.]")
+        return finish()
+    except (knowledge_packs_module.PackSelectionError, CollectionStoreError) as e:
         report("packs", f"[failed: {e}]")
         return finish()
 
     # 3c. personalize — propose per-subtree access governance for sibling folders
-    try:
-        prep = personalize_module.scan_and_classify(vault_path)
-    except personalize_module.PersonalizeError as e:
-        report("personalize", f"[failed: {e}]")
-        prep = None
+    prep = None
+    if existing_store:
+        report("personalize", "[skipped: use evermatter personalize to review sibling access]")
+    else:
+        try:
+            # A fresh vault can switch to store mode during init. Reuse its first scan for siblings.
+            if store_mode.store_mode_active(vault_path):
+                prep = personalize_module.scan_and_classify(vault_path, overview_fn=lambda _: scan)
+            else:
+                prep = personalize_module.scan_and_classify(vault_path)
+        except personalize_module.PersonalizeError as e:
+            report("personalize", f"[failed: {e}]")
     if prep is not None:
         if not prep.needs_write:
             report("personalize", "[skipped: no sibling folders need governing]")
@@ -853,11 +953,15 @@ def run_setup(
                 if p.already_configured is None and p.classification != personalize_module.CLASS_UNMANAGED:
                     print_fn(f"    {p.folder}/  -> {p.classification}  ({p.reason})")
             if yes or _ask_yn(input_fn, "Write these entries to _access.yaml?", True):
-                done = personalize_module.write_access_yaml(prep)
-                report(
-                    "personalize",
-                    f"[done] +{len(done.add_readonly)} readonly, +{len(done.add_excluded)} excluded",
-                )
+                try:
+                    done = personalize_module.write_access_yaml(prep)
+                except personalize_module.PersonalizeError as error:
+                    report("personalize", f"[failed: {error}]")
+                    return finish()
+                status = f"[done] +{len(done.add_readonly)} readonly, +{len(done.add_excluded)} excluded"
+                if note := admission.pending_publication_note(done.lease_reason):
+                    status += f". {note}"
+                report("personalize", status)
             else:
                 report("personalize", "[skipped: declined]")
 
@@ -938,8 +1042,8 @@ def run_setup(
         if route.transport == "stdio" and route.command[0] == "uvx":
             print_fn(
                 "  Note: Evermatter is not durably installed, so the server will be "
-                "registered as `uvx exomem`. For a registration that never "
-                "re-resolves, run `uv tool install exomem` first."
+                "registered as `uvx evermatter`. For a registration that never "
+                "re-resolves, run `uv tool install evermatter` first."
             )
         exported = [name for name in route.env or {} if name != emitted_name(name)]
         if exported:
@@ -1144,7 +1248,7 @@ def run_setup(
 
 
 def setup_main(argv: list[str]) -> int:
-    # `exomem setup --remote` is a distinct wizard (tunnel + GitHub OAuth + .env
+    # `evermatter setup --remote` is a distinct wizard (tunnel + GitHub OAuth + .env
     # + live probe) with its own flags; route to it before the local parser so
     # the two flag sets never collide.
     if "--remote" in argv:
@@ -1230,15 +1334,16 @@ def setup_main(argv: list[str]) -> int:
         return migrate()
     if args.yes and not args.vault:
         parser.error("--yes requires --vault")
-    return run_setup(
-        vault=args.vault,
-        yes=args.yes,
-        profile=args.profile,
-        with_hooks=args.with_hooks,
-        skip_claude_register=args.skip_claude_register,
-        scope=args.scope,
-        mcp_url=args.mcp_url,
-        force_stdio=args.force_stdio,
-        replace_client_registration=args.replace_client_registration,
-        learning_instruction=args.learning_instruction,
-    )
+    with library_scope():
+        return run_setup(
+            vault=args.vault,
+            yes=args.yes,
+            profile=args.profile,
+            with_hooks=args.with_hooks,
+            skip_claude_register=args.skip_claude_register,
+            scope=args.scope,
+            mcp_url=args.mcp_url,
+            force_stdio=args.force_stdio,
+            replace_client_registration=args.replace_client_registration,
+            learning_instruction=args.learning_instruction,
+        )

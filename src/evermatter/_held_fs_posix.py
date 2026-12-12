@@ -52,6 +52,7 @@ _lseek = _native.lseek
 _mkdir = _native.mkdir
 _open = _native.open
 _read = _native.read
+_readlink = _native.readlink
 _rename = _native.rename
 _replace = _native.replace
 _rmdir = _native.rmdir
@@ -393,6 +394,18 @@ class PosixHeldFilesystem(HeldFilesystem):
             raise OSError(errno.ESTALE, "held file is unavailable")
         file.check()
         return file
+
+    def relative_spelling(self, entry: HeldFile | HeldDirectory) -> HeldResult[str]:
+        try:
+            checked = self._check_directory(entry) if isinstance(entry, HeldDirectory) else self._check_file(entry)
+            root = Path(_readlink(f"/proc/self/fd/{self.descriptor}"))
+            path = Path(_readlink(f"/proc/self/fd/{checked.descriptor}"))
+            checked.check_name()
+            return HeldResult(value=path.relative_to(root).as_posix())
+        except ValueError:
+            return HeldResult(error=HeldFsError("UNSAFE_PATH", "held file is outside the root"))
+        except OSError as error:
+            return HeldResult(error=_error(error))
 
     def parent(
         self,
@@ -853,8 +866,8 @@ class PosixHeldFilesystem(HeldFilesystem):
                 observed = _identity(info)
                 if observed.kind not in {"file", "directory"}:
                     continue
-                flags = _DIRECTORY_FLAGS if observed.kind == "directory" else _IDENTITY_FLAGS
-                child = _open_relative(checked.descriptor, name, flags)
+                # Taking a child's identity does not require opening its directory for reading.
+                child = _open_relative(checked.descriptor, name, _IDENTITY_FLAGS)
                 try:
                     retained = _identity(_fstat(child))
                     if retained != observed:

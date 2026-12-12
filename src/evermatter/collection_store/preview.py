@@ -216,6 +216,21 @@ def producing(vault_root: Path, writer: CollectionWriter) -> Iterator[None]:
         _BOUND.reset(token)
 
 
+@contextmanager
+def offline_owner(vault_root: Path, writer: CollectionWriter, *, production: bool) -> Iterator[None]:
+    """Bind the offline owner's ``writer`` for its step, as ``preview_store`` binds a served request's.
+
+    A governed write in the step then takes the served path (``vault.batch_atomic_write``), so no
+    step keeps its own copy of the store's file writer. ``producing`` cannot do this: it leaves a
+    context with no binding unbound.
+    """
+    token = _BOUND.set((Path(vault_root).resolve(), writer, production))
+    try:
+        yield
+    finally:
+        _BOUND.reset(token)
+
+
 def _bound_to(binding: tuple[Path, CollectionWriter, bool], vault_root: Path) -> bool:
     # The vault root's canonical form is configuration, so a request's resolution scope resolves it once.
     return binding[0] == state_paths.resolved_vault_path(vault_root, expanduser=False)
@@ -244,10 +259,21 @@ def selected_writer(vault_root, selector, *, prove=None):
     if entry is None:
         return None
     if entry["collection_id"] not in proof.admitted:
-        from . import authority, served_import
+        from . import admission, authority, connection, replica, served_import
+        from .runtime import create_retry, served
 
-        finishing = served_import.finishing(authority.pending_create(writer.connection), entry["collection_id"])
-        raise served_import.finishing_refusal() if finishing else ownership.unavailable()
+        intent = authority.pending_create(writer.connection)
+        if served_import.finishing(intent, entry["collection_id"]):
+            raise served_import.finishing_refusal()
+        if (intent is not None and intent["kind"] == authority.CREATE
+                and entry["collection_id"] in authority.intent_collection_ids(intent)):
+            # Its create finishes once the owner deletes the kept entries, or else at the serving thread's next
+            # resume, also while one is copying; ``unavailable`` would read as final.
+            if (held := replica.standing_hold(vault_root, writer.connection)) is not None:
+                raise CollectionStoreError(replica.HELD_CODE, f"this collection's create cannot finish while replica {held}")
+            if served(vault_root):
+                raise connection.busy(admission.create_waits(create_retry(vault_root)))
+        raise ownership.unavailable()
     return writer
 
 
@@ -315,7 +341,7 @@ def pages_unavailable(vault_root):
     return decisions is not None and decisions.refused() and store_notice(vault_root, lambda _path: False)(None)
 
 
-def note_withheld_pages(command_name, result, vault_root):
+def note_withheld_pages(command_name, result, vault_root, *, empty_turn=False):
     """Tell the owner that the dispatcher's terminal pass withheld the collection store's pages because the store refused it.
 
     The two answers that carry the dispatcher's notice carry this one in the same fields. Any other
@@ -336,9 +362,7 @@ def note_withheld_pages(command_name, result, vault_root):
         out = {**result, "generation": {**result["generation"], "collection_store": activation_result.UNAVAILABLE}}
         # The stamp lands after the leaf's attach, so `limits` and `user_summary`
         # are recomposed here.
-        recall_summary.attach(
-            out, empty_turn=out.get("user_summary") == recall_summary._ABSTAINED["empty_turn"]
-        )
+        recall_summary.attach(out, empty_turn=empty_turn)
         if "map" in out and isinstance(out.get("budget"), dict):
             out["budget"] = {**out["budget"], "serialized_chars": context_views.serialized_chars(out)}
         return out
@@ -859,6 +883,14 @@ def dispatch(
 
         writer._require_operation_context()
         return True, {**parse_manifest_contract(store_mode=True), "import": contract(), "query": route.contract()}
+
+    if action == "query" and profile == "records" and "collection" not in args:
+        from ..query_engine import governed_sql, validation
+
+        # Only a SQL statement queries without a collection: it names its own relations (record_memory checks that).
+        if validation.sql_requested(args.get("query")):
+            writer._require_operation_context()
+            return True, governed_sql.run(writer, args["query"], production=binding[2])
 
     proof = prove()
     if proof.marker is not None:

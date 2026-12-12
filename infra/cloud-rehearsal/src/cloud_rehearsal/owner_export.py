@@ -45,7 +45,7 @@ with path.open('xb') as target:
     target.write(bytes.fromhex(sys.argv[2]))
 """
 VERIFY_ARCHIVE = """import json, sys
-from exomem.vault_portability import verify_export_archive
+from evermatter.vault_portability import verify_export_archive
 archive = verify_export_archive('/fixture/export.zip', expected_cell_id=sys.argv[1])
 print(json.dumps({'sha256': archive.archive_sha256, 'files': len(archive.manifest['files'])}))
 """

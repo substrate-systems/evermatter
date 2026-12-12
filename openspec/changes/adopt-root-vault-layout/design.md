@@ -126,13 +126,15 @@ A name is derived when the page's note type names its files from the page's fron
 
 A date prefix comes from the page's recorded date and never from the date of a write. For a `started` stem it is the `started` value. For a `dated` stem it is the frontmatter `created` value, falling back to the page's first store audit row. D12's derived-name rule covered compiled stems only. Source names are `YYYY-MM-DD-<slug>` (date of capture), and entity names have no declared stem. The pack declares a `stem` for source and entity before the relayout re-derives them. For any dated stem, the relayout keeps the date prefix of the current filename when it parses, so the relayout never moves a date.
 
-### L6. Uniqueness uses two name sets and the casefold key
+### L6. Uniqueness uses a vault-wide check and a folder check
 
 Two sets of names answer two questions:
 - **Name uniqueness** counts owned Markdown pages outside the machinery folders, so a trashed page never holds a name.
 - **Link uniqueness** counts every Markdown file that Obsidian sees, machinery folders included.
 
-Both compare under the NFC-casefold key (`held_fs.vault_name_key`). Exomem's stem lookup is case-sensitive (`resolver.stems.get(cleaned)`) and Obsidian's is not. The check "exactly a single file for both" must use the casefold key.
+The writer's vault-wide check and the link check use the NFC-casefold key (`held_fs.vault_name_key`). The writer also checks filenames within the destination folder by NFKC and case folding (`vault.free_name_key`). That check prevents two spellings in one folder from making both files ambiguous to path readers. The relayout uses the free-name key for filenames. Its final path check compares parent paths under NFC and case folding.
+
+Browsing keeps the requested folder's spelling. Reading or editing a Markdown file folds its filename to NFKC within that folder.
 
 On a collision of a derived name in a `root` vault, the writer appends ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. The suffix counts toward the 200-byte cap, so the writer shortens the title part first. In store mode the check reads the store, never the projection. A slug name, and a `title` name in a `nested` vault, keep the `-2` contract of the `vault-file-naming` spec. A derived name yields to fixed names whatever the path order. The relayout resolves collisions among derived names in ascending order of the pages' current paths, so a second plan run gives the same names. Uniqueness is vault-wide, by the owner's answer (O3).
 
@@ -162,6 +164,10 @@ The resolver's order becomes:
 6. Obsidian's strict rule over the link index: the case-insensitive basename and the trailing path (new).
 
 Step 6 runs last, so only links that resolve nowhere today change. A retired collection path keeps precedence over it. A link text that two files satisfy stays unresolved at step 6. The link index leaves out the machinery folders, so a link into `_Schema/` stays unresolved in Exomem, although Obsidian resolves it. Writers still count the files in those folders when they pick a short form (L6).
+
+The reference gate checks the literal path and its implied Markdown extension before it uses `IndexResolver`. A published census can miss a new page even when it knows a Unicode-equivalent name. When two spellings open the same file, the gate checks the current directory entries. A rename can change the stored spelling, and hard links keep their separate path permissions. A bare stem names Markdown pages, and a link that names an attachment by its extension can resolve to that attachment. The shared parser keeps punctuation and percent escapes in the page name. The prose scan reads the whole text and skips only matches inside a page target that the gate admitted. A withheld filename can span that target. The gate checks legacy aliases to redact unresolved wikilinks. It decodes the page name after separating the anchor and alias.
+
+A restricted listing resolves bare and partial wikilinks from their literal page names. An explicit attachment name checks for the attachment before it tries a Markdown page. When Obsidian opens the managed folder itself, the listing resolves wikilinks inside that folder. Inline-code paths keep their exact lookup. The listing omits a wikilink when it finds more than one candidate. It keeps the Markdown extension when removing it would give the page the spelling of an attachment or another Markdown file. The rendered link must still name the released page. A rebuilt link uses the writer's delimiter rules, so one label cannot change another label on the same line. When a path needs a delimiter, the listing shows it as inline code if possible. It leaves out an entry it cannot represent safely.
 
 The relayout repoints the links and pointer fields of append-only `Sources/` and `Evidence/` pages through the governed pointer write that `add-curation-relocation-protocol` builds, in file mode and store mode. A pointer is a link target, a registry-declared pointer field or a page's own folder. The write rests on a ruling: Sources and Evidence content stays immutable, while their pointers become correctable through a governed, previewed, audited, reversible write. This change builds no write of its own and carries no delta of `command-surface`.
 

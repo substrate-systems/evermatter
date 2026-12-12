@@ -5,7 +5,7 @@ In store mode, the vault's pages, their derived rows and their admission facts l
 ## ADDED Requirements
 
 ### Requirement: One canonical store per vault
-In store mode, each vault SHALL have one SQLite database, the per-vault collection store database, that is the single source of truth for every text file a governed write commits: pages, navigation indexes, logs, compiled history and the governed schema overlay. The database SHALL hold each such file's exact bytes, its parsed frontmatter, the structured collection tables, the lexical catalogue rows, the epistemic graph rows, an audit trail and a projection manifest. Binary media SHALL stay files that the store references by path and content hash. Dataset files that the structured-collections contract keeps file-canonical, and vault content outside the managed root, SHALL stay outside the store.
+In store mode, each vault SHALL have one SQLite database, the per-vault collection store database, that is the single source of truth for every page a governed write commits: Markdown pages, navigation indexes, logs, compiled history and the governed schema overlay. The database SHALL hold each such file's exact bytes, its parsed frontmatter, the structured collection tables, the lexical catalogue rows, the epistemic graph rows, an audit trail and a projection manifest. Binary media, and machine-readable settings files outside the schema overlay such as the selected-packs manifest and the access policy file, SHALL stay files that the store references by path and content hash, and the file on disk SHALL stay the authority for their bytes. Dataset files that the structured-collections contract keeps file-canonical, and vault content outside the managed root, SHALL stay outside the store.
 
 #### Scenario: A page has one authoritative copy
 - **WHEN** a reader asks for a page in a store-mode vault
@@ -16,6 +16,12 @@ In store mode, each vault SHALL have one SQLite database, the per-vault collecti
 - **WHEN** a governed write preserves a binary Evidence file
 - **THEN** the file stays on disk and is durable before the transaction that records its path and content hash commits
 - **AND** the store records that path and hash in the same transaction as the page that cites it
+
+#### Scenario: A settings file stays canonical on disk
+- **WHEN** setup saves the selected knowledge packs in a store-mode vault
+- **THEN** the manifest file on disk holds the saved bytes, and the store records its path and content hash
+- **AND** the store holds no page for that path
+- **AND** a reader of the saved packs reads the file on disk
 
 #### Scenario: A governed move of a binary records it, then renames it
 - **WHEN** a delete, a move or a recovery in store mode moves a binary file
@@ -502,7 +508,7 @@ In store mode, knowledge writes SHALL take the collection store's writer lease a
 - **AND** a knowledge write runs only after the writer holds the lease and has migrated the store
 
 ### Requirement: Store mode admits no enrolled governance catalog
-Store mode SHALL admit no vault whose governance store is at schema v4, the schema that holds an enrolled catalog, because store mode keeps no governance catalog. `store-mode migrate` SHALL refuse such a vault at its preflight, and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`. Only a readable v4 store SHALL refuse. No store-mode write SHALL prepare or publish a catalog, and the `governance-schema` migration commands SHALL refuse a store-mode vault.
+Store mode SHALL admit no vault whose governance store is at schema v4 or newer: `store-mode migrate` and a store-mode start SHALL refuse it with `VAULT_STORE_GOVERNANCE_CATALOG`, and a store locked past the read's wait with the retryable `VAULT_STORE_GOVERNANCE_BUSY`. A store-mode write SHALL prepare and publish no catalog, except on a store that reached v4 after the start (design D8). The `governance-schema` migration commands SHALL refuse a store-mode vault.
 
 #### Scenario: The migration refuses a vault with an enrolled catalog
 - **WHEN** an owner runs `store-mode migrate --apply` on a file-mode vault whose governance store is at schema v4
@@ -513,6 +519,16 @@ Store mode SHALL admit no vault whose governance store is at schema v4, the sche
 - **WHEN** the service starts on a store-mode vault whose governance store is at schema v4
 - **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_CATALOG`
 - **AND** the refusal names `store-mode rollback` first and `governance-schema downmigrate` as a destructive alternative
+
+#### Scenario: A start refuses a governance store at a newer schema
+- **WHEN** the service starts on a store-mode vault whose governance store is at a schema newer than the release reads
+- **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_CATALOG`
+- **AND** the refusal tells the owner to start the release that wrote the store, or to run `store-mode rollback`
+
+#### Scenario: A start refuses a governance store that a lock keeps unreadable
+- **WHEN** the service starts on a store-mode vault whose governance store a lock keeps unreadable past the read's wait
+- **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_BUSY`
+- **AND** the refusal asks to run the same command again once the command that holds the store ends
 
 #### Scenario: A vault with a v3 policy is admitted
 - **WHEN** a store-mode vault's governance store is at schema v3 and a policy restricts a page that a write trashes
@@ -559,8 +575,17 @@ A store-mode vault SHALL import a collection that still lives in files through t
 - **THEN** it refuses in one line with `VAULT_STORE_CLI_REFUSED` and names `maintenance.collections`
 
 #### Scenario: Store mode does not wait for file collections
-- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that holds a file collection
-- **THEN** the vault enters store mode, and the result names the collection and `maintenance.collections`
+- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that has a collection store and holds a file collection
+- **THEN** the vault enters store mode, and the result's `file_collections` names the collection and `maintenance.collections`
+
+#### Scenario: The default migration does not wait for a blocked collection
+- **WHEN** the default migration runs on a file-mode vault that has no collection store, and one file collection fails its proof
+- **THEN** the vault enters store mode with a collection store that routes no collection
+- **AND** the `collections` report names the blocked collection with its failed check, and the result names each file collection and `maintenance.collections`
+
+#### Scenario: The owner's store-mode migration still needs a collection store
+- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that has no collection store
+- **THEN** it refuses and names `collections migrate`
 
 ### Requirement: A change to the schema overlay settles the registry state in the background
 In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.

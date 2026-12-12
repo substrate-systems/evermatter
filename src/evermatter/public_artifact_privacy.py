@@ -238,7 +238,7 @@ _PRIVATE_OUTPUT_MARKER = ".exomem-private-output.json"
 # Binary handling is intentionally format-scoped and documented.  Adding another
 # public binary format requires adding an equally explicit provenance declaration.
 DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
-    BinaryProvenance("*.ico", "repository-authored Evermatter application icon"),
+    BinaryProvenance("*.ico", "Dot E brand kit favicon; provenance in plugins/cloud/assets/README.md"),
     # This closed inventory names the two approved brand assets and their generated locations.
     *(
         BinaryProvenance(
@@ -253,6 +253,20 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "assets",
         )
         for name in ("icon.png", "icon-small.png")
+    ),
+    # The Claude directory reads a plugin's logo from .claude-plugin/icon.png; no build
+    # writes icon-small.png there.
+    *(
+        BinaryProvenance(
+            f"{prefix}.claude-plugin/icon.png",
+            "approved Dot E asset; provenance in plugins/cloud/assets/README.md",
+        )
+        for prefix in (
+            "plugins/cloud/generated/claude/",
+            "plugins/cloud/generated/claude-hooks/",
+            "plugins/cloud/generated/claude-connector-hooks/",
+            "",
+        )
     ),
     # The session-close replay's invented images, which render_fixtures.py draws from fixed text.
     *(

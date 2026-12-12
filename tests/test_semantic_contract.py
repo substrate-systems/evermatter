@@ -2883,3 +2883,56 @@ def test_a_hidden_vault_root_path_link_resolves_as_if_the_page_were_absent(
     ]
 
     assert [(result.status, result.path) for result in results] == [("unresolved", None)] * 2
+
+
+def test_a_slashed_title_resolves_through_the_context_maps(tmp_path: Path) -> None:
+    """`normalize_wikilink` resolves `[[Garden / greenhouse plan]]` by title after every
+    path step; this copy reads the same stage list, so it resolves too."""
+    root = tmp_path / "vault"
+    page = root / "Knowledge Base" / "Notes" / "Ideas" / "garden-greenhouse-plan.md"
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        '---\ntype: idea\ntitle: "Garden / greenhouse plan"\n---\n# Plan\n', encoding="utf-8"
+    )
+    context = semantic_contract.build_corpus_context(root)
+
+    result = semantic_contract._resolve_reference_wikilink_from_context(
+        context, "[[Garden / greenhouse plan]]"
+    )
+
+    assert (result.status, result.path) == (
+        "resolved", "Knowledge Base/Notes/Ideas/garden-greenhouse-plan.md"
+    )
+
+
+@pytest.mark.parametrize("stem", ["garden-plan", "garden-plan.md"])
+def test_reference_snapshot_checks_prior_paths_before_slashed_titles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str,
+) -> None:
+    from evermatter import memory_refs
+    from evermatter.collection_store import aliases
+    from evermatter.structured_collections import CollectionError, STORE_UNAVAILABLE
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    notes = tmp_path / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True)
+    target = f"Notes/Former/{stem}.md"
+    moved = "Knowledge Base/Notes/moved.md"
+    (notes / "moved.md").write_text(
+        "---\ntitle: Moved plan\nmoved_from:\n"
+        f"  - path: Knowledge Base/{target}\n---\n\n# Plan\n",
+        encoding="utf-8",
+    )
+    (notes / "other.md").write_text(f"---\ntitle: {target.removesuffix('.md')}\n---\n\n# Other\n", encoding="utf-8")
+    memory_refs.ReferenceIndex(tmp_path).rebuild_all()
+    freshness.clear()
+    freshness.rebaseline(tmp_path)
+    semantic_contract.build_corpus_context(tmp_path)
+    snapshot = semantic_contract.current_reference_identity_snapshot(tmp_path)
+
+    def store_unavailable(*_args):
+        raise CollectionError(STORE_UNAVAILABLE, "The collection store is unavailable.")
+
+    monkeypatch.setattr(aliases, "stored_link_targets", store_unavailable)
+    result = semantic_contract.resolve_reference_wikilink(tmp_path, snapshot, target)
+    assert (result.status, result.path) == ("resolved", moved)

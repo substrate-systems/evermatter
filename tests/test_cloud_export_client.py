@@ -1,4 +1,4 @@
-"""`exomem cloud export` keeps an archive only when it verifies, and never sends the bearer to storage."""
+"""`evermatter cloud export` keeps an archive only when it verifies, and never sends the bearer to storage."""
 from __future__ import annotations
 
 import asyncio

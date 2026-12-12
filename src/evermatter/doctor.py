@@ -1,4 +1,4 @@
-"""Local install preflight checks for exomem.
+"""Local install preflight checks for Evermatter.
 
 `doctor` is deliberately CLI-only and read-only: it inspects the host, Python
 environment, vault path, optional dependency imports, and environment variables.
@@ -77,7 +77,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 #:
 #: The `--reconcile` is not decoration, and the name here understates the reach:
 #: this is also how the derived graph is recovered and how orphaned rebuild
-#: temporaries are reclaimed. Bare `exomem maintain` is the read-only audit. It
+#: temporaries are reclaimed. Bare `evermatter maintain` is the read-only audit. It
 #: parses, runs, and exits 0 without repairing anything, which is the worse of
 #: the two failure modes — an operator who follows it sees success and concludes
 #: the diagnosis was wrong. Every remediation that asks for repair routes
@@ -182,6 +182,28 @@ def _check(
         remediation=remediation,
         details=details,
     )
+
+
+def _setting_spelling(canonical: str) -> str:
+    """The environment spelling user-facing text should name for `EVERMATTER_X`.
+
+    Code reads only `EVERMATTER_X`, but a deployment may set the `EXOMEM_X` or
+    `KB_MCP_X` alias instead; promotion renames the aliases into `EVERMATTER_X` at
+    import, so the spelling actually set survives only in the inherited view.
+    Name that spelling (highest precedence first), falling back to the name a
+    writer persists.
+    """
+    from . import env_compat
+
+    inherited = env_compat.inherited_environment()
+    names = env_compat.names_for(canonical)
+    for name in names:
+        if name in inherited:
+            return name
+    for name in names:
+        if name in os.environ:
+            return name
+    return env_compat.emitted_name(canonical)
 
 
 #: Graph kill switches. Either one, held while a durable recovery checkpoint
@@ -896,12 +918,13 @@ def _check_lexical(vault_root: Path | None) -> DoctorCheck:
     from . import lexstore
 
     if lexstore.backend() == "python":
+        variable = _setting_spelling("EVERMATTER_LEXICAL_BACKEND")
         return _check(
             "dep.fts5-lexical",
             "warn",
-            "EVERMATTER_LEXICAL_BACKEND=python: the indexed lexical backend is "
+            f"{variable}=python: the indexed lexical backend is "
             "switched off; bm25/keyword lanes scan in-process (O(N) per query).",
-            "Unset EVERMATTER_LEXICAL_BACKEND (or set it to `auto`) to re-enable.",
+            f"Unset {variable} (or set it to `auto`) to re-enable.",
         )
     if not lexstore.fts5_available():
         return _check(
@@ -998,7 +1021,7 @@ def _check_deferred_index_backlog(vault_root: Path | None) -> DoctorCheck:
     the pre-existing relative WARN tier (10% of indexed pages) below it.
     Reconcile only re-embeds paths it itself changes — it never drains this
     queue — so remediation always names the one command that does:
-    `exomem index --vault <root> --scope vault`.
+    `evermatter index --vault <root> --scope vault`.
     """
     details: dict[str, object] = {
         "indexed_pages": 0,
@@ -1028,7 +1051,7 @@ def _check_deferred_index_backlog(vault_root: Path | None) -> DoctorCheck:
         )
     if in_store_mode:
         # Migration leaves file mode's queue in place, and a store commit drains nothing from it: the
-        # vectors follow the store's audit trail. A warning here would name `exomem index`, which a
+        # vectors follow the store's audit trail. A warning here would name `evermatter index`, which a
         # store-mode vault refuses.
         return _check(
             "deferred_index_backlog",
@@ -1243,10 +1266,11 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     except (OSError, sqlite3.Error, CollectionStoreError, CollectionStoreUnavailable) as error:
         hold, unknown = None, type(error).__name__
     if hold is not None:
-        held = [parent / name for name in hold["names"]]
-        if all(path.exists() or path.is_symlink() for path in held):
-            entries = [{"path": path.relative_to(vault_root).as_posix(), "bytes": _entry_bytes(path)}
-                       for path in held]
+        # The same test as the create's refusal (`replica.standing_hold`): a folder whose entries the next
+        # attempt removes, such as a lone stage that holds no bytes, no longer holds publication.
+        if (names := replica.still_kept(vault_root, hold)) is not None:
+            entries = [{"path": (parent / name).relative_to(vault_root).as_posix(),
+                        "bytes": _entry_bytes(parent / name)} for name in names]
             return _check(
                 "collection_replica_workspaces", "warn",
                 f"Collection replica publication is held: since {hold['since']}, its attempts find "
@@ -1277,8 +1301,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
         )
     now, kept, running = time.time(), [], 0
     for workspace in workspaces:
-        if not _has_entries(workspace):
-            continue  # Publication removes an empty folder at its next attempt (replica.kept_workspaces).
+        if not replica.keeps_entry(workspace.parent, workspace.name):
+            continue  # Publication removes a folder that holds no bytes at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
         if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
             running += 1
@@ -1288,7 +1312,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     notes = []
     if hold is not None:
         details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
-        notes.append("Publication was held by leftover staging entries, and some are gone now, so it "
+        notes.append("Publication was held by leftover staging entries, and too few of them still hold it, so it "
                      "resumes at its next attempt.")
     if unknown is not None:
         details["hold"] = "unknown"
@@ -1310,23 +1334,12 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     return _check(
         "collection_replica_workspaces", "warn",
         " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-                  f"{_bytes_text(kept)}. Publication removes only empty folders, and it holds while "
+                  f"{_bytes_text(kept)}. Publication removes only folders that hold no bytes, and it holds while "
                   f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
     )
-
-
-def _has_entries(folder: Path) -> bool:
-    """Whether ``folder`` still holds a name; an unreadable folder counts as holding, so doctor lists it."""
-    try:
-        with os.scandir(folder) as found:
-            return next(found, None) is not None
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
 
 
 def _entry_bytes(path: Path) -> int | None:
@@ -1515,7 +1528,8 @@ def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
                 "graph_sync.state",
                 "warn",
                 "The graph is disabled, so the store serves no graph rows.",
-                "Unset EVERMATTER_DISABLE_GRAPH_INDEX and restart the service to serve the graph.",
+                f"Unset {_setting_spelling('EVERMATTER_DISABLE_GRAPH_INDEX')} and restart the "
+                "service to serve the graph.",
                 details=details,
             )
         return _check(
@@ -1854,7 +1868,7 @@ def _check_rebuild_temp_orphans(vault_root: Path | None) -> DoctorCheck:
     That command must be the reconciling one: the sweeper that actually unlinks
     these files (`graph_sync.sweep_abandoned_temporaries`) has exactly one
     caller, inside `reconcile.reconcile()` and gated on `not dry_run`. Plain
-    `exomem maintain` runs the read-only audit, so naming it told an operator
+    `evermatter maintain` runs the read-only audit, so naming it told an operator
     to run something that exits 0 having reclaimed nothing -- a worse failure
     than naming no command at all, because success is indistinguishable from
     the remedy not applying.
@@ -2046,26 +2060,33 @@ def _check_write_path_env_flags(vault_root: Path | None) -> DoctorCheck:
         if total > 0:
             command = f'evermatter index --vault "{vault_root}" --scope vault'
             level: Status = "fail" if total >= _DEFERRED_BACKLOG_FAIL_TOTAL else "warn"
+            variable = _setting_spelling("EVERMATTER_DISABLE_EVENT_INDEXES")
             return _check(
                 "write_path.env_flags",
                 level,
-                "EVERMATTER_DISABLE_EVENT_INDEXES is set: the service runs no periodic "
+                f"{variable} is set: the service runs no periodic "
                 f"drain, and {total} item(s) are already queued (semantic_upserts="
                 f"{semantic}, full_upserts={full}). This backlog will not shrink on "
                 "its own.",
-                f"Unset EVERMATTER_DISABLE_EVENT_INDEXES, or run `{command}` manually.",
+                f"Unset {variable}, or run `{command}` manually.",
                 details=details,
             )
 
     notes = []
     if not corpus_cache:
-        notes.append("EVERMATTER_DISABLE_CORPUS_CACHE is set (corpus-context cache off).")
+        notes.append(
+            f"{_setting_spelling('EVERMATTER_DISABLE_CORPUS_CACHE')} is set (corpus-context cache off)."
+        )
     if not event_indexes:
-        notes.append("EVERMATTER_DISABLE_EVENT_INDEXES is set (no periodic drain).")
+        notes.append(
+            f"{_setting_spelling('EVERMATTER_DISABLE_EVENT_INDEXES')} is set (no periodic drain)."
+        )
     if unreadable is not None:
         notes.append(f"The queued index work was not inspected: the vault's mode could not be read ({unreadable}).")
     if not graph_scheduling:
-        notes.append("EVERMATTER_DISABLE_GRAPH_SCHEDULING is set (no new graph work).")
+        notes.append(
+            f"{_setting_spelling('EVERMATTER_DISABLE_GRAPH_SCHEDULING')} is set (no new graph work)."
+        )
     if notes:
         return _check(
             "write_path.env_flags",
@@ -2146,7 +2167,7 @@ def _check_frozen_verifier() -> DoctorCheck:
         ),
         ignored_fix
         or (
-            "Either unset EVERMATTER_CLAIM_POLARITY_NLI, or install `uv sync --extra nli` "
+            f"Either unset {_setting_spelling('EVERMATTER_CLAIM_POLARITY_NLI')}, or install `uv sync --extra nli` "
             "and make the resident weights match a pin in the repository registry. "
             "A pin is only ever added in a reviewed diff."
         ),
@@ -2194,11 +2215,12 @@ def _check_sqlite_vec() -> DoctorCheck:
 
 def _check_embeddings_disabled() -> DoctorCheck:
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        variable = _setting_spelling("EVERMATTER_DISABLE_EMBEDDINGS")
         return _check(
             "embeddings.enabled",
             "fail",
-            "EVERMATTER_DISABLE_EMBEDDINGS is set, so hybrid/vector search is disabled.",
-            "Unset EVERMATTER_DISABLE_EMBEDDINGS for hybrid search after installing "
+            f"{variable} is set, so hybrid/vector search is disabled.",
+            f"Unset {variable} for hybrid search after installing "
             "`uv sync --extra embeddings`.",
         )
     return _check("embeddings.enabled", "pass", "EVERMATTER_DISABLE_EMBEDDINGS is not set.")
@@ -2681,7 +2703,7 @@ def _windows_process_samples() -> list[tuple[int, int, str, int | None]]:
     """The same census on Windows, where there is no `ps`.
 
     `tasklist` cannot report a command line, and the check's whole filter is a
-    command-line filter -- it has to tell an exomem stdio server from any other
+    command-line filter -- it has to tell an evermatter stdio server from any other
     python.exe, and a media worker child from a session. So this reads
     `Win32_Process` through CIM, which carries `CommandLine` and
     `WorkingSetSize` together.
@@ -2715,8 +2737,8 @@ def _windows_process_samples() -> list[tuple[int, int, str, int | None]]:
     return samples
 
 
-def _list_exomem_processes() -> list[dict[str, object]]:
-    """Every OTHER exomem session process, with what it costs.
+def _list_evermatter_processes() -> list[dict[str, object]]:
+    """Every OTHER evermatter session process, with what it costs.
 
     The census is per-platform because the tools are; the filter is shared,
     because a lane that selects processes differently from the other reports a
@@ -2768,7 +2790,7 @@ _LOOPBACK_SERVICE_HINT = (
 )
 
 def _check_runtime_processes() -> DoctorCheck | None:
-    rows = _list_exomem_processes()
+    rows = _list_evermatter_processes()
     if not rows:
         return None
     memory = process_memory.aggregate_memory(rows)
@@ -2876,12 +2898,13 @@ def _check_embedding_sidecar(vault_root: Path | None) -> DoctorCheck | None:
             f"After installing embeddings, run `{_REBUILD_VECTORS_CMD}`.",
         )
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        variable = _setting_spelling("EVERMATTER_DISABLE_EMBEDDINGS")
         return _check(
             "embeddings.sidecar",
             "warn",
-            "Embedding sidecar exists but EVERMATTER_DISABLE_EMBEDDINGS is set, so the live "
+            f"Embedding sidecar exists but {variable} is set, so the live "
             "probe was skipped.",
-            "Unset EVERMATTER_DISABLE_EMBEDDINGS to run the embed+search probe against it.",
+            f"Unset {variable} to run the embed+search probe against it.",
         )
     backend = _resolved_embedding_backend()
     if not _vector_stack_available(backend):
@@ -3025,8 +3048,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
                 "embeddings.reembed",
                 "warn",
                 f"This cell encodes with {recall} and refuses its {serving['model']} sidecar; "
-                "dense recall is off and EVERMATTER_RECALL_REEMBED=off keeps it off.",
-                "Unset EVERMATTER_RECALL_REEMBED to let the cell re-embed and cut over.",
+                f"dense recall is off and {_setting_spelling('EVERMATTER_RECALL_REEMBED')}=off keeps it off.",
+                f"Unset {_setting_spelling('EVERMATTER_RECALL_REEMBED')} to let the cell re-embed and cut over.",
                 details=state,
             )
         return _check(
@@ -3053,8 +3076,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
             "warn",
             f"Recall serves {serving['model']} vectors while a sidecar for {building['model']} "
             f"is partly built ({building['paths_done']}/{state['paths_total']} pages); "
-            "EVERMATTER_RECALL_REEMBED=off keeps it from finishing.",
-            "Unset EVERMATTER_RECALL_REEMBED to let the service finish and cut over.",
+            f"{_setting_spelling('EVERMATTER_RECALL_REEMBED')}=off keeps it from finishing.",
+            f"Unset {_setting_spelling('EVERMATTER_RECALL_REEMBED')} to let the service finish and cut over.",
             details=state,
         )
     return _check(
@@ -3139,7 +3162,7 @@ def _check_models_cache() -> DoctorCheck:
     expected = [embeddings.MODEL_NAME]
     # The reranker and the torch CLIP are sentence-transformers models. On a lane
     # that withholds torch they can never be cached, so listing them as misses is
-    # a WARN no action can clear — and `exomem warm`, the remediation, cannot
+    # a WARN no action can clear — and `evermatter warm`, the remediation, cannot
     # fetch them either. The ONNX image tower is expected only where Pillow can
     # decode images; warm skips it otherwise.
     if _serves_reranker_and_clip(backend):
@@ -4088,7 +4111,7 @@ def _check_probe_oauth_discovery(base_url: str) -> DoctorCheck:
 def _check_probe_protected_resource(base_url: str) -> DoctorCheck:
     """The claude.ai registration gate: the connector probes the BARE
     /.well-known/oauth-protected-resource path, and a 404 there aborts the
-    connect flow with `mcp_registration_failed`. exomem serves the path; this
+    connect flow with `mcp_registration_failed`. evermatter serves the path; this
     proves it is live through the actual tunnel."""
     url = f"{base_url}/.well-known/oauth-protected-resource"
     try:
@@ -4790,10 +4813,11 @@ def _check_unattended_upgrade() -> DoctorCheck:
 def _check_legacy_tool_references() -> DoctorCheck:
     """Warn about permission rules and hooks of the user's that no server answers any more.
 
-    A rule that names `mcp__exomem__` matches while the client holds an `exomem` server, and one
-    that names the plugin's `mcp__plugin_exomem_exomem__` matches while an `exomem` plugin is
-    enabled. Each is dead once nothing answers it. A warning, never a failure: the install works
-    either way. Read-only; setup never edits what the user wrote.
+    A rule that names `client_config.LEGACY_TOOL_PREFIX` matches while the client holds a
+    `client_config.LEGACY_SERVER_NAME` server, and one that names
+    `client_config.LEGACY_PLUGIN_TOOL_PREFIX` matches while a `client_config.LEGACY_SERVER_NAME`
+    plugin is enabled. Each is dead once nothing answers it. A warning, never a failure: the
+    install works either way. Read-only; setup never edits what the user wrote.
     """
     from . import client_config
     from .install_skill import client_home
@@ -4819,10 +4843,11 @@ def _check_legacy_tool_references() -> DoctorCheck:
             "migration.tool_prefix",
             "pass",
             f"checked {checked}: no permission rule or hook there names "
-            f"`{client_config.LEGACY_TOOL_PREFIX}` in a client without an `exomem` server, or "
-            f"`{client_config.LEGACY_PLUGIN_TOOL_PREFIX}` in a Claude Code without an `exomem` "
-            "plugin. A rule that still names one matches that server or plugin. "
-            "Rules kept anywhere else are not read.",
+            f"`{client_config.LEGACY_TOOL_PREFIX}` in a client without an "
+            f"`{client_config.LEGACY_SERVER_NAME}` server, or "
+            f"`{client_config.LEGACY_PLUGIN_TOOL_PREFIX}` in a Claude Code without an "
+            f"`{client_config.LEGACY_SERVER_NAME}` plugin. A rule that still names one matches "
+            "that server or plugin. Rules kept anywhere else are not read.",
         )
     listed = "; ".join(f"{ref.kind} {ref.name} in {ref.path}" for ref in dead)
     return _check(

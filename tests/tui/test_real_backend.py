@@ -1,6 +1,6 @@
 """The synthetic dogfood journey: real backend, real registry, temp vault.
 
-Drives the actual `ExomemBackend` (no fakes) through the UI against a
+Drives the actual `EvermatterBackend` (no fakes) through the UI against a
 disposable copy of the fixture vault — capture, packs, ask, citation preview,
 contradiction, review triage, status, restart persistence. Never touches a
 real user vault: the `vault` fixture copies `tests/fixtures` into tmp and
@@ -16,8 +16,8 @@ import pytest
 pytest.importorskip("textual")
 
 from evermatter import writer_lease  # noqa: E402
-from evermatter.tui.app import ExomemTuiApp  # noqa: E402
-from evermatter.tui.backend import ExomemBackend  # noqa: E402
+from evermatter.tui.app import EvermatterTuiApp  # noqa: E402
+from evermatter.tui.backend import EvermatterBackend  # noqa: E402
 from evermatter.tui.theme import GLYPHS_UNICODE  # noqa: E402
 from evermatter.vault import parse_frontmatter  # noqa: E402
 
@@ -34,8 +34,8 @@ def _isolated_writer_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     writer_lease.reset_managers_for_tests()
 
 
-def _app() -> ExomemTuiApp:
-    return ExomemTuiApp(ExomemBackend(), glyphs=GLYPHS_UNICODE)
+def _app() -> EvermatterTuiApp:
+    return EvermatterTuiApp(EvermatterBackend(), glyphs=GLYPHS_UNICODE)
 
 
 def _notes_titled(vault: Path, title: str) -> list[Path]:
@@ -193,7 +193,7 @@ async def test_adopt_scan_only_writes_nothing(vault: Path, tmp_path: Path):
 
 @pytest.mark.timeout(120)
 async def test_adopt_write_targets_session_vault_only(vault: Path, tmp_path: Path):
-    backend = ExomemBackend()
+    backend = EvermatterBackend()
     backend.resolve_vault()
 
     # A folder outside the vault is refused, with remediation.

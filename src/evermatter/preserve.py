@@ -77,6 +77,7 @@ from .vault import (
     folder_split_warnings,
     kb_root,
     parse_frontmatter,
+    plan_log_content,
     prepend_log_entry,
     read_guarded_text,
     relative_posix,
@@ -1046,10 +1047,10 @@ def preserve(
         rel_artifact_for_summary = managed_relative(rel_artifact)
         activity_summary = (
             f"`{rel_artifact_for_summary}` (evidence, {folder.parent.name}/{folder.name}, "
-            f"mobile via exomem)"
+            f"mobile via evermatter)"
         )
         log_body = (
-            f"Mobile preserve via exomem. scope={folder.parent.name}, "
+            f"Mobile preserve via evermatter. scope={folder.parent.name}, "
             f"category={folder.name}, filename={filename_safe}."
         )
         if description and description.strip():
@@ -1098,20 +1099,15 @@ def preserve(
         # A store-mode log is a stored page that may have no file yet; the disk alone would call it missing.
         log_held = store_read.holds_file(vault_root, relative_posix(log_file, vault_root))
         if log_held and not raw_protection and effect_admitted(log_file):
-            current_log, _guard = read_guarded_text(vault_root, log_file)
+            current_log, live_guard = read_guarded_text(vault_root, log_file)
             new_log = _prepend_log_entry(
                 current_log,
                 date_iso=stamp_iso,
                 rel_path=rel_artifact,
                 body=log_body,
             )
-            writes.append(
-                PlannedWrite(
-                    path=log_file,
-                    content=new_log,
-                    expected_hash=content_hash(current_log),
-                )
-            )
+            # The log write carries its rotation, as every other log writer's does.
+            writes.extend(plan_log_content(vault_root, log_text=new_log, live_guard=live_guard).writes)
         elif not raw_protection and not log_held:
             warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
 
@@ -1732,7 +1728,7 @@ def ensure_media_sidecar(
     `.md` sidecar, so `find()` can't surface them (a CLIP/text match maps to `<file>.md`,
     which doesn't exist). This writes a minimal stub (`media_type` + `evidence_file` pointer,
     `extracted_by: none`) and embeds it. Idempotent: returns (existing_sidecar, False) if one
-    already exists, else (new_sidecar, True). Used by `exomem backfill-media`.
+    already exists, else (new_sidecar, True). Used by `evermatter backfill-media`.
     """
     extract = _extract_module()
     media_type = extract.media_type_for(binary_path)

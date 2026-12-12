@@ -15,14 +15,20 @@ NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
 SECRET = ("exomem-platform", "exomem-hosted-alert-delivery", "url")
 
 
-def _page(small: int, large: int, grants: int) -> str:
+def _page(small: int, large: int, grants: int, prefix: str = "evermatter") -> str:
     return "\n".join([
-        "# TYPE exomem_artifact_broker_acquire_saturated gauge",
-        f'exomem_artifact_broker_acquire_saturated{{pool="small"}} {small}',
-        f'exomem_artifact_broker_acquire_saturated{{pool="large"}} {large}',
-        f'exomem_artifact_broker_acquire_saturated{{pool="grants"}} {grants}',
+        f"# TYPE {prefix}_artifact_broker_acquire_saturated gauge",
+        f'{prefix}_artifact_broker_acquire_saturated{{pool="small"}} {small}',
+        f'{prefix}_artifact_broker_acquire_saturated{{pool="large"}} {large}',
+        f'{prefix}_artifact_broker_acquire_saturated{{pool="grants"}} {grants}',
         "",
     ])
+
+
+def test_a_broker_from_before_the_metric_rename_still_reads_saturated() -> None:
+    # During a rollout cellctl can scrape a broker pod that still serves the old metric name.
+    assert alerts.acquire_saturation({"old-pod": _page(0, 1, 0, prefix="exomem")}) is True
+    assert alerts.acquire_saturation({"old-pod": _page(0, 0, 0, prefix="exomem")}) is False
 
 
 class _BrokerGateway(FakeClusterGateway):
@@ -65,7 +71,7 @@ async def test_a_saturated_broker_fires_once_and_resolves_once_and_an_unreadable
     await read_at(210)
 
     assert delivered == [(alerts.ACQUIRE_SATURATED_ALERT, True), (alerts.ACQUIRE_SATURATED_ALERT, False)]
-    assert {(namespace, port) for namespace, _selector, port in cluster.scrapes} == {("exomem-cloud", 8767)}
+    assert {(namespace, port) for namespace, _selector, port in cluster.scrapes} == {("exomem-cloud", 8771)}
 
 
 async def test_with_no_broker_namespace_nothing_is_scraped_or_sent(monkeypatch: pytest.MonkeyPatch) -> None:

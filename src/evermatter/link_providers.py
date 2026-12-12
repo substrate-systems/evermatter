@@ -27,8 +27,6 @@ ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
 STATES = ("on", "off", "link-only")
 # nosemgrep: ep-word-set -- the closed deployment columns that the deployment setting selects.
 COLUMNS = ("personal", "hosted", "business")
-# nosemgrep: ep-word-set -- the closed answers a column gives for a TDM reservation; the service implements exactly these.
-RESERVATIONS = ("record", "link-only")
 _EXTRACTOR_ATTRIBUTES = {"extractor", "keeps", "fallback", "canonical", "source_kind"}
 _ACQUISITION_ATTRIBUTES = {"hosts", "mime", "route", "max_bytes", "source_kind", "deployments", "reason", "magic"}
 #: The most bytes a row may allow: the Cloud broker's grant carries this ceiling (`artifact_broker`).
@@ -228,16 +226,18 @@ def _reservation_actions() -> dict[str, str]:
 
     data = yaml.safe_load(registry.pack_text(PACK))
     columns = data.get("columns") if isinstance(data, dict) else None
+    declared = data.get("reservations") if isinstance(data, dict) else None  # the pack's closed answers, not a list here
     if (
         not isinstance(columns, dict)
+        or not isinstance(declared, list)
         or set(columns) != set(COLUMNS)
         or not all(
-            isinstance(value, dict) and set(value) == {"reservation"} and value["reservation"] in RESERVATIONS
+            isinstance(value, dict) and set(value) == {"reservation"} and value["reservation"] in declared
             for value in columns.values())
     ):
         raise RuntimeError(
-            f"{PACK} is malformed: `columns` names {', '.join(COLUMNS)}, each with a reservation of "
-            f"{' or '.join(RESERVATIONS)}")
+            f"{PACK} is malformed: `columns` names {', '.join(COLUMNS)}, each with a reservation that "
+            "`reservations` declares")
     return {name: value["reservation"] for name, value in columns.items()}
 
 

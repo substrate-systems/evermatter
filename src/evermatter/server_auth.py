@@ -25,10 +25,11 @@ from key_value.aio.stores.filetree import (
 )
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
+from . import env_compat
 from .auth_sessions import SessionAuthority
 from .governance.principal import remote_owner_binding_state
 from .remote_oauth_storage import ReadThroughMirrorStorage, RemoteOAuthStorage
-from .session_oauth import OAUTH_AUTHORIZATION_SCOPES, ExomemSessionOAuthProxy
+from .session_oauth import OAUTH_AUTHORIZATION_SCOPES, EvermatterSessionOAuthProxy
 from .session_validation_cache import SessionValidationCache
 from .writer_lease import LeaseConfig
 
@@ -274,7 +275,7 @@ def build_local_session_authority() -> SessionAuthority:
     """The local-ingress session authority: the same store, a separate audience.
 
     Same signing root, storage and allowed account as the public authority, so
-    `exomem auth sessions`, `revoke <id>` and `revoke --all` cover local
+    `evermatter auth sessions`, `revoke <id>` and `revoke --all` cover local
     sessions too. Only the issuer and audience differ, which is what makes each
     authority refuse the other's sessions.
     """
@@ -402,7 +403,7 @@ def build_oauth(
     ]
     if missing:
         raise RuntimeError(
-            f"Missing required env vars for GitHub OAuth: {', '.join(missing)}. "
+            f"Missing required env vars for GitHub OAuth: {', '.join(env_compat.emitted_name(name) for name in missing)}. "
             "See README.md section Install for setup steps."
         )
 
@@ -433,7 +434,7 @@ def build_oauth(
         from .local_ingress import LocalCredentialVerifier
 
         local_verifier = LocalCredentialVerifier()
-    return ExomemSessionOAuthProxy(
+    return EvermatterSessionOAuthProxy(
         session_authority=authority,
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",

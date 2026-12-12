@@ -1,7 +1,7 @@
 """Keep a voice: the owner names whose voice a speaker label of a recording is.
 
 Keeping a voice enrols a voice profile, so later recordings name that speaker without help. It is
-an owner action and never a connector tool, so it lives here and in `exomem enroll-speaker`. The
+an owner action and never a connector tool, so it lives here and in `evermatter enroll-speaker`. The
 screen shows the label's own lines first; only after the owner chooses to keep the voice does the
 backend read the audio and compute a voiceprint. The recording is a path in this vault; a Cloud
 vault uses the command, which reads the original through the signed-in Cloud download.
@@ -17,7 +17,7 @@ from textual.widgets import Input, Static
 from ..backend import BackendError
 from ..format import fit
 from ..widgets import AppFooter, AppHeader, RecoveryPanel, receipt
-from .base import ExomemScreen
+from .base import EvermatterScreen
 
 INTRO = (
     "Name whose voice a speaker label is, so later recordings name that speaker. "
@@ -31,7 +31,7 @@ FIELDS = (
 )
 
 
-class VoiceScreen(ExomemScreen):
+class VoiceScreen(EvermatterScreen):
     SCREEN_TITLE = "Keep a voice"
 
     FOOTER_KEYS = (("enter", "next"), ("esc", "back"))

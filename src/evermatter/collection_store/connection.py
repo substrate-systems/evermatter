@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -29,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import request_budget
+from .. import request_budget, stack_sites
 from . import schema
 
 if TYPE_CHECKING:
@@ -45,6 +46,19 @@ UNSUPPORTED_WRITERS = (
     "unsupported: once one finds the other's replica, its collection writes refuse with "
     "COLLECTION_STORE_DIVERGED until the owner runs adopt-local, while reads and knowledge writes continue."
 )
+
+
+# Only shipped caller names belong in the log. This module carries the call rather than opening it.
+_TRANSACTION_PLUMBING = frozenset({__name__})
+
+
+def _transaction_owner() -> str | None:
+    """The package call site that opened the transaction, when it can be inspected."""
+    try:
+        site = stack_sites.caller_site(sys._getframe(), skip_modules=_TRANSACTION_PLUMBING, module_prefix="evermatter.")
+    except Exception:  # noqa: BLE001 - a runtime may refuse frame inspection
+        return None
+    return None if site == "unknown" else site.removeprefix("evermatter.")
 
 
 class _StoreConnection(sqlite3.Connection):
@@ -455,6 +469,7 @@ class WriterConnection:
         from sqlalchemy.exc import DBAPIError
 
         self.require_write_authority(allow_diverged=resolve_divergence)
+        owner = _transaction_owner()
         from .. import write_intake
 
         # The store's commit gate: a queued save's replay records that it reached its commit first.
@@ -465,7 +480,7 @@ class WriterConnection:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin(collection_free=collection_free)
+        cache.begin(collection_free=collection_free, owner=owner)
         self._owns_transaction = True
         try:
             yield self.connection
@@ -1434,17 +1449,32 @@ def store_reader(path: Path, pool: ReaderPool | None = None, *, oldest: int | No
     return pool.lend(head=False, oldest=oldest)
 
 
+#: The pragmas of a query connection's memory policy. The SQL worker process runs them too, so they live here as data.
+QUERY_MEMORY_PRAGMAS = (
+    "PRAGMA cache_size=-8192",
+    "PRAGMA mmap_size=0",
+    "PRAGMA temp_store=FILE",
+    "PRAGMA temp.cache_size=-1024",
+)
+
+
+def apply_query_memory_policy(conn: sqlite3.Connection) -> None:
+    """Bound a query connection's memory: a small page cache, no memory map, and TEMP on disk.
+
+    Changing `temp_store` deletes every TEMP object, so a caller creates its TEMP objects after this.
+    """
+    for pragma in QUERY_MEMORY_PRAGMAS:
+        conn.execute(pragma)
+
+
 def open_query_reader(path: Path, *, busy_timeout_ms: int = 200) -> sqlite3.Connection:
     """A dedicated read-only main database with private, disk-backed TEMP."""
     # This is a new connection, never a pooled reader whose protection changes.
     conn = open_reader(path, busy_timeout_ms=busy_timeout_ms, governed=False)
     try:
         conn.execute("PRAGMA query_only=OFF")
-        conn.execute("PRAGMA cache_size=-8192")
-        conn.execute("PRAGMA mmap_size=0")
-        conn.execute("PRAGMA temp_store=FILE")
-        conn.execute("PRAGMA temp.cache_size=-1024")
-        # Changing `temp_store` deletes every TEMP object, so the governed views come after it.
+        apply_query_memory_policy(conn)
+        # The governed views are TEMP objects, so they come after the memory policy.
         from ..vault_store import governed_views
 
         governed_views.install(conn)

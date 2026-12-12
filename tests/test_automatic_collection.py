@@ -10,13 +10,15 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import time
+from types import SimpleNamespace
 
 import pytest
 from conftest import initialize_vault_state_offline
 from test_collection_rollups import DAILY, FIELDS
 from test_collection_rollups import manifest as rollup_manifest
-from test_collection_store_s1_gate import A_PATH
-from test_collection_store_service import _retitle
+from test_collection_store_s1_gate import A_PATH, _until
+from test_collection_store_service import _retitle, _store_thread_held_with_intake_on, store_meta
 from test_collection_store_service import call as served_call
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import CID, manifest_path, manifest_text
@@ -26,7 +28,7 @@ from test_single_purpose_tools_mcp import build as build  # noqa: F401 - the fix
 
 from evermatter import automatic_collection, commands, envelope, prominence
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import runtime
+from evermatter.collection_store import admission, authority, runtime
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.structured_collections import CollectionError
@@ -364,17 +366,44 @@ def test_an_archive_rotated_before_the_window_is_not_read(file_vault):
     assert file_create(file_vault, "Ledger", automatic=True)["automatic"] is True
 
 
-def test_an_inventory_that_cannot_read_all_history_reports_unknown_not_false(file_vault):
+def test_an_inventory_that_cannot_read_all_history_reports_unknown_not_false(file_vault, monkeypatch):
     file_create(file_vault, "Ledger", automatic=True)
     file_create(file_vault, "Notebook", 1)
     archives = file_vault / "Knowledge Base/_archive/logs"
     archives.mkdir(parents=True)
-    for n in range(automatic_collection.INVENTORY_ARCHIVES + 1):
+    monkeypatch.setattr(automatic_collection, "INVENTORY_ARCHIVE_BYTES", len("# rotated\n"))
+    for n in range(2):
         (archives / f"log-{n}.md").write_text("# rotated\n")
 
     listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
 
     assert listed["Ledger"]["created_automatically"] is True
+    assert listed["Notebook"]["created_automatically"] is None
+
+
+def test_an_inventory_reads_many_small_archives_whole(file_vault):
+    """Rotation writes one small archive each time it runs, so an inventory that read a fixed count of archives
+    reported every file collection as unknown once a few existed."""
+    file_create(file_vault, "Notebook", 1)
+    archives = file_vault / "Knowledge Base/_archive/logs"
+    archives.mkdir(parents=True)
+    for n in range(8):
+        (archives / f"log-{n}.md").write_text("# rotated\n")
+
+    listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
+
+    assert listed["Notebook"]["created_automatically"] is False
+
+
+def test_an_inventory_stops_reading_a_long_history_of_tiny_archives(file_vault):
+    file_create(file_vault, "Notebook", 1)
+    archives = file_vault / "Knowledge Base/_archive/logs"
+    archives.mkdir(parents=True)
+    for n in range(129):
+        (archives / f"log-{n}.md").write_text("# rotated\n")
+
+    listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
+
     assert listed["Notebook"]["created_automatically"] is None
 
 
@@ -490,6 +519,95 @@ def test_an_effective_time_the_append_would_refuse_creates_nothing_on_a_served_s
 
     assert error.value.code == "EFFECTIVE_AT_INVALID"
     assert "Ledger" not in served_inventory(service)
+
+
+def _publication_late(monkeypatch):
+    """Start every replica copy past its deadline, as on a loaded host, until the returned switch turns it off.
+
+    The create's own copy then misses, so it answers pending, and the service finishes it on a later attempt."""
+    late = [True]
+    monkeypatch.setattr(admission, "time", SimpleNamespace(
+        monotonic=lambda: time.monotonic() - (admission.PUBLICATION_SECONDS + 1 if late[0] else 0),
+        time=time.time, sleep=time.sleep))
+    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.1)
+    return late
+
+
+def test_a_first_row_whose_new_collection_is_still_publishing_is_reported_unsaved_with_the_call_that_adds_it(
+    service, monkeypatch,
+):
+    """Defect: the create answered pending, so the append in the same call failed after the create's commit, and
+    the call reported a commit: the row was gone, and no retry of the call could add it."""
+    late = _publication_late(monkeypatch)
+
+    with pytest.raises(OpError) as unsaved:
+        served_ledger(service)
+    late[0] = False
+
+    # The outcome is known, so the code is no acknowledgement that asks for a retry under the same identity.
+    assert (unsaved.value.code, unsaved.value.details["committed"]) == ("SAVE_INCOMPLETE", True)
+    assert unsaved.value.details["unapplied"] == {"count": 1, "positions": [0]}
+    retry = unsaved.value.details["retry_call"]
+    assert retry["action"] == "append" and retry["item"] == ROW and "new_collection" not in retry
+
+    def appended():
+        try:
+            return served_call(service.root, "record_memory", **retry)["operation"] == "append"
+        except OpError as error:
+            assert error.code == "COLLECTION_STORE_BUSY", error  # the service has not finished the create yet
+            return False
+
+    _until(appended, seconds=60)
+    rows = served_call(service.root, "record_memory", action="query", collection="Ledger")["rows"]
+    assert [row["title"] for row in rows] == ["first"]
+
+
+@pytest.mark.parametrize("reply_filter", ["fails", "works"])
+def test_a_queued_first_row_whose_new_collection_is_still_publishing_fails_incomplete_with_its_input(
+    service, monkeypatch, reply_filter,
+):
+    """Defect: the intake's replay lost the row the same way, the reply filter failed on the committed error, and the
+    content-free committed reply that replaced it settled the save as applied. With a working filter, the row's known
+    outcome must end the save, not queue it again under its identity as an uncertain acknowledgement does."""
+    from evermatter import write_intake
+    from evermatter.governance import egress
+
+    late = _publication_late(monkeypatch)
+    route, filter_error = runtime.route_with_proof, egress.postfilter_error
+
+    def as_in_store_mode(command, root, arguments, *, write=False):
+        # A vault in store mode filters every save's reply off the store thread, where this reply filter failed.
+        routed = route(command, root, arguments, write=write)
+        return routed._replace(store_mode_write=True) if write and routed.server is not None else routed
+
+    def failing_filter(name, error, root, **kwargs):
+        if reply_filter == "fails" and name == "record_memory" and getattr(error, "committed", None) is True:
+            raise RuntimeError("the reply filter failed")
+        return filter_error(name, error, root, **kwargs)
+
+    monkeypatch.setattr(runtime, "route_with_proof", as_in_store_mode)
+    monkeypatch.setattr(egress, "postfilter_error", failing_filter)
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            receipt = served_ledger(service, idempotency_key="first-row")
+        assert receipt["state"] == "queued"
+        ref = receipt["queued_write"]["ref"]
+        _until(lambda: write_intake.read(service.root, ref=ref)["queued_write"]["state"] in {"applied", "failed"},
+               seconds=60)
+        queued = write_intake.read(service.root, ref=ref)["queued_write"]
+    finally:
+        write_intake.stop(service.root)
+    late[0] = False
+
+    assert queued["state"] == "failed"
+    assert (queued["error"]["code"], queued["error"]["committed"]) == ("SAVE_INCOMPLETE", True)
+    assert queued["error"]["unapplied"] == {"count": 1, "positions": [0]}
+    assert queued["arguments"]["item"] == ROW
+    _until(lambda: authority.PENDING_CREATE not in store_meta(service.root), seconds=60)
+    # The kept input, sent again, adds the row to the collection that its first attempt created.
+    served_ledger(service)
+    rows = served_call(service.root, "record_memory", action="query", collection="Ledger")["rows"]
+    assert [row["title"] for row in rows] == ["first"]
 
 
 def test_an_effective_time_on_a_file_vault_is_refused_before_anything_is_created(file_vault):

@@ -205,15 +205,20 @@ def _staged_identity(python: Path, *, wheel: bool = False) -> dict[str, object]:
     compares it with the vault's state manifest at cutover and runs the offline
     migrator only when they differ (`seamless-managed-worker-handoff` D8).
     """
-    result = subprocess.run(
-        [str(python), "-I", "-c", _WHEEL_TARGET_PROBE if wheel else _TARGET_PROBE],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="strict",
-        timeout=10,
-    )
+    from .service_manager import COLD_RELEASE_PROBE_SECONDS, TargetProbeTimeout
+
+    try:
+        result = subprocess.run(
+            [str(python), "-I", "-c", _WHEEL_TARGET_PROBE if wheel else _TARGET_PROBE],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="strict",
+            timeout=COLD_RELEASE_PROBE_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise TargetProbeTimeout(COLD_RELEASE_PROBE_SECONDS) from error
     identity = json.loads(result.stdout)
     if not isinstance(identity, dict) or not isinstance(identity.get("version"), str):
         raise RuntimeError("staged release did not report a usable identity")

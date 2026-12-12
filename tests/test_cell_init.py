@@ -247,7 +247,7 @@ def test_cell_init_without_a_host_root_never_touches_one(tmp_path: Path) -> None
     assert sorted(p.name for p in tmp_path.iterdir()) == ["vault"]
 
 
-# ------------------------------------------------------------- CLI: `exomem cell-init`
+# ------------------------------------------------------------- CLI: `evermatter cell-init`
 
 
 def test_cell_init_cli_reports_vault_created_as_json(

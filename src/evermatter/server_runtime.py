@@ -55,11 +55,18 @@ CATALOGUE_RECOVERY_MAX_BACKOFF_SECONDS = 60.0
 
 
 def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
-    """Run the default migration before a post-file-mode build serves, or refuse the start."""
-    from . import vault_backup
+    """Run the default migration before a post-file-mode build serves, or refuse the start.
+
+    A Cloud cell serves the mode that it has. Only its cell-init changes that mode (``cell_store``), on a key inside
+    an admitted upgrade hold, after cellctl has taken the restore point.
+    """
+    from . import cloud_cell, vault_backup
     from .collection_store import capability
     from .vault_store import default_migration, mode
 
+    if cloud_cell.cloud_mode_enabled():
+        # Prevents a cell's serving start from migrating, or refusing to start, outside an upgrade hold.
+        return
     if not capability.vault_store_first_start_enabled() or mode.store_mode_active(vault_root):
         return
     if os.environ.get(STORE_MIGRATION_OWNER_ENV) == "supervisor":

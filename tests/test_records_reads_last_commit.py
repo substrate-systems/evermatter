@@ -413,7 +413,7 @@ OWNER_ACCOUNT = 42
 
 
 class _LocalClient:
-    """Tokens of the local client "desktop", issued as `exomem auth issue-local` issues them, with
+    """Tokens of the local client "desktop", issued as `evermatter auth issue-local` issues them, with
     no refresh token and so no login family, and verified by the local ingress gate's verifier."""
 
     def __init__(self, tmp_path, monkeypatch):

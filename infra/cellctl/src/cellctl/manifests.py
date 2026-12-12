@@ -94,6 +94,8 @@ CELL_PORT = 8765
 # cellctl runs in GATEWAY_NAMESPACE; the chart schema pins that namespace.
 CELLCTL_POD_LABEL_VALUE = "cellctl"
 ARTIFACT_BROKER_PORT = 8767
+# The broker's /metrics port, apart from the cells' port: the chart opens it to cellctl alone.
+ARTIFACT_BROKER_METRICS_PORT = 8771
 ARTIFACT_BROKER_POD_LABEL_VALUE = "exomem-artifact-broker"
 MEDIA_EDGE_PORT = 8769
 MEDIA_EDGE_POD_LABEL_VALUE = "exomem-media-edge"
@@ -485,6 +487,9 @@ class CellManifestSpec:
     # The PEM public half of the gateway's artifact signing pair, or "" for a cell
     # that does not serve the upload handoff. Public material, so it renders as a value.
     upload_public_key: str = ""
+    # add-cloud-upload-sessions D4: the session cap in bytes, or 0 for a cell that serves no
+    # session routes. Renders as the switch and UPLOAD_SESSION_MAX_BYTES together, under spec.env_name().
+    upload_session_max_bytes: int = 0
     # contain-cloud-controller-compromise D1: the same public key, for the proof the gateway signs for every
     # cell. It selects no feature, so every cell receives it and the upload key still marks the upload cells.
     proof_public_key: str = ""
@@ -1145,6 +1150,12 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         env.append({"name": spec.env_name("EXOMEM_CLOUD_MEDIA_SLOT_URL"), "value": spec.media_slot_url})
     if spec.upload_public_key:
         env.append({"name": spec.env_name("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY"), "value": spec.upload_public_key})
+    if spec.upload_session_max_bytes:
+        # The two settings render together: a cap without the switch serves nothing.
+        env.append({"name": spec.env_name("EXOMEM_CLOUD_UPLOAD_SESSIONS"), "value": "1"})
+        env.append(
+            {"name": spec.env_name("EXOMEM_UPLOAD_SESSION_MAX_BYTES"), "value": str(spec.upload_session_max_bytes)}
+        )
     if spec.proof_public_key:
         env.append({"name": spec.env_name("EXOMEM_CLOUD_PROOF_PUBLIC_KEY"), "value": spec.proof_public_key})
     if spec.proof_next_public_key:

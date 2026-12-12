@@ -15,7 +15,8 @@
 
 - [x] 3.1 Add the governed rewrite job on `commit_pages`: preview with a plan ID, skip pages changed since the plan, resumable, receipt, and a reverse job for rollback.
 - [x] 3.2 List in the preview the notes whose text names `exomem_id`.
-- [ ] 3.3 Run the job and its rollback on a copy of a production-sized vault, and record the counts and the duration.
+- [x] 3.3 Run the job and its rollback on a copy of a production-sized vault, and record the counts and the duration.
+  - Done on 2026-12-09 with the published release on a generated vault of production size. The rewrite renamed every planned page and refused the conflicting, empty and duplicate keys. The rollback restored every unedited page byte for byte and skipped the pages edited after the rewrite. A rollback interrupted part way resumed from a fresh preview without a partial chunk. A second preview of each direction planned no work. The counts and the duration are kept with the operator's private evidence.
 - [ ] 3.4 After `move-cloud-to-evermatter-hosts` completes, send a notice to each cell's users, then run the job on Cloud vaults one cell at a time under a production grant. A cell's own tools refuse the start (`IDENTITY_REWRITE_OPERATOR_ONLY`), so add the operator's start inside a cell before the first run.
 
 ## 4. Reference scheme (D4)
@@ -30,16 +31,15 @@
 
 ## 6. Cloud infrastructure (D7)
 
-- [ ] 6.1 Keep the exomem.io/ label and annotation domain, and the release.exomem.io API group, and record why in D7. New keys join exomem.io/.
-- [ ] 6.2 Move the image provenance assets to evermatter-image-*, with release recovery reading both prefixes. Keep the exomem-platform release and the installed host unit names, and record why in D7.
-  - [ ] 6.2.1 Move the product and executor metrics to `evermatter_*`: the metrics snapshot restores old names to new ones, and the executor's alert rules read both names for one release. Keep the four `exomem_hosted_scheduler_*` names until a schedules v2.
-  - [ ] 6.2.2 Accept both image-family predicate types in the release verifier, the admission policies and the chart profile, and keep the signer on the old type.
+- [x] 6.1 Keep the exomem.io/ label and annotation domain, and the release.exomem.io API group, and record why in D7. New keys join exomem.io/.
+- [x] 6.2 Move the image provenance assets to evermatter-image-*, with release recovery reading both prefixes. Keep the exomem-platform release and the installed host unit names, and record why in D7.
+  - [x] 6.2.1 Move the product and executor metrics to `evermatter_*`: the metrics snapshot restores old names to new ones, and the executor's alert rules read both names for one release. Keep the four `exomem_hosted_scheduler_*` names until a schedules v2.
+  - [x] 6.2.2 Accept both image-family predicate types in the release verifier, the admission policies and the chart profile, and keep the signer on the old type.
   - [ ] 6.2.3 Flip the signer to `https://evermatter.ai/attestations/image-family/v1` only when three things hold: the release verifier image that the platform values pin accepts a repeated `--predicate-type`; a real-cluster admission run admits an image whose only attestation carries the new type; and the same commit makes the new type `familyPredicateType` and moves it last in `acceptedFamilyPredicateTypes`.
-- [ ] 6.3 Give new namespaces, secrets and cellctl tables the new name, and leave existing ones unchanged.
+  - [ ] 6.2.4 After the release that serves `evermatter_executor_*` is live, drop `exomem` from the protected executor alerts' name pattern.
+- [x] 6.3 Keep cell namespaces, secrets and cellctl tables under their names.
   - [x] 6.3.1 Make every reader of a cell namespace accept `exo-cell-` and `evm-cell-`: cellctl, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling.
-  - [ ] 6.3.2 Store each cell's namespace name in an observed column written before its first namespace apply (Substrate migration and grant), use it at every cellctl create and lookup site, then fill `exo-cell-` into every empty row once that cellctl is live and while the setting is still off.
-  - [ ] 6.3.3 Move the memory-health template, the operator runbooks and the rehearsal harness to the stored name, and document `IDENTITY_CONFLICT`.
-  - [ ] 6.3.4 Rehearse a full `evm-cell-` lifecycle, then turn the setting on.
+  - [x] 6.3.2 Document `IDENTITY_CONFLICT` and how to clear each of its causes in the platform deploy runbook.
 
 ## 7. Compatibility window (optional for archive)
 

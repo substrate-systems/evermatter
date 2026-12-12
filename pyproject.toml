@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.233.0" # x-release-please-version
+version = "0.236.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -64,7 +64,7 @@ dependencies = [
     "SQLAlchemy>=2.1.4,<3",
     "alembic>=1.20,<2",
     "tzdata>=2026.2",           # import time zones: the same IANA rules on every platform, versioned per job
-    "pathspec>=1.1.1,<2",       # gitignore rules of a folder selected for import (exomem import, exomem cloud import)
+    "pathspec>=1.1.1,<2",       # gitignore rules of a folder selected for import (evermatter import, evermatter cloud import)
     "charset-normalizer>=3.4,<4", # encoding of a text artifact that is not UTF-8 (extract.decode_plain_text)
     "protego>=0.7,<0.8",          # RFC 9309 robots.txt (BSD): urllib.robotparser ignores `*` and `$` on 3.11/3.12
     "webvtt-py>=0.8,<0.9",        # SubRip and WebVTT subtitle files (MIT)
@@ -84,7 +84,7 @@ Changelog = "https://github.com/substrate-systems/evermatter/blob/main/CHANGELOG
 Issues = "https://github.com/substrate-systems/evermatter/issues"
 
 # Hybrid semantic search (local vector embeddings). Optional so a lean install
-# — `uv sync` — works in keyword/BM25 mode (KB_MCP_DISABLE_EMBEDDINGS=1) without
+# — `uv sync` — works in keyword/BM25 mode (EVERMATTER_DISABLE_EMBEDDINGS=1) without
 # the ~1-2 GB torch/CUDA download. The code soft-falls back to BM25 when these
 # aren't importable. Full hybrid:
 #   uv sync --extra embeddings
@@ -142,7 +142,7 @@ embeddings = [
 #
 # It cannot simply replace `embeddings`: the reranker and CLIP are sentence-transformers
 # models, so only a lane that withholds both — the hosted image does — can drop torch.
-# Select with EXOMEM_EMBED_BACKEND=onnx; `auto` picks torch whenever it is importable.
+# Select with EVERMATTER_EMBED_BACKEND=onnx; `auto` picks torch whenever it is importable.
 embeddings-onnx = [
     "onnxruntime>=1.20",
     "tokenizers>=0.20",       # fast tokenizer, no torch and no transformers
@@ -156,7 +156,7 @@ reranker-onnx = [
 ]
 # The frozen stance verifier's cross-encoder (claims.VERIFIER_PINS). Optional and
 # default-off twice over: it is in no profile's extra set, so no install path pulls
-# it in, and it still does nothing until EXOMEM_CLAIM_POLARITY_NLI is set AND a
+# it in, and it still does nothing until EVERMATTER_CLAIM_POLARITY_NLI is set AND a
 # repository pin's digest matches the resident weights. Absent, the verifier tier
 # refuses to ABSENCE — review-queue entries carry no model polarity label, and every
 # other surface is byte-identical to a build with no verifier tier at all. Install
@@ -165,7 +165,7 @@ nli = [
     "sentence-transformers>=3.0",
     "torch>=2.12",
 ]
-# The CPU-only document and OCR engines: what the Exomem Cloud image ships, with no
+# The CPU-only document and OCR engines: what the Evermatter Cloud image ships, with no
 # CUDA wheel. System dep NOT pip-installable: the Tesseract binary and its models.
 media-cpu = [
     "evermatter[frame-codecs]",  # shared image/video codecs, without a model
@@ -201,8 +201,8 @@ media = [
 ]
 # Apple-Silicon (Metal) ASR backend: mlx-whisper runs Whisper on the Mac GPU via MLX,
 # which faster-whisper/CTranslate2 cannot (no Metal). extract.get_transcriber() auto-selects
-# it on macOS arm64 when installed; EXOMEM_ASR_BACKEND=mlx|faster-whisper forces the choice,
-# EXOMEM_MLX_WHISPER_MODEL picks the HF repo (default mlx-community/whisper-large-v3-mlx). The
+# it on macOS arm64 when installed; EVERMATTER_ASR_BACKEND=mlx|faster-whisper forces the choice,
+# EVERMATTER_MLX_WHISPER_MODEL picks the HF repo (default mlx-community/whisper-large-v3-mlx). The
 # marker makes the extra a no-op off Apple Silicon, so `--extra media-mlx` is harmless on any
 # host. Pair with `--extra media` (PyAV decode + OCR/PDF). Full Mac install:
 # `uv sync --extra embeddings --extra media --extra media-mlx`.
@@ -210,7 +210,7 @@ media-mlx = [
   "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 # A second OCR reader for Japanese and Cyrillic picture text on personal installs
-# (EXOMEM_OCR_SECOND_READER). RapidOCR runs PaddlePaddle's OCR models on ONNX Runtime without
+# (EVERMATTER_OCR_SECOND_READER). RapidOCR runs PaddlePaddle's OCR models on ONNX Runtime without
 # Torch. Both pins are the builds the proofs ran: the reader's values were measured on this
 # RapidOCR and its detector and recogniser files, and it refuses another RapidOCR version. The
 # Cloud image installs only `media-cpu`, `frame-codecs` and `embeddings`, so it never carries
@@ -220,14 +220,14 @@ ocr-second-reader = [
     "opencv-python-headless==4.13.0.92",  # RapidOCR's image preprocessing, as the proofs ran it
     "onnxruntime>=1.20",
 ]
-# Opt-in ASR speaker diarization (KB_MCP_DIARIZE). The pyannote who-spoke-when pipeline does NOT
+# Opt-in ASR speaker diarization (EVERMATTER_DIARIZE). The pyannote who-spoke-when pipeline does NOT
 # live here: it runs in an ISOLATED sidecar venv (src/evermatter/_sidecars/diarizer/, built via
 # python -m evermatter.diarizer_sidecar) as a subprocess, because pyannote/torchaudio are fundamentally
 # incompatible with this venv's custom torch-2.12+cu132 build (torchcodec, torchaudio API
 # removals, speechbrain 1.x LazyModule, hf_hub use_auth_token — all VERSION walls, not GPU walls).
 # This `diarization` extra now installs ONLY the named-attribution side that runs in THIS venv:
 # a frozen speechbrain ECAPA voiceprint (`speechbrain/spkrec-ecapa-voxceleb`, override
-# KB_MCP_VOICE_EMBED_MODEL) resolves the sidecar's anonymous clusters to enrolled names
+# EVERMATTER_VOICE_EMBED_MODEL) resolves the sidecar's anonymous clusters to enrolled names
 # (`[Alice]: …`) by deterministic cosine — measurement, not a brain. Default-OFF + soft-fail, so
 # it's an extra, never a core dep — the base install and test suite never require it. The ECAPA
 # checkpoint gates its weights behind a HF token (HUGGINGFACE_TOKEN); the pyannote checkpoints are
@@ -242,7 +242,7 @@ diarization = [
 vision = [
     "transformers>=4.40",
 ]
-# Interactive terminal UI (`exomem tui`). Optional so lean/server installs never
+# Interactive terminal UI (`evermatter tui`). Optional so lean/server installs never
 # carry a UI stack; the subcommand degrades to a clear install hint when the
 # extra is absent. Textual builds on rich (already an indirect dependency),
 # stays pure-Python, and renders on Windows Terminal, WSL, macOS, and Linux.

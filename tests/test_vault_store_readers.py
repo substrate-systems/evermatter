@@ -61,7 +61,7 @@ from evermatter.audit import AuditFinding, AuditReport
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.find_types import FindTimings, Hit
-from evermatter.governance import egress
+from evermatter.governance import egress, policy
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.kbdir import managed_join
 from evermatter.vault_store import importer, ownership, read, write
@@ -236,7 +236,7 @@ def test_find_get_page_and_listing_answer_from_the_store_when_every_projected_fi
 def restrict_external(root, selector):
     """An active policy: pages that `selector` (a scope selector line) names are withheld from the
     external audience."""
-    governance = root / "Knowledge Base" / "_Governance"
+    governance = policy.governance_root(root)
     (governance / "scopes").mkdir(parents=True)
     (governance / "rules").mkdir()
     (governance / "scopes" / "secret.yaml").write_text(
@@ -1569,13 +1569,13 @@ def test_the_terminal_ui_counts_the_stored_notes_and_starts_no_file_warm_up(
     """A session that starts the file warm-up in a store-mode vault builds its catalogue and drain
     queues from files that the vault does not have, and its home screen counts a note that only the
     store holds as none."""
-    from evermatter.tui.backend import ExomemBackend
+    from evermatter.tui.backend import EvermatterBackend
 
     started = []
     monkeypatch.setattr(warmup, "start_background", lambda root: started.append(root))
     # The lean fallback sets process-wide environment variables, which this test must not leak.
-    monkeypatch.setattr(ExomemBackend, "_apply_lean_fallback", staticmethod(lambda: None))
-    backend = ExomemBackend(str(stored))
+    monkeypatch.setattr(EvermatterBackend, "_apply_lean_fallback", staticmethod(lambda: None))
+    backend = EvermatterBackend(str(stored))
     assert backend.resolve_vault().initialized
     notes = backend.corpus_size()["notes"]
 

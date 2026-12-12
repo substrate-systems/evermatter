@@ -61,6 +61,9 @@ LIVE_ENV = {
     "EVERMATTER_HOOK_HOME": "/live/hook-home",
     "EVERMATTER_HOST": "live.example",
     "KB_VAULT_PATH": "/live/kb-vault",
+    # The names the product still reads for the same settings: a shell set up before the rename has these.
+    "EXOMEM_VAULT_PATH": "/live/earlier-vault",
+    "KB_MCP_STATE_ROOT": "/live/legacy-state",
 }
 LIVE_XDG = "/live/xdg-state"
 ENVELOPE = AgentEnvelope(executable=Path("/usr/bin/claude-under-test"), version="0.0-test")
@@ -852,3 +855,12 @@ def test_a_resume_with_another_product_revision_or_cli_is_refused_before_any_ses
     with pytest.raises(SystemExit, match="records cli"):
         answer_all(planted_cases(2), arm, "m", "high")
     assert launches.read_text().count("launched") == 1
+
+
+def test_the_rehearsal_loaded_scrub_clears_every_setting_prefix():
+    # mcp_session keeps its own copy because the cloud rehearsal loads it without the package.
+    from collection_ingest.mcp_session import SETTING_PREFIXES as rehearsal_prefixes
+
+    from evermatter.env_compat import SETTING_PREFIXES
+
+    assert rehearsal_prefixes == SETTING_PREFIXES

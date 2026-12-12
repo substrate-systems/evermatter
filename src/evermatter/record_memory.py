@@ -346,6 +346,13 @@ def record_memory(
                     "imports here, with or without a collection: the saved file stays kept, and a row can still be "
                     "added one at a time"
                 )
+            if collection is None and _sql_requested(query):
+                from .query_engine.governed_sql import availability_error
+
+                if (error := availability_error()) is not None:
+                    raise error
+                raise CollectionError("QUERY_UNAVAILABLE", "SQL queries run only on a collection store, and none "
+                                      "serves this vault; read one collection with filters and sort_by instead")
             assert collection is not None
             record_governance.resolve_collection(vault_root, collection)
             if action == "import":
@@ -613,8 +620,10 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     Both steps are the ordinary commands: the automatic create, whose bounds all hold, and the append.
     The row is checked against the drafted collection first, so a refused row leaves no empty collection.
     The create takes a derived request identity, because the store keeps one transaction per identity and the
-    append keeps the call's own. A call that fails after the create is reported committed-uncertain by the writer
-    lease, and its retry finds the collection and appends the row.
+    append keeps the call's own. A store create whose collection does not take writes yet, as when its replica
+    publication is still pending, gets no append: that append would fail after the create's commit, and no retry
+    of this call could add the row. The call fails committed instead, as `SAVE_INCOMPLETE` naming the row as not
+    applied, with the plain append that adds it as `retry_call`.
     """
     for name in ("held", "expected_container_hash", "delivery", "item_key"):
         if values[name] is not None:
@@ -664,10 +673,31 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         "collection_id": created["collection_id"], "title": title, "manifest_path": draft.manifest_path,
         "natural_key": list(draft.natural_key), "fields": list(draft.fields),
     }
-    appended = record_memory(
-        vault_root, "append", collection=draft.manifest_path, item=item, why=values["why"], body=body,
-        hold=values["hold"], effective_at=values["effective_at"],
-    )
+    append = {"collection": draft.manifest_path, "item": item, "why": values["why"], "body": body,
+              "hold": values["hold"], "effective_at": values["effective_at"]}
+    # A store create answers its marker status and a file create none. Its collection takes writes once the marker
+    # routes it: `marker_admitted`, or a `routed` pending that waits only on a later replica publication.
+    status = created.get("status", "marker_admitted")
+    if status != "marker_admitted" and not created.get("routed"):
+        from .mutation_terminal import unapplied_parts
+        from .write_intake import INCOMPLETE_SAVE
+
+        if status == "pending":
+            why = "it is still being set up"
+        elif status == "conflict":
+            why = "the vault's collection routing changed before it could take writes"
+        else:
+            why = "the service could not confirm it"
+        raise writer_lease.parts_unapplied(
+            unapplied_parts([0]),
+            code=INCOMPLETE_SAVE,
+            message=f"the collection {title!r} was created, but {why}, so its first row was not added",
+            remediation="Send retry_call as a new call to add the row. If it is refused, follow that refusal.",
+            fate="The collection was created; its first row was not saved.",
+            created_collection=made,
+            retry_call={"action": "append", **{name: value for name, value in append.items() if value is not None}},
+        )
+    appended = record_memory(vault_root, "append", **append)
     warnings = [*created.get("warnings", ()), *appended.get("warnings", ())]
     return {**appended, "automatic": True, "created_collection": made, **({"warnings": warnings} if warnings else {})}
 
@@ -1119,11 +1149,22 @@ def _require_row_guards(action: object, values: Mapping[str, Any]) -> None:
         _invalid_arguments(f"{action} requires item_id, or item_key with expected_container_hash and expected_item_version")
 
 
+def _sql_requested(query: Any) -> bool:
+    from .query_engine.validation import sql_requested
+
+    return sql_requested(query)
+
+
 def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if not isinstance(action, str) or action not in ACTIONS:
         _invalid_arguments()
     supplied = {name for name, value in values.items() if value is not None}
-    missing = _REQUIRED_FIELDS[action] - supplied
+    required = _REQUIRED_FIELDS[action]
+    statement = action == "query" and _sql_requested(values["query"])
+    if action == "query" and not statement:
+        # Every query but a SQL statement names its collection; the statement names its own relations.
+        required = required | {"collection"}
+    missing = required - supplied
     surplus = supplied - _ACTION_FIELDS[action]
     if missing or surplus:
         parts = []
@@ -1131,10 +1172,20 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
             parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
         if missing:
             parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
-        parts.append(
-            action_argument_contract(action, _ACTION_FIELDS[action], _REQUIRED_FIELDS[action])
-        )
+        parts.append(action_argument_contract(action, _ACTION_FIELDS[action], required))
         _invalid_arguments("; ".join(parts))
+    if statement and supplied - {"query"}:
+        from .query_engine.validation import SQL_CONFLICT_REPAIR, Finding
+
+        conflicting = sorted(supplied - {"query"})
+        repair = SQL_CONFLICT_REPAIR.format(", ".join(conflicting))
+        raise OpError(
+            "QUERY_ARGUMENT_CONFLICT",
+            "a SQL statement names its own relations, so it takes no other argument",
+            repair,
+            details=Finding("QUERY_ARGUMENT_CONFLICT", conflicting[0], "a statement that names its own relations",
+                            tuple(conflicting), repair).as_dict(),
+        )
     if action == "history":
         _require_one_history_selector(values)
     if action == "append" and values["item"] is None and values["held"] is None:

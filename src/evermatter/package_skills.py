@@ -1,6 +1,6 @@
 """package-skills: build uploadable skill archives for clients with no filesystem.
 
-Claude Code and Codex load skills from disk, so `exomem install-skill` just writes
+Claude Code and Codex load skills from disk, so `evermatter install-skill` just writes
 them there. claude.ai and ChatGPT have no filesystem and no install API — a human
 uploads an archive through a settings page. That upload is the only path those
 clients offer, so the least we can do is generate exactly the right archives in
@@ -16,6 +16,7 @@ layout the web uploaders expect.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tomllib
@@ -23,7 +24,7 @@ import zipfile
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
-from . import client_config, install_info, workflow_skills
+from . import client_config, install_info, markdown_regions, workflow_skills
 from .install_hook import CLAUDE_CONTINUATION_CLIENT_ARG
 from .kbdir import managed_join, managed_root
 
@@ -99,7 +100,7 @@ def _nearest_existing_directory(path: Path) -> Path | None:
     return candidate if candidate.is_dir() else candidate.parent
 
 
-def _exomem_checkout_containing(path: Path) -> Path | None:
+def _evermatter_checkout_containing(path: Path) -> Path | None:
     existing = _nearest_existing_directory(path)
     if existing is None:
         return None
@@ -136,8 +137,8 @@ def ensure_personalized_output(path: Path, *, vault: Path) -> Path:
 
     target = Path(path).expanduser().resolve()
     explicit_vault = Path(vault).expanduser().resolve()
-    containing_checkout = _exomem_checkout_containing(target)
-    active_checkout = _exomem_checkout_containing(Path.cwd().resolve())
+    containing_checkout = _evermatter_checkout_containing(target)
+    active_checkout = _evermatter_checkout_containing(Path.cwd().resolve())
     if containing_checkout is not None:
         relative = target.relative_to(containing_checkout)
         first = relative.parts[0] if relative.parts else ""
@@ -232,14 +233,44 @@ def _core_payload(vault: Path | None, release: str | None = None) -> dict[str, s
     return payload
 
 
-def _workflow_payload(name: str, release: str | None = None) -> dict[str, str]:
+# Rewrites a generated relative path, `references/<name>.md`, to the core skill's copy; it
+# matches a closed path shape and does not interpret the text around it.
+_REFERENCE_PATH = re.compile(
+    r"(?<![\w./-])references/(?=[\w-]+\.md\b)"
+)  # nosemgrep: ep-word-search, ep-lexical-intent -- generated path shape, not a vocabulary.
+
+
+def _retarget_shared_references(text: str) -> str:
+    """Point every `references/` Markdown link target at the core skill's shared copies.
+
+    Only a link or image destination is rewritten; a `references/` path in prose or
+    code is not a link into the sibling directory and keeps its meaning.
+    """
+    shared = f"../{workflow_skills.CORE_SKILL_NAME}/references/"
+    pieces, cursor = [], 0
+    for start, _end in markdown_regions.inline_destination_spans(text):
+        match = _REFERENCE_PATH.match(text, start)
+        if match is None:
+            continue
+        pieces.append(text[cursor:start])
+        pieces.append(shared)
+        cursor = match.end()
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _workflow_payload(
+    name: str, release: str | None = None, *, shared_references: bool = False
+) -> dict[str, str]:
     source = workflow_skills.source_dir(name)
     workflow_skills.validate_contract_projection(name, source)
-    payload = {
-        "SKILL.md": render_shipped_markdown(
-            (source / "SKILL.md").read_text(encoding="utf-8"), release
-        )
-    }
+    text = render_shipped_markdown((source / "SKILL.md").read_text(encoding="utf-8"), release)
+    if shared_references:
+        # The directory edition carries one copy of the references, in the core skill, so a
+        # workflow skill links there and ships none of its own.
+        text = _retarget_shared_references(text)
+        return {"SKILL.md": text}
+    payload = {"SKILL.md": text}
     for reference in sorted((_SKILL_SRC / "references").glob("*.md")):
         payload[f"references/{reference.name}"] = render_shipped_markdown(
             reference.read_text(encoding="utf-8"), release
@@ -248,13 +279,21 @@ def _workflow_payload(name: str, release: str | None = None) -> dict[str, str]:
 
 
 def skill_payload(
-    name: str, *, vault: Path | None = None, release: str | None = None
+    name: str,
+    *,
+    vault: Path | None = None,
+    release: str | None = None,
+    shared_references: bool = False,
 ) -> dict[str, str]:
-    """Return the complete canonical payload for a core or workflow skill."""
+    """Return the complete canonical payload for a core or workflow skill.
+
+    `shared_references` makes a workflow skill link the core skill's references instead of
+    carrying its own copy; the core skill is unchanged.
+    """
     return (
         _core_payload(vault, release)
         if name == workflow_skills.CORE_SKILL_NAME
-        else _workflow_payload(name, release)
+        else _workflow_payload(name, release, shared_references=shared_references)
     )
 
 
@@ -273,7 +312,7 @@ def _write_zip(path: Path, payload: dict[str, str]) -> int:
 # The plugin installs skills and hooks in one action. Its MCP declaration is an
 # optional shared HTTP endpoint: a blank URL is inert on current Claude Code, so
 # enabling the plugin never launches another full Evermatter core per chat session.
-# Local-only users can opt into stdio explicitly with `exomem setup --stdio`.
+# Local-only users can opt into stdio explicitly with `evermatter setup --stdio`.
 # The skills/ and hooks/ trees are GENERATED from the same package sources and
 # guarded by a sync test rather than hand-maintained.
 
@@ -287,17 +326,17 @@ PLUGIN_NAME = "evermatter"
 # and the CLI installer stay behaviourally identical. The checkpoint serves `compact|resume`; the
 # notice has its own `startup` entry, so it does not widen the checkpoint's.
 _PLUGIN_HOOKS: tuple[tuple[str, str | None, str], ...] = (
-    ("Stop", None, "exomem-capture-nudge.sh"),
-    ("UserPromptSubmit", None, "exomem-retrieve-nudge.sh"),
-    ("PreCompact", "manual|auto", "exomem-continuation-checkpoint.sh"),
-    ("SessionEnd", None, "exomem-continuation-checkpoint.sh"),
-    ("SessionStart", "compact|resume", "exomem-continuation-checkpoint.sh"),
+    ("Stop", None, "evermatter-capture-nudge.sh"),
+    ("UserPromptSubmit", None, "evermatter-retrieve-nudge.sh"),
+    ("PreCompact", "manual|auto", "evermatter-continuation-checkpoint.sh"),
+    ("SessionEnd", None, "evermatter-continuation-checkpoint.sh"),
+    ("SessionStart", "compact|resume", "evermatter-continuation-checkpoint.sh"),
     ("SessionStart", "startup", "evermatter-sign-in-notice.sh"),
 )
 # The checkpoint core requires --client; the nudge cores infer it, so only this wrapper
 # needs it. The value comes from the installer's own continuation command.
 _PLUGIN_HOOK_ARGS: dict[str, str] = {
-    "exomem-continuation-checkpoint.sh": CLAUDE_CONTINUATION_CLIENT_ARG,
+    "evermatter-continuation-checkpoint.sh": CLAUDE_CONTINUATION_CLIENT_ARG,
 }
 
 
@@ -329,7 +368,7 @@ def _plugin_manifest() -> dict:
         # and license; without these the plugin lists as anonymous and unlicensed.
         # The Hosted manifest has carried them since it was first generated, and
         # these are deliberately the same values so the two listings agree.
-        "author": {"name": "Substrate Systems OÜ", "url": "https://substratesystems.io"},
+        "author": {"name": "Substrate Systems OÜ", "url": "https://evermatter.ai"},
         "homepage": "https://evermatter.ai",
         "repository": "https://github.com/substrate-systems/evermatter",
         "license": "Apache-2.0",

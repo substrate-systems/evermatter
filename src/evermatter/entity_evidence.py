@@ -20,6 +20,9 @@ The store is read through and exact at call time:
 * A page that is not indexable, or whose path is raw-protected, stores no content. It
   is read live on every sweep.
 * Any store fault makes the caller run the full sweep for that call.
+* A row keeps each link's target, never the name the link reads as. Whether a slashed
+  link (`[[Harbour/Quill Works]]`) names a path depends on which folders hold a page
+  this audience may see, so each sweep reads the names from the folders it sees.
 
 Dropping the file changes cost only, never an answer.
 """
@@ -55,7 +58,6 @@ from .entity_recurrence import (
     CueGrammar,
     EvidenceContext,
     PageEvidence,
-    Wikilink,
 )
 from .entity_types import EntityTypeRegistry
 from .kbdir import managed_join
@@ -69,7 +71,7 @@ from .vault import (
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 STORE_NAME = ".entity-evidence.sqlite"
 #: A file whose timestamps fall this close to the moment a row was verified may be
 #: rewritten later without moving them (coarse timestamps), so its row is re-hashed.
@@ -256,11 +258,11 @@ def _encode(evidence: PageEvidence) -> tuple[str, str]:
         ),
     }
     facts = {
-        "links": [[link.target, link.name, link.suffix] for link in evidence.links],
+        "links": [list(link) for link in evidence.link_targets],
         "sources": list(evidence.source_refs),
         "origin": evidence.origin_ref,
         "relations": list(evidence.relation_keys),
-        "excerpts": {text: list(keys) for text, keys in evidence.excerpt_keys.items()},
+        "excerpts": {text: list(targets) for text, targets in evidence.excerpt_links.items()},
         "clauses": list(evidence.relation_clauses),
         "frames": [
             [
@@ -298,11 +300,11 @@ def _decode_facts(head: PageEvidence, facts_json: str) -> PageEvidence:
     facts = json.loads(facts_json)
     return replace(
         head,
-        links=tuple(Wikilink(*link) for link in facts["links"]),
+        link_targets=tuple((target, suffix) for target, suffix in facts["links"]),
         source_refs=tuple(facts["sources"]),
         origin_ref=facts["origin"],
         relation_keys=tuple(facts["relations"]),
-        excerpt_keys={text: tuple(keys) for text, keys in facts["excerpts"].items()},
+        excerpt_links={text: tuple(targets) for text, targets in facts["excerpts"].items()},
         relation_clauses=tuple(facts["clauses"]),
         frames=tuple(
             EvidenceContext(
@@ -638,6 +640,11 @@ def _aggregate(
 ) -> list[entity_recurrence.Candidate]:
     entries = {id(entry.evidence): entry for entry in visible if entry.evidence is not None}
     walked_indexable = {entry.rel: entry.indexable for entry in visible}
+    # The pages this audience may see, as the full sweep holds them: a folder of withheld pages is absent.
+    heads = [entry.evidence for entry in visible if entry.evidence is not None]
+    is_path = vault.slashed_path_check(
+        vault_root, lambda: vault.kb_folder_pages(head.path for head in heads)
+    )
 
     def indexable(path: str) -> bool:
         # The walk answered for each walked path; a page that names another path asks here.
@@ -673,4 +680,5 @@ def _aggregate(
             make_resolver=timed_resolver,
             complete=complete,
             attachment_probe=attachment_probe,
+            is_path=is_path,
         )

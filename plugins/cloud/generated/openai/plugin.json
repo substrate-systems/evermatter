@@ -1,11 +1,11 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "evermatter",
-  "version": "0.233.0",
+  "version": "0.236.0",
   "description": "Evermatter is a living knowledge base for your AI assistants, not a dump of chat history. It preserves decisions, sources, evidence, relationships, plans, and useful conclusions as organised knowledge you can revisit, correct, and build on.\n\nAs you work, Evermatter helps your assistant bring relevant context forward, connect ideas, identify what has changed, and preserve lasting outcomes when your settings and assistant support it. Answers can point back to the notes and evidence behind them. Outdated information can be reviewed or superseded instead of silently piling up.\n\nPick up projects in another conversation or across supported AI assistants connected to the same Evermatter account. Evermatter does not automatically import your past conversations or access arbitrary files on your device. Connect an existing Evermatter account; registration, invitations, and billing are handled separately on the website.",
   "author": {
     "name": "Substrate Systems OÜ",
-    "url": "https://substratesystems.io"
+    "url": "https://evermatter.ai"
   },
   "homepage": "https://evermatter.ai",
   "repository": "https://github.com/substrate-systems/evermatter",
@@ -63,9 +63,9 @@
             },
             {
               "description": "explicit capture. Approved sample capture scope. Search for duplicates before writing; inspect a fresh-chat readback.",
-              "prompt": "Remember this sample conclusion: review-sample — narrow retrieval is enough when the question has one resolved subject.",
-              "tools_triggered": "create_note, add_observation, edit_note",
-              "expected_behavior": "Check for existing knowledge and capture the distilled conclusion under the live envelope. Report only a successful mutation and verify the returned reference contains review-sample from a separate chat."
+              "prompt": "Remember this sample conclusion: review-sample — the sample reading list holds five titles and the field guide comes first.",
+              "tools_triggered": "create_note, add_observation, edit_note, search_memory, read_page",
+              "expected_behavior": "Check for existing knowledge and capture the distilled conclusion under the live envelope. Report only a successful mutation and verify the returned reference contains review-sample from a separate chat. If an earlier run already saved this exact conclusion, say so and cite the existing note instead of writing a duplicate."
             },
             {
               "description": "bounded recap. End an ordinary sample session with a completed action and a next action, with live proactive capture permitted. Retain saved preferences. Verify the recorded episode from a different chat.",

@@ -368,7 +368,8 @@ def waiting_on(conn: Connection, root: Path) -> int:
     A held path waits for a person, so it can hold the job back for as long as the hold lasts. The
     count names no path and no content: status shows it, and the held list names the paths.
 
-    The loaders read the disk until the readers move to the store (tasks 3.1 and 3.2), so a pass
+    The registry loaders read the disk until the readers move to the store (tasks 3.1 and 3.2); the
+    access policy file stays a disk read, because the store holds no bytes for a binary. So a pass
     that began while a path waited would derive rows from the old registry and record them as
     current. The wait costs the seconds that the projector takes, and it lapses once the loaders
     read the store.

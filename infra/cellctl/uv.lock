@@ -803,7 +803,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.233.0" # x-release-please-version
+version = "0.236.0" # x-release-please-version
 source = { editable = "../../" }
 dependencies = [
     { name = "aiofile" },
@@ -996,6 +996,7 @@ dependencies = [
     { name = "kubernetes" },
     { name = "prometheus-client" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "pyyaml" },
 ]
 
 [package.dev-dependencies]
@@ -1017,6 +1018,7 @@ requires-dist = [
     { name = "kubernetes", specifier = ">=35.0,<36" },
     { name = "prometheus-client", specifier = ">=0.26,<1" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8,<3" },
+    { name = "pyyaml", specifier = ">=6.0,<7" },
 ]
 
 [package.metadata.requires-dev]

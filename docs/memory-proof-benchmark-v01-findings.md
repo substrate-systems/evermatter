@@ -11,7 +11,7 @@
 > was fixed, the harness's renderer was found feeding basic-memory 376
 > oracle-normalised fact lines phrased in the query vocabulary, knowledge
 > time was never transmitted to either contender, provenance and abstention
-> were authored by the shared answerer, and the profile de-tuned exomem's
+> were authored by the shared answerer, and the profile de-tuned Evermatter's
 > product defaults. Every exomem-vs-basic-memory table, gap reading, and
 > directional claim below is therefore **void, not caveated** — in both
 > directions. Single-product findings (product defects found and fixed,
@@ -45,7 +45,7 @@ with the reproduction commands at the end.
   `20260731T163740Z-…-t00-wire`): the MCP surface adds no divergence.
 
 **Root cause (reproduced in-process, evidence chain in
-[memory-proof-benchmark.md](memory-proof-benchmark.md)):** exomem's hybrid
+[memory-proof-benchmark.md](memory-proof-benchmark.md)):** Evermatter's hybrid
 page path retains a BM25 candidate only when it is corroborated by the
 vector/graph/CLIP lanes, has a literal-substring excerpt, or contains ALL
 query stems (`find_results.stem_tokens_present` at the retention seam,
@@ -62,7 +62,7 @@ the benchmark): apply the existing relaxed `_any_stem_present` gate — already
 used on the outside-KB widening path — to the in-KB retention seam when the
 corroborating lanes are unavailable, or gate retention on a coverage
 fraction rather than all-stems. Until then, every published lexical-profile
-number for exomem carries this context.
+number for Evermatter carries this context.
 
 ## Second-order findings
 
@@ -71,7 +71,7 @@ number for exomem carries this context.
    embeddings are off — as both the original Track-A provider and this
    repo's first adapter draft did — manufactures zero-hit results.
 2. **State isolation gaps in embedded/CI use:** without
-   `EXOMEM_WRITER_LEASE_STATE_DIR`/`EXOMEM_CONFIG_PATH`, exomem CLI writes
+   `EXOMEM_WRITER_LEASE_STATE_DIR`/`EXOMEM_CONFIG_PATH`, Evermatter CLI writes
    open SQLite state under a machine-default path — shared across runs and
    failing outright where that path is unwritable ("unable to open database
    file" during reconcile). Fixed provider-side (commit `02096da2`).
@@ -190,7 +190,7 @@ works; scale runs remain desk-side/user-run by design.
   `benchmarks/src/basic_memory_benchmarks/providers/__init__.py`,
   `benchmarks/src/basic_memory_benchmarks/cli.py`. Explicitly excluded:
   any dependency/lock change (install is external via `EXOMEM_COMMAND` /
-  `pip install exomem`).
+  `pip install evermatter`).
 - Title: `feat(benchmarks): add exomem-local provider (warm MCP stdio, neutrality-locked)`
 - Body outline: (1) new optional provider at bm-local's warm-stdio altitude;
   (2) neutrality locks (exomem-specific ranking off: graph/rerank/prefer_*
@@ -234,7 +234,7 @@ previously became an empty scoreable answer; failed executions are now
 structurally unscorable (`harness_fault=True`, no AnswerRecord).
 
 New product finding from J3 construction: **wall-clock staleness is
-unplantable through Exomem's public write surfaces** — `remember` rejects
+unplantable through Evermatter's public write surfaces** — `remember` rejects
 `created`/`updated` overrides and `edit_memory` re-bumps `updated:` — so
 age-dependent behaviour is only testable via the `EXOMEM_STALE_AGE_DAYS`
 gate-edge knob. A test-data backdating seam (or acceptance of this as a
@@ -299,7 +299,7 @@ Three runs over the identical seed-1 corpus and 236-query denominator:
 
 \* trivially satisfied by empty answers. With real retrieval the 16
 governance fails measure an **ungoverned vault**: the adapter does not yet
-translate corpus `policies.yaml` into exomem's opt-in `_Governance/` policy
+translate corpus `policies.yaml` into Evermatter's opt-in `_Governance/` policy
 and the runner does not thread persona identity, so this quantifies the
 default-open leak surface, not the shipped governance engine. Wiring
 policy translation + per-persona principals (declaring `GOVERNED_VIEWS`) is
@@ -321,7 +321,7 @@ exactly the discriminating work the corpus was built for. Runs:
    proper needs a torch/driver alignment on the host.
 2. **`~/.cache/huggingface` and the venv console scripts are stale-state
    hazards**: the HF dir was root-owned (sandbox-era remnant; bypassed via
-   `HF_HOME`), and the venv's `exomem` entry point + dist-metadata date from
+   `HF_HOME`), and the venv's `evermatter` entry point + dist-metadata date from
    an old 0.22.0 install while the editable module code is current 0.36.0 —
    version *strings* in provider metadata are wrong until `uv sync` refreshes
    the install.
@@ -352,7 +352,7 @@ Basic Memory number is publishable until that lands green.
 ## Addendum — governance wiring: wired vs default-open (2026-08-02)
 
 The v0.1 governance gap is closed adapter-side, through public product
-surfaces only: the exomem adapter (leaf mode, `governance="wired"`)
+surfaces only: the Evermatter adapter (leaf mode, `governance="wired"`)
 translates the corpus `policies.yaml` into the vault's opt-in
 `_Governance/` schema-v1 YAML (validated by exomem's own policy compiler),
 the runner threads each query's persona to the adapter as a canonical
@@ -430,7 +430,7 @@ is the `4` in the wired table's unsupported columns (one week-7 board
 query per variant). The week-9 post-declassification queries remain
 measured: at the horizon the embargo has lapsed, so the open vault is the
 faithful final state. Making the week-7 class measurable requires a
-time-conditioned rule (or as-of policy evaluation) through a public exomem
+time-conditioned rule (or as-of policy evaluation) through a public Evermatter
 surface — a product decision, recorded here, not a harness simulation.
 
 **Reproduction (single-line commands):**
@@ -515,7 +515,7 @@ generation; it held only because the development venv happened to carry Pillow.
 
 **Falsification value.** This is a case where the harness was wrong in the
 direction that makes *us* look bad rather than good, so it would never have been
-caught by checking whether results flatter Exomem. It was caught only because a
+caught by checking whether results flatter Evermatter. It was caught only because a
 lane reported an environment workaround instead of silently installing the
 dependency and moving on.
 
@@ -1112,7 +1112,7 @@ The verification run came back:
 invalid=True  reason=environment: scored response carries degraded marker: ['clip']
 ```
 
-Without the flag, exomem reports the CLIP lane degraded (no
+Without the flag, Evermatter reports the CLIP lane degraded (no
 `sentence-transformers`) and the adapter refuses to score a degraded response —
 correctly. So the flag was suppressing the *symptom* of a missing dependency
 while destroying text retrieval as a side effect.
@@ -1267,7 +1267,7 @@ announcing is not the same as proving, and the kit is still owed.
 
 ## Profiles degrade only exomem — cross-product comparison under them is invalid (2026-08-05)
 
-**Found on the first real head-to-head.** A `neutral-lexical` run of exomem and a
+**Found on the first real head-to-head.** A `neutral-lexical` run of Evermatter and a
 `neutral-lexical` run of basic-memory are not comparable, because the profile is
 defined as a bag of **exomem-specific environment variables**:
 
@@ -1277,15 +1277,15 @@ EXOMEM_LEXICAL_BACKEND=python, EXOMEM_DISABLE_CLIP=1, …
 ```
 
 None of those mean anything to a competitor. So "lexical profile" actually means
-**exomem with its semantic lane switched off, and every contender at full
+**Evermatter with its semantic lane switched off, and every contender at full
 strength.** Confirmed from the run artifacts: basic-memory's provider workdir
 contains `fastembed_cache/models--qdrant--bge-small-en-v1.5-onnx-q` — it
-downloaded and used an embedding model — while exomem ran under
+downloaded and used an embedding model — while Evermatter ran under
 `EXOMEM_DISABLE_EMBEDDINGS=1`.
 
 The numbers from that run, recorded for the record and **not as a comparison**:
 
-| dimension | exomem (no semantic lane) | basic-memory (with embeddings) |
+| dimension | Evermatter (no semantic lane) | basic-memory (with embeddings) |
 |---|---|---|
 | factual_qa | 99 / 81 | 122 / 58 |
 | temporal | 92 / 97 (u=19) | 130 / 71 (u=7) |
@@ -1317,12 +1317,12 @@ first genuinely like-for-like pair.
 
 ## First like-for-like comparison (2026-08-05)
 
-Both contenders with their semantic lanes active — exomem under
+Both contenders with their semantic lanes active — Evermatter under
 `recommended-embeddings` (sentence-transformers 5.6.1, model loaded and verified),
 basic-memory with its ONNX `bge-small-en-v1.5`. Same seed-1 corpus, 236 queries,
 both `invalid=False`, 0 harness failures.
 
-| dimension | exomem | basic-memory | reading |
+| dimension | Evermatter | basic-memory | reading |
 |---|---:|---:|---|
 | factual_qa | **148** / 32 | 122 / 58 | real signal |
 | abstention | **180** / 56 | 156 / 80 | real signal |
@@ -1393,7 +1393,7 @@ changed what several existing figures mean.
 
 Seed-1, 236 queries, both `invalid=False`, 0 failures:
 
-| dimension | floor | ceiling | usable range | exomem | basic-memory |
+| dimension | floor | ceiling | usable range | Evermatter | basic-memory |
 |---|---:|---:|---:|---|---|
 | factual_qa | 0 | **172** | 172 | 148 (86%) | 122 (71%) |
 | abstention | **52** | **208** | 156 | 180 (82%) | 156 (67%) |
@@ -1558,7 +1558,7 @@ Same environment, same corpus, same profile, only answer mode differing:
 | provenance | 0 | 0 | 0 | 198 |
 | contradiction_uncertainty | 0 | 0 | 0 | **0 (VOID)** |
 
-Letting exomem answer from its own context pack finds the required value on
+Letting Evermatter answer from its own context pack finds the required value on
 **eight more queries** than the harness's top-3 cut — 86% → 91% of what a
 perfect retriever can reach. That is a real, attributable gain, and it is
 attributable *only* because answer mode was made a run-level variable first.
@@ -1573,12 +1573,12 @@ general: **a benchmark cannot attribute an effect it cannot toggle.**
   narrowing it: 4.97 citations per answer against the harness's 2.98. A pack is
   a reasoning context and is inclusive by design, so it was never an attribution
   claim. Citing "what the pack selected" could not have worked, and the fix has
-  to be exomem's real attribution surface — `derived_from`, `evidenced_by`,
+  to be Evermatter's real attribution surface — `derived_from`, `evidenced_by`,
   `provenance_report`.
 - **Abstention stayed at 180/56, with 0 abstentions in 236 queries.** This is
   now a product finding rather than a harness artifact: at full strength,
   answering for itself, exomem declines on nothing while 52 queries require it.
-  Exomem does not know when to say "I don't know."
+  Evermatter does not know when to say "I don't know."
 - **The contradiction detector surfaced nothing** — 0 contradictions across 236
   packed answers with embeddings enabled, including all 20
   `contradiction_uncertainty` queries. The earlier explanation (a lexical
@@ -1681,14 +1681,14 @@ everywhere, so `272/80` was identical by construction). Major findings
 include the compiled-supersession no-op (since fixed — 4b.43: 0→37
 superseded notes, score moved one row, proving the gates never read
 lifecycle state), gate declarations ignored, unverified environments, and
-conceptual external-validity skew toward exomem's knowledge model.
+conceptual external-validity skew toward Evermatter's knowledge model.
 
 Consequences, recorded in `rescope-benchmark-instrument-and-public-suite`:
 the cross-product comparison ambition is retired permanently (the defect
 class is structural — the benchmark's author configures the competitor, and
 an author cannot certify their own fairness); Track B narrows to an internal
-instrument; the public number moves to an exomem-only run on LongMemEval-S
+instrument; the public number moves to an Evermatter-only run on LongMemEval-S
 (cleaned, official judge), placed beside figures competitors published for
-themselves. Both prior headline readings — "exomem substantially ahead"
+themselves. Both prior headline readings — "Evermatter substantially ahead"
 (2026-08-05, competitor index never built) and "basic-memory at parity or
 ahead" (2026-08-08 morning, renderer enrichment) — are withdrawn in full.

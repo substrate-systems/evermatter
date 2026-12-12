@@ -3942,6 +3942,8 @@ def cellctl_image(k3s: K3sCluster, tmp_path_factory: pytest.TempPathFactory) -> 
         *((CELLCTL_ROOT / name, staged / "cellctl" / name) for name in ("Dockerfile", "pyproject.toml", "uv.lock", "src/cellctl")),
         (REPO_ROOT / "LICENSE", staged / "repository" / "LICENSE"),
         (REPO_ROOT / "infra/key-custodian/src/keycustodian", staged / "repository" / "infra/key-custodian/src/keycustodian"),
+        (REPO_ROOT / "src/evermatter/vocabulary/packs/core/link-providers.yaml",
+         staged / "repository" / "src/evermatter/vocabulary/packs/core/link-providers.yaml"),
     ):
         target.parent.mkdir(parents=True, exist_ok=True)
         if source.is_dir():
@@ -4842,6 +4844,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     bucket = "cell-backups"
     staging_bucket = "cell-staging"
     cell_id, ordinary_cell_id, registration_cell_id = _cell_id(), _cell_id(), _cell_id()
+    session_cell_id = _cell_id()
     registration_url = (
         "https://exomem-protected-executor.exomem-protected-executor.svc:8770/internal/v1/import-recipient/register"
     )
@@ -4872,6 +4875,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "cellctl.b2Endpoint=https://older-backup.example",
         "--set-string", "cellctl.b2BucketName=older-backups",
         "--set-json", _cell_repositories(STANDIN_REPOSITORY),
+        "--set-json", f"cloudGateway.uploadCellIds={json.dumps([session_cell_id])}",
+        "--set-json", f'cloudGateway.uploadSessions={{"cellIds":["{session_cell_id}"],"maxGiB":4}}',
+        "--set", "traefik.ports.websecure.transport.respondingTimeouts.readTimeout=900s",
     )
     documents = _render_platform("templates/cellctl.yaml", settings=settings)
     _apply_server_side(k3s.name, [doc for doc in documents if doc["kind"] != "Deployment"])
@@ -4895,15 +4901,18 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     registration_spec = replace(ordinary_spec, cell_id=registration_cell_id,
                                 import_registration_url=registration_url,
                                 protected_executor_namespace=env["CELLCTL_PROTECTED_EXECUTOR_NAMESPACE"])
+    # The chart pins an upload cell's upload key to the proof key; the cap is maxGiB in bytes.
+    session_spec = replace(ordinary_spec, cell_id=session_cell_id, upload_public_key=proof_key,
+                           upload_session_max_bytes=4 * 2**30)
     registration_namespace = render_namespace(registration_spec)
     registration_namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
     *registration_baseline, registration_egress = render_network_policies(registration_spec)
     _apply_server_side(k3s.name, [
-        render_namespace(spec), render_namespace(ordinary_spec), registration_namespace,
+        render_namespace(spec), render_namespace(ordinary_spec), registration_namespace, render_namespace(session_spec),
         {"apiVersion": "v1", "kind": "ServiceAccount",
          "metadata": {"name": "exomem-import-serving", "namespace": registration_spec.namespace},
          "automountServiceAccountToken": False},
-        *render_network_policies(spec), *render_network_policies(ordinary_spec),
+        *render_network_policies(spec), *render_network_policies(ordinary_spec), *render_network_policies(session_spec),
         *registration_baseline,
     ])
     controller = "--as=system:serviceaccount:exomem-cloud:cellctl"
@@ -4928,7 +4937,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     export_item = ExportRow(str(uuid.uuid4()), cell_id, "requested", now,
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
     registration_workload = render_statefulset(registration_spec)
+    session_workload = render_statefulset(session_spec)
     operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload, registration_egress,
+                  session_workload,
                   render_prepare_job(spec, node=k3s.name, image=image),
                   render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore_point, restore,
                   clone_restore,
@@ -4958,6 +4969,19 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     for operation in operations:
         result = dry_run(operation)
         assert result.returncode == 0, (operation["metadata"]["name"], result.stderr)
+
+    # Only a listed session cell may carry the session settings, only at the chart's cap, and never the switch alone:
+    # without the cap the cell serves its built-in default, which can exceed the chart's.
+    switch_only = copy.deepcopy(session_workload)
+    serving_env = switch_only["spec"]["template"]["spec"]["containers"][0]["env"]
+    serving_env[:] = [entry for entry in serving_env if not entry["name"].endswith("UPLOAD_SESSION_MAX_BYTES")]
+    for described, workload in (
+        ("a raised cap", render_statefulset(replace(session_spec, upload_session_max_bytes=8 * 2**30))),
+        ("sessions on an unlisted cell", render_statefulset(replace(ordinary_spec, upload_session_max_bytes=4 * 2**30))),
+        ("the switch without the cap", switch_only),
+    ):
+        denied = dry_run(workload)
+        assert denied.returncode != 0 and "only the serving and init environment" in denied.stderr, (described, denied.stderr)
 
     serving_manifest = copy.deepcopy(registration_workload)
     serving_manifest["spec"]["replicas"] = 1
@@ -5990,11 +6014,11 @@ def _executor_outcomes(k3s_name: str, counter: str) -> dict[str, float]:
 
 
 def _permission_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_restore_permission_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_restore_permission_total")
 
 
 def _registration_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_import_registration_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_import_registration_total")
 
 
 def _substrate_requests(env: ProtectedExecutor) -> list[dict[str, Any]]:
@@ -6253,7 +6277,7 @@ def test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_regis
 
 
 def _export_outcomes(k3s_name: str) -> dict[str, float]:
-    return _executor_outcomes(k3s_name, "exomem_executor_export_total")
+    return _executor_outcomes(k3s_name, "evermatter_executor_export_total")
 
 
 def _age_recipient(image_tag: str) -> str:

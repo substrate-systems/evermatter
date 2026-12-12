@@ -1645,6 +1645,10 @@ def warm_managed_cell(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setitem(readiness._events, "retrieval_catalog", threading.Event())
 
         file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
+        # A graph rebuild that the setup's writes started reads the live catalogue, and an open reader
+        # makes the swap below decline with wal_busy; join it rather than retry a whole build. Joined
+        # before the reseed instead, a warm request found the graph behind and walked the vault.
+        graph_sync_module.await_active_rebuild(vault)
         assert lexstore.get_store(vault).rebuild_atomic() is True
         proof_generation = readiness.retrieval_proof_generation()
         assert lexstore.runtime_retrieval_catalog_proof(vault, schedule_repair=False) is not None

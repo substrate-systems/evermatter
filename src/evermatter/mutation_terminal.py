@@ -1656,6 +1656,8 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
     Same posture as `_entity_candidate_projection`: kept at compact detail, and a malformed
     or oversized block is DROPPED rather than allowed to widen the wire contract.
     """
+    from .capture_sweep import referents_guidance
+
     if not isinstance(leaf, Mapping):
         return None
     for container_key in ("creation", "semantic", "source", None):
@@ -1669,7 +1671,8 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
         projected = [_undeclared_referent(item) for item in names]
         if any(item is None for item in projected):
             continue
-        return {"names": projected}
+        guidance = referents_guidance()
+        return None if guidance is None else {"names": projected, "guidance": guidance}
     return None
 
 
@@ -3052,6 +3055,14 @@ def project_terminal(
         warning = leaf.get("graph_rebuild_warning")
         if isinstance(warning, str) and 0 < len(warning) <= 128:
             compact["graph_rebuild_warning"] = warning
+    # A reconcile whose search-index step did not finish says so, with what to do next, in the default detail
+    # too. Reconcile owns the states; this checks only their shape.
+    lexical = leaf.get("lexical_status") if isinstance(leaf, Mapping) else None
+    if isinstance(lexical, str) and lexical.isidentifier() and len(lexical) <= 32:
+        compact["lexical_status"] = lexical
+        next_step = leaf.get("lexical_next_step")
+        if isinstance(next_step, str) and 0 < len(next_step) <= 512:
+            compact["lexical_next_step"] = next_step
     structure_suggestion = _structure_suggestion_projection(leaf)
     if structure_suggestion is not None:
         compact["structure_suggestion"] = structure_suggestion

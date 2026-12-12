@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import request_budget
+
 log = logging.getLogger(__name__)
 
 #: The key that marks where a deferred commit's advice goes in a leaf result. Server-internal:
@@ -47,6 +49,21 @@ ROUTING_UNVERIFIED = "records_routing_unverified"
 
 #: The inside block that tells `Run.merged` the route could not be computed. Server-internal.
 ROUTING_UNVERIFIED_KEY = "_routing_unverified"
+
+
+class AdviceSkipped(Exception):
+    """An advice step that stopped because the call's deadline passed, so the run marks its advice unavailable."""
+
+
+def stop_at_deadline() -> None:
+    """Raise `AdviceSkipped` when the deadline has passed, between the steps of one advice.
+
+    An advice calls it after its first step, never before: that step can append durable review state (the
+    ownership item of a created page), which a whole-entry skip in `Run.inside` would lose. `_guarded` turns the
+    raise into the `INSIDE_FAILED` mark.
+    """
+    if request_budget.skipped_at_deadline("write_advice"):
+        raise AdviceSkipped
 
 
 class Advice(Protocol):

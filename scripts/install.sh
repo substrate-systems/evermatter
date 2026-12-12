@@ -1,20 +1,20 @@
 #!/bin/sh
-# One-line bootstrap for exomem — macOS-first, also works on Linux.
+# One-line bootstrap for Evermatter — macOS-first, also works on Linux.
 #
 # Usage (paste into Terminal):
 #   curl -fsSL https://raw.githubusercontent.com/substrate-systems/evermatter/main/scripts/install.sh | sh
 #
 # What this does, in order:
-#   1. Installs uv (the Python tool manager exomem is published through) if
+#   1. Installs uv (the Python tool manager Evermatter is published through) if
 #      it isn't already on PATH.
 #   2. Installs Evermatter with `uv tool install evermatter`, or upgrades an
 #      existing `evermatter` or `exomem` uv tool under its own name.
-#   3. Runs the interactive `exomem setup` wizard — or, if this shell has no
+#   3. Runs the interactive `evermatter setup` wizard — or, if this shell has no
 #      real terminal attached to prompt on, prints the exact command to run
 #      next instead of guessing.
 #
 # Safe to run more than once: every step below only acts when it's not
-# already done, matching `exomem setup`'s own idempotent design.
+# already done, matching `evermatter setup`'s own idempotent design.
 #
 # POSIX sh only (no bashisms) so it runs under macOS's default /bin/sh as
 # well as dash-based Linux shells.
@@ -45,7 +45,7 @@ warn() { printf '%s==>%s %s\n' "$YELLOW" "$RESET" "$1" >&2; }
 # die MESSAGE [HINT] — print a plain-language failure and exit, never a
 # raw stack trace or bare command output.
 die() {
-    printf '\n%s%s%s\n' "$RED" "exomem install failed: $1" "$RESET" >&2
+    printf '\n%s%s%s\n' "$RED" "Evermatter install failed: $1" "$RESET" >&2
     if [ -n "${2:-}" ]; then
         printf '%s\n' "$2" >&2
     fi
@@ -65,7 +65,7 @@ add_local_bin_to_path() {
 have_uv() { command -v uv >/dev/null 2>&1; }
 
 install_uv() {
-    info "Installing uv (the Python tool manager exomem needs)..."
+    info "Installing uv (the Python tool manager Evermatter needs)..."
     if ! command -v curl >/dev/null 2>&1; then
         die "curl is required but wasn't found." \
             "Install curl (on a fresh Mac: run 'xcode-select --install' in Terminal), then re-run this script."
@@ -95,7 +95,7 @@ install_uv() {
 # ---------------------------------------------------------------------------
 # 1. uv
 # ---------------------------------------------------------------------------
-info "exomem install — this sets up the exomem MCP server and its Knowledge Base wizard."
+info "Evermatter install — this sets up the Evermatter MCP server and its setup wizard."
 echo
 
 if have_uv; then
@@ -107,7 +107,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 2. exomem
+# 2. Evermatter
 # ---------------------------------------------------------------------------
 # The package is published as `evermatter`; installs made before the rename
 # carry the same releases under `exomem`.  An existing uv tool upgrades under its
@@ -138,22 +138,22 @@ ok "Evermatter is installed."
 add_local_bin_to_path
 export PATH
 
-if ! command -v exomem >/dev/null 2>&1; then
-    warn "exomem installed, but this shell can't see the 'exomem' command yet."
+if ! command -v evermatter >/dev/null 2>&1; then
+    warn "Evermatter installed, but this shell can't see the 'evermatter' command yet."
     echo
     echo "Open a new terminal window, then run:"
     echo
-    echo "    exomem setup"
+    echo "    evermatter setup"
     echo
     exit 0
 fi
 
 # ---------------------------------------------------------------------------
-# 3. exomem setup
+# 3. evermatter setup
 # ---------------------------------------------------------------------------
 echo
 info "Next: the setup wizard asks for a notes folder (an existing Obsidian vault,"
-info "or any folder to use as one) and connects exomem to Claude Code."
+info "or any folder to use as one) and connects Evermatter to Claude Code."
 echo
 
 can_prompt=0
@@ -168,13 +168,13 @@ elif [ -c /dev/tty ] && (exec < /dev/tty) 2>/dev/null; then
 fi
 
 if [ "$can_prompt" = 1 ]; then
-    exomem setup
+    evermatter setup
 else
     warn "No interactive terminal detected here, so the setup wizard needs to be run by hand."
     echo
     echo "Run this next:"
     echo
-    echo "    exomem setup"
+    echo "    evermatter setup"
     echo
-    echo "(Non-interactive alternative: exomem setup --yes --vault \"/path/to/your/Obsidian\" --lean)"
+    echo "(Non-interactive alternative: evermatter setup --yes --vault \"/path/to/your/Obsidian\" --lean)"
 fi

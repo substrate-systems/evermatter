@@ -111,7 +111,7 @@ TRANSPORTS = ("direct", "connector")
 
 #: A vault with a collection store is fenced by a writer-lease coordinator, whose database
 #: holds that fence. A copied vault is enrolled in this run's coordinator by the owner's
-#: offline ``exomem collections adopt-local``, so that step and this run name the same
+#: offline ``evermatter collections adopt-local``, so that step and this run name the same
 #: coordinator database (``<state-dir>/leases.sqlite``), vault id and replica id.
 LEASE_DATABASE_NAME = "leases.sqlite"
 LEASE_VAULT_ID = "live-write-acceptance"
@@ -326,7 +326,7 @@ def _require_store_served(vault_root: Path, state_dir: Path, manager: writer_lea
             return
         # The runtime exposes no public read of the store thread's refusal; a rename fails the adoption test.
         server = store_runtime._SERVERS.get(vault_root.resolve())
-        # The refusal that `exomem collections adopt-local` is named in, as the product reads it.
+        # The refusal that `evermatter collections adopt-local` is named in, as the product reads it.
         code, message = server.refusal if server is not None else ("COLLECTION_STORE_UNAVAILABLE", "no store thread")
         if code != "COLLECTION_STORE_UNAVAILABLE" or time.monotonic() >= deadline:
             raise SystemExit(
