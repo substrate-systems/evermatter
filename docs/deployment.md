@@ -1012,11 +1012,17 @@ connector and the shared state API. The direct service has no `/v1/state`
 route. Once the stable hostname moves to the service, an
 `EVERMATTER_OAUTH_STORAGE_URL` on that hostname stops working.
 
-If shared storage already has an independent endpoint, keep its URL,
-namespace and credentials. If you need to keep existing shared sessions,
-make the same state available at an independent endpoint before switching.
-Set `EVERMATTER_OAUTH_STORAGE_URL` to that endpoint and verify access to the
-same namespace while the old route still works.
+The coordinator can also serve `/v1/state`. A separate hostname can still
+reach that process. Check which process and database serve each endpoint.
+The bundled SQLite coordinator keeps shared sessions and leases in the
+same database. Protect every backup and copy accordingly.
+
+To keep existing sessions, preserve the service behind the state endpoint
+or move the same state to a service that survives the switch. Keep one
+active copy of that namespace. Set `EVERMATTER_OAUTH_STORAGE_URL` to the
+surviving endpoint and verify access before retiring any dependency.
+If the endpoint depends on the old coordinator, keep it running until its
+replacement serves that namespace. Keep the old lease route closed to writers.
 
 To use local storage instead, preserve the shared store for rollback and
 remove `EVERMATTER_OAUTH_STORAGE_*` from the owner's service environment.
@@ -1027,21 +1033,25 @@ authorise again through its existing connector after the switch.
 
 1. On the verified owner, configure the [single-host writer lease](#single-host-writer-lease) with the existing state root.
 2. Preserve the stable base URL, OAuth identity, signing key and FastMCP home.
-3. Stop the previous coordinator after collecting its evidence.
-4. For a store-mode vault, preserve its database as described below.
-5. Start the loopback coordinator and the owner's service with client traffic still paused.
-6. If the vault has a collection store, read a known stored collection through the owner's direct endpoint.
-7. If startup or that read reports `COLLECTION_STORE_ADOPTION_REQUIRED`, stop the service and follow the matching procedure below.
-8. Verify that the owner serves the latest acknowledged changes.
-9. If a legacy HA Worker owns the stable hostname, detach its route before pointing DNS at the owner's tunnel.
-10. Verify OAuth discovery and reconnect through the existing connector on the stable hostname.
-11. Verify an authenticated read and a governed write through that connector.
-12. Reopen traffic only to the owner, leaving the other services disabled.
+3. If no service depends on the previous coordinator, stop it after collecting its evidence.
+4. For a store-mode vault, preserve the coordinator database as described below.
+5. Start the loopback coordinator with client traffic still paused.
+6. If you kept shared sessions, verify the owner's access to the same OAuth namespace again.
+7. Start the owner's service.
+8. If the vault has a collection store, read a known stored collection through the owner's direct endpoint.
+9. If startup or that read reports `COLLECTION_STORE_ADOPTION_REQUIRED`, stop the service and follow the matching procedure below.
+10. Verify that the owner serves the latest acknowledged changes.
+11. If a legacy HA Worker owns the stable hostname, detach its route before pointing DNS at the owner's tunnel.
+12. Verify OAuth discovery and reconnect through the existing connector on the stable hostname.
+13. Verify an authenticated read and a governed write through that connector.
+14. Reopen traffic only to the owner, leaving the other writers disabled.
 
 **Store-mode vaults.** Keep the original coordinator's database, including
-the store enrolment and head. For a local SQLite coordinator, reuse its
-path for `__COORDINATOR_DATABASE__`. When moving it, take a consistent SQLite
-backup of the stopped coordinator and configure the copy on the owner.
+the store enrolment and head. For a stopped local SQLite coordinator,
+reuse its path for `__COORDINATOR_DATABASE__`. Otherwise take a consistent
+SQLite backup with lease writes paused and configure the copy on the owner.
+If the original still serves OAuth, keep its namespace authoritative.
+Do not route OAuth traffic to the copy.
 Verify the fence and head against the original responses before starting
 the service. If adoption is required or the previous coordinator cannot
 supply a compatible database, keep traffic paused. Restore the original

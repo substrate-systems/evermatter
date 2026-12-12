@@ -36,7 +36,7 @@ The spike also built the alternative: one SQLite store, canonical for page bytes
 - `epistemic-graph`: graph rows live in the canonical store in store mode and follow each page's derivation intent.
 - `live-index-freshness`: in store mode, lexical rows follow each page's derivation intent, and graph audit derives from stored bytes.
 - `writer-lease-fencing`: takes the requirements that a single-host coordinator relies on, including the single-host topology and the store refusals, from `multi-host-writer-lease`.
-- `multi-host-writer-lease`: removed (owner, 2026-11-27: one machine per vault); a configuration for several machines refuses at start and names the move: a coordinator at a loopback `EVERMATTER_WRITER_LEASE_URL` on the owning machine with `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host`, then `evermatter collections adopt-local` when the store refuses with `COLLECTION_STORE_ADOPTION_REQUIRED`.
+- `multi-host-writer-lease`: each vault has one owning machine. A configuration for several machines refuses at start. Follow [Move to one owning machine](../../../docs/deployment.md#move-to-one-owning-machine) for the mode-specific cutover. Store-mode vaults keep the coordinator database. Only file-mode vaults with a collection store can use offline adoption.
 - `hosted-mutation-safety`: the writer lease selects one writable process on the owning machine, not one replica among several machines.
 
 ## Impact
