@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.240.0](https://github.com/substrate-systems/evermatter/compare/v0.239.0...v0.240.0) (2026-12-12)
+
+
+### What's new
+
+- **Your assistant sees what is on your day**
+
+  When your plans are kept inside Evermatter\, not as files in your folder\, your assistant now starts from what is due today\, waiting\, overdue or coming this week\, in the time zone you set\.
+
+
+### Features
+
+* **agenda:** carry the owner's dated agenda in recall ([#4016](https://github.com/substrate-systems/evermatter/issues/4016)) ([59801f5](https://github.com/substrate-systems/evermatter/commit/59801f51d2abef3eecdde34375d38dd469e595a4))
+
+
 ## [0.239.0](https://github.com/substrate-systems/evermatter/compare/v0.238.0...v0.239.0) (2026-12-12)
 
 
