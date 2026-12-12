@@ -9,9 +9,11 @@ answering.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import stat
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -681,20 +683,26 @@ def test_a_report_leaves_an_eval_runs_record_draft_beside_it(tmp_path, monkeypat
         "".join(json.dumps({"id": i, "verdict": VERDICT}) + "\n" for i in ids)
     )
     (judge_run / "judge" / "judge.json").write_text(json.dumps(JudgeSpec.of("claude").record()))
-    (run / "outcome.json").write_text(json.dumps(
-        {"suite": "planted", "split": "dev", "limit": None, "arms": ["E", "P"], "seeds": None, "model": "sonnet",
-         "estimated_cost_usd": 1.5}
+    outcome = run / "outcome.json"
+    outcome.write_text(json.dumps(
+        {"suite": "planted", "split": "dev", "limit": 10, "arms": ["E", "P"], "seeds": None, "model": "sonnet",
+         "effort": "high", "estimated_cost_usd": 1.5, "product_revision": "abc123", "product_dirty": True}
     ))
+    run_day = time.mktime((2026, 3, 4, 12, 0, 0, 0, 0, -1))
+    os.utime(outcome, (run_day, run_day))
+    # A stub judge: the report re-judges a sample, which must never reach a real CLI.
     args = SimpleNamespace(suite="planted", run_id="r1", rejudge_sample=None, judge="claude", judge_model=None,
-                           judge_effort=None, judge_exe=None, jobs=1, earlier=None)
+                           judge_effort=None, judge_exe=verdict_cli(tmp_path / "judge"), jobs=1, earlier=None)
 
     assert command._cmd_report(args) == 0
 
-    draft = json.loads((run / "eval-record.json").read_text())
-    report = json.loads((run / "report-claude.json").read_text())
-    assert draft["run_key"] == "r1" and draft["model"] == "sonnet" and draft["cost_usd"] == 1.5
-    assert draft["question"] is None and draft["intent"] is None
-    assert draft["result"] == "; ".join(command.summary(report))
+    draft = json.loads((run / "eval-record-claude.json").read_text())
+    assert draft["run_on"] == "2026-03-04"  # the run's day, not the report's
+    assert draft["commits"] == "abc123 with uncommitted changes"
+    assert draft["cases"] == "planted dev split, arms E, P, first 10 cases"
+    assert draft["draws"] == 1 and draft["cost_usd"] == 1.5
+    assert draft["model"].startswith("sonnet effort high")
+    assert draft["question"] is None and draft["intent"] is None and draft["change"] is None
     assert str(run) in draft["run_files"]
     assert "record draft:" in capsys.readouterr().out
 

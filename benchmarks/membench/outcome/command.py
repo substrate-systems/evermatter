@@ -606,29 +606,51 @@ def summary(report: dict) -> list[str]:
 
 
 def record_draft(run_id: str, run_dir: Path, stored: dict, report: dict, report_path: Path) -> dict:
-    """The eval-runs record this report supports, with every field the run itself knows.
+    """The eval-runs record this report supports: each field the run's own files settle, and None for the rest.
 
-    The eval-loop skill asks for one record per paid run. ``question`` and ``intent`` are the asker's, so they
-    stay empty for the agent to fill; the agent writes the record with the Records tools, because this
-    process holds no Evermatter client and the store accepts writes only through its running service.
+    The eval-loop skill asks for one record per paid run. The agent fills every None field it can answer and
+    writes the record with the Records tools: this process holds no Evermatter client, and the store accepts
+    writes only through its running service. A field the files do not settle stays None, never a guess.
     """
-    judge = report.get("judge")
+    suite = stored.get("suite", report.get("suite"))
+    revision = stored.get("product_revision")
+    outcome = run_dir / "outcome.json"
+    reported = (report.get("actor") or {}).get("model_reported") or []
+    seeds = stored.get("seeds")
+    # A CL-Bench run counts its run indexes; lab and planted play each case once; an epistemic run's windows
+    # and a run with no outcome.json are not settled here.
+    draws = len(seeds) if suite == "clbench" and seeds else 1 if suite in ("lab", "planted") and outcome.exists() else None
+    limit = stored.get("limit")
+    estimate = stored.get("estimated_cost_usd")
     return {
-        "run_on": time.strftime("%Y-%m-%d", time.gmtime(report_path.stat().st_mtime)),
+        # The day the run's record was last written by `run`, not the day of this report.
+        "run_on": time.strftime("%Y-%m-%d", time.gmtime(outcome.stat().st_mtime)) if outcome.exists() else None,
         "run_key": run_id,
         "question": None,
         "intent": None,
-        "cases": f"{stored.get('suite', report.get('suite'))} {stored.get('split')} split, "
-        f"arms {', '.join(stored.get('arms') or [])}",
-        "draws": len(stored.get("seeds") or []) or 1,
-        "model": stored.get("model"),
-        "judge": json.dumps(judge, sort_keys=True) if isinstance(judge, dict) else judge,
-        "cost_usd": stored.get("estimated_cost_usd"),
-        "cost_basis": "the run owner's estimate" if stored.get("estimated_cost_usd") is not None else None,
+        "change": None,
+        "tried_note": None,
+        "selection_reason": None,
+        "approval": None,
+        "commits": f"{revision}{' with uncommitted changes' if stored.get('product_dirty') else ''}"
+        if revision
+        else None,
+        "cases": f"{suite} {stored.get('split')} split, arms {', '.join(report.get('arms') or {})}"
+        + (f", first {limit} cases" if limit else ""),
+        "draws": draws,
+        "model": (stored.get("model") or "")
+        + (f" effort {stored['effort']}" if stored.get("effort") else "")
+        + (f" (reported {', '.join(reported)})" if reported else "")
+        or None,
+        "judge": json.dumps(report["judge"], sort_keys=True) if isinstance(report.get("judge"), dict) else report.get("judge"),
+        "cost_usd": estimate,
+        "cost_basis": "the run owner's estimate before the last run call; judge cost not included"
+        if estimate is not None
+        else None,
         "result": "; ".join(summary(report)),
         # The record outlives the folder, so it says that the files it names are temporary.
         "run_files": f"{socket.gethostname()}:{run_dir} ({report_path.name}, outcome.json and the arm folders; "
-        "temporary: the folder goes once the run is closed, or once the storage reaper finds it idle)",
+        "temporary: the folder may be removed once the run is closed)",
     }
 
 
@@ -763,11 +785,12 @@ def _cmd_report(args: argparse.Namespace) -> int:
     print(f"{stamped['label']} ({stamped['evidence']} evidence, {stamped['split']} split)")
     print("\n".join(summary(stamped)))
     print(f"report: {target}")
-    draft = run_dir / "eval-record.json"
+    # One draft per report, so a second judge's report never overwrites the first one's draft.
+    draft = run_dir / target.name.replace("report", "eval-record", 1)
     draft.write_text(json.dumps(record_draft(args.run_id, run_dir, stored, stamped, target), indent=2))
     print(
-        f"record draft: {draft}. Fill question and intent, add it to the eval-runs collection with the "
-        "Records tools, and retire this run's folder once the run is closed (eval-loop step 8)."
+        f"record draft: {draft} (written again at each report). Fill its null fields, add it to the eval-runs "
+        "collection with the Records tools, and retire this run's folder once the run is closed."
     )
     return 0
 
