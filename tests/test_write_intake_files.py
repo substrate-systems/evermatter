@@ -492,6 +492,30 @@ def test_a_kept_link_never_fetched_goes_at_the_grace_end_and_its_redeem_asks_for
     assert _kept_row(vault, ref)["state"] == "kept"
 
 
+def test_a_refused_redeem_leaves_no_new_link_that_it_sent_on_the_row(vault: Path, managers, monkeypatch) -> None:
+    """Defect: a redeem that sent a new signed link, as a dropped link asks, and was refused again left that link on
+    the row past the grace end, and a later redeem that the row offered fetched it after it had expired."""
+    link = {"file_id": "att-1", "download_url": "https://files.invalid/card.png?signature=s1",
+            "file_name": "card.png"}
+    # Refused before anything is fetched: the archive form is not one the call takes, and the redeem keeps it.
+    sent = {"scope": "Clinic", "category": "Appointments", "files": [link], "archive": "tar"}
+    with pytest.raises(OpError) as refused:
+        _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+    ref = refused.value.kept["ref"]
+    fresh = {**link, "download_url": "https://files.invalid/card.png?signature=s2"}
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"files": [fresh]}}
+    with pytest.raises(OpError):
+        _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        stored = conn.execute("SELECT * FROM intake").fetchall()
+    assert [value for row in stored for value in row if "signature=s2" in str(value)] == []
+    assert _kept_row(vault, ref)["state"] == "kept"
+
+
 def test_a_kept_file_that_was_staged_stays_pinned_past_the_grace_end(
     vault: Path, managers, monkeypatch
 ) -> None:

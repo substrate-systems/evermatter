@@ -426,23 +426,45 @@ def test_a_refused_redeem_offers_itself_again_with_the_overrides_it_sent(vault: 
     assert error["kept"]["redeem"]["arguments"] == _redeem(ref, overrides)
 
 
-def test_a_kept_save_that_a_redeem_returned_offers_that_redeems_overrides_wherever_it_is_listed(
+def test_a_kept_save_whose_redeem_was_refused_with_overrides_says_wherever_it_is_listed_that_they_are_not_kept(
     vault: Path, monkeypatch,
 ) -> None:
-    """Defect: only the refusal reply carried a refused redeem's overrides, so the kept save's receipt and the later
-    replies that list it offered a redeem of its ref alone, and an agent that sent one lost every correction."""
+    """Defect: after a redeem with overrides was refused, the kept save's receipt and the later replies that list it
+    offered a redeem of its ref alone and said nothing of those overrides, so an agent sent it without its corrections.
+    A refused redeem that sent no overrides leaves nothing to say."""
     mcp, ref = _kept_record(vault, monkeypatch)
-    overrides = {"options": {"shade": "blue"}, "why": "record the corrected entry"}
-    _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))
+    owner = local_owner_principal(surface="mcp")
+
+    def offered() -> list[dict]:
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            conn.execute("UPDATE intake SET told_at = ?", (0,))
+        with request_scope(owner):
+            receipt = write_intake.read(vault, ref=ref)["queued_write"]
+            listed = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})["unsettled_writes"]
+        return [receipt, *listed["saves"]]
+
+    _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": {"shade": "blue"}, "why": "record the corrected entry"}))
+    with_overrides = offered()
+    _mcp_call(mcp, "manage_memory", _redeem(ref, {}))
+    without = offered()
+
+    assert [(save["redeem"]["arguments"]["arguments"], save.get("overrides_not_kept")) for save in with_overrides] == [
+        ({"ref": ref}, True), ({"ref": ref}, True)]
+    assert [save.get("overrides_not_kept") for save in without] == [None, None]
+
+
+def test_an_applied_save_keeps_nothing_of_the_overrides_that_a_refused_redeem_sent(vault: Path, monkeypatch) -> None:
+    """Defect: the row kept a refused redeem's overrides after a later redeem applied the save, although an applied
+    save drops its input."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": {"shade": "blue"}, "why": "record the corrected entry"}))
+
+    applied = _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": None}))
+
+    assert applied["redeemed"]["state"] == "applied"
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
-        conn.execute("UPDATE intake SET told_at = ?", (0,))
-
-    with request_scope(local_owner_principal(surface="mcp")):
-        receipt = write_intake.read(vault, ref=ref)["queued_write"]
-        listed = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})["unsettled_writes"]
-
-    assert receipt["redeem"]["arguments"] == _redeem(ref, overrides)
-    assert [save["redeem"]["arguments"] for save in listed["saves"]] == [_redeem(ref, overrides)]
+        stored = conn.execute("SELECT * FROM intake").fetchall()
+    assert [value for row in stored for value in row if "corrected entry" in str(value)] == []
 
 
 def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(

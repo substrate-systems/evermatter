@@ -4486,7 +4486,6 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                        f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
-            offered: str | None = None
             failed_rows, queued_rows, kept_rows = [], [], []
             own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
             for scope in scopes:
@@ -4533,10 +4532,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     kept_source = "FROM intake INDEXED BY intake_kept_grace"
                     kept_where = (f"WHERE intake.scope = ? AND intake.state = '{KEPT}' "
                                   "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?")
-                    if offered is None:
-                        offered = write_intake_kept.offered_column(conn) if details else "NULL"
                     kept_rows += conn.execute(
-                        f"SELECT {columns}, intake.redeem_fill, {offered} AS offered {kept_source}{titles} {kept_where} "
+                        f"SELECT {columns}, intake.redeem_fill, "
+                        f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
+                        f"{kept_source}{titles} {kept_where} "
                         "ORDER BY intake.seq DESC LIMIT ?",
                         (scope, told_before, _UNSETTLED_LIMIT),
                     ).fetchall()
@@ -4573,10 +4572,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         if row["later"]:
             save["later_save"] = True
         if row["state"] == KEPT:
-            # A restricted login gets no stored text (`_stored_details_admitted`), so no stored overrides either.
-            save["redeem"] = redeem_call(save["ref"], row["redeem_fill"], _offered(row["offered"]))
+            save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
             if row["redeem_fill"]:
                 save["fill"] = fill_sentence(row["redeem_fill"])
+            save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
         elif row["unresolved"]:
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
             save["committed"] = None
@@ -4788,25 +4787,21 @@ def _later_saves(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> set[i
         f"SELECT seq FROM intake WHERE seq IN ({marks}) AND later_save_at IS NOT NULL", sequences)}
 
 
-def _offered(stored: str | None) -> dict[str, Any] | None:
-    """The overrides that a kept row offers with its redeem (`write_intake_kept.offered_overrides`), or None."""
-    return json.loads(stored) if stored else None
-
-
 def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict[int, sqlite3.Row]:
     """The kept columns of the rows in a kept state, in one lookup.
 
     Only a store that holds such a row has them, so a store from the previous release is never
     asked for them.
     """
-    from .write_intake_kept import KEPT_STATES, offered_column
+    from .write_intake_kept import KEPT_STATES, overrides_not_kept_sql
 
     sequences = [row["seq"] for row in rows if row["state"] in KEPT_STATES]
     if not sequences:
         return {}
     marks = ", ".join("?" for _ in sequences)
     return {kept["seq"]: kept for kept in conn.execute(
-        f"SELECT seq, attempt_count, superseded_at, redeem_fill, {offered_column(conn)} AS offered, kept_custody, "
+        "SELECT seq, attempt_count, superseded_at, redeem_fill, kept_custody, "
+        f"{overrides_not_kept_sql('intake')} AS overrides_not_kept, "
         "argument_digest IS NOT NULL AS holds, arguments IS NOT NULL AS input_kept, "
         "json_extract(outcome, '$.settled_by_resend') AS own_call "
         f"FROM intake WHERE seq IN ({marks})", sequences,
@@ -4870,13 +4865,13 @@ def _view(
         view["superseded"] = kept["superseded_at"] is not None
         if details and row["error"]:
             view["error"] = json.loads(row["error"])
+            # The mark is said once, beside the redeem it concerns.
+            view["error"].pop(write_intake_kept.OVERRIDES_NOT_KEPT, None)
         if kept["holds"] and not (row["unresolved_effect"] or row["error_code"] == write_intake_access.UNKNOWN_EFFECT):
-            # A restricted login gets no stored text, so no stored overrides either.
-            view["redeem"] = write_intake_kept.redeem_call(
-                view["ref"], kept["redeem_fill"], _offered(kept["offered"]) if details else None,
-            )
+            view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
             if kept["redeem_fill"]:
                 view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
+            view.update(write_intake_kept.overrides_not_kept(kept["overrides_not_kept"]))
         # A failed row can still store its call without offering a redeem; the superseded
         # summary reads this, not the redeem's digest.
         view["input_kept"] = bool(kept["input_kept"])
