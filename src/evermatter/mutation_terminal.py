@@ -2665,7 +2665,13 @@ def _held_sentence(holds: Sequence[Any]) -> str:
         if not offering:
             continue
         if choice == held.KEEP_STORE:
-            does = f"which keeps this save and writes it to the {files}"
+            # Keep-store first saves the person's bytes outside the vault (`held._export`); a deleted file has none.
+            edits = sum(hold.kind == projector.HELD_EDIT for hold in offering)
+            does = (
+                f"which keeps this save and writes it to the {files}" if not edits else
+                f"which keeps this save, writes it to the {files} and moves the person's "
+                f"{'edit' if edits == 1 else 'edits'} to the {held.EXPORT_FOLDER} folder"
+            )
         else:
             mine = {hold.kind for hold in offering}
             does = (

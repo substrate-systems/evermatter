@@ -33,7 +33,10 @@ PARAGRAPH = "The keeper also notes the swell, which the harbour log needs."
 EDIT = {"kind": "replace_string", "old_string": "logs the tide in [[Beta]].",
         "new_string": f"logs the tide in [[Beta]].\n\n{PARAGRAPH}"}
 RESOLVE = capabilities.active_call_text("maintain_memory", {"mode": held_operation.RESOLVE_MODE})
-KEEP_STORE = "keep-store, which keeps this save and writes it to the file"
+# Keep-store on a changed file takes the person's edit out of the file; on a deleted file there is nothing to take.
+KEEP_STORE = ("keep-store, which keeps this save, writes it to the file and moves the person's edit to the "
+              "held-exports folder")
+KEEP_STORE_DELETED = "keep-store, which keeps this save and writes it to the file"
 
 
 def _save(root, *, key: str, edit=EDIT, detail: str = "full") -> dict:
@@ -89,7 +92,8 @@ def test_a_file_that_waits_past_the_grace_says_how_long_it_has_waited(stored):  
 
 def test_a_page_file_changed_outside_evermatter_is_a_blocker_in_the_outcome_sentence(stored):  # noqa: F811
     """Defect: a held file never catches up until a person resolves it, yet the reply read like any other save, and
-    it named keep-mine, which drops the save, after a later save had already closed that choice."""
+    it named keep-mine, which drops the save, after a later save had already closed that choice. Keep-store did not
+    say that it takes the person's edit out of the file."""
     (stored / ALPHA).write_text("A person rewrote this page in another editor.\n", encoding="utf-8")
     with store_thread(stored):
         _save(stored, key="swell-first")
@@ -171,7 +175,7 @@ def test_a_save_on_a_page_whose_file_was_deleted_says_keep_mine_deletes_the_page
 
     assert looked_up["user_summary"].endswith(
         " The page file was deleted outside Evermatter, so the file and the save differ until a person picks "
-        f"{KEEP_STORE}, or keep-mine, which deletes the page, and this save with it, through {RESOLVE}.")
+        f"{KEEP_STORE_DELETED}, or keep-mine, which deletes the page, and this save with it, through {RESOLVE}.")
 
 
 def test_a_projection_read_past_its_budget_is_unknown_and_never_projected(stored, monkeypatch):  # noqa: F811
