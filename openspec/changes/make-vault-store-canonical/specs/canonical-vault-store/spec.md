@@ -95,13 +95,13 @@ In store mode, the store thread SHALL derive the rows of each path that an inten
 - **THEN** the store thread copies it between its work
 - **AND** no governed write's commit runs that copy
 
-### Requirement: A stretch of derivation fits its slice
-A drain with a deadline SHALL take only the pages that fit in its time, at the last transaction's cost per page, and at least one page, so that derivation never starves. It SHALL split a larger revision, except an upload's or a governed transition's own revision, or one up to its own that a commit with no store thread reaches. A drain without a deadline SHALL keep revisions whole. The first transaction of the store thread's stretch after a start SHALL hold one page, as no page is measured yet.
+### Requirement: A drain splits only a revision larger than a slice
+A drain with a deadline SHALL split only a revision with more pages than one slice derives. It SHALL leave a smaller revision that does not fit its time left to the next stretch, which derives it whole, so that a reader never finds an ordinary save, such as a move, half derived. An upload's or a governed transition's own revision, a revision up to its own that a commit with no store thread reaches, and every revision of a drain without a deadline SHALL stay whole.
 
-#### Scenario: A turn after a start derives one slice of a large backlog
-- **WHEN** the store thread starts with due intents that take many slices to derive, one of them failed before
-- **THEN** each turn derives only the pages that fit in one slice, and at least one
-- **AND** later turns derive the rest, and the failed intent runs alone
+#### Scenario: A save that fits a slice but not the time left waits for the next turn
+- **WHEN** a turn has derived one save and the next save fits in one slice but not in the time left
+- **THEN** the turn stops before that save
+- **AND** the next turn derives that save in one transaction
 
 #### Scenario: A request queued behind a large revision is served before the revision is derived
 - **WHEN** the store thread derives one revision with more pages than one slice derives
@@ -112,6 +112,14 @@ A drain with a deadline SHALL take only the pages that fit in its time, at the l
 - **WHEN** the service stops while the store thread has derived part of a revision
 - **THEN** the stop derives only the pages that fit in its bound, and at least one
 - **AND** the rest of the revision stays due for the next start
+
+### Requirement: A stretch of derivation fits its slice
+A drain with a deadline SHALL take only the pages that fit in its time, at the last transaction's cost per page, and at least one page, so that derivation never starves. The first transaction of the store thread's stretch after a start SHALL hold one page, as no page is measured yet.
+
+#### Scenario: A turn after a start derives one slice of a large backlog
+- **WHEN** the store thread starts with due intents that take many slices to derive, one of them failed before
+- **THEN** each turn derives only the pages that fit in one slice, and at least one
+- **AND** later turns derive the rest, and the failed intent runs alone
 
 ### Requirement: Link and identity reads do not trust rows that lag their page
 While a page's derivation intent is pending or failed, every store-mode read of inbound-link or identity rows SHALL take that page's rows from its stored bytes by the rule that its derivation applies, in place of the rows that the store holds for it. No link check, link rewrite or reference resolution then trusts a row that the page no longer gives.

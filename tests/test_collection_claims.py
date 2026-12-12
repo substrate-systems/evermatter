@@ -1328,6 +1328,55 @@ def test_private_reflecting_record_does_not_suppress_visible_observation(
     assert coverage["unreflected"] == [page_ref]
 
 
+def test_inspecting_one_collection_asks_about_no_observation_of_another(tmp_path: Path) -> None:
+    """Two collections, each with an open observation. Inspecting one looked up the review refs
+    of every observation in the vault, and asked the authorizer about each of their pages, so
+    one collection's inspection grew with every other collection's observations."""
+    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _, page_ref = _write_observation(tmp_path)
+    other_manifest = "Knowledge Base/Records/Vehicles/_collection.md"
+    (tmp_path / other_manifest).parent.mkdir(parents=True)
+    (tmp_path / other_manifest).write_text(
+        _manifest(claims="claims:\n  terms: [vehicle, servicing]\n")
+        .replace("11111111-1111-4111-8111-111111111111", "55555555-5555-4555-8555-555555555555")
+        .replace("Account status ledger", "Vehicle service ledger"),
+        encoding="utf-8",
+    )
+    (tmp_path / other_manifest).parent.joinpath("Entries").mkdir()
+    other_observation = "Knowledge Base/Notes/Insights/vehicle-observation.md"
+    (tmp_path / other_observation).write_text(
+        "---\n"
+        "type: insight\n"
+        "exomem_id: 66666666-6666-4666-8666-666666666666\n"
+        "title: Vehicle servicing booked\n"
+        "created: 2026-09-01\n"
+        "updated: 2026-09-01\n"
+        "status: active\n"
+        "tags: [vehicle, servicing]\n"
+        "sources: []\n"
+        "---\n\n"
+        "## Observations\n\n"
+        "- [vehicle] Servicing booked #servicing ^booking\n",
+        encoding="utf-8",
+    )
+    now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
+    due_state.reconcile(tmp_path, now=now)
+    other_ref = "evermatter://memory/66666666-6666-4666-8666-666666666666"
+    assert due_state.collection_observation_coverage(
+        tmp_path, other_manifest, authorize_path=lambda _path: True, now=now
+    )["unreflected"] == [other_ref], "the other collection must hold an observation for this check to mean anything"
+    asked: list[str] = []
+
+    def authorize(path: str) -> bool:
+        asked.append(path)
+        return True
+
+    coverage = due_state.collection_observation_coverage(tmp_path, MANIFEST_PATH, authorize_path=authorize, now=now)
+
+    assert coverage["unreflected"] == [page_ref]
+    assert other_observation not in asked, "inspecting one collection asked about another collection's observation"
+
+
 @pytest.mark.parametrize("support", ["natural_key", "link"])
 def test_scoped_serving_revalidates_reflection_against_visible_derived_claims(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, support: str

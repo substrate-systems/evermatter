@@ -59,7 +59,7 @@ NO_ROOM, FAILED = "no_room", "derivation_failed"
 #: How many failed attempts make status count an intent as failed; it keeps retrying.
 ATTEMPTS = 3
 #: The most pages that one drain transaction derives; a drain with a deadline runs a revision with
-#: more in pieces, unless it keeps revisions whole (``drain``).
+#: more than a slice holds in pieces, unless it keeps revisions whole (``drain``).
 BATCH_PAGES = 32
 #: The seconds before the first retry; each later one waits twice as long, up to the most.
 RETRY_SECONDS = 1.0
@@ -75,8 +75,9 @@ UNDERIVED_CAP = 256
 #: stays well below the mutation timeout (5 s by default), so a queued request is taken in time. It is
 #: a target, not a bound: a batch transaction runs whole, so a stretch takes the batches that fit in
 #: the time it has left, at the cost a page took in the last batch, and always at least one, so that
-#: derivation never starves (``drain`` names the ways it overruns). A request acknowledges with its derived state
-#: pending past it, and the store thread derives the rest in later stretches, between its requests.
+#: derivation never starves (``drain`` names the ways it overruns). A request acknowledges with its
+#: derived state pending past it, and the store thread derives the rest in later stretches, between
+#: its requests.
 SLICE_SECONDS = 1.0
 #: The longest that a read waits for the derivation of the writes acknowledged before it began
 #: (``caught_up``); its request budget may cut the wait shorter.
@@ -745,8 +746,10 @@ def drain(
 
     With a deadline, each batch takes only the pages that fit in the time left, at the cost that a
     page took in the last batch (``_batch_limit``), and the drain yields once not one more fits. It
-    runs a revision with more pages than fit in pieces, so that a large save holds neither a queued
-    request nor a stop past its deadline. It keeps whole each revision up to ``whole_through``: a
+    runs a revision with more pages than a whole slice holds in pieces, so that a large save holds
+    neither a queued request nor a stop past its deadline. A smaller revision that does not fit the
+    time left waits for the next stretch, which takes it whole, so that a reader never finds an
+    ordinary save, such as a move, half derived; a drain that has taken nothing yet runs it whole. It keeps whole each revision up to ``whole_through``: a
     request's own commits where an upload's rows draw on its reserved room only during its request
     or a governed transition's settlement reads their exact rows, and every revision up to a commit's
     own when no store thread would finish the rest. A later revision still runs in pieces. A drain
@@ -755,8 +758,9 @@ def drain(
 
     The deadline is a target. A drain overruns it by the first page whatever that page costs, by a
     batch whose pages cost more than the last batch's average, by a one-intent batch that resumes a
-    dependency pass over up to ``BATCH_PAGES`` linking pages, by the first page of a failed batch, and
-    by a revision that it keeps whole. ``_note_long`` logs each step that outlasts a slice.
+    dependency pass over up to ``BATCH_PAGES`` linking pages, by the first page of a failed batch, by
+    a revision that it keeps whole, and by a first batch whose revision fits a slice but not the time
+    left. ``_note_long`` logs each step that outlasts a slice.
 
     A refusal to start a transaction (lease lost, store handed off) stops the drain and leaves every
     intent as it was. A batch that raises is rolled back and each of its intents is marked
@@ -783,7 +787,11 @@ def drain(
                 # A turn that would yield before its first page would let a slow page starve.
                 limit = 1
             try:
-                batch = _next_batch(writer, from_revision, limit, whole_through=kept)
+                batch = _next_batch(writer, from_revision, limit, whole_through=kept, wait=taken)
+                if batch is None:
+                    # The next revision fits a slice but not what is left of this one.
+                    yielded = True
+                    break
                 if not batch:
                     # A request derives only its own intents; the store thread walks the names.
                     if from_revision or not walk_names or not _walk_name_mentions(root, writer, result):
@@ -900,10 +908,14 @@ class _Intent:
 _INTENT_COLUMNS = "path, revision, operation, attempts, metered, failed_code, relationship_move"
 
 
-def _next_batch(writer: CollectionWriter, from_revision: int, limit: int, *, whole_through: float) -> list[_Intent]:
+def _next_batch(
+    writer: CollectionWriter, from_revision: int, limit: int, *, whole_through: float, wait: bool,
+) -> list[_Intent] | None:
     """The next due intents at ``from_revision`` or later: one that failed before runs alone, so that
     it never splits a batch of new intents; new ones run in whole revisions of up to ``limit`` pages.
-    A revision with more runs whole up to ``whole_through``, and in pieces of ``limit`` after it."""
+    A revision with more runs whole up to ``whole_through``. After it, a revision with more than a
+    slice holds runs in pieces of ``limit``, and a smaller one runs whole, or returns None when
+    ``wait``, for the next stretch to take whole."""
     first = writer.connection.execute(
         f"SELECT {_INTENT_COLUMNS} FROM store_derivation_queue WHERE {_DUE} "
         "AND revision >= ? ORDER BY revision, path LIMIT 1",
@@ -922,7 +934,12 @@ def _next_batch(writer: CollectionWriter, from_revision: int, limit: int, *, who
     if len(intents) > limit:
         last = intents[limit].revision
         intents = [intent for intent in intents[:limit] if intent.revision != last]
-        if not intents and last <= whole_through:
+        fits = not intents and last > whole_through and _revision_fits_a_slice(writer, last)
+        if fits and wait:
+            # Whole in the next stretch: a reader then never finds an ordinary save, such as a move,
+            # half derived.
+            return None
+        if not intents and (last <= whole_through or fits):
             rows = writer.connection.execute(
                 f"SELECT {_INTENT_COLUMNS} FROM store_derivation_queue WHERE {_DUE} "
                 "AND attempts = 0 AND revision = ? ORDER BY path",
@@ -942,6 +959,21 @@ def _next_batch(writer: CollectionWriter, from_revision: int, limit: int, *, who
         # A failed page can retry alongside a cursor from the same original revision.
         return [next(intent for intent in intents if intent.path in cursors)]
     return intents
+
+
+def _revision_fits_a_slice(writer: CollectionWriter, revision: int) -> bool:
+    """Whether the due intents of ``revision`` fit in one whole slice, at the cost that a page took in
+    the last batch. None fit after a start, before any batch has measured a page."""
+    page = _PAGE_SECONDS.get(writer.handle)
+    pages = BATCH_PAGES if not page else min(BATCH_PAGES, int(SLICE_SECONDS / page))
+    if not pages:
+        return False
+    (count,) = writer.connection.execute(
+        f"SELECT COUNT(*) FROM (SELECT 1 FROM store_derivation_queue WHERE {_DUE} "
+        "AND attempts = 0 AND revision = ? LIMIT ?)",
+        (_stamp(_now()), revision, pages + 1),
+    ).fetchone()
+    return count <= pages
 
 
 def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: Drained) -> bool:

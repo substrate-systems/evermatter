@@ -1269,6 +1269,42 @@ def test_a_turn_after_a_start_derives_one_slice_of_a_bulk_save_and_later_turns_d
     assert left == failing and attempts >= 2, "the failed page ran again alone, and held no other page back"
 
 
+def test_a_turn_leaves_a_save_that_fits_a_slice_whole_for_the_next_turn(served, writer, monkeypatch):  # noqa: F811
+    """Two saves of a few pages each, where one slice holds either but not both. The turn split the
+    second at the end of its slice, so a reader could find it half derived, such as one side of a
+    move. The turn now stops at its boundary, and the next turn derives it whole."""
+    root = served.resolve()
+    page_cost = derivation.SLICE_SECONDS / 4
+    # The derivation's own clock, which only a derived page moves, so that a turn's length counts pages.
+    clock, batches, real = [0.0], [], derive.derive_paths
+
+    def derive_paths(tx, vault_root, *, written, **keywords):
+        clock[0] += page_cost * len(written)
+        batches.append(len(written))
+        return real(tx, vault_root, written=written, **keywords)
+
+    def turn():
+        # A turn as the store thread runs it (``StoreServer._derive_owed``).
+        return derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derive, "derive_paths", derive_paths)
+        commit_pending_pages(served, writer, monkeypatch, 1, "Measure")
+        turn()  # measures a page
+        commit_pending_pages(served, writer, monkeypatch, 3, "First")
+        commit_pending_pages(served, writer, monkeypatch, 3, "Second")
+        batches.clear()
+        first = turn()
+        after_first = list(batches)
+        turn()
+
+    assert first.cut, "the first turn yielded with the second save still due"
+    assert after_first == [3], f"the first turn derived batches of {after_first}, not the first save alone"
+    assert batches == [3, 3], f"the next turn derived the second save in batches of {batches[1:]}"
+    assert not store_rows(served, "SELECT 1 FROM store_derivation_queue LIMIT 1")
+
+
 def test_a_check_beside_many_failed_pages_parses_each_of_them_once(served, writer, monkeypatch):  # noqa: F811
     """More pages whose derivation used up its attempts than one check reads, which stay queued for
     good while they fail: each check that reads every pending page parsed all of them again. Each
