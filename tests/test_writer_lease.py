@@ -927,7 +927,7 @@ def test_a_standby_worker_configured_for_several_machines_refuses_before_it_warm
 ) -> None:
     """A standby takes the lease only at promotion, after the previous worker exits, so it must refuse at its start.
 
-    Its runtime start reads the lease settings through the governance read path, not `start_server_lifecycle`.
+    A standby skips `start_server_lifecycle`, so only the runtime start's own settings check can refuse it.
     """
     from evermatter import server, service_standby
 

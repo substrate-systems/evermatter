@@ -1197,8 +1197,8 @@ def build_server(
     from . import runtime_resources, service_standby
 
     standby = service_standby.in_standby()
-    # A standby refuses a multi-host lease setting here, through the runtime's lease-settings read,
-    # not at promotion, which runs after the previous worker has exited. Keep that read before warm-up.
+    # `initialize_runtime` refuses lease settings for several machines before any vault work, so a standby
+    # refuses here and not at promotion, which runs after the previous worker has exited.
     runtime = initialize_runtime(
         load_dotenv_func=load_dotenv, managed_socket=worker_socket if register_managed_worker else None,
     )

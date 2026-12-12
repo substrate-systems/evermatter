@@ -174,6 +174,11 @@ def initialize_runtime(
             else:
                 load_dotenv_func(dotenv_path=dotenv_path, override=True, use_placement=False)
     env_compat.promote_legacy()
+    from .writer_lease import refuse_unsupported_settings
+
+    # The first point where the `.env` settings are in place, and before any vault work: a standby starts no
+    # lease lifecycle, and nothing later reads the lease settings for it in a fixed order.
+    refuse_unsupported_settings()
 
     if managed_socket is None:
         vault_root = resolve_vault()

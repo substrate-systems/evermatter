@@ -2382,10 +2382,7 @@ class LeaseConfig:
         # The topology and origin checks live here, not in the dataclass: every service and command parses
         # its settings here, and a config built in code is a test's in-process coordinator.
         values = os.environ if env is None else env
-        url = _single_host_origin(
-            values.get("EVERMATTER_WRITER_LEASE_URL", "").strip() or None,
-            values.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip(),
-        )
+        url = _configured_origin(values)
         state_raw = values.get("EVERMATTER_WRITER_LEASE_STATE_DIR", "").strip()
         ttl_seconds = _positive_float(values, "EVERMATTER_WRITER_LEASE_TTL", 30.0)
         idle_raw = values.get("EVERMATTER_WRITER_LEASE_IDLE_SECONDS", "").strip()
@@ -2451,6 +2448,22 @@ class LeaseSettingsRefused(ValueError):
         super().__init__(f"{code}: {reason}")
         self.code = code
         self.reason = reason
+
+
+def refuse_unsupported_settings() -> None:
+    """Raise the refusal that `LeaseConfig.from_env` would raise for the topology or the coordinator URL.
+
+    A process start calls this before any vault work. It reads only those two settings, so it needs no home
+    directory or state root, unlike `from_env`'s default state directory.
+    """
+    _configured_origin(os.environ)
+
+
+def _configured_origin(values: Mapping[str, str]) -> str | None:
+    return _single_host_origin(
+        values.get("EVERMATTER_WRITER_LEASE_URL", "").strip() or None,
+        values.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip(),
+    )
 
 
 def _single_host_origin(url: str | None, topology: str) -> str | None:
