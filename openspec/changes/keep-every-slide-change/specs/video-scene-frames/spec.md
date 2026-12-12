@@ -48,8 +48,8 @@ The system SHALL persist a representative JPEG per detected scene, at a bounded 
 #### Scenario: Re-processing replaces owned frames
 
 - **WHEN** a video's bytes change and it is re-processed (re-upload or backfill)
-- **THEN** the frames that name the earlier bytes and their sidecars are removed before the new
-  set is written, and removed sidecars are purged from the text index
+- **THEN** the frames that name the earlier bytes, and on a re-upload also frames without a video
+  hash, are removed with their sidecars before the new set is written, and removed sidecars are purged from the text index
 
 #### Scenario: Processing again keeps frames of the current bytes
 
@@ -80,6 +80,11 @@ With scene frames enabled, `backfill-media` SHALL regenerate scene frames and sc
   uniform sampler with no persisted frames
 - **THEN** the first run writes frames and replaces the video's ClipIndex rows with scene-aware
   ones, and the second run makes no changes
+
+#### Scenario: An old frame set without video hashes is kept
+
+- **WHEN** a video's stored frames carry no video hash and `backfill-media` runs with scene frames enabled
+- **THEN** those frames stay as frames of the current bytes, and backfill only adds frames at stored vector times without one
 
 #### Scenario: A partial frame set is completed
 
@@ -159,7 +164,7 @@ Each detection setting SHALL be read from its environment variable, then from th
 
 ### Requirement: Owner Re-Detection Of Stored Videos
 
-The media command SHALL offer a `redetect-scenes` operation that queues one job per named video. A job SHALL keep each stored frame whose time a detected scene has and add a frame for each other detected time. Only then SHALL it move each unmatched frame to the vault trash, unless another page links to it. A job whose detected times equal the stored times SHALL write nothing. The operation SHALL refuse on an exact-v4 vault, or when scene frames or picture search are off.
+The media command SHALL offer a `redetect-scenes` operation that queues one job per named video. A job SHALL first remove frames that name earlier video bytes, as a replacement does. It SHALL keep each other frame whose time a detected scene has, add the other detected times, and only then trash each unmatched frame that no page links to. A job whose detected times equal the stored times SHALL write nothing. It SHALL refuse on exact-v4, or when scene frames or picture search are off.
 
 #### Scenario: A stored presentation gains its slides
 
@@ -191,6 +196,11 @@ The media command SHALL offer a `redetect-scenes` operation that queues one job 
 
 - **WHEN** media jobs run in process mode and the service stops after the job committed some added frames
 - **THEN** the job returns to the queue, keeps those frames, adds the rest and then trashes the unmatched frames
+
+#### Scenario: A stopped replacement is finished
+
+- **WHEN** some stored frames name earlier bytes of the video, and the owner re-detects it in store mode
+- **THEN** the job removes those frames in holds of at most 40, writes the frames for the current bytes, and reports `replaced`
 
 #### Scenario: An exact-v4 vault refuses
 

@@ -40,7 +40,7 @@ Three facts follow for an exact-v4 vault:
 | Spoken lines (D2) | yes | yes | yes, through the same release gate | no: its read keeps its own contract |
 | Settings (D3) | yes | yes | yes | no effect: no scene frames |
 | Budget above 40 (D4) | yes | yes | no: the catalog's capacity is 40 | no effect |
-| Bounded frame batches (D5) | yes | yes; after a failed batch, `redetect-scenes` completes the set, because store mode has no `backfill-media` | no: one batch, as today | no effect |
+| Bounded frame batches (D5) | yes | yes; after a failed batch or a stopped replacement, `redetect-scenes` completes the set, because store mode has no `backfill-media` | no: one batch, as today | no effect |
 | Re-detection (D6) | yes | yes | refused: it needs a removal successor | no effect |
 
 **Capabilities.** `video-frames` owns the `read_media` video read, so D1 and D2 change that capability. D3 to D6 change `video-scene-frames`.
@@ -128,6 +128,10 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - Outside an exact-v4 vault, the worker commits a video's frames in batches of at most 40, today's default keyframe cap. Each batch takes its own hold of the vault boundary. A foreground save then waits behind at most one batch.
 - **Add, never clear.** When stored frames name the video's current bytes (`governance_parent_sha256`), a commit adds a frame for each picture-vector time that no stored frame has. It removes no stored frame of those bytes. Only D6 removes one.
 - **Changed bytes.** Frames that name other bytes belong to a changed video. The worker removes them, with their index rows, in holds of at most 40 removals, before the first new batch. A stop part way leaves frames of other bytes, so the next run clears the rest first.
+- **Frames without a hash.** Frame pages written before frames recorded the video hash carry no `governance_parent_sha256`. Backfill, completion and D6 count such a frame as a frame of the current bytes, so they never remove it as a replacement.
+  - Only a job queued for new bytes of the video, by an upload or a replacement, treats it as old. That job knows the bytes changed, and today it clears every frame.
+  - Current code hashes every frame it writes, so a frame without a hash always predates this change.
+  - A stopped replacement of such a set can leave frames that look current. D6 trashes the unmatched, unlinked ones.
 - **One time list.** The worker stores a video's picture vectors before its first frame batch, as `_run_clip` does today. The frames then follow the stored vector times.
 - Times compare in milliseconds: `frame_timestamp_ms` of each vector time against the time in each frame name.
 - Outside exact-v4, a batch passes no picture samples to `prepare_scene_frames`, which requires them to match the frames it writes.
@@ -138,7 +142,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
   - **Completion detects nothing.** When frames of the current bytes exist, completion reads the stored vector times, decodes the times without a frame (`_decode_frames_at`) and commits them by the add rule. It keeps the stored vectors. A settings change since the partial commit therefore cannot leave frames at times without a vector.
   - In file mode, `backfill-media` (`_scenes_done`) completes a partial set. Today it detects again and replaces the vectors; it now does that only when no frame names the current bytes.
   - In process mode, an interrupted job returns to the queue (`MediaJobStore.recover_interrupted`) and completes the set the same way.
-  - In store mode, a failed batch has no automatic completion. The owner runs `redetect-scenes` (D6), which detects with the current settings and trashes unmatched frames.
+  - In store mode, a failed batch or a stopped replacement has no automatic completion. The owner runs `redetect-scenes` (D6), which finishes the replacement, detects with the current settings and trashes unmatched frames.
   - A frame that a moved page's claim skips (`drop_reserved`) leaves its time without a frame. Each `backfill-media` run then decodes that one time and adds nothing.
 - **Decoding.** The worker decodes representative frames in batches of 8. Each batch passes the picture-search encode, the face scan and the JPEG encode, and then the worker releases it. `prepare_scene_frames` takes the encoded JPEGs. Only JPEG bytes and vectors grow with the frame count.
 
@@ -149,7 +153,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - A stored frame matches a detected scene when its time equals the scene's frame time. The job compares times, not names, because a name holds the scene's index and one new early slide shifts every later index.
 - The job runs these steps:
   1. Run the metrics pass and `detect_scenes` with the current settings and budget. Hold no boundary.
-  2. If any stored frame names other bytes of the video (`governance_parent_sha256`), write nothing and report `video_changed`. Re-processing the changed video replaces its frames, as today.
+  2. If any stored frame names other bytes of the video (`governance_parent_sha256`), remove those frames by D5's changed-bytes rule and report `replaced`. This finishes a stopped replacement, also in inline store mode.
   3. If the stored times equal the detected times, write nothing and report `unchanged`.
   4. Run the picture-search step with the detected scenes, as a new upload does. It replaces the video's picture vectors, and the job commits the frames itself.
   5. Commit the missing frames by D5's add rule, in D5's batches. Queue OCR for each new frame.
@@ -223,7 +227,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - **The gate may admit a low limit, or none.** Mitigation: the baseline reports recall at each ceiling, and the I-frame candidates show how much recall no budget can reach.
 - **Frame pages crowd the page target.** Nothing enforces a share. Mitigation: the default ceiling keeps today's budget, the user note states pages per video hour, and the latency proof covers a vault whose pages are half frames.
 - **A threshold set low fragments ordinary video.** Mitigation: the minimum scene length and the budget bound the frames per minute.
-- **A partial frame set.** A failed batch leaves one until a re-run, `backfill-media` in file mode, or `redetect-scenes` in store mode completes it. A store-mode vault does not complete a failed batch on its own. Search still works on the frames that committed.
+- **A partial frame set.** A failed batch or a stopped replacement leaves one until a re-run, `backfill-media` in file mode, or `redetect-scenes` in store mode completes it. A store-mode vault does not complete one on its own. Search still works on the frames that committed.
 - **Re-detection trashes frame pages, and recovery cannot restore them into Evidence.** Mitigation: a linked frame stays, a trashed page stays readable, re-detection at the earlier settings regenerates the frames, and an unchanged video is left alone.
 - **The spoken lines are a new release of page text.** Mitigation: one gate (`release_level_for`), full release only, the page read's receipt, and a review of D2 as a release surface.
 - **A window centered on speech can miss a matched frame.** Mitigation: the hit's `scene_frame` still names that frame, and the agent can read it or widen the window.
