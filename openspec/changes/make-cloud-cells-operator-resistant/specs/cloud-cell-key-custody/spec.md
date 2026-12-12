@@ -497,7 +497,7 @@ The sign-in capability SHALL let the owner enrol an authenticator app (TOTP) as 
 
 ### Requirement: A locked authenticator app needs two consecutive codes
 
-While the authenticator app is locked after failed codes, the tenant lock's app checks (unlock, turning the lock on, wrap changes, export, deletion and Home's factor changes) SHALL accept only the app's current and next codes, and a pass SHALL clear the app's lock. Wrong pairs SHALL count toward a limit of 30 tries an hour for each owner session. Sign-in, the session's factor check and the wait start SHALL still refuse a locked app.
+While the authenticator app is locked after failed codes, the tenant lock's app checks (every app check of a lock ceremony, and Home's factor changes) SHALL accept only the app's current and next codes, and a pass SHALL clear the app's lock. Wrong pairs SHALL count toward a limit of 30 tries an hour for each owner session. Sign-in, the session's factor check and the wait start SHALL still refuse a locked app.
 
 #### Scenario: A locked app needs two consecutive codes
 
@@ -518,7 +518,7 @@ While the authenticator app is locked after failed codes, the tenant lock's app 
 
 ### Requirement: An owner who lost only the app device removes it through a notified wait
 
-Under the tenant lock, an owner with no code who cannot pass the app check SHALL be able to remove the confirmed authenticator app through a notified wait of its own. Its start SHALL need a passkey check and a fresh emailed code, and its use SHALL need them again. Its notices SHALL name the app's removal. Any unwrap ceremony SHALL cancel it. A tenant SHALL have at most one live removal wait, beside any other wait. Locking the cell SHALL NOT end it. It SHALL lapse after as long as it waited.
+Under the tenant lock, an owner with no code who cannot pass the app check SHALL be able to remove the confirmed app through a notified wait as long as the other waits. Its start SHALL need a passkey check and a fresh emailed code, and its use SHALL need them again. Its notices SHALL name the app's removal. Any unwrap ceremony SHALL cancel it. A tenant SHALL have at most one live removal wait. Locking the cell SHALL NOT end it; deleting the cell SHALL. It SHALL lapse after as long as it waited.
 
 #### Scenario: The owner who lost only the app device
 
@@ -547,7 +547,7 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: Sign-in factor changes under the lock need an unwrap ceremony
 
-While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check, except the app's removal through its notified wait. A removal SHALL also need the app check, after the proof. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply, and a proof SHALL NOT replace it.
+While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check, except the app's removal through its notified wait. A removal SHALL also need the app check after the proof when an app is confirmed. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply and no proof SHALL replace it.
 
 #### Scenario: A stolen passkey under the lock
 
