@@ -30,6 +30,7 @@ from . import (
     memory_schema,
     metrics,
     note_types,
+    obsidian_links,
     origin_bindings,
     page_lineage,
     prior_claims,
@@ -145,9 +146,10 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     holding only such links is neither rewritten nor, when append-only, refused.
     """
     old_no_ext = old_rel.removesuffix(".md")
-    new_no_ext = new_rel.removesuffix(".md")
+    # A companion ending in .md.md needs both suffixes or the link names its original.
+    new_text = obsidian_links.page_text(new_rel)
     old_full = managed_form(old_no_ext)
-    new_full = managed_form(new_no_ext)
+    new_full = managed_form(new_text)
     old_stripped = managed_relative(old_full)
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
@@ -156,7 +158,7 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
         # A batch asks this of every referring page for every move, and the link grammar below
         # costs more than this check.
         return text, 0
-    new_basename = new_no_ext.rsplit("/", 1)[-1]
+    new_basename = new_text.rsplit("/", 1)[-1]
     changed = 0
     pieces: list[str] = []
     kept = 0
@@ -174,7 +176,7 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
         elif (
             "/" not in target_no_ext
             and target_no_ext == old_basename
-            and new_basename != old_basename
+            and new_basename != obsidian_links.page_text(old_rel).rsplit("/", 1)[-1]
         ):
             replacement = new_basename
         else:

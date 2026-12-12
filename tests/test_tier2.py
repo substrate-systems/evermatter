@@ -347,6 +347,29 @@ def test_move_file_updates_inbound_wikilinks(vault: Path) -> None:
     assert "progressive-disclosure-without-mode-fragmentation" not in referrer_text
 
 
+def test_move_finds_a_link_to_just_the_original_in_a_file_vault(vault: Path) -> None:
+    """Looking up only the companion left a link to the original under its old folder."""
+    import hashlib
+
+    from evermatter import memory_refs
+    from evermatter.governance import raw_protection
+
+    name = f"{raw_protection.PREFIX}rain"
+    original = f"Knowledge Base/Evidence/garden/{name}.md"
+    (vault / original).parent.mkdir(parents=True)
+    data = b"# Field log\n"
+    (vault / original).write_bytes(data)
+    note = original + ".md"
+    (vault / note).write_text(raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Rain\n",
+        artifact_path=original, digest=hashlib.sha256(data).hexdigest(),
+    ))
+    linked = vault / "Knowledge Base/Notes/Weather.md"
+    linked.write_text(f"# Weather\n\n[[Evidence/garden/{name}]]\n")
+    move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert f"[[Evidence/orchard/{name}]]" in _read(linked)
+
+
 def test_move_file_rewrites_wikilinks_with_anchor(vault: Path) -> None:
     """Refs like `[[Knowledge Base/Foo#section]]` should be rewritten on move.
 

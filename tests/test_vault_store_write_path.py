@@ -1206,7 +1206,8 @@ def _merge_markdown_pair(served, writer, already_moved, legacy):  # noqa: F811
     new = old.replace("garden/", "Garden/")
     old_page = old.removesuffix(".md") + "-notes.md" if legacy else old + ".md"
     new_page = old_page.replace("garden/", "Garden/")
-    original = b"# Field log\n\nRain overnight.\n"
+    link = old.removeprefix("Knowledge Base/").removesuffix(".md")
+    original = f"---\ntitle: Field log\n---\n# Field log\n\nRain overnight. [[{link}]]\n".encode()
     page = raw_protection.protect(
         f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Field log\n",
         artifact_path=old,
@@ -1227,9 +1228,10 @@ def _merge_markdown_pair(served, writer, already_moved, legacy):  # noqa: F811
             write.Origin.OUTSIDE_EDITOR, "the page moved alone",
             puts=(write.PagePut(new_page, page.replace(old, new).encode()),),
         ))
-    link = old.removeprefix("Knowledge Base/").removesuffix(".md")
+    companion = (new_page if already_moved else old_page).removeprefix("Knowledge Base/")
+    links = f"[[{link}]] [[{companion}|companion]]\n"
     vault_module.batch_atomic_write(
-        [planned(served, GAMMA, GAMMA_TEXT + f"[[{link}]]\n", create_only=True)],
+        [planned(served, GAMMA, GAMMA_TEXT + links, create_only=True)],
         vault_root=served, post_commit_fanout=False,
     )
     preview = path_variants.preview(served)
@@ -1242,7 +1244,12 @@ def _merge_markdown_pair(served, writer, already_moved, legacy):  # noqa: F811
     assert (served / new).read_bytes() == original
     assert raw_protection.binding(served, new)[1] == new_page
     assert memory_refs.ref_from_markdown((served / new_page).read_text()) == memory_refs.ref_from_markdown(page)
-    assert link.replace("garden/", "Garden/") in (served / GAMMA).read_text()
+    from evermatter import obsidian_links
+
+    rewritten = (served / GAMMA).read_text()
+    assert f"[[{link.replace('garden/', 'Garden/')}]]" in rewritten
+    page_link = obsidian_links.page_text(new_page.removeprefix("Knowledge Base/"))
+    assert f"[[{page_link}|companion]]" in rewritten
     remaining = path_variants.preview(served)
     assert remaining["move_count"] == 0
     if remaining["folder_count"]:

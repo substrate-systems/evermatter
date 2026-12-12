@@ -65,7 +65,7 @@ from .vault import (
     WikilinkResolver,
     batch_atomic_write,
     content_hash,
-    find_inbound_wikilinks,
+    find_inbound_wikilinks_many,
     folder_split_warnings,
     in_append_only_tree,
     in_curated_tree,
@@ -1455,24 +1455,23 @@ def _move_file_local(
     referrer_visible = _referrer_proof.visible if _referrer_proof is not None else visible if limited_mover else None
     # Scan inbound links BEFORE the move, while the old path still exists.
     stored_checks: dict[str, store_targets.InboundCheck] = {}
+    targets = [old_rel]
+    if paired_binary and store_ownership.is_markdown(paired_binary[0]):
+        targets.append(paired_binary[0])
     if store_writer is not None and update_wikilinks:
         # The store's links and the disk's, each once; the commit binds the store's linking pages. A
         # limited mover that rewrites for itself reads its linking pages through its governed views.
         own_view = _referrer_proof is None and referrer_visible is not None
-        targets = [old_rel] if paired_page is None else [old_rel, paired_page.path]
         stored_checks = store_targets.inbound_links(vault_root, targets, governed=own_view)
         inbound = [
             hit for item in stored_checks.values()
             for hit in (item.links if item.released is None else item.released)
         ]
+    elif update_wikilinks:
+        by_target = find_inbound_wikilinks_many(vault_root, targets, visible=referrer_visible)
+        inbound = [hit for links in by_target.values() for hit in links]
     else:
-        inbound = (
-            find_inbound_wikilinks(
-                vault_root, old_rel, visible=referrer_visible, lineage=False
-            )
-            if update_wikilinks
-            else []
-        )
+        inbound = []
     if referrer_visible is not None and (not stored_checks or stored_checks[old_rel].released is None):
         inbound = [hit for hit in inbound if referrer_visible(hit.path)]
     # Pages that cite the moved paths in prose come from the catalogue, never from a walk.
@@ -1530,7 +1529,14 @@ def _move_file_local(
     # whatever pages exist: its answer and the page's bytes never depend on a withheld page, and
     # a withheld page that still links the vacated path resolves through the lineage.
     keep_vacated = undo_lineage and restricted
-    keeps_lineage = records_lineage(
+    # A previous move can leave the Markdown original behind its companion. Its bytes are evidence,
+    # including frontmatter and self-links, so only external referrers may change.
+    recovery = None
+    if store_writer is not None and pair is None and raw_protection.marked(old_rel) and store_ownership.is_markdown(old_rel):
+        binding = raw_protection.binding(vault_root, new_rel)
+        if binding is not None and binding[0]["artifact_path"] == new_rel:
+            recovery = binding
+    keeps_lineage = recovery is None and records_lineage(
         vault_root, old_rel, new_rel, undo=undo_lineage and not keep_vacated
     )
     store_rows = (
@@ -1561,6 +1567,11 @@ def _move_file_local(
                 code="SOURCE_CHANGED",
                 reason="the source changed before publication; read it again and retry.",
             ) from error
+        if recovery is not None:
+            if source_guard.expected_content_hash != recovery[0]["artifact_sha256"]:
+                raise MoveFileError("SOURCE_CHANGED", "the original differs from the digest its destination note records")
+            if kind_fields is not None or declared_transform is not None:
+                raise MoveFileError("APPEND_ONLY", "move the original without changing its content")
         if kind_fields is not None:
             try:
                 kind_change = kind_move.plan(
@@ -1572,7 +1583,7 @@ def _move_file_local(
                 declared_transform, _kind_transform(kind_change)
             )
         moved_prelineage = source
-        if update_wikilinks:
+        if update_wikilinks and recovery is None:
             moved_prelineage, source_changes = _rewrite_wikilinks(
                 source, old_rel, new_rel
             )
@@ -1808,7 +1819,7 @@ def _move_file_local(
             # The page's lineage changes last, so it records the move of the final bytes.
             lineage = (
                 None
-                if _exact_content
+                if _exact_content or recovery is not None
                 else _lineage_transform(
                     old_rel, new_rel, lineage_entry, undo_lineage, keep_vacated=keep_vacated
                 )
@@ -2177,6 +2188,7 @@ def _move_file_local(
                             linked_from=stored_checks[old_rel].bound if stored_checks else None,
                         ),
                         new_rel: Expect(absent=True),
+                        **({recovery[1]: Expect(sha256=recovery[2])} if recovery is not None else {}),
                         **{
                             part: Expect(sha256=digest, linked_from=stored_checks[part].bound if part in stored_checks else None)
                             for part, digest in hashes.items()
