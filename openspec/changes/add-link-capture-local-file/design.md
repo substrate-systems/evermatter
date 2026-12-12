@@ -137,7 +137,7 @@ The comment `text` is stored as one JSON string. It may hold a link or an instru
 
 ### 8. Where the limit lives, and the discussion's place
 
-The service holds three settings: the largest number of comments kept, and the Evidence scope and category of a discussion. The owner sets them with `EXOMEM_LINK_DISCUSSION_MAX_COMMENTS`, `EXOMEM_LINK_DISCUSSION_SCOPE` and `EXOMEM_LINK_DISCUSSION_CATEGORY`. The defaults are 500, `links` and `discussions`. One function reads all three, falls back to the default for a missing or malformed value, and logs a warning. A scope or category is valid when `preserve.destination_segment_refusal` accepts it. `upload_sessions.max_bytes_from_env` is the pattern (`src/exomem/upload_sessions.py:165`).
+The service holds three settings: the largest number of comments kept, and the Evidence scope and category of a discussion. The owner sets them with `EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS`, `EVERMATTER_LINK_DISCUSSION_SCOPE` and `EVERMATTER_LINK_DISCUSSION_CATEGORY`. The defaults are 500, `links` and `discussions`. One function reads all three, falls back to the default for a missing or malformed value, and logs a warning. A scope or category is valid when `preserve.destination_segment_refusal` accepts it. `upload_sessions.max_bytes_from_env` is the pattern (`src/exomem/upload_sessions.py:165`).
 
 `sources.by_url` reports the three next to `max_upload_bytes` (`src/exomem/sources_by_url.py`). The command already calls it before anything else, so it needs no second call. The command options `--discussion-scope` and `--discussion-category` override the reported scope and category for one save.
 

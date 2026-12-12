@@ -25,13 +25,13 @@ log = logging.getLogger(__name__)
 
 #: The most Sources one answer lists.
 LIMIT = 5
-#: The service settings that `discussion_settings` reads.
-MAX_COMMENTS_ENV = "EXOMEM_LINK_DISCUSSION_MAX_COMMENTS"
-SCOPE_ENV = "EXOMEM_LINK_DISCUSSION_SCOPE"
-CATEGORY_ENV = "EXOMEM_LINK_DISCUSSION_CATEGORY"
+#: The service settings that `discussion_settings` reads. `env_compat` renames an `EXOMEM_` spelling to these on import.
+MAX_COMMENTS_ENV = "EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS"
+SCOPE_ENV = "EVERMATTER_LINK_DISCUSSION_SCOPE"
+CATEGORY_ENV = "EVERMATTER_LINK_DISCUSSION_CATEGORY"
 DEFAULT_MAX_COMMENTS = 500
-#: The most comments an owner may set. The discussion file goes up in one upload, so its size needs a bound that
-#: a typo such as an extra zero cannot lift past what one upload takes.
+#: The most comments an owner may set. A comment's text has no length bound, so the count needs a ceiling that a typo
+#: such as an extra zero cannot lift.
 MAX_COMMENTS_CEILING = 10_000
 DEFAULT_SCOPE = "links"
 DEFAULT_CATEGORY = "discussions"

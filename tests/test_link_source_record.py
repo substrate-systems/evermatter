@@ -13,7 +13,7 @@ import pytest
 from duplicate_fixtures import evidence_filing, index, source_filing
 from test_attachment_custody import _command, _hold, _local_session, _source_schema, lease  # noqa: F401
 
-from evermatter import guards
+from evermatter import env_compat, guards
 from evermatter.vault import parse_frontmatter
 
 LINK = {
@@ -160,31 +160,34 @@ def test_a_hash_match_names_only_an_unprotected_source_that_keeps_those_bytes(va
 def test_the_discussion_settings_come_from_the_owners_environment_and_a_bad_value_keeps_its_default(
     vault: Path, lease, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture  # noqa: F811
 ) -> None:
-    """A service that refuses a save over a typo, or loses a setting the owner made."""
-    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "120")
+    """A service that refuses a save over a typo, or loses a setting the owner made under either spelling."""
+    monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS", "120")
+    # The owner's pre-rename spelling, renamed as the package's import renames it.
+    monkeypatch.delenv("EVERMATTER_LINK_DISCUSSION_CATEGORY", raising=False)
     monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_CATEGORY", "talk")
+    env_compat.promote_legacy()
     assert _lookup(lease, vault)["discussion"] == {"max_comments": 120, "scope": "links", "category": "talk"}
 
-    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "many")
-    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_SCOPE", "work/orders")
-    with caplog.at_level(logging.WARNING, logger="exomem.sources_by_url"):
+    monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS", "many")
+    monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_SCOPE", "work/orders")
+    with caplog.at_level(logging.WARNING, logger="evermatter.sources_by_url"):
         settings = _lookup(lease, vault)["discussion"]
 
     assert settings == {"max_comments": 500, "scope": "links", "category": "talk"}
-    assert "EXOMEM_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text and "EXOMEM_LINK_DISCUSSION_SCOPE" in caplog.text
+    assert "EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text and "EVERMATTER_LINK_DISCUSSION_SCOPE" in caplog.text
 
 
 def test_a_comment_limit_over_the_ceiling_keeps_the_default_and_the_ceiling_itself_is_accepted(
     vault: Path, lease, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture  # noqa: F811
 ) -> None:
-    """A typo such as an extra zero that lifts the discussion file past what one upload takes."""
-    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "10000")
+    """A typo such as an extra zero that lifts the comment count past its ceiling."""
+    monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS", "10000")
     assert _lookup(lease, vault)["discussion"]["max_comments"] == 10_000
 
-    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "10001")
-    with caplog.at_level(logging.WARNING, logger="exomem.sources_by_url"):
+    monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS", "10001")
+    with caplog.at_level(logging.WARNING, logger="evermatter.sources_by_url"):
         assert _lookup(lease, vault)["discussion"]["max_comments"] == 500
-    assert "EXOMEM_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text
+    assert "EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text
 
 
 DISCUSSION = b'{"comments": [{"id": "c1", "text": "A kept comment."}]}'

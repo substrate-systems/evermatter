@@ -1108,8 +1108,9 @@ async def run_file(
         if found.get("state") == "unknown":
             notes.append("the service could not say whether this link is saved; the save continues")
         sources = (found.get("sources") or []) if found.get("state") == "found" else []
-        # An older service does not say; then any match stops the save, as it stopped the download.
-        kept = next((s for s in sources if s.get("keeps_original", True)), None)
+        # A service without `keeps_original` may still send `holds_content`: a Source that holds no content keeps no
+        # original, so it lets the file in. A service that sends neither stops the save on any match, as a download.
+        kept = next((s for s in sources if s.get("keeps_original", s.get("holds_content", True))), None)
         if kept is not None:
             _discard_cache(fingerprint)
             return Outcome(

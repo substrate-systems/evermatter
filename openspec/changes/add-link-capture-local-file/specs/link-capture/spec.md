@@ -257,7 +257,7 @@ The command SHALL keep at most the number of comments that the service reports a
 
 ### Requirement: The pre-check reports the discussion settings
 
-`sources.by_url` SHALL return three settings of a discussion next to the largest file that it accepts: the most comments kept, the Evidence scope and the Evidence category. The owner SHALL set them with `EXOMEM_LINK_DISCUSSION_MAX_COMMENTS`, `EXOMEM_LINK_DISCUSSION_SCOPE` and `EXOMEM_LINK_DISCUSSION_CATEGORY`. A missing or malformed value SHALL fall back to its default and log a warning. `--discussion-scope` and `--discussion-category` SHALL override the reported scope and category.
+`sources.by_url` SHALL return three settings of a discussion next to the largest file that it accepts: the most comments kept, the Evidence scope and the Evidence category. The owner SHALL set them with `EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS`, `EVERMATTER_LINK_DISCUSSION_SCOPE` and `EVERMATTER_LINK_DISCUSSION_CATEGORY`. A missing or malformed value SHALL fall back to its default and log a warning. `--discussion-scope` and `--discussion-category` SHALL override the reported scope and category.
 
 #### Scenario: The owner sets the limit
 - **WHEN** the maximum setting is `200`

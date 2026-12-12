@@ -18,7 +18,7 @@ from duplicate_fixtures import index, source_filing
 from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
 from test_link_save import _FailsFirstSave, _transport_stream, service  # noqa: F401 - the fixture is used by name
 
-from exomem import link_providers, state_paths, upload_handoff
+from exomem import link_providers, state_paths
 from exomem.__main__ import _save_main
 from exomem.governance import raw_protection
 from exomem.vault import parse_frontmatter
