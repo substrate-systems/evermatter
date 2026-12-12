@@ -2,7 +2,7 @@
 name: evermatter-capture
 description: 'Save what a conversation settled into Evermatter: a conclusion, a decision, a fact about a person or thing, a recurring item or measurement, or a proof file. Use when the user says save, remember, log or file this, or when the session lands on something durable that the engagement level allows you to capture.'
 metadata:
-  skill_contract: fcf5ae78bccd5055179c8bda393d47587ca4a085df4ef0f04b947e326f8c8388
+  skill_contract: f2c299bed481a095863f90178e2a769f602acf8cde341c96c81cc6604bca369a
   version: "0.2.0"
 ---
 

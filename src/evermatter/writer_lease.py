@@ -8865,9 +8865,14 @@ class LeaseManager:
         from .command_surface import outcome_verb_of
         from .governance import scrubber as governance_scrubber
 
+        # The intake stores a queued save's reply, so its replay renders no projection state: the
+        # receipt lookup reads it when it renders (OpenSpec land-every-valid-save, decision 8).
+        projection_root = None if write_intake.intake_replay_running() else receipt_vault_root
+
         def present(terminal: Any) -> Any:
             projected = project_terminal(
-                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs)
+                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs),
+                vault_root=projection_root,
             )
             return governance_scrubber._trusted_issuance_projection(
                 command.name,

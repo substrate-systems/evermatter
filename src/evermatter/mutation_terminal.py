@@ -7,6 +7,7 @@ import logging
 import re
 import uuid
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import unquote
 
@@ -270,6 +271,8 @@ _OPERATIONAL_KEYS = frozenset(
         "vocabulary_sync",
         # The paths of the append-only pages a move repointed; the reply names them by title.
         "pointer_repointed_paths",
+        # Whether the page files have caught up with the store: sync state, read at render.
+        "projection",
     }
 )
 
@@ -2604,14 +2607,7 @@ def _user_summary(
         head = f"Already {verb}"
     else:
         return None
-    path = result.get("path")
-    paths = result.get("paths")
-    if isinstance(path, str):
-        names = [path]
-    elif isinstance(paths, (list, tuple)):
-        names = [item for item in paths if isinstance(item, str)]
-    else:
-        names = []
+    names = written_paths(result)
     # A stored row whose path did not read is in the batch rows, named by its `file_id`, but not in `paths`.
     # The sentence counts the files the rows say were stored, so it never reads as fewer than `summary.stored`.
     # `_batch_rows` lists the rows with a path first, so the ids of the unnamed files follow the paths.
@@ -2627,6 +2623,66 @@ def _user_summary(
         # A replacement stores `paths` as [old, new]. The person now has the new page, so it leads.
         return f"{head} -> {names[1]}, was {names[0]}"
     return _lead(head, names) + _capture_clauses(result, head, verb)
+
+
+def written_paths(result: Mapping[str, Any]) -> list[str]:
+    """The paths a terminal stores as written: its `path`, or its `paths`."""
+    path = result.get("path")
+    paths = result.get("paths")
+    if isinstance(path, str):
+        return [path]
+    if isinstance(paths, (list, tuple)):
+        return [item for item in paths if isinstance(item, str)]
+    return []
+
+
+#: The held paths that a reply's diagnostics name; the blocker sentence counts the rest.
+_MAX_HELD_PATHS = 8
+
+
+def projection_report(vault_root: Path, paths: Sequence[str]) -> tuple[dict[str, Any] | None, str | None]:
+    """The `projection` diagnostic of a save's `paths` and the blocker sentence for `user_summary`.
+
+    Read when a reply or a receipt lookup renders, never stored: a later lookup reads the files as they
+    stand then. Both are None in a file-mode vault, where the files are the store. Only a hold adds a
+    sentence for the person; a wait is sync state, which `NARRATION_RULE` keeps to the diagnostics.
+    """
+    from . import held_operation
+    from .vault_store import held, projector
+
+    found = projector.projection_of(vault_root, list(paths)) if paths else None
+    if found is None:
+        return None, None
+    report: dict[str, Any] = {"state": found.state}
+    blocker = None
+    if found.state == projector.PENDING:
+        if found.age_seconds is not None:
+            report["age_seconds"] = found.age_seconds
+        if found.age_seconds is not None and found.age_seconds < projector.PROJECTION_GRACE_SECONDS:
+            report["note"] = "The page file catches up shortly."
+        elif found.age_seconds is not None:
+            report["note"] = f"The page file has waited {found.age_seconds} seconds to catch up."
+        else:
+            report["note"] = "The page file has not caught up yet."
+    elif found.state == projector.HELD:
+        report["held"] = list(found.held[:_MAX_HELD_PATHS])
+        # The resolution decides whether this save survives: keep-mine makes the person's file the stored
+        # page and so drops the save, so the sentence names both choices, what each keeps and where to pick,
+        # spelled for the serving surface.
+        resolve = capabilities.active_call_text("maintain_memory", {"mode": held_operation.RESOLVE_MODE})
+        blocker = (
+            "The page file was changed outside Evermatter, so the file and the save differ until a person "
+            if len(found.held) == 1 else
+            f"{len(found.held)} page files were changed outside Evermatter, so those files and the save differ "
+            "until a person "
+        ) + (
+            f"picks {held.KEEP_STORE}, which keeps this save, or {held.KEEP_MINE}, which replaces it with the "
+            f"{'file' if len(found.held) == 1 else 'files'}, through {resolve}"
+        )
+        report["note"] = blocker + "."
+    elif found.state == projector.UNKNOWN:
+        report["note"] = "Whether the page file has caught up could not be read."
+    return report, blocker
 
 
 def _capture_clauses(result: Mapping[str, Any], head: str, verb: OutcomeVerb | None) -> str:
@@ -2713,9 +2769,14 @@ def is_canonical_terminal(result: Any) -> bool:
 
 
 def project_terminal(
-    result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None
+    result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None,
+    vault_root: Path | None = None,
 ) -> Any:
-    """Project a canonical terminal, preserving unversioned legacy results."""
+    """Project a canonical terminal, preserving unversioned legacy results.
+
+    With `vault_root`, a committed write in a store-mode vault reads its `projection` now
+    (`projection_report`); without it, the reply carries none.
+    """
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
     if not is_canonical_terminal(result):
@@ -2830,6 +2891,12 @@ def project_terminal(
             page["title"] for page in repointed[:_MAX_REPOINTED_PAGES]
         ]
         compact["pointer_repointed_paths"] = [page["path"] for page in repointed]
+    if vault_root is not None and result.get("state") == "committed" and result.get("ok") is True:
+        projection, blocker = projection_report(vault_root, written_paths(result))
+        if projection is not None:
+            compact["projection"] = projection
+        if blocker is not None and "user_summary" in compact:
+            compact["user_summary"] += f". {blocker}"
     compact.update({key: result[key] for key in _ENVELOPE_KEYS if key in result})
     if "idempotency_key" in result:
         compact["idempotency_key"] = result["idempotency_key"]

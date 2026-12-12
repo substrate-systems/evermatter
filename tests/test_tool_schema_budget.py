@@ -149,17 +149,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
 # `save_source.options` names `link` (add-link-capture-local-file), so an agent that holds the person's own media
 # file can attach its provider record; the total and the save_source ceiling round the merged wire up to 10.
-TOTAL_BUDGET = 37_820
+# Each page-writing tool's description ends with the one sentence that says to confirm a save with read_page, upload_files
+# included, and save_episode drops its per-line recap caps and takes the writer's `about` count (land-every-valid-save).
+# The total and the `create_note`, `add_observation`, `save_source`, `save_evidence` and `upload_files` ceilings round
+# the measured wire up to 10.
+TOTAL_BUDGET = 38_210
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 1980,
+    "add_observation": 2040,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 1580,
     "cancel_uploads": 600,
-    "create_note": 2230,
+    "create_note": 2290,
     "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
@@ -190,16 +194,15 @@ TOOL_CEILINGS: dict[str, int] = {
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
     "save_episode": 1630,
-    "save_evidence": 1650,
-    # The one-call fetch sentence took it to 1,913 B on 2026-12-06 (acquire-sources-from-links); `options.link`
-    # (add-link-capture-local-file) takes it to 1,948 B.
-    "save_source": 1950,
+    "save_evidence": 1690,
+    # The one-call fetch sentence took it to 1,913 B on 2026-12-06 (acquire-sources-from-links).
+    "save_source": 2020,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 2260,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
+    "upload_files": 2330,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

@@ -121,6 +121,8 @@ class EditValidation:
     match_count: int     # occurrences of old_string for surgical edits
     matches: list[str]   # matching lines for surgical edits (capped)
     semantic: dict | None = None
+    #: The refusal the commit gives this match (`match_refusal`); the preview reports it beside the count.
+    refusal: EditError | None = None
 
     def as_dict(self) -> dict:
         value = {
@@ -132,6 +134,8 @@ class EditValidation:
         }
         if self.semantic is not None:
             value["semantic"] = self.semantic
+        if self.refusal is not None:
+            value["refusal"] = self.refusal.as_dict()
         return value
 
 
@@ -335,13 +339,15 @@ def edit(
                 if found.shown_ranges is None
                 else _lines_of(found.shown, found.shown_ranges)
             )
-            if match_count == 0 or found.cuts or (match_count > 1 and not replace_all):
+            refusal = match_refusal(found, replace_all, rel_path=rel_path)  # type: ignore[arg-type]
+            if refusal is not None:
                 return EditValidation(
                     path=rel_path,
                     validate_only=True,
                     mode=validation_mode,
                     match_count=match_count,
                     matches=matches,
+                    refusal=refusal,
                 )
         new_body_final, body_warnings = apply_surgical_replace(
             body,
@@ -605,6 +611,32 @@ class _Editable:
     has_frontmatter: bool
 
 
+def append_only_refusal(vault_root: Path, path: str) -> EditError | None:
+    """The refusal that `load_editable` gives `path` because its page is under Sources/ or Evidence/, or None.
+
+    No save makes such a page editable, so the busy intake asks this at the call
+    (`commands.declared_refusal_before_queueing`) and gives the commit's own refusal.
+    """
+    return _append_only_refusal(vault_root, _resolve(vault_root, path)[1])
+
+
+def _append_only_refusal(vault_root: Path, rel_path: str) -> EditError | None:
+    append_only = in_append_only_tree(rel_path)
+    if append_only is None:
+        return None
+    from . import source_corrections
+
+    # A captured Source has a governed correction; other append-only material keeps the general advice.
+    route = source_corrections.correction_route(vault_root, rel_path) or (
+        "Add a corrective source instead, or compile a downstream note that supersedes the framing."
+    )
+    return EditError(
+        code="INVALID_EDIT",
+        missing=["path"],
+        reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
+    )
+
+
 def load_editable(
     vault_root: Path,
     path: str,
@@ -623,19 +655,8 @@ def load_editable(
     """
     try:
         abs_path, rel_path, found_on_disk = _resolve(vault_root, path)
-        append_only = in_append_only_tree(rel_path)
-        if append_only is not None:
-            from . import source_corrections
-
-            # A captured Source has a governed correction; other append-only material keeps the general advice.
-            route = source_corrections.correction_route(vault_root, rel_path) or (
-                "Add a corrective source instead, or compile a downstream note that supersedes the framing."
-            )
-            raise EditError(
-                code="INVALID_EDIT",
-                missing=["path"],
-                reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
-            )
+        if (append_only := _append_only_refusal(vault_root, rel_path)) is not None:
+            raise append_only
         # Only a spelling that `_resolve` found on disk opens as found. A path it did not find opens by its
         # NFKC form, so a name that NFKC turns into another path answers NOT_FOUND, as `read_memory` does.
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path, physical=found_on_disk)
@@ -947,6 +968,59 @@ def replace_old_string(
     return "".join(edited)
 
 
+#: The codes `match_refusal` gives: the refusals that the page's text alone decides for a surgical edit.
+MATCH_REFUSAL_CODES = frozenset({"STRING_NOT_FOUND", "AMBIGUOUS_MATCH"})
+
+
+def match_refusal(
+    found: OldStringMatch, replace_all: bool, *, rel_path: str = "", pair_index: int | None = None,
+) -> EditError | None:
+    """The refusal a surgical replace gets for where `old_string` occurs (`found`), or None when it may run.
+
+    The one source of `STRING_NOT_FOUND` and `AMBIGUOUS_MATCH`, so a preview and its commit give the same code,
+    message and remediation. `pair_index` names the failing pair of a batch.
+    """
+    where = f" in {rel_path}" if rel_path else ""
+    which = f" (edit #{pair_index})" if pair_index is not None else ""
+    count = found.count
+    if count == 0 or count == found.cuts:
+        return EditError(
+            code="STRING_NOT_FOUND",
+            missing=["old_string"],
+            reason=(
+                f"`old_string` not found{where}{which}. It must match the file "
+                "exactly, including whitespace. Read the page (or the section) "
+                "first to copy the snippet verbatim."
+                + (
+                    " It starts or ends inside a link; include each link it touches whole."
+                    if found.cuts
+                    else ""
+                )
+            ),
+        )
+    if found.cuts:
+        return EditError(
+            code="AMBIGUOUS_MATCH",
+            missing=["old_string"],
+            reason=(
+                f"`old_string` occurs {count}×{where}{which}, {found.cuts} of them inside the title "
+                "of a link, which an edit cannot change; refusing to guess which. Add surrounding "
+                "text to select only the occurrence outside the link."
+            ),
+        )
+    if count > 1 and not replace_all:
+        return EditError(
+            code="AMBIGUOUS_MATCH",
+            missing=["old_string"],
+            reason=(
+                f"`old_string` occurs {count}×{where}{which}; refusing to guess "
+                "which. Add surrounding context to make it unique, or pass "
+                "replace_all=True to replace every occurrence."
+            ),
+        )
+    return None
+
+
 def apply_surgical_replace(
     body: str,
     old_string: str,
@@ -968,48 +1042,12 @@ def apply_surgical_replace(
     `old_string` may also be copied from the page as a reader sees it, with links shown by
     title (`match_old_string`); the stored bytes it stands for are replaced.
     """
-    where = f" in {rel_path}" if rel_path else ""
-    which = f" (edit #{pair_index})" if pair_index is not None else ""
     resolver_of = functools.cache(
         lambda: resolver if resolver is not None else find_module.shared_resolver(vault_root)
     )
     found = match_old_string(body, old_string, vault_root, resolver_of)
-    count = found.count
-    if count == 0 or count == found.cuts:
-        raise EditError(
-            code="STRING_NOT_FOUND",
-            missing=["old_string"],
-            reason=(
-                f"`old_string` not found{where}{which}. It must match the file "
-                "exactly, including whitespace. Read the page (or the section) "
-                "first to copy the snippet verbatim."
-                + (
-                    " It starts or ends inside a link; include each link it touches whole."
-                    if found.cuts
-                    else ""
-                )
-            ),
-        )
-    if found.cuts:
-        raise EditError(
-            code="AMBIGUOUS_MATCH",
-            missing=["old_string"],
-            reason=(
-                f"`old_string` occurs {count}×{where}{which}, {found.cuts} of them inside the title "
-                "of a link, which an edit cannot change; refusing to guess which. Add surrounding "
-                "text to select only the occurrence outside the link."
-            ),
-        )
-    if count > 1 and not replace_all:
-        raise EditError(
-            code="AMBIGUOUS_MATCH",
-            missing=["old_string"],
-            reason=(
-                f"`old_string` occurs {count}×{where}{which}; refusing to guess "
-                "which. Add surrounding context to make it unique, or pass "
-                "replace_all=True to replace every occurrence."
-            ),
-        )
+    if (refusal := match_refusal(found, replace_all, rel_path=rel_path, pair_index=pair_index)) is not None:
+        raise refusal
     # Normalize wikilinks only in the inserted snippet — the rest of the body
     # is left byte-for-byte untouched (no incidental legacy rewrites).
     warnings: list[str] = []

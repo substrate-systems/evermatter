@@ -125,6 +125,12 @@ class ObserveMemoryError(ValueError):
         return ValueError(message)
 
 
+def page_refusal(error: edit.EditError) -> ObserveMemoryError:
+    """The refusal an observation gets when `edit.load_editable` refuses its page, such as a page under Sources/."""
+    code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
+    return ObserveMemoryError(code, error.reason)
+
+
 def _legacy_routing_remediation(resolution: dict[str, Any]) -> str:
     """Keep unsupported structural edits with the existing authorized owner."""
     return (
@@ -253,8 +259,7 @@ def observe_memory(
                 _legacy_routing_remediation(resolution),
                 resolution=resolution,
             ) from error
-        code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
-        raise ObserveMemoryError(code, error.reason) from error
+        raise page_refusal(error) from error
 
     if not previewing and (unit is not None or unit_ref is not None or span is not None):
         from .write_intake_bound_target import remember_hash
@@ -613,13 +618,7 @@ def observe_memory(
             until, base_unit, key="until",
             normalize=lambda value: _canonical_date(value, "until"),
         )
-        if (
-            normalized_as_of and normalized_until
-            and dt.date.fromisoformat(normalized_until) < dt.date.fromisoformat(normalized_as_of)
-        ):
-            raise ObserveMemoryError(
-                "INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of",
-            )
+        _require_date_order(normalized_as_of, normalized_until)
         dated_fields = _governed_names(as_of=normalized_as_of, until=normalized_until)
         if (
             kind is None
@@ -2276,6 +2275,20 @@ def argument_refusal(
         )
         if not complete:
             return None
+        if _writes_new_unit(
+            op, validate_only=bool(arguments.get("validate_only")),
+            unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
+        ):
+            # A new unit's arguments are canonicalised from the call alone, and the commit refuses each
+            # invalid one whatever the kind or verdict, so the busy intake gives the refusal at once. A
+            # stated kind or verdict that the vault's vocabulary refuses is checked first at the commit,
+            # so the call can name another fault than the commit would; it never refuses a save that lands.
+            _canonical_arguments(
+                category=arguments.get("category"), tags=arguments.get("tags"),
+                context=arguments.get("context"), relations=arguments.get("relations"),
+                as_of=arguments.get("as_of"), until=arguments.get("until"),
+                check_by=arguments.get("check_by"),
+            )
     except (ObserveMemoryError, OpError) as error:
         return error
     if not include_compact:
@@ -2370,14 +2383,12 @@ def refusal_before_page(
     except provenance.OriginError:
         return None
     try:
-        *_, dates = _canonical_arguments(
+        _canonical_arguments(
             category=category, tags=tags, context=context, relations=relations,
             as_of=as_of, until=until, check_by=check_by,
         )
     except (ObserveMemoryError, ValueError):
-        return None
-    if "as_of" in dates and "until" in dates and dates["until"] < dates["as_of"]:
-        return None  # INVALID_SEMANTIC_DATE_ORDER wins, as `observe_memory` checks order first
+        return None  # an invalid argument or date order wins, as `observe_memory` checks them first
     rel_path = page()
     kinds = (_page_kinds_remediation(vault_root, rel_path, category)
              if vault_root is not None and rel_path is not None else None)
@@ -2412,18 +2423,27 @@ def _canonical_arguments(
     """The arguments `observe_memory` canonicalises before it renders, checked in its order.
 
     Returns the category, tags, context and the dates the call carries, and raises the refusal of
-    the first one that is invalid. The relations are checked and left to the caller.
+    the first one that is invalid, the date order included. The relations are checked and left to
+    the caller. The page's verdict vocabulary, checked between the context and the dates, is left
+    to the commit.
     """
     canonical_category = _canonical_category(str(category))
     canonical_tags = _canonical_tags(tags or [])
     canonical_context = _canonical_context(context)
-    _canonical_relations(relations or [])
     dates = {
         key: _canonical_date(str(value), key)
-        for key, value in (("as_of", as_of), ("until", until), ("check_by", check_by))
+        for key, value in (("check_by", check_by), ("as_of", as_of), ("until", until))
         if value is not None and str(value).strip()
     }
+    _require_date_order(dates.get("as_of"), dates.get("until"))
+    _canonical_relations(relations or [])
     return canonical_category, canonical_tags, canonical_context, dates
+
+
+def _require_date_order(as_of: str | None, until: str | None) -> None:
+    """Refuse an `until` before its `as_of`; both are canonical ISO dates or None."""
+    if as_of and until and dt.date.fromisoformat(until) < dt.date.fromisoformat(as_of):
+        raise ObserveMemoryError("INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of")
 
 
 def one_line_refusal(

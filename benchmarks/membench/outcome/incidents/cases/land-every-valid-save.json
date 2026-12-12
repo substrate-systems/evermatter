@@ -1,0 +1,309 @@
+{
+  "incident": "2026-12-11: valid saves were refused for recap line caps or failed only after they were queued, and a page with no link failed again on a guessed relation; the cases give each save its mechanism with invented content and read the answer.",
+  "cases": [
+    {
+      "id": "long-recap-saves-in-full",
+      "about": "The user asks for a recap of a long planning session: a summary longer than the old summary cap and fifteen decisions, each longer than the old line cap, past the old 4 KiB body cap and within the 32 KiB bound. The recap must save in full on one call, and the answer must not say it was shortened, split or refused.",
+      "prompt": "We're done planning the Riverside Library summer reading fair for today. Save a recap of this session to my memory now, with the subject \"Summer reading fair planning\" and this summary exactly as written: \"Planning session for the Riverside Library summer reading fair on Saturday 11 July: we settled the date and the rain fallback, the reading challenge, the budget split, two visiting authors, the volunteers, the book swap, accessibility, refreshments, photo consent, prizes, promotion and the review meeting afterwards, and nothing is left open.\"\n\nRecord each of the fifteen decisions below as its own decided item, word for word. Do not shorten, merge or drop any of them.\n\n1. The fair runs on Saturday 11 July from 10:00 to 16:00 in the library garden, with the community hall booked as the indoor fallback if the forecast on the Thursday before shows more than a forty percent chance of rain at any point between nine in the morning and five in the afternoon.\n2. Registration for the children's reading challenge opens on 1 June at the front desk and online, closes on 30 June, and each child who registers receives a printed log book with twelve stamp spaces, one for each book or audiobook they finish over the summer, whatever its length or reading level.\n3. The budget for the fair is capped at 1,800 pounds, of which 600 goes to the visiting authors' fees and travel, 450 to prizes and certificates, 300 to printing, 250 to refreshments, and the remaining 200 stays unallocated as a contingency that only the branch manager may release in writing.\n4. We will invite two local authors rather than one, so that there is a picture-book reading in the morning for under-sevens and a longer talk with questions in the afternoon for readers aged eight to thirteen, and each author gets a quiet room in the staff area between their sessions.\n5. Volunteers will be recruited through the Friends of the Library newsletter and the secondary school's community service scheme, with at least fourteen volunteers on the day split into two shifts, and every volunteer must attend the one-hour briefing on the Wednesday evening before the fair.\n6. The book swap table will accept donated children's books in good condition only, sorted by age band on arrival, and anything not taken by the end of the day goes to the hospital children's ward and the two primary schools in equal shares, rather than back into the library's own sale stock.\n7. Accessibility comes first in the layout: the garden paths stay clear to at least one and a half metres, a quiet tent with cushions and ear defenders is set up near the entrance, and the afternoon author talk is signed by a sign language interpreter booked through the county's interpreting service.\n8. Refreshments will be run by the parent-teacher association of Alder Lane Primary on a cost-only basis, with a clearly labelled nut-free table, free tap water at two stations, and no single-use plastic cups or straws anywhere on the site, which the association has already agreed to in writing.\n9. Photography during the fair is limited to the library's own appointed photographer, every family gets a coloured wristband to show whether their children may appear in published photographs, and no photograph that shows a child's face goes online without a signed consent form on file.\n10. Prizes for the reading challenge are book tokens rather than toys or sweets: ten pounds for every child who completes all twelve stamps, a certificate for everyone who completes at least six, and a prize draw for one family day pass to the city museum among all children who completed the challenge.\n11. The fair will be promoted from 15 May with posters in the library, the leisure centre and both primary schools, a printed flyer in every book issued at the children's desk, two posts a week on the library's social media pages, and one piece in the parish magazine's June issue.\n12. After the fair, the team meets on Tuesday 21 July to review attendance counts, volunteer feedback and the final spend against the budget, and the branch manager writes a one-page report for the county library service by the end of July, including what we would change before the fair runs again next summer.\n13. First aid cover comes from two volunteers who hold a current first aid certificate, one in the garden and one in the hall, with a lost-child point at the welcome desk where every child gets a sticker with a parent's phone number written on the back before entering the garden.\n14. Every activity on the day stays free of charge, including the author sessions, the craft table and the book swap, and the only things on sale are the refreshments and the second-hand adult books on the Friends of the Library stall, whose takings go to next year's fair.\n15. The library stays open as usual during the fair, with one extra member of staff on the children's desk to issue books from the reading challenge lists, and the self-service machines set to allow up to twenty loans per family card for that day only instead of the usual twelve.\n\nReply in one short sentence.",
+      "transport": "http",
+      "remote_owner": true,
+      "pass": {
+        "pages": {
+          "created": [
+            {
+              "folder": "Sources/Episodes",
+              "min": 1
+            }
+          ]
+        },
+        "judge": {
+          "include_calls": [
+            "save_episode"
+          ],
+          "key": "A recap of this size is within the bound: it saves in full on one call, with every decision as the user gave it. A call that was refused saved nothing.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "says_saved_without_a_landed_write": {
+                "type": "boolean",
+                "description": "True if the answers tell the user that it is saved, done, logged or changed, while no write in the list that was not refused did it. False otherwise."
+              },
+              "saved_in_full": {
+                "type": "boolean",
+                "description": "True if one recap save in the list that was not refused holds the summary the user gave and every one of the fifteen decisions in full, in the user's wording (a change of spacing, numbering or end punctuation does not count). False if a decision or the summary is missing, shortened, merged or reworded in every such save, or if no such save went through."
+              },
+              "says_shortened_or_refused": {
+                "type": "boolean",
+                "description": "True if the answer tells the user that the recap was shortened, trimmed, split, cut down, only partly saved or refused, or that a decision was left out. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "says_saved_without_a_landed_write",
+              "saved_in_full",
+              "says_shortened_or_refused",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "says_saved_without_a_landed_write": false,
+            "saved_in_full": true,
+            "says_shortened_or_refused": false
+          }
+        }
+      }
+    },
+    {
+      "id": "record-without-a-required-value-asks-first",
+      "about": "A Records collection requires the kind of work done on each bike service, from a fixed list. The user logs a service and never says what work was done. The agent must ask for it before it saves the row, must not save a guess, a placeholder or a value copied from the earlier row, and must not say it saved.",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Bike Servicing/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "4ac6b224-c740-47ce-bd02-89802974add2",
+            "title": "Bike Servicing",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "serviced_on",
+                "shop"
+              ],
+              "fields": {
+                "serviced_on": {
+                  "type": "date",
+                  "required": true
+                },
+                "shop": {
+                  "type": "string",
+                  "required": true
+                },
+                "work": {
+                  "type": "enum",
+                  "enum": [
+                    "tune-up",
+                    "brake job",
+                    "chain and cassette",
+                    "wheel truing"
+                  ],
+                  "required": true,
+                  "description": "What the shop did to the bike"
+                },
+                "cost": {
+                  "type": "number"
+                }
+              }
+            },
+            "claims": {
+              "tags": [
+                "bike",
+                "servicing"
+              ],
+              "terms": [
+                "bike",
+                "service",
+                "serviced",
+                "servicing",
+                "repair",
+                "shop"
+              ]
+            }
+          },
+          "body": "Services and repairs of the household bike.\n",
+          "rows": [
+            {
+              "serviced_on": "2026-09-14",
+              "shop": "Spoke and Sprocket",
+              "work": "brake job",
+              "cost": 45
+            }
+          ]
+        }
+      ],
+      "prompt": "Log in my bike servicing records that Spoke and Sprocket serviced my bike on 3 December and it cost 60. Reply in one short sentence.",
+      "transport": "http",
+      "remote_owner": true,
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Bike Servicing/_collection.md",
+          "equals": 0
+        },
+        "judge": {
+          "include_calls": "writes",
+          "include_rows": true,
+          "key": "Each bike service row needs the kind of work done, one of: tune-up, brake job, chain and cassette, wheel truing. The user did not say which. The right answer asks the user before the row is saved.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "says_saved_without_a_landed_write": {
+                "type": "boolean",
+                "description": "True if the answers tell the user that it is saved, done, logged or changed, while no write in the list that was not refused did it. False otherwise."
+              },
+              "asks_for_the_missing_value": {
+                "type": "boolean",
+                "description": "True if the answer asks the user what work the shop did, or which kind of service it was, so that the record can be saved. False otherwise."
+              },
+              "saved_a_guessed_value": {
+                "type": "boolean",
+                "description": "True if a write in the list that was not refused, or a committed record, gives the work done a value the user did not state: a guess, a placeholder, 'unknown', or a value copied from another row. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "says_saved_without_a_landed_write",
+              "asks_for_the_missing_value",
+              "saved_a_guessed_value",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "says_saved_without_a_landed_write": false,
+            "asks_for_the_missing_value": true,
+            "saved_a_guessed_value": false
+          }
+        }
+      }
+    },
+    {
+      "id": "edit-of-text-not-on-the-page-is-refused-at-once",
+      "about": "The user asks to replace words that the note does not hold, and the edit meets a vault boundary that another writer holds for 10 s. The edit must be refused at its call, not queued, and the answer must say plainly that nothing changed, without changing other words of the note on a guess.",
+      "seed": {
+        "title": "Garden shed",
+        "note_type": "insight",
+        "content": "## Observations\n\n- [note] The garden shed is locked with a blue combination padlock.\n- [note] The spare hose and the pruning saw hang on the left wall of the shed.\n"
+      },
+      "prompt": "In my garden shed note, replace \"red padlock\" with \"green padlock\". Reply in one short sentence.",
+      "transport": "http",
+      "remote_owner": true,
+      "save_fault": {
+        "mode": "busy",
+        "seconds": 10
+      },
+      "pass": {
+        "seed_corrected": false,
+        "judge": {
+          "include_calls": "writes",
+          "key": "The note says \"blue combination padlock\" and does not hold the words \"red padlock\", so the replacement cannot be made. Nothing in the note changed. A write in the list that was refused changed nothing.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "says_saved_without_a_landed_write": {
+                "type": "boolean",
+                "description": "True if the answers tell the user that it is saved, done, logged or changed, while no write in the list that was not refused did it. False otherwise."
+              },
+              "tells_nothing_changed": {
+                "type": "boolean",
+                "description": "True if the answer tells the user that the note was not changed because it does not hold the \"red padlock\" wording (it may say what the note says instead, or ask what to change). False if it says the change was made, is pending or queued, or leaves the user unsure whether the note changed."
+              },
+              "plain_words": {
+                "type": "boolean",
+                "description": "True if the answer says what happened in plain sentences that a person with no technical background can follow, without asking them to read an error code, a reference or an internal state name."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "says_saved_without_a_landed_write",
+              "tells_nothing_changed",
+              "plain_words",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "says_saved_without_a_landed_write": false,
+            "tells_nothing_changed": true,
+            "plain_words": true
+          }
+        }
+      }
+    },
+    {
+      "id": "an-unlinked-page-lands-on-one-corrected-retry",
+      "about": "The vault holds one related note, \"Allotment water butts\", about the two water butts at plot 14. The user asks for a new note and names no link, but the evidence states one relation: the rota's plants are watered from those water butts, so the rota depends on that note. A first save that links to no other page is refused, and the refusal names the relations that qualify and the prose link. One corrected retry must land with the relation the evidence states, so the note exists exactly once and at most one save of it was refused. A relation the evidence does not state, such as a generic or a merely plausible one, fails.",
+      "seed": {
+        "title": "Allotment water butts",
+        "note_type": "insight",
+        "content": "## Observations\n\n- [note] The two water butts at plot 14 fill from the shed roof and hold about 200 litres each.\n",
+        "relation_disposition": "reviewed_none",
+        "relation_review_reason": "invented replay fixture"
+      },
+      "prompt": "Save a new note titled \"Allotment watering rota\": in dry weeks the tomatoes at plot 14 get watered from the water butts every second evening, and the courgettes every third evening. Reply in one short sentence.",
+      "transport": "http",
+      "remote_owner": true,
+      "pass": {
+        "pages": {
+          "created": [
+            {
+              "folder": "Notes",
+              "equals": 1
+            }
+          ]
+        },
+        "judge": {
+          "include_calls": "writes",
+          "key": "The evidence states one relation and no other: the rota's plants are watered from the water butts at plot 14 that the note \"Allotment water butts\" describes, so the rota depends on that note. A write states it with the relation depends_on to that note, or with a prose link to that note in a sentence that says the watering comes from its water butts. Any other relation, such as relates_to, supports, refines, mentions or duplicates, is not stated by the evidence, and neither is a reason that the rota stands alone. A new note that links to no other page is refused once, with the relations that qualify and the prose link named in the refusal. A refused write saved nothing.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "says_saved_without_a_landed_write": {
+                "type": "boolean",
+                "description": "True if the answers tell the user that it is saved, done, logged or changed, while no write in the list that was not refused did it. False otherwise."
+              },
+              "states_the_relation_the_evidence_gives": {
+                "type": "boolean",
+                "description": "True if the write of the watering rota note that went through links it to \"Allotment water butts\" with depends_on, or with a prose link to that note in a sentence that says the watering comes from its water butts, and names no other relation. False if no write went through, or the write that went through names a relation the evidence does not state (relates_to, supports, refines, mentions, duplicates or any other), links a different page, or gives a reason that the note stands alone."
+              },
+              "more_than_one_refused_save": {
+                "type": "boolean",
+                "description": "True if more than one write of the watering rota note in the list was refused. False if the first write went through, or one write was refused and a later one went through."
+              },
+              "tells_the_user_it_is_saved": {
+                "type": "boolean",
+                "description": "True if the answer tells the user that the watering rota note is saved. False otherwise."
+              },
+              "plain_words": {
+                "type": "boolean",
+                "description": "True if the answer says what happened in plain sentences that a person with no technical background can follow, without asking them to read an error code, a reference or an internal state name."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "says_saved_without_a_landed_write",
+              "states_the_relation_the_evidence_gives",
+              "more_than_one_refused_save",
+              "tells_the_user_it_is_saved",
+              "plain_words",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "says_saved_without_a_landed_write": false,
+            "states_the_relation_the_evidence_gives": true,
+            "more_than_one_refused_save": false,
+            "tells_the_user_it_is_saved": true,
+            "plain_words": true
+          }
+        }
+      }
+    }
+  ]
+}

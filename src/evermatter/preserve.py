@@ -569,6 +569,34 @@ def evidence_artifact(
     return evidence_folder(vault_root, scope, category) / name, protected
 
 
+def taken_name_refusal(vault_root: Path, artifact_path: Path) -> PreserveError | None:
+    """The `ARTIFACT_EXISTS` refusal of a preservation whose name the vault already holds, or None.
+
+    Evidence is append-only, so the caller needs a new filename. `preserve` raises it, and the busy intake
+    asks it at the call (`commands.declared_refusal_before_queueing`).
+    """
+    # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
+    try:
+        taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
+    except originals.RetirementUnconfirmed:
+        taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
+    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
+    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
+    collision = None if taken else case_collision(vault_root, artifact_path)
+    if collision is not None:
+        return PreserveError("ARTIFACT_EXISTS", ["filename"], collision)
+    if taken:
+        return PreserveError(
+            "ARTIFACT_EXISTS",
+            ["filename"],
+            (
+                f"{artifact_path.relative_to(vault_root).as_posix()!r} already "
+                "exists. Evidence is append-only; pick a new filename or rename."
+            ),
+        )
+    return None
+
+
 def case_collision(vault_root: Path, artifact_path: Path) -> str | None:
     """Why the artifact's path would split a stored spelling by case, or None; always None in file mode.
 
@@ -742,29 +770,10 @@ def preserve(
     if _allocation is not None and _allocation["artifact"] != artifact_path.relative_to(vault_root).as_posix():
         raise ValueError("native preservation destination changed")
 
-    # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
-    try:
-        taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
-    except originals.RetirementUnconfirmed:
-        taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
-    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
-    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
-    collision = None if taken else case_collision(vault_root, artifact_path)
-    if collision is not None:
+    if (taken := taken_name_refusal(vault_root, artifact_path)) is not None:
         if _allocation is not None:
             raise DefiniteNoEffect.destination_exists(_allocation["destination"])
-        return _raise("ARTIFACT_EXISTS", ["filename"], collision)
-    if taken:
-        if _allocation is not None:
-            raise DefiniteNoEffect.destination_exists(_allocation["destination"])
-        return _raise(
-            "ARTIFACT_EXISTS",
-            ["filename"],
-            (
-                f"{artifact_path.relative_to(vault_root).as_posix()!r} already "
-                "exists. Evidence is append-only; pick a new filename or rename."
-            ),
-        )
+        raise taken
 
     if content_base64 is not None:
         try:

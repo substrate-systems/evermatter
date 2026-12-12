@@ -1706,6 +1706,67 @@ def test_an_early_compact_refusal_still_lets_a_malformed_date_win(tmp_path: Path
     assert str(bad_tag.value).startswith("INVALID_SEMANTIC_TAG")
 
 
+@pytest.mark.parametrize("invalid", [
+    {"tags": ["bad tag!"]},
+    {"category": "9 lives"},
+    {"relations": [{"kind": "supports"}]},
+    {"as_of": "2026-07-02", "until": "2026-07-01"},
+], ids=["tag", "category", "relation", "date-order"])
+def test_an_add_with_an_invalid_canonical_argument_gets_the_commit_refusal_from_the_call_alone(
+    tmp_path: Path, invalid: dict,
+) -> None:
+    """Defect: the busy intake found no refusal in these arguments, queued the add, and the replay refused it."""
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+    arguments = {"operation": "add", "category": "rule", "content": "A rule", **invalid}
+
+    with pytest.raises(observe_memory.ObserveMemoryError) as from_the_page_path:
+        observe_memory.observe_memory(tmp_path, path=PAGE, **arguments)
+    from_the_call = observe_memory.argument_refusal(arguments)
+
+    assert from_the_call is not None
+    assert str(from_the_call.leaf_error()) == str(from_the_page_path.value.leaf_error())
+    assert page.read_bytes() == before
+
+
+@pytest.mark.parametrize("stated", [
+    {"kind": "claim"},
+    {"kind": "claim", "verdict": "not-a-verdict"},
+], ids=["kind", "unknown-verdict"])
+@pytest.mark.parametrize("invalid", [
+    {"tags": ["bad tag!"]},
+    {"relations": [{"kind": "supports"}]},
+    {"as_of": "2026-07-02", "until": "2026-07-01"},
+], ids=["tag", "relation", "date-order"])
+def test_a_stated_kind_or_verdict_no_longer_lets_an_argument_the_commit_refuses_queue(
+    tmp_path: Path, stated: dict, invalid: dict,
+) -> None:
+    """Defect: a call that stated a kind or a verdict skipped the argument checks, so a bad tag, relation or date
+    order queued behind a busy boundary and failed at its replay. The commit refuses each one whatever the kind."""
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+    arguments = {"operation": "add", "category": "rule", "content": "A rule", **stated, **invalid}
+
+    with pytest.raises(observe_memory.ObserveMemoryError):
+        observe_memory.observe_memory(tmp_path, path=PAGE, **arguments)
+
+    assert observe_memory.argument_refusal(arguments, include_compact=False) is not None
+    assert page.read_bytes() == before
+
+
+def test_an_add_that_states_a_kind_a_verdict_and_dates_passes_the_call_and_lands(tmp_path: Path) -> None:
+    """Guard: the call refuses only what the commit refuses, so a valid rich add is never refused before it runs."""
+    page = _write_page(tmp_path)
+    arguments = {"operation": "add", "kind": "claim", "category": "rule", "content": "The window holds in July",
+                 "verdict": "confirmed", "tags": ["release"], "context": "desktop",
+                 "as_of": "2026-07-01", "until": "2026-07-31"}
+
+    assert observe_memory.argument_refusal(arguments, include_compact=False) is None
+    observe_memory.observe_memory(tmp_path, path=PAGE, **arguments)
+
+    assert "The window holds in July" in page.read_text(encoding="utf-8")
+
+
 def test_observe_accepts_legacy_vault_reference_inside_governed_kb(
     tmp_path: Path,
 ) -> None:

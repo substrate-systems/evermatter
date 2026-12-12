@@ -93,6 +93,7 @@ from . import edit_operations as edit_operations_module
 from . import entity_candidates as entity_candidates_module
 from . import entity_types as entity_types_module
 from . import envelope as envelope_module
+from . import episode_capture as episode_capture_module
 from . import episode_materials as episode_materials_module
 from . import episode_memory as episode_memory_module
 from . import episode_nudge as episode_nudge_module
@@ -5840,6 +5841,60 @@ def _note_committed_artifact_targets(result: object) -> None:
     call_ledger.note_committed_targets(paths)
 
 
+class _EvidenceText(NamedTuple):
+    """A text preservation's request as its commit stores it: the kept text, its checks passed."""
+
+    content: Any
+    description: str | None
+    warnings: list[str]
+    raw_protection: bool
+    sensitivity: list[str] | None
+    digest: str
+
+
+def _evidence_text(
+    vault_root: Path, *, scope: str, category: str, filename: str, content: Any, description: str | None,
+    raw_protection: bool, sensitivity: Sequence[str] | None,
+) -> _EvidenceText:
+    """The checks a text preservation passes before it looks for its bytes, and what it then stores.
+
+    `op_preserve` runs them first, and the busy intake's taken-name check runs the same ones
+    (`_taken_evidence_name_refusal`), so it refuses a name only where the commit reaches the name.
+    """
+    preserve_module = _preserve_module()
+    from .cli_ops import OpError
+
+    checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
+    # Before the duplicate lookup hashes it: the kept text never holds a card number or a labelled credential.
+    kept_content, description, _text, redaction_warnings = preserve_module.redact_capture_text(
+        content=content, description=description,
+    )
+    content = content if kept_content is None else kept_content
+    # Validated, never normalised: a separator in `scope` used to be deleted and
+    # the artifact written somewhere else, which forks one case across two trees.
+    for field, value in (("scope", scope), ("category", category)):
+        reason = preserve_module.destination_segment_refusal(value, field=field)
+        if reason is not None:
+            raise OpError(
+                "INVALID_PRESERVE",
+                reason,
+                "Supply the segment as one path segment and nest with `category`.",
+                details={
+                    "field": field,
+                    "reason": reason,
+                    "accepted_form": preserve_module.DESTINATION_ACCEPTED_FORM,
+                },
+            )
+    try:
+        raw_protection = preserve_module.validate_raw_capture(
+            filename, destination=str(Path(scope) / category), raw_protection=raw_protection,
+        )
+    except preserve_module.PreserveError as e:
+        raise ValueError(_leaf_error_message(e)) from e
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest() if isinstance(content, str) else ""
+    return _EvidenceText(content, description, redaction_warnings, raw_protection, checked_sensitivity, digest)
+
+
 def op_preserve(
     vault_root: Path,
     scope: str,
@@ -5883,42 +5938,18 @@ def op_preserve(
         exists — Evidence is append-only, pick a new filename).
     """
     preserve_module = _preserve_module()
-    from .cli_ops import OpError
-
-    sensitivity = _checked_sensitivity(vault_root, sensitivity)
-    # Before the duplicate lookup hashes it: the kept text never holds a card number or a labelled credential.
-    kept_content, description, _text, redaction_warnings = preserve_module.redact_capture_text(
-        content=content, description=description,
+    text = _evidence_text(
+        vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
+        raw_protection=raw_protection, sensitivity=sensitivity,
     )
-    content = content if kept_content is None else kept_content
-    # Validated, never normalised: a separator in `scope` used to be deleted and
-    # the artifact written somewhere else, which forks one case across two trees.
-    for field, value in (("scope", scope), ("category", category)):
-        reason = preserve_module.destination_segment_refusal(value, field=field)
-        if reason is not None:
-            raise OpError(
-                "INVALID_PRESERVE",
-                reason,
-                "Supply the segment as one path segment and nest with `category`.",
-                details={
-                    "field": field,
-                    "reason": reason,
-                    "accepted_form": preserve_module.DESTINATION_ACCEPTED_FORM,
-                },
-            )
-    try:
-        raw_protection = preserve_module.validate_raw_capture(
-            filename, destination=str(Path(scope) / category), raw_protection=raw_protection,
-        )
-    except preserve_module.PreserveError as e:
-        raise ValueError(_leaf_error_message(e)) from e
+    content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
+    digest, redaction_warnings = text.digest, text.warnings
     # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
     # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
     # already there, with the requested family added to its page, beats adding a second copy that no later
     # reader can tell apart.
     from . import evidence_reuse
 
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest() if isinstance(content, str) else ""
     held = evidence_reuse.reuse(
         vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
         filename=filename, description=description, sensitivity=sensitivity,
@@ -10610,13 +10641,13 @@ def op_episode_memory(
         action: `record` and `input` write; `material`, `inspect`, `candidates`, `coverage` read.
         episode: The `ep-` key a record returned; omit on a conversation's
             first record, required otherwise.
-        subject: One line, max 120 characters.
-        summary: One line, max 180.
-        worked_on: Max 5 items, 200 characters each.
-        decided: Max 5 items, 200 characters each.
-        open: Max 5 items, 200 characters each. One of the three lists is required.
-        said: Max 3 facts the person stated, 300 characters.
-        about: Max 3 `evermatter://` refs.
+        subject: One line, max <MAX_SUBJECT_CHARS> characters.
+        summary: One short line.
+        worked_on: One short item per line.
+        decided: One short item per line, max <MAX_DECIDED> items.
+        open: One short item per line. One of the three lists is required.
+        said: Facts the person stated, one per line.
+        about: Max <MAX_ABOUT> `evermatter://` refs.
         sensitivity: `record` only: sensitivity classes you judge the recap to carry. A later revision keeps them.
         candidate: Your stable key for one change.
         proposal: For `prepare`; alternatives are up to 8 inspected pages
@@ -10636,8 +10667,9 @@ def op_episode_memory(
         max_leaves: For `resume`: 1 to 16.
         postcommit: For `resume`: true attests review instead of executing.
 
-    Newlines, credential-shaped text and over-cap items are refused; nothing is
-    written.
+    A line break or tab inside a line becomes a space. The summary and the
+    recap together fit <MAX_BODY_KIB> KiB. Credential-shaped text and a recap
+    past a bound are refused; nothing is written.
     """
     recap = {
         "subject": subject,
@@ -10751,6 +10783,16 @@ def op_episode_memory(
             postcommit=bool(postcommit),
         )
     return _carrying_batch_advisories(vault_root, resumed)
+
+
+# The recap bounds live in `episode_capture`; the tool text reads them so it never states another bound.
+op_episode_memory.__doc__ = (
+    (op_episode_memory.__doc__ or "")
+    .replace("<MAX_SUBJECT_CHARS>", str(episode_capture_module.MAX_SUBJECT_CHARS))
+    .replace("<MAX_DECIDED>", str(episode_capture_module.MAX_DECIDED))
+    .replace("<MAX_ABOUT>", str(episode_capture_module.MAX_ABOUT))
+    .replace("<MAX_BODY_KIB>", str(episode_capture_module.MAX_BODY_BYTES // 1024))
+)
 
 
 def op_approve_procedure(
@@ -17396,6 +17438,158 @@ def _added_relation_refusal(
     return None
 
 
+def _live_note_type(vault_root: Path, value: Any, status: Any) -> bool:
+    """Whether a page of note type `value` at `status`, or at the type's write default, is a live note, not an entity.
+
+    The relation barrier judges only a live page, and an edge between two entities takes other words.
+    """
+    from . import relation_endpoints
+
+    definition = note_types.Basis(vault_root).resolve(value).note_type
+    if definition is None or definition.role == relation_endpoints.ENTITY_ROLE:
+        return False
+    written = status or (definition.statuses[0] if definition.statuses else None)
+    return lifecycle_statuses_module.Basis(vault_root).classify(written).lifecycle_class == "live"
+
+
+def _listed_relation_lines(text: Any) -> list[tuple[str, str]] | None:
+    """The (relation, target) bullets of the `## Relations` section of `text`; None when it authors a relation line
+    elsewhere, which the commit may count too."""
+    from . import markdown_relations
+
+    scanned = markdown_relations.scan_markdown_relations(str(text or ""), include_legacy=True)
+    if not all(candidate.canonical for candidate in scanned.candidates):
+        return None
+    return [
+        (candidate.kind, candidate.target)
+        for candidate in scanned.candidates
+        if candidate.raw_kind is not None and candidate.target
+    ]
+
+
+def _note_relation_lines(arguments: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The relation lines of a `remember` save's `## Relations` section, read from the call alone; [] when the body
+    authors a relation line elsewhere, which the commit may count too."""
+    return _listed_relation_lines(arguments.get("content")) or []
+
+
+def _note_generic_lines(
+    vault_root: Path, arguments: Mapping[str, Any], lines: list[tuple[str, str]],
+) -> Exception | None:
+    """The refusal that a `remember` save gets at its commit for the generic relations among its `lines`.
+
+    Decided only for a note whose commit judges each of those bullets as new: a type that is not an entity, saved
+    live, and a body with no relation line elsewhere, so the count is the commit's.
+    """
+    arguments = _arguments_with_defaults(op_remember, arguments)
+    try:
+        if not _live_note_type(vault_root, arguments.get("note_type"), arguments.get("status")):
+            return None
+        registry = relation_registry_module.load_admitted(vault_root) or relation_registry_module.core_registry()
+    except Exception:  # noqa: BLE001 - a type or registry that cannot be read is the commit's to judge
+        return None
+    refusal = relation_barrier_module.generic_lines_refusal(registry, lines, writer=note_module.WRITER)
+    if refusal is None:
+        return None
+    error = note_module.semantic_note_error(semantic_writes_module.barrier_error(refusal))
+    refused = ValueError(_leaf_error_message(error))
+    refused.__cause__ = error
+    return refused
+
+
+def _observation_relation_lines(arguments: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The `relations` of an `observe_memory` save that writes a new unit with a governed `kind`, which typed
+    relations need first, read from the call alone; [] for any other save."""
+    # `add` and `insert` are the operations of the leaf's `ObserveOperation` enum that write a new unit.
+    new_unit = (arguments.get("operation") or "add") in {"add", "insert"}  # nosemgrep: ep-word-membership -- enum.
+    if not new_unit or arguments.get("unit_ref") or not arguments.get("kind"):
+        return []
+    relations = arguments.get("relations")
+    # The unit's text must author no relation line of its own, so the `relations` it names are all the commit counts.
+    if not isinstance(relations, list) or _listed_relation_lines(arguments.get("content")) != []:
+        return []
+    return [
+        (str(item.get("kind") or ""), str(item.get("target") or ""))
+        for item in relations
+        if isinstance(item, Mapping)
+    ]
+
+
+def _observation_generic_lines(
+    vault_root: Path, arguments: Mapping[str, Any], lines: list[tuple[str, str]],
+) -> Exception | None:
+    """The refusal that an `observe_memory` add gets at its commit for a generic relation among its `lines`.
+
+    Decided only on a page that the call names by its file path (`_edited_source_refusal` says why), that is live
+    and is not an entity.
+    """
+    path = str(arguments.get("path") or "").strip()
+    try:
+        if not page_names_module.names_file(vault_root, path):
+            return None
+        rel_path = page_names_module.resolve_reference(vault_root, path)
+        source, _guard = vault.read_guarded_text(vault_root, vault_root / rel_path)
+        page = semantic_contract_module.build_page_state(vault_root, rel_path, source)
+        if page.status_class != "live" or not _live_note_type(vault_root, page.page_type, page.frontmatter.get("status")):
+            return None
+        registry = relation_registry_module.load_for_page(vault_root, rel_path, page.frontmatter)
+    except Exception:  # noqa: BLE001 - a page that cannot be named or read is the commit's to judge
+        return None
+    refusal = relation_barrier_module.generic_lines_refusal(registry, lines)
+    if refusal is None:
+        return None
+    semantic = semantic_writes_module.barrier_error(refusal)
+    error = observe_memory_module.ObserveMemoryError(semantic.code, semantic.reason)
+    error.__cause__ = semantic
+    refused = error.leaf_error()
+    refused.__cause__ = error
+    return refused
+
+
+#: For each command whose save can name a generic relation in its own lines (`_generic_line_refusal`): the lines,
+#: read from the call alone, and the check that reads the vault for them.
+_GENERIC_LINES = MappingProxyType({
+    "remember": (_note_relation_lines, _note_generic_lines),  # nosemgrep: ep-word-dict -- a registered command name.
+    "observe_memory": (  # nosemgrep: ep-word-dict -- a registered command name.
+        _observation_relation_lines, _observation_generic_lines,
+    ),
+})
+
+
+def _generic_line_refusal(
+    command: Command, vault_root: Path, arguments: Mapping[str, Any], budget: Any,
+) -> Exception | None:
+    """The refusal that a save's commit gives the generic relation its own relation lines name, or None.
+
+    The commit refuses a generic relation whatever its target, so the call's lines and the registry decide it,
+    with no corpus or link resolver read (`relation_barrier.generic_lines_refusal`). The page's status and type and
+    the registries can change before the save replays, so this holds the same guard as `_added_relation_refusal`:
+    the queue is marked first, and the refusal stands only while no save that may set a frontmatter field or
+    change a declaration was open at the mark, has been accepted since, or is in flight.
+    """
+    from . import save_answer, write_intake
+
+    if command.name not in _GENERIC_LINES:
+        return None
+    lines_of, check = _GENERIC_LINES[command.name]
+    # A save that names no relation line, the usual one, costs no read of the queue or the vault.
+    lines = lines_of(arguments)
+    if not lines or _frontmatter_save_in_flight(save_answer):
+        return None
+    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
+    if marker is None:
+        return None
+    try:
+        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+            refusal = check(vault_root, arguments, lines)
+    except request_budget_module.ReadBudgetExhausted:
+        return None
+    if refusal is None or budget.remaining() <= 0 or _frontmatter_save_in_flight(save_answer):
+        return None
+    changed = write_intake.declaration_changed_since(vault_root, marker, seconds=budget.remaining())
+    return refusal if changed is False else None
+
+
 def _frontmatter_save_in_flight(save_answer: Any) -> bool:
     """Whether a save in flight in this process may set a frontmatter field of any page."""
     return any(entry.declares for entry in save_answer.others_in_flight())
@@ -17503,6 +17697,99 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
 })
 
 
+def _taken_evidence_name_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """The `ARTIFACT_EXISTS` refusal that a text preservation's commit gives a name the vault holds, or None.
+
+    The commit first reuses an Evidence page that holds the same text, so a name counts only where no page that
+    the caller can read holds that text. Any open or newly accepted save can store the text or free the name,
+    so it leaves the check to the replay (`write_intake.declaration_mark` with `guard_sensitive`), as a save in
+    flight in this process does.
+    """
+    from . import evidence_reuse, save_answer, write_intake
+
+    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=True)
+    if marker is None or save_answer.others_in_flight():
+        return None
+    preserve_module = _preserve_module()
+    arguments = _arguments_with_defaults(op_preserve_evidence, arguments)
+    scope, category, filename = arguments["scope"], arguments["category"], arguments["filename"]
+    try:
+        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+            text = _evidence_text(
+                vault_root, scope=scope, category=category, filename=filename, content=arguments["content"],
+                description=arguments["description"], raw_protection=arguments["raw_protection"],
+                sensitivity=arguments["sensitivity"],
+            )
+            if not isinstance(text.content, str):
+                return None
+            artifact_path, _protected = preserve_module.evidence_artifact(
+                vault_root, scope=scope, category=category, filename=filename, raw_protection=text.raw_protection,
+            )
+            preserve_module.admit_destination(vault_root, artifact_path)
+            refusal = preserve_module.taken_name_refusal(vault_root, artifact_path)
+            if refusal is None or evidence_reuse.holds(
+                vault_root, scope=scope, category=category, sha256=text.digest, protected=text.raw_protection,
+            ) is not False:
+                return None
+    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+        return None
+    if budget.remaining() <= 0 or save_answer.others_in_flight():
+        return None
+    changed = write_intake.declaration_changed_since(
+        vault_root, marker, seconds=budget.remaining(), guard_sensitive=True,
+    )
+    return ValueError(_leaf_error_message(refusal)) if changed is False else None
+
+
+def _edited_source_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], leaf_refusal: Callable[[Any], Exception],
+) -> Exception | None:
+    """The refusal that an edit of a page under Sources/ or Evidence/ gets from its commit, or None.
+
+    No save makes such a page editable, so this needs no guard. It reads only a page that the call names by
+    the path of a file it holds (`page_names.names_file`): an id or a title can name another page once an
+    earlier save lands, and a memory ref can need a scan of the vault to resolve. `leaf_refusal` turns the
+    shared refusal into the command's own.
+    """
+    path = str(arguments.get("path") or "").strip()
+    try:
+        if not page_names_module.names_file(vault_root, path):
+            return None
+        refusal = edit_module.append_only_refusal(vault_root, page_names_module.resolve_reference(vault_root, path))
+    except Exception:  # noqa: BLE001 - a page that cannot be named or read is the commit's to judge
+        return None
+    return None if refusal is None else leaf_refusal(refusal)
+
+
+def _edit_memory_source_refusal(vault_root: Path, arguments: Mapping[str, Any], _budget: Any) -> Exception | None:
+    try:
+        leaf = edit_operations_module.normalize_edit_arguments(dict(arguments))
+    except Exception:  # noqa: BLE001 - the commit refuses an edit it cannot read
+        return None
+    # A row's take and a frontmatter field are edited by their own leaves, which word this refusal their own way.
+    if leaf.get("row_key") is not None or leaf.get("field") is not None:
+        return None
+    return _edited_source_refusal(vault_root, arguments, lambda error: ValueError(_leaf_error_message(error)))
+
+
+def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], _budget: Any) -> Exception | None:
+    # A unit reference can move the observation to the page that holds the unit, which an earlier save can change.
+    if arguments.get("unit_ref"):
+        return None
+    return _edited_source_refusal(
+        vault_root, arguments, lambda error: observe_memory_module.page_refusal(error).leaf_error(),
+    )
+
+
+#: The busy check of each command whose commit refuses its target page or file for what the vault already
+#: holds: each answers the refusal its own commit gives, and decides for itself whether an open save can change it.
+_TARGET_REFUSALS = MappingProxyType({
+    "preserve_evidence": _taken_evidence_name_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "edit_memory": _edit_memory_source_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "observe_memory": _observation_source_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+})
+
+
 #: The preview that runs the relation barrier for each command whose save can add a generic relation or a plain
 #: link (`_added_relation_refusal`). A queued or in-flight save that sets a frontmatter field leaves the save to its replay.
 _RELATION_PREVIEWS = MappingProxyType({
@@ -17518,14 +17805,21 @@ def declared_refusal_before_queueing(
 
     `refusal_before_queueing` decides from the arguments alone. This one reads the vault, so the intake runs it only for a save
     that is about to queue. Every read shares one budget, and an answer after it queues the save. It checks
-    what a collection or the note types declare (`_declared_value_refusal`), then the generic relation or plain
-    link that a `remember` or an `edit_memory` save adds (`_added_relation_refusal`).
+    the target that the commit refuses first (`_TARGET_REFUSALS`), then what a collection or the note types
+    declare (`_declared_value_refusal`), then the generic relation that a `remember` or an `observe_memory` save
+    names in its own lines (`_generic_line_refusal`), then the generic relation or plain link that a `remember` or
+    an `edit_memory` save adds (`_added_relation_refusal`).
     """
     from . import request_budget
 
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
+    target = _TARGET_REFUSALS.get(command.name)
+    if target is not None and (refusal := target(vault_root, leaf_arguments, budget)) is not None:
+        return refusal
     if (refusal := _declared_value_refusal(command, leaf_arguments, vault_root, budget)) is not None:
+        return refusal
+    if (refusal := _generic_line_refusal(command, vault_root, leaf_arguments, budget)) is not None:
         return refusal
     if (preview := _RELATION_PREVIEWS.get(command.name)) is None:
         return None

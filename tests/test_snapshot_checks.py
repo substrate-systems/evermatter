@@ -93,6 +93,29 @@ def test_an_unknown_field_beside_a_save_in_flight_is_refused_at_once_and_kept(
     assert titles(root, CID) == ["Canonical"]
 
 
+def test_a_missing_required_field_beside_a_save_in_flight_gets_the_commit_refusal_at_once(
+        service, monkeypatch):
+    """The busy check and the commit build the refusal from one declaration, so both say what to ask for."""
+    root = service.root
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            with pytest.raises(OpError) as busy:
+                _busy_save(root, "record_memory", action="append", collection=CID,
+                           item={"count": 3}, why="count it")
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+    with pytest.raises(OpError) as committed:
+        _busy_save(root, "record_memory", action="append", collection=CID, item={"count": 4}, why="count again")
+
+    assert busy.value.kept is not None
+    assert (busy.value.code, busy.value.message, busy.value.remediation) == (
+        committed.value.code, committed.value.message, committed.value.remediation)
+    assert busy.value.message == "required field is missing: title (type string)"
+
+
 def test_a_save_in_flight_that_adds_the_field_lets_a_save_that_uses_it_queue(
         service, monkeypatch):
     """The add in flight declares the field before the later save replays, so refusing the later
