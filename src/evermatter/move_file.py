@@ -1157,6 +1157,7 @@ def _move_file_local(
     paired_binary: tuple[str, str] | None = None
     # A digest-addressed original moves by repointing its companion; no bytes are renamed or fetched.
     addressed_binary = False
+    paired_page = None
     paired_parts: tuple[str, str] | None = None
     # A raw-marked page's part pages that the store holds, with their hashes.
     stored_parts: dict[str, str] = {}
@@ -1223,6 +1224,14 @@ def _move_file_local(
         addressed_binary = originals.digest_addressed(vault_root, paired_binary[0]) is not None and not (
             store_writer is not None and store_targets.holds(vault_root, paired_binary[0])
         )
+        if store_writer is not None and not addressed_binary:
+            # A protected Markdown original is itself a stored page. A disk rename leaves its store key behind.
+            store_targets.refuse_kind_change("move_file", *paired_binary)
+            if store_ownership.is_markdown(paired_binary[0]):
+                try:
+                    paired_page = store_read.owned_meta(vault_root, paired_binary[0])
+                except FileNotFoundError as error:
+                    raise MoveFileError("NOT_FOUND", f"original not found: {paired_binary[0]}") from error
         # A shared original keeps no file at its path: renamed to a suffix-less name its companion
         # would read as a note and the census could no longer name it to a restricted caller.
         if addressed_binary and not originals.may_share_bytes(paired_binary[1]):
@@ -2109,17 +2118,21 @@ def _move_file_local(
                 catalog_target = prepared_catalog(lifecycle_writes)
                 entries: list[binaries.Entry] = []
                 # A digest-addressed original has no store record: the page move carries its repointed binding.
-                if paired_binary is not None and not addressed_binary:
+                if paired_binary is not None and not addressed_binary and paired_page is None:
                     entries.append(binaries.Entry(*paired_binary))
                     _materialize_originals(vault_root, originals_context, paired_binary[0])
                 if paired_parts is not None and not stored_parts:
                     entries.append(binaries.Entry(*paired_parts, folder=True))
                 with store_read.snapshot(vault_root) as view:
                     relocation = binaries.plan(view, entries)
-                part_moves = {
+                companion_moves = {
                     part: f"{paired_parts[1]}{part[len(paired_parts[0]):]}"
                     for part in stored_parts
                 } if paired_parts is not None else {}
+                hashes = dict(stored_parts)
+                if paired_page is not None:
+                    companion_moves[paired_page.path] = paired_binary[1]
+                    hashes[paired_page.path] = paired_page.sha256
                 moved = store_batch.Lifecycle(
                     moves=(
                         PageMove(
@@ -2127,7 +2140,7 @@ def _move_file_local(
                             new_rel,
                             body=None if moved_source == source else moved_source.encode("utf-8"),
                         ),
-                        *(PageMove(part, moved_to) for part, moved_to in part_moves.items()),
+                        *(PageMove(part, moved_to) for part, moved_to in companion_moves.items()),
                     ),
                     expect={
                         old_rel: Expect(
@@ -2135,8 +2148,8 @@ def _move_file_local(
                             linked_from=None if stored_check is None else stored_check.bound,
                         ),
                         new_rel: Expect(absent=True),
-                        **{part: Expect(sha256=digest) for part, digest in stored_parts.items()},
-                        **{moved_to: Expect(absent=True) for moved_to in part_moves.values()},
+                        **{part: Expect(sha256=digest) for part, digest in hashes.items()},
+                        **{moved_to: Expect(absent=True) for moved_to in companion_moves.values()},
                         **relocation.expect(),
                     },
                 )
@@ -2148,8 +2161,8 @@ def _move_file_local(
                         relocation,
                         [*lifecycle_writes, *writes, *extra_writes, *log_plan.writes],
                         moved,
-                        sources={old_rel, *stored_parts, *relocation.recorded},
-                        destinations={new_rel, *part_moves.values(), *(e.dst for e in entries)},
+                        sources={old_rel, *companion_moves, *relocation.recorded},
+                        destinations={new_rel, *companion_moves.values(), *(e.dst for e in entries)},
                         required_guards=required_guards,
                         validate_prepared_bindings=_validate_prepared_bindings,
                     )

@@ -1147,8 +1147,7 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served, writer):  
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
 def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(served, writer):  # noqa: F811
-    """Defect: each move opened `Stored Only/Trip/` beside the rest of `stored only/Trip/`, which the case check
-    refused as a new split, so only a subfolder's last file moved and the merge never finished."""
+    """The case check refused each move that opened a subfolder inside an existing split."""
     from evermatter import path_variants
 
     _store_pages(served, "Knowledge Base/Notes/Stored Only", ["Gamma", "Delta"])
@@ -1170,6 +1169,50 @@ def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(se
     rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ? ORDER BY path", "Knowledge Base/Notes/%/Trip/%")
     assert rows == [(rel.replace("stored only", "Stored Only"),) for rel in trip]
     assert path_variants.preview(served)["split_count"] == 0
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+@pytest.mark.parametrize("already_moved", [False, True], ids=["pair", "original-left-behind"])
+def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(served, writer, already_moved):  # noqa: F811
+    """A merge repointed the companion but left the original under its old store key."""
+    from evermatter import memory_refs, path_variants
+    from evermatter.governance import raw_protection
+    from evermatter.vault_store import importer, projector
+
+    folder = "Knowledge Base/Evidence/Garden"
+    old = f"Knowledge Base/Evidence/garden/{raw_protection.PREFIX}rain.md"
+    new = old.replace("garden/", "Garden/")
+    original = b"# Field log\n\nRain overnight.\n"
+    page = raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Field log\n",
+        artifact_path=old,
+        digest=hashlib.sha256(original).hexdigest(),
+    )
+    puts = [write.PagePut(old, original)]
+    if not already_moved:
+        puts.append(write.PagePut(old + ".md", page.encode()))
+    write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "an earlier capture", puts=tuple(puts)))
+    assert projector.drain(served, writer) == {}
+    (served / folder).mkdir()
+    paths = [f"{folder}/{stem}.md" for stem in ("Gamma", "Delta", "Epsilon")]
+    for path in paths:
+        (served / path).write_text(GAMMA_TEXT)
+    importer.Importer(served, run=lambda work: work(writer)).import_paths(paths)
+    if already_moved:
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "the page moved alone",
+            puts=(write.PagePut(new + ".md", page.replace(old, new).encode()),),
+        ))
+    preview = path_variants.preview(served)
+    assert preview["move_count"] == 1
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the stored pair")
+    assert result["skipped"] == []
+    assert read.owned_bytes(served, new) == original
+    assert projector.drain(served, writer) == {}
+    assert not (served / old).exists()
+    assert (served / new).read_bytes() == original
+    assert raw_protection.binding(served, new)[1] == new + ".md"
+    assert path_variants.preview(served)["move_count"] == 0
 
 
 def _store_pages(root, folder, stems):
