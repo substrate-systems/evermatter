@@ -355,6 +355,7 @@ def test_resolved_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
         "resource_profile_source": "default",
         "mode": "quiet",
         "preload_models": False,
+        "preload_reranker": False,
         "preload_cpu_caches": False,
         "retain_cpu_caches": False,
         "defer_expensive_indexes": True,

@@ -32,6 +32,9 @@ _LEGACY_WORKER_BOOTSTRAP = Path(__file__).with_name("_legacy_worker_bootstrap.py
 # loads the machine, so a limit sized for an idle machine fails a sound upgrade. Admission runs two
 # probes under the supervisor lock, so a hung release holds it for twice this; keep it bounded.
 COLD_RELEASE_PROBE_SECONDS = 60.0
+#: glibc's heap-arena cap for every child this manager owns (`_owned_child_environment`).
+MALLOC_ARENA_ENV = "MALLOC_ARENA_MAX"
+MALLOC_ARENA_DEFAULT = "2"
 
 
 class TargetProbeTimeout(TimeoutError):
@@ -2142,6 +2145,10 @@ class WorkerRuntime:
                 inherited = {**(os.environ if inherited is None else inherited), **overlay}
             environment = cuda_containment.hide_from_worker(os.environ if inherited is None else inherited)
             environment.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
+        # glibc gives each busy thread its own heap arena, up to 8 per core, and rarely returns
+        # their free space; a worker with dozens of threads holds gigabytes that way. Two arenas
+        # bound that. A value the deployment sets wins; other C libraries ignore the variable.
+        environment.setdefault(MALLOC_ARENA_ENV, MALLOC_ARENA_DEFAULT)
         from .server_runtime import STORE_MIGRATION_OWNER_ENV
 
         if self.store_migration_owner:

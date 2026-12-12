@@ -855,7 +855,10 @@ def warm_all(vault_root: Path) -> dict[str, float]:
             if _preload("model_activation", embeddings.get_activation_model, lambda m: m.encode(["warm"])):
                 log.info("activation encoder ready")
 
-        if embeddings.ranking_enabled():
+        if embeddings.ranking_enabled() and not mode.preload_reranker(mode_name):
+            log.info("reranker %s loads on first use (EVERMATTER_PRELOAD_RERANKER)", embeddings.RERANKER_NAME)
+            readiness.mark_ready("reranker")
+        elif embeddings.ranking_enabled():
             log.info("preloading reranker %s", embeddings.RERANKER_NAME)
             if _preload(
                 "model_reranker", embeddings.get_reranker, lambda m: m.predict([("warm", "warm")])

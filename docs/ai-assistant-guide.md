@@ -553,7 +553,7 @@ Resource mode is separate from search knobs:
 | --- | --- |
 | `quiet` | Low-resource CPU mode; avoid warm-up and release models when idle |
 | `normal` | CPU-first default; keyword/BM25 recall is ready first |
-| `performance` | Explicit opt-in for GPU-capable steady-state work; models preload at startup and stay resident, so no request pays a model load |
+| `performance` | Explicit opt-in for GPU-capable steady-state work; models preload at startup and stay resident, so no request pays a model load; off macOS the reranker loads on its first rerank unless `EVERMATTER_PRELOAD_RERANKER=1` |
 
 Do not interpret a slow diagnostic search with rerank enabled as "Evermatter is
 slow" without checking timings, resource mode, cache state, and whether a model

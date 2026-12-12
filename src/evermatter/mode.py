@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -68,6 +69,7 @@ _QUIET_ALIAS_ENV = "EVERMATTER_QUIET_MODE"
 _CONFIG_PATH_ENV = "EVERMATTER_CONFIG_PATH"
 _RELEASE_ENV = "EVERMATTER_RELEASE_GPU_WHEN_IDLE"
 _PRELOAD_ENV = "EVERMATTER_PRELOAD_MODELS"
+_PRELOAD_RERANKER_ENV = "EVERMATTER_PRELOAD_RERANKER"
 _WATCHER_MAX_EMBED_FILES_ENV = "EVERMATTER_WATCHER_MAX_EMBED_FILES"
 
 
@@ -211,6 +213,22 @@ def preload_models(mode_name: str | None = None) -> bool:
     return (mode_name or resolve_mode()) == "performance"
 
 
+def preload_reranker(mode_name: str | None = None) -> bool:
+    """Whether model preload also loads the cross-encoder reranker.
+
+    Off macOS the reranker runs on torch, and loading it imports torch and its CUDA libraries
+    into the serving worker, about 1.6 GB, for a stage that runs only when a caller asks for it.
+    So preload leaves it to its first use unless `EVERMATTER_PRELOAD_RERANKER` asks for it. On
+    macOS it keeps today's preload: there auto-rerank runs on the Metal GPU.
+    """
+    if not preload_models(mode_name):
+        return False
+    override = os.environ.get(_PRELOAD_RERANKER_ENV)
+    if override is not None and override.strip() != "":
+        return _truthy(override)
+    return sys.platform == "darwin"
+
+
 def preload_cpu_caches() -> bool:
     """Whether startup warm-up may materialize O(vault) CPU caches."""
     return not service_profile_enabled() and resolve_mode() == "performance"
@@ -296,12 +314,13 @@ def reap_models_when_idle() -> bool:
     """Whether the idle reaper may unload the MODEL singletons, as opposed to caches.
 
     Preload and idle-unload are contradictory promises about the same object.
-    Preload says no user request ever pays a model load; the reaper hands exactly
+    Preload says no user request pays the load of a model it preloaded; the reaper hands exactly
     that load to whichever request arrives after the idle window closes. That is
     how a process with `preload_models: true` still reports `module_loaded: false`
     and still logs cold loads long after boot — the preload ran, and was undone.
 
-    So preload pins the models it loaded. Caches keep reaping either way: they are
+    So preload pins the models it loaded, and every model slot while it is on: a reranker that
+    preload left to its first use (`preload_reranker`) stays resident after that use. Caches keep reaping either way: they are
     cheap to rebuild and nothing promised to hold them. An EXPLICIT
     `EVERMATTER_RELEASE_GPU_WHEN_IDLE` stays authoritative in both directions — an
     operator who asked for the VRAM back gets it, and pays the reload.
@@ -336,6 +355,7 @@ def resolved() -> dict:
         "resource_profile_source": "environment" if os.environ.get(cloud_cell.RESOURCE_POLICY_ENV, "").strip() else "default",
         "mode": m,
         "preload_models": preload_models(),
+        "preload_reranker": preload_reranker(),
         "preload_cpu_caches": preload_cpu_caches(),
         "retain_cpu_caches": retain_cpu_caches(),
         "defer_expensive_indexes": defer_expensive_indexes(),

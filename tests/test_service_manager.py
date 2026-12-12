@@ -319,6 +319,17 @@ def test_the_owner_marker_reaches_the_real_child_environment(tmp_path):
     assert "EVERMATTER_STORE_MIGRATION_OWNER" not in runtime._owned_child_environment(None)
 
 
+def test_an_owned_child_caps_heap_arenas_unless_the_deployment_sets_its_own(tmp_path, monkeypatch):
+    module = _manager()
+    runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    assert runtime._owned_child_environment(None)["MALLOC_ARENA_MAX"] == "2"
+
+    monkeypatch.setenv("MALLOC_ARENA_MAX", "4")
+    assert runtime._owned_child_environment(None)["MALLOC_ARENA_MAX"] == "4"
+
+
 def test_declining_the_migration_is_refused_before_a_drain_when_file_mode_is_retired(tmp_path):
     async def scenario():
         manager, ingress, _runtime, target = _supervisor(tmp_path)

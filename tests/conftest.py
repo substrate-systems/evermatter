@@ -1298,6 +1298,7 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # Model residency policy derives from these; an ambient value would otherwise
         # move `mode.resolved()`, `status.models`, and the reaper's decision.
         "EVERMATTER_PRELOAD_MODELS",
+        "EVERMATTER_PRELOAD_RERANKER",
         "EVERMATTER_RELEASE_GPU_WHEN_IDLE",
         "EVERMATTER_MODEL_OFFLINE",
         # An ambient owner binding would turn remote-principal fixtures into
