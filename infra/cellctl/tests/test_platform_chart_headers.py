@@ -2116,6 +2116,7 @@ def test_without_additional_hostnames_every_route_matches_the_one_hostname_and_n
     assert all(match.startswith(f"Host(`{OLD_HOST}`) && ") for match in _cloud_route_matches(documents))
     assert "EVERMATTER_CLOUD_MCP_URLS" not in _container_env(documents, "exomem-cloud-gateway")
     assert _helm_template(*EVERY_ROUTE_ARGS, "--set-json", "cloudGateway.additionalHostnames=[]") == documents
+    assert _helm_template(*EVERY_ROUTE_ARGS, "--set", "cloudGateway.additionalHostnames=null") == documents
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
