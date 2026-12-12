@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import os
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 import weakref
@@ -62,6 +64,20 @@ def replica_path(vault_root: Path) -> Path:
     return managed_root(Path(vault_root)) / "_Collections" / connection.STORE_FILENAME
 
 
+def read_copy_meta(vault_root: Path, keys: tuple[str, ...]) -> dict[str, str]:
+    """The ``keys`` that the vault's replica holds in its ``store_meta``, read without writing; raises what the read raises.
+
+    ``store_meta`` is a generic key and value table at every schema, so it is read without the store's schema
+    ceiling: a replica that an older or a newer build wrote reads too. Whether a missing file is absent or
+    unreadable is the caller's to decide.
+    """
+    path = replica_path(Path(vault_root)).resolve()
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True,
+                                 timeout=connection.BUSY_TIMEOUT_MS / 1000)) as reader:
+        return dict(reader.execute(
+            f"SELECT key, value FROM store_meta WHERE key IN ({', '.join('?' * len(keys))})", keys))
+
+
 def installed_digests(predecessor, pending):
     """Only a ready intent can have placed new bytes at the canonical name."""
     if pending is not None and pending["phase"] == "ready":
@@ -111,6 +127,68 @@ def recorded_hold(vault_root):
     with closing(reader):
         row = reader.execute("SELECT value FROM store_meta WHERE key=?", (_HELD,)).fetchone()
     return None if row is None else _recorded_hold(row[0])
+
+
+def _empty_stage(workspace_leaf, name, *, regular, size, links):
+    """Whether ``name``, the only entry of the workspace ``workspace_leaf``, is a stage that holds no bytes.
+
+    SQLite's rollback of a stage whose copy failed before its commit truncates the stage to zero
+    bytes, so its content can never prove it. Removing it loses nothing, as removing an empty
+    folder does. Only the stage that the workspace's own token names qualifies: a regular file
+    with one link and, being the only entry, no SQLite companion.
+    """
+    token = workspace_leaf.removeprefix(WORKSPACE_PREFIX)
+    return (_TOKEN.fullmatch(token) is not None and name == f"{snapshot._PREFIX}{token}.sqlite"
+            and regular and size == 0 and links == 1)
+
+
+def keeps_entry(parent, leaf):
+    """Whether the folder ``leaf`` under ``parent`` keeps an entry that publication cannot retire.
+
+    It reads plain paths for a caller that holds no publication; ``_Publisher.keeps_entries``
+    decides the same under the name-change gate. A folder that cannot be read keeps one.
+    """
+    folder = parent / leaf
+    try:
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            return False
+        with os.scandir(folder) as found:
+            entries = list(itertools.islice(found, 2))
+        if len(entries) != 1:
+            return bool(entries)
+        info = entries[0].stat(follow_symlinks=False)
+        if not info.st_nlink:
+            # A directory entry's own stat withholds the link count (zero) on Windows; `lstat` reads it, as the
+            # vault census does (`semantic_contract._file_entry`).
+            info = os.lstat(entries[0].path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return not _empty_stage(leaf, entries[0].name, regular=stat.S_ISREG(info.st_mode),
+                            size=info.st_size, links=info.st_nlink)
+
+
+def standing_hold(vault_root, conn):
+    """Why the next staging attempt would hold again under the hold that the live store ``conn`` records, else None.
+
+    The hold stands while at least ``KEPT_WORKSPACE_CAP`` of the folders it names keep an entry that
+    publication cannot retire; once the owner deletes them, it no longer does.
+    """
+    row = conn.execute("SELECT value FROM store_meta WHERE key=?", (_HELD,)).fetchone()
+    verdict = None if row is None else _recorded_hold(row[0])
+    kept = None if verdict is None else still_kept(vault_root, verdict)
+    return None if kept is None else _held_reason(kept)
+
+
+def still_kept(vault_root, verdict):
+    """The folders of the recorded hold ``verdict`` that keep an entry while the hold stands, else None.
+
+    The hold stands while at least ``KEPT_WORKSPACE_CAP`` of them keep one (``keeps_entry``).
+    """
+    parent = replica_path(Path(vault_root)).parent
+    kept = [leaf for leaf in verdict["names"] if keeps_entry(parent, leaf)]
+    return kept if len(kept) >= KEPT_WORKSPACE_CAP else None
 
 
 @dataclass(slots=True)
@@ -737,9 +815,10 @@ class _Publisher:
 
         This process first retires a stage that it still holds open; any process retires a stage
         that its content proves. An empty directory holds no bytes, so its removal needs no
-        allocation proof. Anything else at the name stays for the owner, so that it never stalls
-        the intent's retirement. A ``pending`` without a ``stage_leaf`` names a workspace that no intent
-        owns, and only its emptiness retires it.
+        allocation proof, and neither does a lone stage that holds none (``_empty_stage``).
+        Anything else at the name stays for the owner, so that it never stalls the intent's
+        retirement. A ``pending`` without a ``stage_leaf`` names a workspace that no intent owns,
+        and only its emptiness retires it.
         """
         self.check()
         relative = self.relative / pending["workspace_leaf"]
@@ -760,6 +839,20 @@ class _Publisher:
                 )
                 self.check(effect=False)
                 self.filesystem.flush_directory(workspace).require()
+            # The proven unlink rechecks authority, then removes the name only while it still holds
+            # the observed file at the observed version, size included, with no companion beside it.
+            # Windows refuses the unlink while another handle holds the file open; the stage then stays
+            # for a later attempt, as after a failed proof (`snapshot.retire_held_stage`).
+            try:
+                empty = self.empty_stage(workspace, pending["workspace_leaf"])
+                retired = empty is not None and snapshot._unlink_proven_stage(
+                    self.filesystem, workspace, *empty, self.check)
+            except (held_fs.HeldFsError, OSError):
+                retired = False
+            if retired:
+                reserved_paths._replace_published_owner_path(self.root, _DESCRIPTOR, relative / empty[0], None)
+                self.check(effect=False)
+                self.filesystem.flush_directory(workspace).require()
             with closing(self.filesystem.iter_names(workspace)) as names:
                 if next(names, None) is not None:
                     return True
@@ -770,6 +863,23 @@ class _Publisher:
         self.record(pending["workspace_leaf"], None)
         self.flush(after_name_change=True)
         return False
+
+    def empty_stage(self, workspace, workspace_leaf):
+        """``(leaf, identity, version)`` of the held ``workspace``'s only entry when ``_empty_stage`` holds for it, else None."""
+        with closing(self.filesystem.iter_names(workspace)) as names:
+            leaf, other = next(names, None), next(names, None)
+        if leaf is None or other is not None:
+            return None
+        found = self.filesystem.file(workspace, leaf, access="identity")
+        if found.error is not None:
+            return None
+        # Closed before any unlink: Windows finishes a deletion only when the last handle closes.
+        with found.require() as file:
+            identity, version = file.identity, file.version()
+        if not _empty_stage(workspace_leaf, leaf, regular=identity.kind == "file", size=version.size,
+                            links=identity.link_count):
+            return None
+        return leaf, identity, version
 
     def retire_proven_stage(self, workspace, intent):
         """Unlink ``intent``'s stage when its content proves that it is the intent's own copy; return whether it did.
@@ -1311,22 +1421,34 @@ class _Publisher:
             result.require().close()
         return result.error is None
 
-    def has_entries(self, leaf):
-        """Whether the prefixed directory ``leaf`` still holds a name; an unreadable one counts as holding."""
+    def keeps_entries(self, leaf):
+        """Whether the prefixed directory ``leaf`` keeps a name that the next attempt cannot retire.
+
+        An unreadable one counts as keeping. A lone stage that holds no bytes (``_empty_stage``)
+        does not: the next attempt retires it, as it does an empty folder.
+        """
         result = self.filesystem.parent((self.relative / leaf).as_posix(), access="read")
         if result.error is not None:
             return result.error.code != "MISSING"
-        with result.require() as workspace, closing(self.filesystem.iter_names(workspace)) as names:
-            return next(names, None) is not None
+        with result.require() as workspace:
+            try:
+                with closing(self.filesystem.iter_names(workspace)) as names:
+                    if next(names, None) is None:
+                        return False
+                return self.empty_stage(workspace, leaf) is None
+            except (held_fs.HeldFsError, OSError):
+                return True  # one that cannot be read stays, as an unreadable folder does
 
     def kept_workspaces(self):
         """The workspaces that hold publication: each prefixed directory that keeps a name after the empty ones go.
 
         An empty directory holds no bytes, so nothing keeps it for the owner; a copy that died before
-        it staged anything would otherwise count toward the cap.
+        it staged anything would otherwise count toward the cap. Nor does a lone empty stage whose
+        removal the filesystem refused: it holds no bytes either, and ``standing_hold`` and doctor
+        apply the same test (``keeps_entries``).
         """
         return [leaf for leaf in self.workspace_directories()
-                if self.retire_staging_workspace({"workspace_leaf": leaf})]
+                if self.retire_staging_workspace({"workspace_leaf": leaf}) and self.keeps_entries(leaf)]
 
     def held_unchanged(self):
         """Refuse again without hashing the replica while the recorded hold still describes this directory.
@@ -1337,8 +1459,9 @@ class _Publisher:
         verdict = _recorded_hold(self.metadata.get(_HELD))
         if verdict is None or self.pending_raw is not None or self.workspace_directories() != verdict["names"]:
             return
-        # An owner can empty a held entry and keep its folder; the next attempt then removes it.
-        if not all(self.has_entries(leaf) for leaf in verdict["names"]):
+        # An owner can empty a held entry and keep its folder, and an earlier release recorded lone empty
+        # stages as held; the next attempt then removes them.
+        if not all(self.keeps_entries(leaf) for leaf in verdict["names"]):
             return
         current, version = self.file(connection.STORE_FILENAME), None
         if current is not None:

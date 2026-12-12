@@ -16,7 +16,7 @@ The JSON query grammar in `add-collection-query-engine` grows one operator at a 
 - Plain whole-field copies under uniform release are cached, keyed by caller, policy, store lineage and freshness. Links, references and mixed-release copies are copied on every call.
 - `describe` lists the relations that the caller can read, their columns and types, the join keys, the SQLite version and the features that it has, and pages within the read cap.
 - The SQL mode needs Python 3.12 or later, whose `sqlite3` can stop SQLite reading a misspelt double-quoted name as text. On Python 3.11 a SQL request returns `QUERY_UNAVAILABLE`, and the JSON grammar still runs.
-- A configuration setting turns the SQL mode on. It ships off and is turned on after the real-model agent check passes and a hard time bound exists (task 6.1), as the parent's default-off rule requires.
+- A configuration setting turns the SQL mode on. It ships off and is turned on after the real-model agent check passes and a hard time bound is released and verified (task 6.1), as the parent's default-off rule requires.
 - This change amends `add-collection-query-engine`. Unconfined SQL stays excluded. Agent SQL that runs only over governed copies is allowed.
 
 Out of scope: writes and DDL, cross-vault joins, joins to pages and documents, history and as-of joins, full text, saved SQL views, exact percentile and statistical aggregates, regular expressions, many-valued references as join keys and engines other than SQLite.

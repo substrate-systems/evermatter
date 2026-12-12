@@ -5,7 +5,7 @@ In store mode, the vault's pages, their derived rows and their admission facts l
 ## ADDED Requirements
 
 ### Requirement: One canonical store per vault
-In store mode, each vault SHALL have one SQLite database, the per-vault collection store database, that is the single source of truth for every text file a governed write commits: pages, navigation indexes, logs, compiled history and the governed schema overlay. The database SHALL hold each such file's exact bytes, its parsed frontmatter, the structured collection tables, the lexical catalogue rows, the epistemic graph rows, an audit trail and a projection manifest. Binary media SHALL stay files that the store references by path and content hash. Dataset files that the structured-collections contract keeps file-canonical, and vault content outside the managed root, SHALL stay outside the store.
+In store mode, each vault SHALL have one SQLite database, the per-vault collection store database, that is the single source of truth for every page a governed write commits: Markdown pages, navigation indexes, logs, compiled history and the governed schema overlay. The database SHALL hold each such file's exact bytes, its parsed frontmatter, the structured collection tables, the lexical catalogue rows, the epistemic graph rows, an audit trail and a projection manifest. Binary media, and machine-readable settings files outside the schema overlay such as the selected-packs manifest and the access policy file, SHALL stay files that the store references by path and content hash, and the file on disk SHALL stay the authority for their bytes. Dataset files that the structured-collections contract keeps file-canonical, and vault content outside the managed root, SHALL stay outside the store.
 
 #### Scenario: A page has one authoritative copy
 - **WHEN** a reader asks for a page in a store-mode vault
@@ -16,6 +16,12 @@ In store mode, each vault SHALL have one SQLite database, the per-vault collecti
 - **WHEN** a governed write preserves a binary Evidence file
 - **THEN** the file stays on disk and is durable before the transaction that records its path and content hash commits
 - **AND** the store records that path and hash in the same transaction as the page that cites it
+
+#### Scenario: A settings file stays canonical on disk
+- **WHEN** setup saves the selected knowledge packs in a store-mode vault
+- **THEN** the manifest file on disk holds the saved bytes, and the store records its path and content hash
+- **AND** the store holds no page for that path
+- **AND** a reader of the saved packs reads the file on disk
 
 #### Scenario: A governed move of a binary records it, then renames it
 - **WHEN** a delete, a move or a recovery in store mode moves a binary file
