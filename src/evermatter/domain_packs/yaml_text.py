@@ -22,7 +22,7 @@ from .errors import PackError
 _PLAIN_VALUES = (str, int, float, bool, type(None), datetime.date, datetime.datetime)
 
 
-def expands(text: str, loader: type = yaml.SafeLoader) -> str | None:
+def expands(text: str, loader: type = yaml.SafeLoader, limit: int = 3000) -> str | None:
     """What in YAML ``text`` makes a loader build more than the text holds, read from ``loader``'s parser events; None when nothing does.
 
     An anchor, an alias, a merge key and an explicit tag expand a value, and the merge key does it inside the loader, before any
@@ -31,7 +31,13 @@ def expands(text: str, loader: type = yaml.SafeLoader) -> str | None:
     ``yaml.YAMLError``: the caller decides what that means.
     """
     depth = 0
+    values = 0
     for event in yaml.parse(text, Loader=loader):
+        if isinstance(event, (yaml.ScalarEvent, yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            values += 1
+            if values > limit:
+                # The count bounds the parse itself and every later reader: the page writer re-reads a page's YAML dozens of times per status write.
+                return f"more than {limit} YAML values"
         if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
             depth += 1
             if depth > MAX_FLOW_DEPTH:
@@ -62,7 +68,7 @@ _INT, _FLOAT = "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"
 MAX_NUMBER_CHARS = 64
 
 
-def refuse_expansion(text: str, *, where: str, code: str, **detail: Any) -> None:
+def refuse_expansion(text: str, *, where: str, code: str, limit: int = 3000, **detail: Any) -> None:
     """Refuse pack YAML that expands, or that either parser cannot read, before any loader builds it.
 
     Two parsers read pack text: the pure one gates it here and the vault's libyaml loader builds it. They differ on a few inputs,
@@ -70,7 +76,7 @@ def refuse_expansion(text: str, *, where: str, code: str, **detail: Any) -> None
     """
     require_shallow(text, where=where, code=code, **detail)
     try:
-        refused = next(filter(None, (expands(text, loader) for loader in (yaml.SafeLoader, vault.scalar_loader("")))), None)
+        refused = next(filter(None, (expands(text, loader, limit) for loader in (yaml.SafeLoader, vault.scalar_loader("")))), None)
     except yaml.YAMLError as error:
         raise PackError(code, f"{where} is not YAML that a pack may use ({type(error).__name__}).",
                         f"Write {where} with spaces and plain YAML.", **detail) from error
@@ -91,7 +97,7 @@ def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: 
         if isinstance(node, str):
             require_shallow(node, where=where, code=code, **detail)
             try:
-                refused = expands(node, vault.scalar_loader(node))
+                refused = expands(node, vault.scalar_loader(node), 500)
             except yaml.YAMLError:
                 continue  # The writer's own parser fails before it builds anything, and then writes the string quoted.
             if refused:
@@ -253,9 +259,13 @@ def require_writable(value: object, *, where: str, code: str, top_level_keys: bo
                                 "Use a name that starts with a letter, and letters, digits, underscores, dots and hyphens, at most 64 characters.", **detail)
 
 
+# A frontmatter or manifest holds a few thousand values at most; a vocabulary part holds up to 512 keys with their fields.
+MAX_DOCUMENT_VALUES = 8000
+
+
 def load(text: str, *, where: str, code: str, **detail: Any) -> Any:
     """Load pack YAML: gate its events, load it with the vault's loader, and check what came out."""
-    refuse_expansion(text, where=where, code=code, **detail)
+    refuse_expansion(text, where=where, code=code, limit=MAX_DOCUMENT_VALUES, **detail)
     loaded = vault.yaml_safe_load(text)
     require_tree(loaded, where=where, code=code, **detail)
     require_writable(loaded, where=where, code=code, **detail)

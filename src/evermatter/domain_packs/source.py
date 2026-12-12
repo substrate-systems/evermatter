@@ -72,7 +72,7 @@ def _vault_zip(root: Path, value: str) -> OpenedSource:
         raise PackError("PACK_SOURCE_NOT_FOUND", f"{value} is no file in the vault ({error.reason}).",
                         "Store the pack zip in the vault with the existing upload flow, then pass its vault path as {zip: <path>}.") from error
     if path.stat().st_size > pack_format.MAX_ZIP_BYTES:
-        raise PackError("PACK_TOO_LARGE", f"{relative} is larger than the pack bounds allow.", "Remove files from the pack so its content stays within 4 MiB.")
+        raise PackError("PACK_TOO_LARGE", f"{relative} is larger than the pack bounds allow.", f"Remove files from the pack so its content stays within {pack_format.MAX_TOTAL_BYTES // (1024 * 1024)} MiB.")
     data, _guard = vault.read_guarded_bytes(root, path)
     return OpenedSource(pack_format.read_zip(data), data)
 
@@ -88,7 +88,7 @@ def _local(root: Path, path: Path) -> OpenedSource:
     if not resolved.is_file():
         raise PackError("PACK_SOURCE_NOT_FOUND", f"{path} is neither a folder nor a file.", "Pass the pack's folder or the zip of it.")
     if resolved.stat().st_size > pack_format.MAX_ZIP_BYTES:
-        raise PackError("PACK_TOO_LARGE", f"{path.name} is larger than the pack bounds allow.", "Remove files from the pack so its content stays within 4 MiB.")
+        raise PackError("PACK_TOO_LARGE", f"{path.name} is larger than the pack bounds allow.", f"Remove files from the pack so its content stays within {pack_format.MAX_TOTAL_BYTES // (1024 * 1024)} MiB.")
     data = resolved.read_bytes()
     return OpenedSource(pack_format.read_zip(data), data)
 

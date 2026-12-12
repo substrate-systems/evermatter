@@ -50,7 +50,7 @@ A symbol `@<part id>` SHALL name a part of a fitting kind. A manifest field that
 
 ### Requirement: A pack holds only its parts, within bounds
 
-A pack SHALL hold no rows, no `SKILL.md` outside a skill part, no nested archives and no file that its parts do not name, except a `README.md`. A pack SHALL hold at most 64 parts, 256 KiB per part file and 4 MiB in all, and a zip SHALL hold at most 256 entries. A zip SHALL pass the shared archive checks for member names, symbolic links and bounded extraction before any entry is read.
+A pack SHALL hold no rows, no `SKILL.md` outside a skill part, no nested archives and no file that its parts do not name, except a `README.md`. A pack SHALL hold at most 64 parts, 256 KiB per part file and 1 MiB in all, and a zip SHALL hold at most 256 entries. A zip SHALL pass the shared archive checks for member names, symbolic links and bounded extraction before any entry is read.
 
 A `README.md` SHALL be UTF-8 text without binary control characters.
 
@@ -520,11 +520,23 @@ Export SHALL read each string and each YAML key with every character that is not
 
 ### Requirement: Disable settles an unfinished install or upgrade
 
-`pack.disable` SHALL accept a pack whose install or upgrade is unfinished or whose switch is pending. It SHALL drop the unfinished plan, switch the skills that the pack created off from the record alone, mark the pack disabled and keep every part that landed. Its outcome SHALL say that the unfinished operation was dropped and what to do to use the pack again. Every stopped install or upgrade SHALL name `pack.disable` as the way out when a rerun cannot finish it.
+`pack.disable` SHALL accept a pack whose install or upgrade is unfinished. It SHALL drop the unfinished plan, switch the created skills off from the record alone, record which operation it dropped and keep every landed part.
 
 #### Scenario: A stopped install that cannot finish is dropped
 - **WHEN** an install stopped after some parts landed, and the same plan is refused again at the same step
 - **THEN** `pack.disable` marks the pack disabled with no unfinished state, the skills that landed are off and the landed parts stay
+
+#### Scenario: A dropped pack is not served half-installed
+- **WHEN** `pack.enable` or a preview of the same version names a pack whose operation was dropped
+- **THEN** it refuses, says the pack is not complete and names the raised-version `pack.upgrade`
+
+### Requirement: Every stop of an unfinished operation names the way out
+
+Every refusal that reports an unfinished install or upgrade SHALL name `pack.disable` as the way out when a rerun cannot finish it.
+
+#### Scenario: A refusal at an unfinished install names the way out
+- **WHEN** `pack.upgrade` or a preview is refused because an install is unfinished
+- **THEN** the refusal says that `pack.disable` drops the unfinished operation
 
 ### Requirement: Disable does not depend on the kept source
 

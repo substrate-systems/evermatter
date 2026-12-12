@@ -18,7 +18,7 @@ from ..save_answer import BUSY_CODE
 from . import apply, build, canonical, collisions, switch, symbols, vocab
 from . import plan as plan_mod
 from . import record as record_mod
-from .errors import PackError
+from .errors import WAY_OUT, PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Part
 from .plan import CREATE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, Plan
 from .source import REMOTE, OpenedSource, open_source, read_kept
@@ -35,7 +35,7 @@ def install(root: Path, source: object, resolutions: object = None, plan_id: str
     if plan.mode == plan_mod.UPGRADE_MODE:
         if entry.version == pack.version:
             raise PackError("PACK_UPGRADE_UNFINISHED", f"an upgrade of {pack.id} to {pack.version} is unfinished.",
-                            "Call pack.upgrade with this source and the plan_id of its preview to finish it.", target=pack.version)
+                            f"Call pack.upgrade with this source and the plan_id of its preview to finish it.{WAY_OUT}", target=pack.version)
         raise PackError("PACK_VERSION_DIFFERS", f"the vault holds {pack.id} {entry.version}, and this source is {pack.version}, a higher version.",
                         f"Call {plan_mod.PREVIEW_CALL} with this source, then pack.upgrade with its plan_id. pack.install writes the installed version only.",
                         installed=entry.version, source=pack.version)
@@ -331,6 +331,7 @@ class _Run:
         bases = {part.base_version for part in self.entry.parts.values() if part.in_pack}
         self.entry.earlier_sources = {version: digest for version, digest in self.entry.earlier_sources.items() if version in bases}
         self.entry.state = state
+        self.entry.dropped = None
         self.entry.switch_pending = what
         self.record = record_mod.write(self.root, self.record)
         self._reload()

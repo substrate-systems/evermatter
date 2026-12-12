@@ -29,7 +29,7 @@ from ..collection_store import admission, reference_declarations
 from ..structured_collections import CollectionError, parse_manifest_bytes
 from . import apply, build, canonical, collisions, mapped, symbols, vocab, yaml_text
 from . import record as record_mod
-from .errors import PackError
+from .errors import WAY_OUT, PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part
 from .record import APPLY, CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION
 from .source import OpenedSource
@@ -155,6 +155,9 @@ def build_plan(root: Path, opened: OpenedSource, resolutions: object, *, record:
     if held is not None and held.switch_pending in (record_mod.DISABLE_ACTION, record_mod.ENABLE_ACTION):
         raise PackError("PACK_NOT_SETTLED", f"{held.id} still needs to finish switching its skills.",
                         f"Run pack.{held.switch_pending} for {held.id}, then preview again.", pack=held.id)
+    if held is not None and held.dropped is not None and held.version == pack.version:
+        raise PackError("PACK_DROPPED", f"the {held.dropped} of {held.id} {held.version} was dropped, so the pack is not complete.",
+                        f"Fix the source, raise its version above {held.version}, then preview and run pack.upgrade.", pack=held.id)
     if held is not None and (held.state == record_mod.INSTALLING or held.switch_pending == "install"):
         return recorded_plan(root, pack, held, resolved, RESUME_MODE)
     if held is not None and held.switch_pending == UPGRADE_MODE:
@@ -179,7 +182,7 @@ def recorded_plan(root: Path, pack: Pack, entry: record_mod.PackRecord, resolved
     action = "upgrade" if mode == UPGRADE_MODE else "install"
     if entry.version != pack.version or entry.plan.get("source_digest") != pack.digest:
         raise PackError("PACK_SOURCE_CHANGED", f"this source differs from the one that started the unfinished {action}.",
-                        f"Pass the original source of {entry.id} {entry.version}.")
+                        f"Pass the original source of {entry.id} {entry.version}.{WAY_OUT}")
     try:
         recorded = normalise(pack, entry.plan["resolutions"])
     except PackError as error:
@@ -660,7 +663,7 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
         outcome = (f"{pack.title} {pack.version} is installed; this call would resolve "
                    f"{sum(1 for item in plan.parts if item.action == RESOLVE)} held part(s).")
     elif plan.mode == RESUME_MODE:
-        outcome = f"{pack.title} {pack.version} has an unfinished install. Its original plan can resume."
+        outcome = f"{pack.title} {pack.version} has an unfinished install. Its original plan can resume.{WAY_OUT}"
     else:
         outcome = (f"Installing {pack.title} {pack.version} would create {counts[KIND_COLLECTION]} collection(s) and "
                    f"{counts[KIND_SKILL]} skill(s) and add vocabulary where {counts[KIND_VOCABULARY]} part(s) have new keys.")

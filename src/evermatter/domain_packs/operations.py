@@ -135,6 +135,6 @@ def _stopped(action: str, error: PackError | OpError) -> dict[str, Any]:
     way_out = f" If it cannot be fixed, pack.disable drops the unfinished {action}."
     if isinstance(error, PackError):
         shown = error.as_dict()
-        return {"operation": OPERATION, **shown, "outcome": shown["outcome"] + way_out, "stopped": True}
+        return {"operation": OPERATION, **shown, "outcome": shown["outcome"] + ("" if way_out in shown["outcome"] else way_out), "stopped": True}
     fix = error.remediation or f"Fix that, then run pack.{action} again with the same source."
     return {"operation": OPERATION, "outcome": f"pack.{action} stopped: {error.message} {fix}{way_out}", "stopped": True, "diagnostics": {"code": error.code, **error.details}}

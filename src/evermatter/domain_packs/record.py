@@ -95,6 +95,8 @@ class PackRecord:
     parts: dict[str, PartRecord] = field(default_factory=dict)
     #: The install or upgrade that settled the parts and still needs to finish switching skills.
     switch_pending: str | None = None
+    #: "install" or "upgrade" when pack.disable dropped an unfinished one: the parts that landed stay, the pack is not complete, and pack.enable refuses.
+    dropped: str | None = None
     #: The confirmed digests of previous source versions named by part bases.
     earlier_sources: dict[str, str] = field(default_factory=dict)
 

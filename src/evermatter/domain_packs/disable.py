@@ -12,7 +12,7 @@ from typing import Any
 
 from . import record as record_mod
 from . import switch
-from .errors import PackError
+from .errors import WAY_OUT, PackError
 
 DISABLE, ENABLE = record_mod.DISABLE_ACTION, record_mod.ENABLE_ACTION
 
@@ -32,6 +32,9 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     entry = _installed(record, pack_id, action)
     # An unfinished install or upgrade is the one state that disable also settles: it drops the unfinished plan, so a refusal that only the commit
     # makes never leaves a pack that nothing can move. Parts that landed stay; the skills go off.
+    if action == ENABLE and entry.dropped is not None:
+        raise PackError("PACK_DROPPED", f"the {entry.dropped} of {entry.id} {entry.version} was dropped, so the pack is not complete and stays off.",
+                        f"Fix the source, raise its version above {entry.version}, then preview and run pack.upgrade.", pack=pack_id)
     unfinished = action == DISABLE and (entry.state in (record_mod.INSTALLING, record_mod.UPGRADING) or entry.switch_pending in ("install", "upgrade"))
     # Switching off reads no pack text, so a missing kept source cannot keep a skill on; switching on checks the held collections.
     pack = switch.kept_pack(root, entry) if action == ENABLE else None
@@ -42,14 +45,17 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
         entry.switch_pending = action
         record = record_mod.write(root, record)
         entry = record.packs[pack_id]
+    if unfinished:
+        entry.dropped = "upgrade" if entry.state == record_mod.UPGRADING or entry.switch_pending == "upgrade" else "install"
     summary = switch.apply(root, record, pack, pack_id=pack_id, why=f"pack {pack_id} {entry.version}: {action}", enabled=action == ENABLE)
     entry.state = target
     entry.switch_pending = None
     record_mod.write(root, record)
-    result = _result(pack.title if pack is not None else _title(root, entry), action, changed, summary)
+    title = pack.title if pack is not None else _title(root, entry)
+    result = _result(title, action, changed, summary)
     if unfinished:
-        result["outcome"] += (" The unfinished install or upgrade was dropped; the parts that landed stay as they are. "
-                              "To use the pack again, fix its source, raise its version and run pack.upgrade.")
+        result["outcome"] = (f"Switched off {title}. The unfinished {entry.dropped} was dropped and the parts that landed stay as they are, "
+                             "so the pack is not complete and stays off. To use it, fix its source, raise its version and run pack.upgrade.")
     return result
 
 
@@ -72,13 +78,13 @@ def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_m
     if entry.switch_pending is not None and entry.switch_pending != action:
         pending = entry.switch_pending
         resume = (f"Run pack.{pending} for {entry.id} first." if pending in (DISABLE, ENABLE)
-                  else f"Run pack.{pending} with the original source and plan_id, then call pack.{action}.")
+                  else f"Run pack.{pending} with the original source and plan_id, then call pack.{action}.{WAY_OUT}")
         raise PackError("PACK_NOT_SETTLED", f"{entry.id} {entry.version} still needs to finish switching its skills.",
                         resume, pack=pack_id)
     if entry.state not in (record_mod.INSTALLED, record_mod.DISABLED):
         raise PackError("PACK_NOT_SETTLED", f"{entry.id} {entry.version} is still {entry.state}, so its skills are not switched yet.",
                         f"Run pack.{'upgrade' if entry.state == record_mod.UPGRADING else 'install'} again with the same source and plan_id to finish it, "
-                        f"then call pack.{action}.",
+                        f"then call pack.{action}.{WAY_OUT}",
                         pack=pack_id, state=entry.state)
     return entry
 

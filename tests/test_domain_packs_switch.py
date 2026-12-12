@@ -481,3 +481,17 @@ def test_disable_drops_an_unfinished_install_or_upgrade_that_a_rerun_cannot_fini
     settled = record_of(vault)
     assert settled.state == "disabled" and settled.switch_pending is None and status_of(vault) == switch.off_status()
     assert "unfinished" in result["outcome"]
+
+
+def test_a_pack_whose_unfinished_install_was_dropped_stays_off_until_a_higher_version_completes_it(vault, tmp_path):
+    install(vault, tmp_path)
+    record = pack_record.read(vault)
+    record.packs["note-pack"].state = pack_record.INSTALLING
+    pack_record.write(vault, record)
+    pack_disable.disable(vault, "note-pack")
+
+    with pytest.raises(PackError) as refused:
+        pack_disable.enable(vault, "note-pack")
+
+    assert refused.value.code == "PACK_DROPPED" and "raise its version" in refused.value.fix
+    assert record_of(vault).dropped == "install"

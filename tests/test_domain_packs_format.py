@@ -540,3 +540,10 @@ def test_two_vocabulary_parts_for_one_registry_that_together_exceed_what_a_regis
     files = {**files, "vocabulary/second.yaml": f"upsert:\n{second}".encode(), "vocabulary/relations.yaml": f"upsert:\n{first}".encode()}
 
     assert refused(files).code == "PACK_VOCABULARY_INVALID"
+
+
+def test_a_frontmatter_with_thousands_of_values_is_refused_whatever_its_byte_size():
+    # The page writer re-reads a page's YAML dozens of times per status write, so the count of values, not the bytes, bounds its cost.
+    files = edited(files_of(), "skills/reading/SKILL.md", "description:", "x: [" + ",".join(["a"] * 5000) + "]\ndescription:")
+
+    assert refused(files).code == "PACK_PART_INVALID"

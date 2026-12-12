@@ -17,7 +17,7 @@ from ..structured_collections import CollectionError
 from . import apply, build, canonical, collisions, compare, held, install, switch, vocab
 from . import plan as plan_mod
 from . import record as record_mod
-from .errors import PackError
+from .errors import WAY_OUT, PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part, is_higher
 from .plan import CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, PartPlan, Plan
 from .source import REMOTE, OpenedSource, open_source, read_kept_version
@@ -44,11 +44,11 @@ def require_upgradable(entry: record_mod.PackRecord | None, pack: Pack) -> None:
                         f"Call {plan_mod.PREVIEW_CALL} with this source, then pack.install with its plan_id.", pack=pack.id)
     if entry.state == record_mod.INSTALLING or entry.switch_pending == "install":
         raise PackError("PACK_INSTALL_UNFINISHED", f"the install of {pack.id} {entry.version} is unfinished, so it cannot be upgraded yet.",
-                        f"Finish it with pack.install and the source of {entry.version}.", installed=entry.version, source=pack.version)
+                        f"Finish it with pack.install and the source of {entry.version}.{WAY_OUT}", installed=entry.version, source=pack.version)
     if entry.state == record_mod.UPGRADING or entry.switch_pending == plan_mod.UPGRADE_MODE:
         if pack.version != entry.version:
             raise PackError("PACK_UPGRADE_UNFINISHED", f"an upgrade of {pack.id} to {entry.version} is unfinished, and this source is {pack.version}.",
-                            f"Finish it with pack.upgrade and the source of {entry.version}.", target=entry.version, source=pack.version)
+                            f"Finish it with pack.upgrade and the source of {entry.version}.{WAY_OUT}", target=entry.version, source=pack.version)
         return
     if not is_higher(pack.version, entry.version):
         raise PackError("PACK_VERSION_NOT_HIGHER", f"the vault holds {pack.id} {entry.version}, and this source is {pack.version}, which is not higher.",
