@@ -263,6 +263,8 @@ class StagedArtifact:
     reference: str = ""
     #: The pinned file of a kept save that a redeem staged: its row owns the bytes.
     pinned: str | None = None
+    #: The ticket status follows the upload from its hold through pinned custody.
+    upload_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -504,7 +506,7 @@ def _redeem_held(
     file: Mapping[str, object], budget: FetchBudget, *, vault_root: Path | None, lane: str | None
 ) -> StagedArtifact:
     """Claim a local client's held upload instead of fetching anything."""
-    from . import held_uploads
+    from . import held_uploads, upload_handoff
 
     file_id = _file_id(file)
     if vault_root is None:
@@ -518,11 +520,15 @@ def _redeem_held(
         )
     except held_uploads.HeldUploadError as error:
         raise SafeFetchError(error.code, error.reason) from None
+    if (status := _status_of(held)) is not None:
+        # Claimed and not yet stored: the status reads as running, never as an expired hold.
+        upload_handoff.mark_redeeming(vault_root, status)
     try:
         budget.consume(held.size)
         content_type = held.content_type or _content_type(file.get("mime_type"))
     except BaseException:
-        held_uploads.restore(vault_root, held)
+        if held_uploads.restore(vault_root, held) and status is not None:
+            upload_handoff.mark_held_again(vault_root, status, float(held.record["expires"]))
         raise
     filename = (
         str(file.get("file_name") or "").strip()
@@ -530,7 +536,7 @@ def _redeem_held(
         or fallback_filename(held.sha256, content_type)
     )
     return StagedArtifact(
-        file_id, held.path, held.size, held.sha256, content_type, filename, held=held
+        file_id, held.path, held.size, held.sha256, content_type, filename, held=held, upload_status=status,
     )
 
 
@@ -544,37 +550,47 @@ def _release_staged(
     An unstored file of a covered save waits for the save's exit instead, whose
     kept row takes it as a pinned file (`write_intake_pins`).
     """
-    from . import write_intake_pins
+    from . import upload_handoff, write_intake_pins
 
     for index, artifact in staged.items():
-        if artifact.pinned is not None:
-            continue  # its kept row owns the bytes: its redeem, landing or dismissal releases them
         outcome = outcomes[index] if index < len(outcomes) else None
         stored = outcome is not None and outcome.get("outcome") in {"stored", "replayed"}
-        release = partial(_release_one, vault_root, artifact, stored)
-        if stored and artifact.reference:
+        receipt = _stored_receipt(artifact, outcome) if stored else None
+        if artifact.pinned is not None:
+            if receipt is not None and artifact.upload_status is not None:
+                # The intake row can be redeemed before the original arrival finishes publishing its answer.
+                upload_handoff.update_status(vault_root, artifact.upload_status, state="saved", receipt=receipt)
+            continue  # the kept row releases the pinned bytes
+        release = partial(_release_one, vault_root, artifact, receipt)
+        if receipt is not None and artifact.reference:
             write_intake_pins.note_stored(write_intake_pins.Stored(
-                artifact.reference, artifact.sha256, _stored_receipt(artifact, outcome),
+                artifact.reference, artifact.sha256, receipt,
             ))
         waiting = write_intake_pins.Waiting(
             artifact.reference, artifact.path, artifact.size, artifact.sha256,
-            artifact.content_type, artifact.filename, release, _held_status(artifact),
+            artifact.content_type, artifact.filename, release, artifact.upload_status,
         )
         if not stored and artifact.reference and write_intake_pins.defer(waiting):
             continue
         release()
 
 
-def _release_one(vault_root: Path, artifact: StagedArtifact, stored: bool) -> None:
-    from . import held_uploads
+def _release_one(vault_root: Path, artifact: StagedArtifact, receipt: dict[str, object] | None) -> None:
+    """Remove a stored file's staged bytes, or put an unstored hold back; its upload status says which."""
+    from . import held_uploads, upload_handoff
 
+    status = artifact.upload_status
     try:
-        if artifact.held is not None and not stored:
-            held_uploads.restore(vault_root, artifact.held)
+        if artifact.held is not None and receipt is None:
+            if held_uploads.restore(vault_root, artifact.held) and status is not None:
+                upload_handoff.mark_held_again(vault_root, status, float(artifact.held.record["expires"]))
         else:
             artifact.path.unlink(missing_ok=True)
     except OSError:
         pass
+    if receipt is not None and status is not None:
+        # Every save of a hold marks its status, so a hold gone with no `saved` status can only have expired.
+        upload_handoff.mark_saved(vault_root, status, receipt)
 
 
 def _stored_receipt(
@@ -585,15 +601,18 @@ def _stored_receipt(
     return {
         key: value
         for key, value in (
-            ("file_id", artifact.file_id), ("ref", outcome.get("ref")), ("path", path)
+            ("file_id", artifact.file_id), ("ref", outcome.get("ref")), ("path", path),
+            ("page", outcome.get("page")), ("sidecar_path", outcome.get("sidecar_path")),
+            ("stored_path", outcome.get("stored_path")), ("cite", outcome.get("cite")),
+            ("state", outcome.get("state") if reused_copy(outcome) else None),
+            ("hash", outcome.get("hash")), ("hash_algorithm", outcome.get("hash_algorithm")),
         )
         if value
     }
 
 
-def _held_status(artifact: StagedArtifact) -> str | None:
-    """The upload status record of the ticket a held file came from, which says where it went."""
-    record = getattr(artifact.held, "record", None)
+def _status_of(held: object) -> str | None:
+    record = getattr(held, "record", None)
     status = record.get("status") if isinstance(record, Mapping) else None
     return status if isinstance(status, str) else None
 
@@ -620,7 +639,7 @@ def _stage_pinned(
     )
     return StagedArtifact(
         _file_id(file), pinned.path, pinned.size, pinned.sha256, content_type, filename,
-        pinned=pinned.id,
+        pinned=pinned.id, upload_status=pinned.status,
     )
 
 
@@ -960,16 +979,19 @@ def _refused_before_commit(error: OpError, *, body_started: bool) -> bool:
     )
 
 
-def store_busy_refusal(error: OpError) -> OpError:
+def store_busy_refusal(error: OpError, *, several: bool = True) -> OpError:
     """Add a file capture's resend answer to a collection-store busy refusal, keeping its own remedy.
 
-    It claims nothing about what was saved: the store's `committed: false` covers its one refused
-    call, not the files that the capture committed before it, so the refusal carries `committed: null`.
+    Among several files it claims nothing about what was saved: the store's `committed: false` covers its one
+    refused call, not the files that the capture committed before it, so the refusal carries `committed: null`.
+    A capture of one file has no earlier file, so the store's own `committed: false` stays: the arrival save reads
+    it as a refusal that kept nothing and retries it, where `null` would make it "not known yet".
     """
     if error.code != "COLLECTION_STORE_BUSY":
         return error
     resend = "Send the same files again; a file already kept comes back `already_stored`."
-    return OpError(error.code, f"{error.message} — {resend}", details={**error.details, "committed": None},
+    details = {**error.details, "committed": None} if several else dict(error.details)
+    return OpError(error.code, f"{error.message} — {resend}", details=details,
                    remediation=" ".join(part for part in (error.remediation, resend) if part))
 
 
@@ -986,7 +1008,7 @@ def batch_refusal(files: object) -> Iterator[None]:
         try:
             yield
         except OpError as error:
-            raise store_busy_refusal(error) from error
+            raise store_busy_refusal(error, several=several) from error
 
 
 #: The three terminal states one preserved file can end in. `outcome` mirrors
@@ -1151,10 +1173,16 @@ def _unless_written(result: dict) -> dict:
     reused = False
     for row in result.get("files") or ():
         if row.get("outcome") == "stored":
-            if row.get("state") != "already_stored" or row.get("family_added") or (row.get("archive") or {}).get("restored"):
+            if not reused_copy(row):
                 return result
             reused = True
     return as_reused(result) if reused else result
+
+
+def reused_copy(row: Mapping[str, object]) -> bool:
+    """Whether a file row found its exact bytes already saved and wrote nothing: no family added, no member restored."""
+    return (row.get("state") == "already_stored" and not row.get("family_added")
+            and not (row.get("archive") or {}).get("restored"))
 
 
 def _call_sensitivity(vault_root: Path, reports: Sequence[Mapping[str, object]]) -> dict[str, object]:
@@ -2221,7 +2249,6 @@ def _commit_staged_sources(
     """
     from . import add as add_module
     from . import (
-        document_containers,
         document_identity,
         media_jobs,
         source_capture,
@@ -2266,11 +2293,7 @@ def _commit_staged_sources(
                     raise SafeFetchError("INVALID_IMPORT_IDENTITY", "Use the held Source's import ID in a single-file capture.")
                 key = import_key or held_key
                 if key is not None:
-                    safe_name = add_module.source_artifact_name(artifact.filename)
-                    if document_containers.is_container(safe_name):
-                        raise SafeFetchError(
-                            "IMPORT_IDENTITY_COMPOUND_SOURCE", "Save this container without an import ID.",
-                        )
+                    source_imports.require_single_original(add_module.source_artifact_name(artifact.filename))
                 import_capture = (
                     source_imports.ImportCapture.bind(vault_root, key, artifact, title=item_title, source_fields=source_fields)
                     if key is not None else None
@@ -2789,6 +2812,7 @@ def preserve_artifacts(
                     "state": "stored",
                     "stored_path": stored_path,
                     "path": stored_path,
+                    "sidecar_path": payload.get("sidecar_path"),
                     "ref": payload.get("ref"),
                     "size": payload.get("size"),
                     "hash": payload.get("hash"),

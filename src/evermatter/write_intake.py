@@ -802,6 +802,19 @@ _WAIT_CAP: contextvars.ContextVar[tuple[float, float] | None] = contextvars.Cont
 
 
 _QUEUEABLE: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_intake_queueable", default=False)
+#: Set around a save that a waiting sender runs on arrival: its answer is the send's exit, so the save
+#: never queues to land later, and its own idempotency key settles a withheld reply instead.
+_UNQUEUED: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_intake_unqueued", default=False)
+
+
+@contextmanager
+def never_queued() -> Iterator[None]:
+    """Run the calls inside without the intake: a busy refusal answers at once, nothing lands later."""
+    token = _UNQUEUED.set(True)
+    try:
+        yield
+    finally:
+        _UNQUEUED.reset(token)
 
 
 def queues_busy_refusal() -> bool:
@@ -4122,7 +4135,7 @@ def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
 
 def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Admission | None:
     """The intake admission for one dispatched call, or ``None`` when the intake does not apply."""
-    if _REPLAY.get() is not None or _REDEEM.get() is not None:
+    if _REPLAY.get() is not None or _REDEEM.get() is not None or _UNQUEUED.get():
         return None
     if not (getattr(command, "busy_intake", False) or getattr(command, "receipted_intake", False)) or not injected:
         return None

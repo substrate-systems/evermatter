@@ -24,7 +24,7 @@ from pydantic_core import PydanticCustomError
 
 from . import prominence
 from .context_refs import parse_ref
-from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
+from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
 from .semantic_authoring import LINK_NAMED_IDENTITIES_GUIDANCE
@@ -842,12 +842,23 @@ def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
 # --- Sources, evidence, episodes and transfers -----------------------------------------------
 
 
+class UploadFile(Wire):
+    """One file on the caller's disk, named by its absolute path."""
+    path: str = Field(min_length=1, description="Absolute path, starting with /.")
+    filename: str | None = Field(default=None, min_length=1, description="Name to keep; default the path's last segment.")
+
+
 class SaveSource(Wire):
     title: str
     source_kind: str | None = Field(default=None, description="What the material is, as an open slug such as contract.")
     content: str | None = Field(default=None, description="The original text. Send it or files, not both.")
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    upload: UploadFile | None = Field(default=None, description=(
+        "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
+        "it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. "
+        "Excludes files, content and the options passages, "
+        "adoption, archive and transcriptions."))
     domain: str | None = None
     projects: list[str] | None = None
     tags: list[str] | None = None
@@ -866,14 +877,22 @@ def _asks_for_fetch(wire: Mapping[str, Any]) -> bool:
     """
     content = wire.get("content")
     return (wire.get("url") is not None and not (content and content.strip())
-            and not wire.get("files") and not wire.get("options"))
+            and not wire.get("files") and not wire.get("options") and wire.get("upload") is None)
 
 
 def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
+    if wire.get("upload") is not None:
+        for field in ("files", "content"):
+            if wire.get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}`.")
+        for field in UPLOAD_EXCLUDED_FIELDS:
+            if (wire.get("options") or {}).get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}` in `options`.")
     leaf = {
         "title": wire["title"], "content": wire.get("content"), "url": wire.get("url"),
         "tags": wire.get("tags"), "why_captured": wire.get("why"), "source_kind": wire.get("source_kind"),
-        "domain": wire.get("domain"), "files": wire.get("files"), "response_detail": wire.get("detail"),
+        "domain": wire.get("domain"), "files": wire.get("files"), "upload": wire.get("upload"),
+        "response_detail": wire.get("detail"),
         "projects": wire.get("projects"), "document_form": wire.get("document_form"),
         "sensitivity": wire.get("sensitivity"), "fetch_link": True if _asks_for_fetch(wire) else None,
     }
@@ -890,6 +909,11 @@ class SaveEvidence(Wire):
     name: str | None = Field(default=None, description="File name with extension, for `text`.")
     text: str | None = Field(default=None, description="The text to keep, unchanged.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    upload: UploadFile | None = Field(default=None, description=(
+        "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
+        "it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. "
+        "Excludes files, text and the options passages, "
+        "adoption, archive and transcriptions."))
     description: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, transcriptions, archive.")
@@ -897,6 +921,17 @@ class SaveEvidence(Wire):
 
 
 def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
+    if wire.get("upload") is not None:
+        for field in ("files", "text", "name"):
+            if wire.get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}`.")
+        for field in UPLOAD_EXCLUDED_FIELDS:
+            if (wire.get("options") or {}).get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}` in `options`.")
+        leaf = {"scope": wire["scope"], "category": wire["category"], "upload": wire["upload"],
+                "description": wire.get("description"), "sensitivity": wire.get("sensitivity"),
+                "response_detail": wire.get("detail")}
+        return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
     text, files = wire.get("text") is not None, wire.get("files") is not None
     if text == files or (text and wire.get("name") is None):
         raise Refusal("INVALID_ARGUMENT", "save_evidence takes `text` with `name`, or `files`, and not both.")
@@ -1473,14 +1508,15 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           destructive=True,
           captures=True),
     _tool("save_source", "Save source",
-          "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
+          "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
+          "To fetch a web page, document or audio file, send only title and its https url.",
           SaveSource, "write", _save_source,
           [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options",
                  derived=frozenset({"fetch_link"}))],
           meta=_FILES_META,
           captures=True),
     _tool("save_evidence", "Save evidence",
-          "Keep proof as append-only evidence in the turn it arrives: text with a name, or attached files.",
+          "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}.",
           SaveEvidence, "write", _save_evidence,
           [Route("preserve_evidence", inverse={"filename": "name", "content": "text", "response_detail": "detail"}),
            Route("preserve_artifacts", inverse={"response_detail": "detail"}, bag="options")],
@@ -1493,9 +1529,11 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("episode_memory", "record"),),
           captures=True),
     _tool("upload_files", "Upload files",
-          "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. "
-          "Follow the reply to send it. Attached evidence with scope and category saves on arrival. "
-          "Use save_source or save_evidence for other attachments.",
+          # One file on disk goes through the save's `upload` field, which measures and hashes it for the agent;
+          # naming the digest fields first here led agents to hash a single file themselves before every save.
+          "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. "
+          "Follow the reply to send it. Evidence with scope and category saves on arrival. "
+          "One file: save_source or save_evidence with upload={path}.",
           UploadFiles, "write", _upload_files,
           [Route("transfer_artifact", when={"operation": "upload"},
                  inverse={"response_detail": "detail", "batch": "uploads"}),

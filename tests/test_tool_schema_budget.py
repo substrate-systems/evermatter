@@ -120,16 +120,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The weak-relation preview wording also counts toward the wire budget.
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
-# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
-# measures 36,307 B and the total rounds it up to 10.
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
 # `recall_context.repository`, the key of the session's origin remote that a hook sends so a project's goals reach a
-# session in its repository, added 78 B on 2026-12-05 (serve-goals-for-the-working-subject); the wire measures
-# 36,286 B, and the total and that ceiling round up to 10.
+# session in its repository, added 78 B on 2026-12-05 (serve-goals-for-the-working-subject).
 # The same change lets an agent bind a repository or a folder to its project without computing a hash: `repository`
 # takes the remote URL as well as the key, `workspace` says that a registered project key serves that project's
-# profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`. The
-# wire measures 36,412 B; the total, `recall_context` and `inspect_memory` round up to 10.
-# With `add_record.held` and the `evermatter://` save_episode wording from main, the total rounds the wire up to 10.
+# profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`.
 # `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
 # 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the total rounds
 # the merged wire up to 10.
@@ -142,14 +138,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (rename-stored-identifiers-to-evermatter); the total rounds the merged wire up to 10.
 # save_episode's `about` names the page-ref shape and the refs it refuses, 26 B on 2026-12-09: agents had passed
 # project anchors and map refs there. The total rounds the merged wire up to 10.
+# `upload` on `save_source` and `save_evidence` keeps a disk file in one call, and the save descriptions name it
+# so that agents stop hashing the file themselves (keep-a-sandbox-file-in-one-step); `upload_files` names itself
+# for several files. The total rounds the merged wire up to 10.
 # `decide_review_item` explains that a read-first save needs a new request after the agent reports the target.
 # Its ceiling and the total round the resulting wire size up to 10.
+# With the read-first wording of `decide_review_item` merged beside `upload`, the total rounds the merged wire up to 10.
 # `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
 # each identity a text names and to create the Entity of the one it is about, 192 B each, counting the separating space (teach-linking-on-public-writes);
 # the total and the `create_note` and `add_observation` ceilings round the measured wire up to 10.
 # `save_source.options` names `link` (add-link-capture-local-file), so an agent that holds the person's own media
 # file can attach its provider record; the total and the save_source ceiling round the merged wire up to 10.
-TOTAL_BUDGET = 37_820
+TOTAL_BUDGET = 39_020
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -190,10 +190,10 @@ TOOL_CEILINGS: dict[str, int] = {
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
     "save_episode": 1630,
-    "save_evidence": 1650,
-    # The one-call fetch sentence took it to 1,913 B on 2026-12-06 (acquire-sources-from-links); `options.link`
-    # (add-link-capture-local-file) takes it to 1,948 B.
-    "save_source": 1950,
+    "save_evidence": 2210,
+    # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
+    # and `upload` (keep-a-sandbox-file-in-one-step).
+    "save_source": 2570,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

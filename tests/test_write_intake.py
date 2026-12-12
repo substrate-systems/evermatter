@@ -51,6 +51,7 @@ from evermatter import (
     observe_memory,
     request_budget,
     semantic_index,
+    server_transfer,
     write_intake,
     write_intake_access,
     write_intake_kept,
@@ -2263,6 +2264,29 @@ def test_a_save_behind_queued_saves_is_queued_at_once_without_the_intake_wait(
     paused.set()
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
     _wait_for_state(vault, second["queued_write"]["ref"], "applied")
+
+
+def test_an_upload_arrival_save_that_meets_a_busy_store_runs_in_its_call_and_is_never_queued(
+    vault: Path, managers, drainer
+) -> None:
+    """An upload's sender waits on its arrival save. A queued save would land after the sender reported the file as
+    not saved, so the arrival path runs the save within its own call (`server_transfer._arrival_invoke`)."""
+    _writer, holder = managers
+    remember = _command("remember")
+    hold = _Hold(holder, vault)
+    with hold, request_scope(local_owner_principal(surface="mcp")):
+        # The same keyed save, sent as an ordinary call, queues behind the hold: the store is busy enough to queue.
+        queued = writer_lease.invoke_command(remember, vault, idempotency_key="upload-arrival:ordinary",
+                                             **_remember_kwargs(vault, 40))
+        assert queued["state"] == "queued", queued
+        threading.Timer(0.5, hold.release.set).start()
+        saved = server_transfer._arrival_invoke(remember, (vault,), _remember_kwargs(vault, 41),
+                                                key="upload-arrival:sent", remember=None)
+    assert saved["diagnostics"]["operational"]["state"] == "committed", saved
+    assert len(_pages_titled(vault, "Queued save 41")) == 1
+    # The ordinary save may have applied and left the listing by now; the arrival save never entered it.
+    assert {item["ref"] for item in _queue_listing(vault)} <= {queued["queued_write"]["ref"]}
+    _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
 
 
 def test_a_compact_save_with_governed_metadata_behind_the_queue_is_refused_at_once_and_never_queued(
@@ -6381,6 +6405,8 @@ def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt
 def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch, caplog):
     from evermatter.command_surface import mcp_request_correlation
 
+    # A previous test's timed-out issuer can still own its slot until the worker exits.
+    monkeypatch.setattr(write_intake_access, "_ACTIVE_RELEASE_LOGINS", {})
     first = replace(local_owner_principal(surface="mcp"),
                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))

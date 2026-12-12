@@ -4925,6 +4925,118 @@ def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_sto
     assert hashlib.sha256((root / receipt["stored_path"]).read_bytes()).hexdigest() == receipt["hash"]
 
 
+def _bound_ticket(reply: dict) -> str:
+    """The save-bound ticket in a one-step reply's served line, the only place the reply carries it."""
+    import re
+
+    from evermatter import upload_handoff
+
+    return re.search(r"T='(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
+
+
+def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_reads_its_receipt(
+        stored, upload_env, monkeypatch):  # noqa: F811
+    """Defect, as for the Evidence ticket above: a save-bound ticket's `capture_source` committed on
+    the store thread and its reply came back `{request_id, withheld, committed: true}`. The reply
+    carries no `files` row, so an empty lookup read the committed save as `failed` and the person
+    heard "Not saved". The commit is the outcome: the send answers saved, and the status reads the
+    receipt from the save's own replay record, never from a lookup that could name another page."""
+    from evermatter import schema as schema_module
+    from evermatter import upload_handoff
+    from exomem.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            reply = commands.op_capture_source(
+                root, source_schema=schema_module.load_source_schema(root),
+                title="Withheld reply recording", source_kind="session",
+                upload={"path": "/data/label.png"},
+            )
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, _bound_ticket(reply), lane="source")
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, reply["diagnostics"]["status"])
+
+    assert arrived.status_code == 201, arrived.text
+    # The saved answer names the status and, with the receipt pending, no page; the committed save spent its
+    # hold, so it carries no file handle to redeem.
+    assert arrived.json() == {
+        "outcome": "Saved Withheld reply recording.",
+        "diagnostics": {"status": reply["diagnostics"]["status"], "receipt": "pending"},
+    }, arrived.json()
+    assert status["state"] == "saved", status
+    assert status["receipt"]["hash"] == hashlib.sha256(LABEL).hexdigest(), status
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        # The store would not release the reply of a leaf that wrote nothing.
+        runtime.TerminalReadUnavailable("terminal_read_not_taken"),
+        # A fault while reading the reply leaves the save's outcome unknown to the send.
+        RuntimeError("terminal filter fault"),
+    ],
+    ids=["reply-not-released", "reply-read-fault"],
+)
+def test_a_reused_source_capture_whose_reply_is_withheld_answers_already_saved_with_the_kept_page(
+        stored, upload_env, monkeypatch, fault):  # noqa: F811
+    """Defect: a second Source capture of the same bytes reuses the first capture's page, writes nothing and spends
+    its hold. With its reply withheld, the send answered that the file was held and named a redeem that could only
+    fail, and the status read held, then failed; after a read fault it read unknown for good. The save's own replay
+    record names the page that keeps the file, so the send answers already saved with that page by its own title,
+    and the status reads saved with it."""
+    from evermatter import schema as schema_module
+    from evermatter import upload_handoff
+    from exomem.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+
+    def no_turn_left(_work):
+        raise fault
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            first = commands.op_capture_source(
+                root, source_schema=schema_module.load_source_schema(root),
+                title="First kept recording", source_kind="session",
+                upload={"path": "/data/label.png"},
+            )
+            second = commands.op_capture_source(
+                root, source_schema=schema_module.load_source_schema(root),
+                title="Second kept recording", source_kind="session",
+                upload={"path": "/data/label.png"},
+            )
+        arrived_first = _send(app, _bound_ticket(first), lane="source")
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, _bound_ticket(second), lane="source")
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, second["diagnostics"]["status"])
+
+    assert arrived_first.status_code == 201, arrived_first.text
+    kept = arrived_first.json()["diagnostics"]
+    assert arrived.status_code == 201, arrived.text
+    assert arrived.json() == {
+        "outcome": "Already saved as First kept recording; this save's title and details were not added.",
+        "diagnostics": {"status": second["diagnostics"]["status"], "page": kept["page"], "ref": kept["ref"],
+                        "state": "already_stored"},
+    }, arrived.json()
+    assert status["state"] == "saved", status
+    assert status["receipt"]["page"] == kept["page"], status
+    # A spent hold has nothing to redeem: the status names neither the held file nor a save step.
+    assert "file" not in status and "next" not in status, status
+
+
 def test_a_plain_upload_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811
     """The `/upload` door takes the same receipt recovery as the arrival save: its save committed on
     the store thread, the reply was withheld, and indexing `result["path"]` on it answered 500 while
@@ -5132,10 +5244,10 @@ def test_a_committed_arrival_save_the_name_lookup_misses_reports_already_stored(
     assert status["state"] == "saved", status
 
 
-def test_a_committed_arrival_save_that_nothing_finds_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
-    """When no destination read finds a committed save, the reply's top-level state is `unknown`
-    with `REPLY_WITHHELD`, the worker's internal reason stays in diagnostics, and the reply
-    carries no spent hold or redeem step."""
+def test_a_committed_arrival_save_that_nothing_finds_answers_unknown_and_reads_saved_later(stored, upload_env, monkeypatch):  # noqa: F811
+    """When no destination read finds a committed save, the reply's top-level state is `unknown`,
+    its save reads `committed` with `REPLY_WITHHELD`, the worker's internal reason stays in
+    diagnostics, and the reply carries no spent hold or redeem step."""
     from evermatter import server_transfer, upload_handoff
     from evermatter.governance import principal
 
@@ -5162,15 +5274,15 @@ def test_a_committed_arrival_save_that_nothing_finds_reports_unknown(stored, upl
     receipt = arrived.json()
     assert receipt["state"] == "unknown", receipt
     assert receipt["save"] == {
-        "state": "unknown",
+        "state": "committed",
         "code": "REPLY_WITHHELD",
         "reason": "the save committed but where it was filed is not known yet",
         "diagnostics": {"withheld": {"state": "unavailable", "reason": "terminal_read_not_taken"}},
     }
     assert "next" not in receipt and "file" not in receipt
-    assert status["state"] == "unknown", status
-    assert status["code"] == "REPLY_WITHHELD"
-    assert status["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
+    # The status reads the commit from the save's own replay record.
+    assert status["state"] == "saved", status
+    assert status["receipt"]["hash"] == hashlib.sha256(LABEL).hexdigest(), status
 
 
 def test_a_stored_artifact_is_read_from_the_store_right_after_its_commit(stored, monkeypatch):

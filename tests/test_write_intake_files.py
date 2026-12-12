@@ -5,6 +5,7 @@ OpenSpec keep-every-write-attempt, design decision 13 (task 7.2).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -158,6 +159,8 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     vault: Path, managers, monkeypatch
 ) -> None:
     """Defect: the upload's status showed a hold that would expire, though the file was kept."""
+    from evermatter import server_transfer
+
     _writer, holder = managers
     name = "upload-" + "a" * 16
     store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
@@ -172,6 +175,22 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
     assert (record["state"], record["kept_as"]) == ("kept", ref)
     assert "hold_expires" not in record
+
+    with _local_session("session-a"):
+        saved = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    # The redeem can finish before the original send publishes its earlier refusal.
+    answer = server_transfer._record_send_outcome(vault, name, 201, {
+        "diagnostics": {"save": {"state": "kept", "code": "MUTATION_BUSY", "kept_as": ref}},
+    })
+    status = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+    assert status["state"] == "saved", status
+    assert (vault / status["receipt"]["path"]).read_bytes() == _PHOTO
+    assert "kept_as" not in status and "next" not in status
+    assert answer["outcome"] == "Saved the file."
+    assert answer["diagnostics"]["receipt"] == status["receipt"]
+    assert server_transfer._saved_answer(answer)["diagnostics"]["cite"] == saved["files"][0]["cite"]
 
 
 def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(
@@ -347,18 +366,17 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
 
 
 @pytest.mark.parametrize(("form", "pins_available"), [("leaf", True), ("wire", True), ("leaf", False)])
-@pytest.mark.usefixtures("ready_intake")
+@pytest.mark.usefixtures("duplicate_index", "ready_intake")
 def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     vault: Path, managers, monkeypatch, form, pins_available
 ) -> None:
     """Defect: a busy capture that stored some files kept nothing, and a resend of their spent
-    handles failed; the reply also said nothing of the files that were saved."""
+    handles failed; the reply also omitted the saved and reused files."""
     found = evidence_reuse.reuse
-    looked = []
+    third = hashlib.sha256(_PHOTO + bytes([2])).hexdigest()
 
     def store_busy_at_the_third_file(*args, **kwargs):
-        looked.append(kwargs["sha256"])
-        if len(looked) == 3:
+        if kwargs["sha256"] == third:
             raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
                           details={"status": "retryable", "committed": False})
         return found(*args, **kwargs)
@@ -366,9 +384,17 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     def unavailable(*_args, **_kwargs):
         raise OSError("the pin store is unavailable")
 
-    monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
     files = []
     with _local_session("session-a"):
+        existing = held_uploads.hold(
+            vault, io.BytesIO(_PHOTO + bytes([0])), lane="evidence",
+            filename="card-0.png", content_type="image/png", max_bytes=1024 * 1024,
+        )["file"]
+        first = _send(_command("preserve_artifacts"), vault, {
+            "scope": "Clinic", "category": "Appointments", "files": [existing],
+        }, principal=_OWNER)["files"][0]
+        assert first["state"] == "stored", first
+        monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
         for number in range(3):
             files.append(held_uploads.hold(
                 vault, io.BytesIO(_PHOTO + bytes([number])), lane="evidence",
@@ -419,6 +445,7 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     assert [(vault / file["path"]).read_bytes() for file in saved["saved_before"]] == [
         _PHOTO + bytes([0]), _PHOTO + bytes([1]),
     ]
+    assert saved["saved_before"][0]["path"] == first["stored_path"]
 
 
 def _after_the_grace(monkeypatch) -> None:

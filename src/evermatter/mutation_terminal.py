@@ -969,7 +969,7 @@ def _artifact_receipt_projection(result: Any) -> dict[str, Any]:
                         row["warnings_omitted"] = len(item["warnings"]) - _MAX_WARNINGS
                 else:
                     unverified.append("warnings")
-            for key in ("path", "page", "ref"):
+            for key in ("path", "page", "sidecar_path", "ref"):
                 if key in item and string(item[key], limit=2048):
                     row[key] = item[key]
             if "identity" in item:

@@ -19,6 +19,10 @@ Modes:
                 value after the front door accepted it. The call that dispatched the save never takes it: its
                 own gate entry (the preflight runs before it waits for the boundary) is not the replay.
 
+  A fault may carry `skip: n`: the first n writes after arming pass untouched, and the next one takes the fault.
+  A save with `upload` issues its ticket as one write and saves on arrival as the next, so `skip: 1` aims the
+  fault at the arrival save.
+
 This file imports only the standard library at module level: the launcher runs it by path, before the product.
 """
 
@@ -71,6 +75,10 @@ def _claim(mode: str) -> dict | None:
         # The rename is the claim: of two saves that read the spec, only one moves it.
         os.rename(unit / ARMED, unit / f"save-fault.claimed.{claimant}")
     except FileNotFoundError:
+        return None
+    if spec.get("skip"):
+        # This write passes; the spec goes back one write closer to the one that takes the fault.
+        (unit / ARMED).write_text(json.dumps({**spec, "skip": spec["skip"] - 1}))
         return None
     return {**spec, "fired": unit / f"save-fault.fired.{claimant}"}
 
