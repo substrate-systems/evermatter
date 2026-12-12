@@ -78,7 +78,7 @@ Search SHALL NOT place a page that the caller may not read, or a page whose inde
 
 ### Requirement: The cited recording step names its outcome
 
-When the step may run, the final ordering of the retrieval explanation SHALL name one outcome: `inserted`, `already_shown`, `cited_not_retrieved`, `none_listed` or `skipped_deadline`. `none_listed` SHALL depend only on the candidate notes' `sources` fields. A placed hit's ordering path SHALL name the step. When the request deadline skips the step, the reply's `budget.skipped` SHALL name it.
+When the step may run, the final ordering of the retrieval explanation SHALL name one outcome: `inserted`, `already_shown`, `cited_not_retrieved`, `none_listed` or `skipped_deadline`. `none_listed` SHALL depend only on the candidate notes' source fields. A placed hit's ordering path SHALL name the step. When the request deadline skips the step, the reply's `budget.skipped` SHALL name it.
 
 #### Scenario: A recording is placed
 

@@ -7,7 +7,7 @@
 
 ## 2. Cited recording step
 
-- [x] 2.1 At hit selection, add vector-lane pages within the rank gate (rank at most `limit`) through `extra_paths`. Keep only audio or video pages that a selected compiled page lists in `sources` by path. Check the request deadline before the first page read.
+- [x] 2.1 At hit selection, add vector-lane pages within the rank gate (rank at most `limit`) through `extra_paths`. Keep only audio or video pages that a selected compiled page lists by path in a source field. Check the request deadline before the first page read.
 - [x] 2.2 In `finish()`, after the transcript lift, read the first three compiled hits among the returned positions before the last. Place the first qualifying recording that ranks below its note directly after it. Place at most one.
 - [x] 2.3 Record `inserted`, `already_shown`, `cited_not_retrieved`, `none_listed` or `skipped_deadline` in the retrieval explanation's final ordering. Name the step on a placed hit's ordering path.
 
