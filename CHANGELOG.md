@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.239.0](https://github.com/substrate-systems/evermatter/compare/v0.238.0...v0.239.0) (2026-12-12)
+
+
+### What's new
+
+- **Recordings show beside their notes**
+
+  When a note you saved from a recording leaves out the moment you ask about\, your assistant now finds the recording\'s own words with that note\, and the time they were said\.
+
+
+### Features
+
+* **chart:** choose which Cloud MCP hostname discovery offers first ([#4045](https://github.com/substrate-systems/evermatter/issues/4045)) ([f67d377](https://github.com/substrate-systems/evermatter/commit/f67d377957fcbae5b7c81189989a5049ab6dff04))
+* **recall:** reach a recording's passage through the note that cites it ([#4040](https://github.com/substrate-systems/evermatter/issues/4040)) ([53a60ca](https://github.com/substrate-systems/evermatter/commit/53a60ca74475ccf5feea0fd29857bdcf3bf33e5d))
+
+
+### Bug Fixes
+
+* **merge-queue:** read the queue status by name ([#4053](https://github.com/substrate-systems/evermatter/issues/4053)) ([b1254dd](https://github.com/substrate-systems/evermatter/commit/b1254dd6f2d5aa8c17045ffb2461116b04642b89))
+
+
 ## [0.238.0](https://github.com/substrate-systems/evermatter/compare/v0.237.0...v0.238.0) (2026-12-12)
 
 
