@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.236.0" # x-release-please-version
+version = "0.239.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -293,7 +293,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build]
 # The release build writes this gitignored file into the Cloud cell image's source tree
 # (scripts/user_notes.py generate). Naming it keeps a build that honours .gitignore from dropping it.
-artifacts = ["/src/evermatter/user_release_notes.json"]
+# The release build also writes one locked dependency file per install profile
+# (infra/scripts/release_recovery.py write_release_locks), which managed staging installs from.
+artifacts = ["/src/evermatter/user_release_notes.json", "/src/evermatter/_release_lock/pylock.*.toml"]
 # The bundled sample vault ships authored Markdown and schema content, never
 # rebuildable indexes, local worker locks, coordination state, or voice profiles
 # that happen to exist in a dirty source tree.

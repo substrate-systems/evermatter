@@ -2,7 +2,7 @@
 name: evermatter-review
 description: 'Work through what Evermatter flags for review: due items, stale or contradictory notes, unprocessed sources, relation suggestions, vocabulary and audit findings. Use when the user asks to review the KB, what needs attention, or to drain the backlog.'
 metadata:
-  skill_contract: d97594af387ceb92314249b032d148fb80ae9c88d608e08b9ccc64b3cf038f8e
+  skill_contract: 0f60dbd52d9f5d772615cb7b16ce2b64d86bf86c558c2d27b1ecf02d91838bdf
   version: "0.2.0"
 ---
 

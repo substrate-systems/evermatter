@@ -29,7 +29,7 @@ import logging
 import os
 import posixpath
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
@@ -278,9 +278,12 @@ RETRIEVAL_CARRY_RARE_FRACTION = 0.005
 #: The floor under that share. Half a percent of a forty-page vault rounds
 #: to nothing, and a cap of zero would make every word distinctive.
 RETRIEVAL_CARRY_RARE_MIN_DOCS = 3
-#: How many distinctive stems a hit must share with the turn before it is a
-#: candidate at all. One is a coincidence at corpus scale; the same two-fact
-#: standard the resolver's own `rare_term` clause applies to an anchor.
+#: How many distinctive stems a hit must share with the turn before the phrase
+#: rung makes it a candidate. One is a coincidence at corpus scale; the same
+#: two-fact standard the resolver's own `rare_term` clause applies to an anchor.
+#: The one exception is the only distinctive word that a page holds, which the
+#: carry's last rung accepts when a page's own text says it in one sentence with
+#: another turn word (`working_set_runtime._loose_body_group`).
 RETRIEVAL_CARRY_MIN_RARE_TERMS = 2
 #: How close two of a page's distinctive words must sit in the turn before
 #: they read as a NAME rather than as two things the speaker mentioned.
@@ -308,8 +311,11 @@ RETRIEVAL_CARRY_MAX_DOMAINS = 3
 #: Measured, it does: a long travel sentence mentioning three place names
 #: about forty tokens apart carried a freight rota that lists all three, at
 #: 26.19 and alone. A page that enumerates many things contains any few of
-#: them, and scattering is exactly what tells a list from a name. One
-#: admission path, a phrase; a third rare stem may raise the score but
+#: them, and scattering is exactly what tells a list from a name. A page is
+#: admitted by a phrase (two distinctive words close together in the turn), by a
+#: title the turn states, or by the only distinctive word that a page holds,
+#: said in one sentence of the page's own text with another word of the turn
+#: that is close to it in the turn; a third rare stem may raise the score but
 #: never admits.
 #: The smallest corpus the rarity gate may be believed on. Below it the
 #: carry does not run and the turn abstains as it did before.
@@ -1541,7 +1547,8 @@ def task_candidates(
     vault_root: Path, *, catalogue: Any, caller: Any, turn: str, focus: str,
     snapshot: Any, limit: int,
     index_token: tuple[int, int, int] | None = None, projections: dict | None = None,
-    timings: Any = None,
+    timings: Any = None, turn_terms: set[str] | None = None, covered: Collection[str] = frozenset(),
+    cited: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], Mapping[str, Any]]:
     """Independent bounded recall over catalogue carriers, never anchor evidence.
 
@@ -1554,6 +1561,14 @@ def task_candidates(
     search's own lanes do, and the method lane keeps the lead limit. So a page that two lanes rank well
     outranks a page that one lane alone ranks first, and the keyword lane alone cannot fill every lead.
     A collection the turn routes to stays first.
+
+    `turn_terms`, when given, receives the stems of the units the turn's keyword reading kept: its
+    content words that the catalogue holds and does not count as common. It stays empty when that
+    reading did not complete, and for a restricted caller, whose leads no title reorders.
+
+    `cited`, a `recall_recording.Choice`, runs recall's cited-recording step after the fusion: a page that cites a
+    recording which the dense reading ranks within the lead limit may join the leads to carry its passage. `covered`
+    holds the refs and paths that the turn slice serves, whose pages carry no passage. The step fills `cited`.
     """
     from . import (
         bm25,
@@ -1563,12 +1578,14 @@ def task_candidates(
         find_types,
         fusion,
         lexstore,
+        recall_recording,
         record_governance,
     )
 
     with find_types.timing_span(timings, "working_set.task_context_entries"):
         try:
-            entries = _task_entries(vault_root, catalogue, caller)
+            legs = _admission_legs(vault_root, caller)
+            entries = _task_entries(vault_root, catalogue, caller, legs=legs)
         except BudgetExhausted:
             # A prefix of the catalogue would quietly narrow the allowed set, so a stopped scan gives no lead.
             return [], [{"role": "task_context", "reason": "budget"}], {}
@@ -1623,6 +1640,8 @@ def task_candidates(
             found[path]["origins"].append(origin)
 
     method_queries: list[tuple[str, str]] = []
+    # The first dense reading that ran, the turn's or else the focus's, with what its scores show beyond the leads.
+    dense: tuple[str, dict[str, Any]] | None = None
     # Search's adopted config, so an operator's tuned fusion constant or depth moves both alike.
     ranking = find._active_ranking()
     depth = max(limit * ranking.candidate_multiplier, ranking.candidate_floor)
@@ -1664,6 +1683,7 @@ def task_candidates(
             for path, _score in hits[:limit]:
                 add(path, origin)
             continue
+        kept_units: list = []
         # A lead the route already found must still be projected, so the query may spend only what that leaves.
         with (
             find_types.timing_span(timings, "working_set.task_context_text"),
@@ -1674,6 +1694,7 @@ def task_candidates(
                 vault_root, query_text, depth + 1, freshness=fresh, recall_checkpoint=checkpoint,
                 allowed_paths=allowed, admitted_paths=allowed, allow_delta=False,
                 exclude_navigation=True, term_budget=working_set_runtime.material_term_budget(),
+                retained_query_units=kept_units,
             )
         if result.readiness.status == lexstore.DEADLINE_STATUS:
             missing.append({"role": "task_context", "reason": "budget"})
@@ -1683,6 +1704,8 @@ def task_candidates(
             # A lexical index still catching up after a cutover or a write must not also silence the dense reading.
             missing.append({"role": "task_context", "reason": "lane_failed"})
         else:
+            if origin == "turn" and turn_terms is not None:
+                turn_terms.update(stem for unit in kept_units for stem in unit.stems)
             hits = result.value or []
             if len(hits) > depth:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
@@ -1695,8 +1718,13 @@ def task_candidates(
         # The dense reading search_memory fuses, so a paraphrase or a typo reaches the page that shares no
         # material term with the turn. It reads only the resident recall matrix and an encoder already in
         # memory: it never loads a model or a matrix on this thread.
+        reading: dict[str, Any] = {}
         with find_types.timing_span(timings, "working_set.task_context_vector"):
-            vector_paths, vector_state = _resident_vector_paths(vault_root, query, allowed, depth)
+            vector_paths, vector_state = _resident_vector_paths(
+                vault_root, query, allowed, depth, reading=reading if cited is not None and dense is None else None,
+            )
+        if dense is None:
+            dense = origin, reading
         if vector_state == "lane_failed":
             missing.append({"role": "task_context", "reason": "lane_failed"})
         for path in vector_paths:
@@ -1753,6 +1781,20 @@ def task_candidates(
                 found[path] for path in _compiled_first(vault_root, leading[:depth], visible=caller.visible)
             ]
     ordered = ordered[:limit]
+    # A restricted caller gets no dense reading, and the egress serves task connections only with full access.
+    if cited is not None and not restricted:
+        scores = None if dense is None or not dense[1] else recall_recording.Reading(dense[0], **dense[1])
+
+        def admitted(paths: Sequence[str]) -> set[str]:
+            seen = [path for path in paths if legs.sees is None or legs.sees(path)]
+            return _released(legs, seen, stage=recall_recording.STAGE)
+
+        with find_types.timing_span(timings, recall_recording.STAGE):
+            ordered, gaps = recall_recording.choose(
+                vault_root, cited, reading=scores, leads=ordered, entries=by_path, covered=covered,
+                admitted=admitted, limit=limit, depth=depth, fresh=fresh, checkpoint=checkpoint,
+            )
+        missing.extend({"role": "task_context", "reason": reason} for reason in gaps)
     # A restricted caller's leads list no links, so it gets no link targets.
     link_targets: Mapping[str, Any] = {} if restricted else by_path
     return ordered, [dict(pair) for pair in dict.fromkeys(tuple(item.items()) for item in missing)], link_targets
@@ -2355,38 +2397,68 @@ def reach_precedents(
     return frozenset(precedent), selected_standing
 
 
-def _task_entries(vault_root: Path, catalogue: Any, caller: Any) -> list[Any]:
-    """The catalogue entries the caller may be offered as task context, in catalogue order.
+class _AdmissionLegs(NamedTuple):
+    """A lead's admission legs for one caller, apart from the catalogue's eligibility rule.
 
-    The caller's `released_pages` cut decides each page that the store holds (D9), and the release filter any other
-    admitted page. Those other pages are announced first, so the store decides them on one request instead of one
-    request per page. Raises `BudgetExhausted` when the request budget runs out.
+    `sees` is the caller's view, `page_visible` the release filter behind the store's cut `cut`, and `indexable`
+    the store's live access policy. Each is None when it admits every page.
     """
-    from . import context_views
+
+    sees: Callable[[str], bool] | None
+    page_visible: Callable[[str], bool] | None
+    cut: Any
+    indexable: Callable[[str], bool] | None
+
+
+def _admission_legs(vault_root: Path, caller: Any) -> _AdmissionLegs:
     from .governance import egress
 
     keep = egress.release_walk_filter(vault_root, purpose=caller.purpose)
     cut = None if keep is None else egress.request_caller_cut(vault_root, keep, caller.purpose)
-    page_visible = keep if cut is None else egress.CutRelease(cut, keep)
     visible = caller.visible
     seen = None if visible is None else egress.request_caller_cut(vault_root, visible, caller.purpose)
-    sees = visible if seen is None else egress.CutRelease(seen, visible)
-    indexable = _store_indexable(vault_root)
+    return _AdmissionLegs(
+        visible if seen is None else egress.CutRelease(seen, visible),
+        keep if cut is None else egress.CutRelease(cut, keep), cut, _store_indexable(vault_root),
+    )
+
+
+def _released(legs: _AdmissionLegs, paths: Sequence[str], *, stage: str = "working_set.task_context_entries") -> set[str]:
+    """The pages among `paths`, which the caller's view already admits, that the release and store legs admit.
+
+    The pages that the store's cut does not decide are announced first, so the store decides them on one request
+    instead of one request per page.
+    """
+    released: set[str] = set()
+    undecided = (path for path in paths if legs.cut is None or not legs.cut.decides(path))
+    with published_admission.deciding(undecided) if legs.page_visible is not None else nullcontext():
+        for position, path in enumerate(paths):
+            if position and not position % request_budget.CHECKPOINT_EVERY:
+                budget_checkpoint(stage)
+            if (legs.page_visible is None or legs.page_visible(path)) and (
+                legs.indexable is None or legs.indexable(path)
+            ):
+                released.add(path)
+    return released
+
+
+def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _AdmissionLegs | None = None) -> list[Any]:
+    """The catalogue entries the caller may be offered as task context, in catalogue order.
+
+    The caller's `released_pages` cut decides each page that the store holds (D9), and the release filter any other
+    admitted page. Raises `BudgetExhausted` when the request budget runs out.
+    """
+    from . import context_views
+
+    legs = legs if legs is not None else _admission_legs(vault_root, caller)
     admitted = []
     for position, entry in enumerate(catalogue.task_entries()):
         if position and not position % request_budget.CHECKPOINT_EVERY:
             budget_checkpoint("working_set.task_context_entries")
-        if entry.path and context_views._admits(entry, sees):
+        if entry.path and context_views._admits(entry, legs.sees):
             admitted.append(entry)
-    entries = []
-    undecided = (entry.path for entry in admitted if cut is None or not cut.decides(entry.path))
-    with published_admission.deciding(undecided) if page_visible is not None else nullcontext():
-        for position, entry in enumerate(admitted):
-            if position and not position % request_budget.CHECKPOINT_EVERY:
-                budget_checkpoint("working_set.task_context_entries")
-            if (page_visible is None or page_visible(entry.path)) and (indexable is None or indexable(entry.path)):
-                entries.append(entry)
-    return entries
+    released = _released(legs, [entry.path for entry in admitted])
+    return [entry for entry in admitted if entry.path in released]
 
 
 def _store_indexable(vault_root: Path) -> Callable[[str], bool] | None:
@@ -4095,7 +4167,7 @@ def _indexed_title(index: working_set_index.WorkingSetIndex | None, path: str) -
 
 
 def _resident_vector_paths(
-    vault_root: Path, text: str, allowed: AbstractSet[str], limit: int,
+    vault_root: Path, text: str, allowed: AbstractSet[str], limit: int, *, reading: dict[str, Any] | None = None,
 ) -> tuple[list[str], str]:
     """`(paths, state)`: the `allowed` pages whose recall chunks clear the chance band for `text`, best first.
 
@@ -4107,10 +4179,16 @@ def _resident_vector_paths(
     without embeddings, has no resident matrix in this profile, or is a one-shot process with a cold matrix or
     encoder; or `lane_failed` when the dense reading should run and cannot (cold or warming in a service, or a
     matrix from another encoder).
+
+    `reading`, when given, receives what the scores show beyond `allowed` once the reading has scores, for recall's
+    cited recording (`recall_recording.Reading`): the band's `threshold`, the best score of each cleared allowed page
+    (`ranked`), each fresh page outside `allowed` whose best row clears the threshold (`outside`, with that row's
+    `ChunkRef`), and `best_of`, which reads the best score of given allowed pages.
     """
     import numpy as np
 
     from . import embeddings, ranking_config, readiness, recall_space, working_set_runtime
+    from .embedding_index import ChunkProof, ChunkRef, PageScorer
 
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         return [], "off"
@@ -4160,24 +4238,65 @@ def _resident_vector_paths(
         if rows.size == 0:
             return [], state
         # Score the whole matrix, then mask: indexing first copies most of the matrix on every query (#951).
-        similarities = (resident.matrix @ (query / norm))[rows]
+        scores = resident.matrix @ (query / norm)
+        similarities = scores[rows]
         config = ranking_config.DEFAULT_RANKING
-        cleared = chance_band.semantic_band(
+        threshold = chance_band.semantic_threshold(
             similarities,
             alpha=float(config.working_set_semantic_alpha),
             min_population=int(config.working_set_semantic_min_population),
         )
-        if not cleared:
-            # No chunk clears the band, or too few admitted rows to calibrate one: the lane lists nothing.
-            return [], state
         best: dict[str, float] = {}
-        for position in cleared:
-            path = resident.metadata[int(rows[position])][0]
-            best[path] = max(float(similarities[position]), best.get(path, float("-inf")))
+        if threshold is not None:
+            for position in np.flatnonzero(np.asarray(similarities, dtype=np.float64) >= threshold):
+                path = resident.metadata[int(rows[position])][0]
+                best[path] = max(float(similarities[position]), best.get(path, float("-inf")))
+        if reading is not None:
+            proof = ChunkProof(embedding_index, (resident.epoch, resident.generation, resident.instance), resident.space)
+            reading.update(
+                threshold=threshold, ranked=best,
+                outside=[] if threshold is None else _guarded_outside_rows(
+                    resident, scores, threshold, allowed, stale, proof, ChunkRef,
+                ),
+                # The matrix is sorted by path, so the scorer finds each page's rows by bisection, never by a walk.
+                best_of=lambda pages: PageScorer(resident, frozenset()).best_scores(query / norm, pages),
+            )
+        # With no threshold, too few admitted rows calibrate one; with no cleared row, the lane lists nothing.
         return sorted(best, key=lambda page: (-best[page], page))[:limit], state
     except Exception:  # noqa: BLE001 - a failed dense reading leaves the keyword lanes standing
         log.debug("task-context dense reading unavailable", exc_info=True)
         return [], "lane_failed"
+
+
+def _guarded_outside_rows(*args: Any) -> list[tuple[str, float, Any]]:
+    """`_outside_rows`, or none when it fails: the optional recall step must not fail the dense lane's own leads."""
+    try:
+        return _outside_rows(*args)
+    except Exception:  # noqa: BLE001 - the lane's leads stand; the step then finds no qualifying recording
+        log.warning("cited recording rows unavailable", exc_info=True)
+        return []
+
+
+def _outside_rows(
+    resident: Any, scores: Any, threshold: float, allowed: AbstractSet[str], stale: Collection[str], proof: Any,
+    chunk_ref: Callable[..., Any],
+) -> list[tuple[str, float, Any]]:
+    """Each fresh page outside `allowed` whose best row clears `threshold`, best first, with that row's chunk ref."""
+    import numpy as np
+
+    best: dict[str, tuple[float, int]] = {}
+    # The band clears few rows, so this walks the cleared rows only, never the whole matrix.
+    for index in np.flatnonzero(np.asarray(scores, dtype=np.float64) >= threshold):
+        path, chunk = resident.metadata[int(index)]
+        if path in allowed or path in stale:
+            continue
+        score = float(scores[index])
+        if path not in best or score > best[path][0]:
+            best[path] = (score, int(chunk))
+    return [
+        (path, score, chunk_ref(proof, path, chunk))
+        for path, (score, chunk) in sorted(best.items(), key=lambda row: (-row[1][0], row[0]))
+    ]
 
 
 def related_pages(

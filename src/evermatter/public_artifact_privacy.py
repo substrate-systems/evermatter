@@ -291,6 +291,11 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "IMG_20250628_174109.jpg",
         )
     ),
+    # The recorded-talk replay's audio is a silent placeholder; its transcript is invented text.
+    BinaryProvenance(
+        "benchmarks/membench/outcome/incidents/cases/seeds/recorded-talk-passage/Evidence/Talks/audio/serra-quieta-growers-evening.wav",
+        "invented silent WAV placeholder; the seed's transcript is invented text",
+    ),
     # Each committed sample in a binary or provenance-checked format is named: a glob
     # here would also admit any file added under that folder later, and fnmatch's
     # `*` crosses directories.

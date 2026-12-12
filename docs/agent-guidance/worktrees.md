@@ -70,12 +70,14 @@ runs only its changed tests and the guard modules.
 1. Wait until the review note approves the pull request's current patch.
 2. Run `gh pr merge <number> --squash --auto --match-head-commit <head SHA>`, with the head that the review approved.
 3. Read the `merge queue` status on the pull request. "testing" means a queue run is in progress.
-4. If the status is "failed: conflicts with main", rebase onto main and push.
-5. If the status is "failed", fix the cause and push. The queue takes the new head.
-6. If the failure was a flake, run `gh pr merge <number> --disable-auto`, then step 2 again.
+4. If the status is "failed: conflicts with main", rebase onto main and push. Then do step 7.
+5. If the status is "failed", fix the cause and push. Get the new head reviewed, then do step 7.
+6. If the failure was a flake, do step 7.
+7. Run `gh pr merge <number> --disable-auto`, then step 2 again with the current head.
+   The queue tests only a head that auto-merge was enabled on. A head pushed later gets "failed: auto-merge was enabled before this head".
 
-7. If the status is "held" or "waiting: main is red", do nothing; the queue resumes once main is green.
-8. Does the fix for main change no failing test's module? Add the label: `gh pr edit <n> --add-label "merge-queue: fixes main"`.
+8. If the status is "held" or "waiting: main is red", do nothing; the queue resumes once main is green.
+9. Does the fix for main change no failing test's module? Add the label: `gh pr edit <n> --add-label "merge-queue: fixes main"`.
 
 A pull request from a fork cannot join the queue, because its code would run
 with this repository's write token before it lands. Push its branch to this

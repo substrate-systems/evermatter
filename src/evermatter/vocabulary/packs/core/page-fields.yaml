@@ -73,6 +73,11 @@ entries:
   uploader:
     label: Uploader
     attributes: {field: uploader, role: provenance, source: link, link: uploader}
+  # A Source's link to the page that keeps the reduced comments of the post it was saved from
+  # (`save_source` option `discussion`). Disclosure removes the link for a reader who may not see that page.
+  discussion:
+    label: Discussion
+    attributes: {field: discussion, role: pointer, carries: page-link}
   # A recording's links to the transcripts of its speech, which arrived as their own files
   # (`transcript_links`). `transcripts` holds every link and projects `transcript_of`; the
   # automatic comparison names the links it added in `transcripts-matched`, and `text-from`

@@ -368,6 +368,10 @@ class SqliteIdentityBusyError(RuntimeError):
     """A live SQLite family changed while its retained identities were sampled."""
 
 
+class SqliteTargetChanged(RuntimeError):
+    """A private SQLite file was replaced or moved while it was opened: a read retries, and reads nothing from it."""
+
+
 _OWNER_AUTHORITY_SEAL = object()
 
 
@@ -5904,6 +5908,7 @@ def _sqlite_owner_target_scope(
     descriptor_id: str,
     *,
     create: bool,
+    read_only: bool = False,
 ) -> Iterator[Path]:
     """Retain one exact private SQLite leaf across open, setup, and publication.
 
@@ -5912,10 +5917,11 @@ def _sqlite_owner_target_scope(
     parent handles, plus the existing leaf when present, while SQLite resolves
     that pathname.  The same identity is re-opened and checked before the
     coordination guard may be released.  No pathname-only fallback exists.
+
+    A caller that opens the file read-only and never creates it may hold no coordination (``read_only``) when the
+    owner is external.
     """
 
-    if not _identity_coordination_active(vault_root, descriptor_id):
-        raise RuntimeError("private SQLite target lacks coordination")
     # No effect guard: every SQLite owner family is external state, whose names never enter the inventory.
     route = _owner_relative_path(
         vault_root,
@@ -5923,6 +5929,12 @@ def _sqlite_owner_target_scope(
         descriptor_id,
         operation="SQLite target",
     )
+    # Relaxed for a read-only open of an external family: the leaf's identity is held before the open and compared after
+    # it below, which refuses a replaced file whatever domain a writer holds. The domain only ordered writers.
+    if not (read_only and not create and route.external) and not _identity_coordination_active(
+        vault_root, descriptor_id
+    ):
+        raise RuntimeError("private SQLite target lacks coordination")
     if create:
         try:
             if route.external:
@@ -5992,28 +6004,28 @@ def _sqlite_owner_target_scope(
 
             try:
                 if not _owner_directory_is_current(filesystem, parent):
-                    raise RuntimeError("private SQLite target parent changed")
+                    raise SqliteTargetChanged("private SQLite target parent changed")
                 try:
                     yield route.target
                 except BaseException:
                     raise
                 else:
                     if not _owner_directory_is_current(filesystem, parent):
-                        raise RuntimeError("private SQLite target parent changed")
+                        raise SqliteTargetChanged("private SQLite target parent changed")
                     current_result = filesystem.file(
                         parent,
                         route.held_relative.name,
                         access="identity",
                     )
                     if not current_result.ok:
-                        raise RuntimeError("private SQLite target changed during open")
+                        raise SqliteTargetChanged("private SQLite target changed during open")
                     with current_result.require() as current:
                         if current.identity.kind != "file" or current.identity.link_count != 1:
                             raise RuntimeError("private SQLite target is ambiguous")
                         if expected is not None and _identity_key(current.identity) != _identity_key(
                             expected
                         ):
-                            raise RuntimeError("private SQLite target changed during open")
+                            raise SqliteTargetChanged("private SQLite target changed during open")
             finally:
                 if existing is not None:
                     existing.close()

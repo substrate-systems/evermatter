@@ -19474,29 +19474,81 @@ def named_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> se
     direction, so the named page is one end of each edge that the field projects
     (`_page_level_edges`). Only that field's edges count, whatever else links the pages.
     """
+    naming = naming_in_field(vault_root, field, rel_paths)
+    return None if naming is None else set(naming)
+
+
+def source_fields() -> tuple[str, ...]:
+    """The frontmatter fields in which a page lists its own sources, from the core registry.
+
+    A field counts when the relation it binds has the `sources` behaviour and the page is
+    the edge's start, so the field names the pages that this page draws on (such as
+    `sources` or `evidence`).
+    """
+    registry = relation_registry.core_registry()
+    return tuple(
+        sorted(
+            field
+            for field, binding in registry.frontmatter_fields().items()
+            if binding.direction == "forward" and registry.has(binding.relation, "sources")
+        )
+    )
+
+
+def source_links(frontmatter: Mapping[str, Any]) -> list[str]:
+    """The links that a page's frontmatter lists in its source fields, as written."""
+    return [
+        link for field in source_fields() for link in _frontmatter_links(frontmatter.get(field))
+    ]
+
+
+def naming_in_fields(
+    vault_root: Path, fields: Iterable[str], rel_paths: Iterable[str]
+) -> dict[str, set[str]] | None:
+    """`naming_in_field` over several fields: the pages naming each of `rel_paths` in any."""
+    found: dict[str, set[str]] = {}
+    paths = list(rel_paths)
+    for field in fields:
+        naming = naming_in_field(vault_root, field, paths)
+        if naming is None:
+            return None
+        for named, declaring in naming.items():
+            found.setdefault(named, set()).update(declaring)
+    return found
+
+
+def naming_in_field(
+    vault_root: Path, field: str, rel_paths: Iterable[str]
+) -> dict[str, set[str]] | None:
+    """The pages that name each of `rel_paths` in their frontmatter `field`, by named page.
+
+    None while the graph cannot say. The core pack binds the field to a relation and a
+    direction, so the named page is one end of each edge that the field projects
+    (`_page_level_edges`), and the edge records its declaring page (`source_path`). Only
+    that field's edges count, whatever else links the pages. A page that no page names is
+    absent from the result.
+    """
     binding = relation_registry.core_registry().frontmatter_fields().get(field)
     if binding is None:
-        return set()
+        return {}
     named_end = "src_key" if binding.direction == "reverse" else "dst_key"
     keys = {_file_key(rel): rel for rel in rel_paths}
     conn = EpistemicGraphIndex(vault_root)._open_read_snapshot(require_current_projection=False)
     if conn is None:
         return None
     try:
-        found: set[str] = set()
+        found: dict[str, set[str]] = {}
         ordered = sorted(keys)
         edges = trusted_source(conn, "graph_edges")
         for start in range(0, len(ordered), 500):
             batch = ordered[start : start + 500]
-            found.update(
-                keys[str(row[0])]
-                for row in conn.execute(
-                    f"SELECT DISTINCT {named_end} FROM {edges} "  # noqa: S608
-                    f"WHERE {named_end} IN ({_marks(batch)}) "
-                    "AND origin = 'frontmatter' AND source_anchor = ?",
-                    (*batch, field),
-                )
-            )
+            for named, declaring in conn.execute(
+                f"SELECT DISTINCT {named_end}, source_path FROM {edges} "  # noqa: S608
+                f"WHERE {named_end} IN ({_marks(batch)}) "
+                "AND origin = 'frontmatter' AND source_anchor = ?",
+                (*batch, field),
+            ):
+                found.setdefault(keys[str(named)], set()).add(str(declaring))
         return found
     finally:
         conn.close()

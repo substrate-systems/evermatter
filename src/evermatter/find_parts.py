@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from . import extraction_parts, find_results, preserve, provenance
+from . import extraction_parts, find_results, preserve, provenance, transcript_passages
 from .embeddings import MAX_WORDS_PER_CHUNK
 from .vault import markdown_lf, parse_frontmatter, read_guarded_text
 
@@ -92,6 +92,33 @@ def _bound(start: int, end: int, focus: int) -> tuple[int, int]:
     return lower, lower + MAX_PASSAGE_CHARS
 
 
+def _whole_timed_lines(text: str, start: int, end: int, focus: int) -> tuple[int, int, float] | None:
+    """`[start, end)` moved onto whole lines around the timed line that holds `focus`, with its time.
+
+    The matched line is the last timed line that starts at or before `focus`. The window starts at
+    the first timed line inside it, or at the matched line when it starts inside that line, and ends
+    at its last line end. None when no timed line holds `focus`, or when the matched line up to the
+    end of `focus`'s line passes `MAX_PASSAGE_CHARS`: the caller then keeps its cut.
+    """
+    # A matched line that starts before this floor is longer than the bound, so no scan reaches it.
+    floor = text.rfind("\n", 0, max(0, min(start, focus) - MAX_PASSAGE_CHARS)) + 1
+    need = text.find("\n", focus)
+    need = len(text) if need < 0 else need
+    held = [
+        (floor + at, ts) for at, _end, ts in transcript_passages.timed_lines(text[floor:need]) if floor + at <= focus
+    ]
+    if not held:
+        return None
+    matched, timestamp = held[-1]
+    lower = max(start, need - MAX_PASSAGE_CHARS)
+    begin = next((at for at, _ts in held if at >= lower), matched)
+    upper = min(max(end, need), begin + MAX_PASSAGE_CHARS)
+    stop = upper if upper == len(text) or text[upper] == "\n" else text.rfind("\n", begin, upper)
+    if stop < need:
+        return None
+    return begin, stop, timestamp
+
+
 def matched_passage(
     vault_root: Path,
     matched: str,
@@ -134,6 +161,7 @@ def matched_passage(
         title=title if isinstance(title, str) else None,
         query_norm=query_norm,
         withheld=provenance.withheld_spans(text, owner_path=source),
+        whole_lines=True,
     )
 
 
@@ -147,6 +175,7 @@ def passage_in(
     query_norm: str,
     withheld: Iterable[tuple[int, int]] = (),
     cuts: Sequence[tuple[int, int]] = (),
+    whole_lines: bool = False,
 ) -> dict[str, object] | None:
     """`{"matched_part", "passage"}` for a match in `text`, the text of part `number`.
 
@@ -155,11 +184,17 @@ def passage_in(
     out the `withheld` spans of `text`. `cuts` are the ranges of the stored part that `text`
     lacks, ordered: `offset` and `length` count stored characters either way, so the passage
     opens a `read_memory` window at its spot. Returns None when `text` holds no match.
+
+    With `whole_lines`, a passage whose match falls in a timed line keeps whole lines
+    (`_whole_timed_lines`), and the result also holds `transcript_ts`, the matched line's time in
+    seconds, which a `Hit` takes as its field of that name. The match is the located chunk's start,
+    else the query's anchor, or the place a cut to `MAX_PASSAGE_CHARS` keeps. Off by default, so the
+    projected path's passages stay as they are.
     """
     spans = _word_spans(text)
     if not spans:
         return None
-    first = end_word = None
+    first = end_word = anchor = None
     if chunk:
         located = _locate_chunk(text, spans, _chunk_words(chunk, title))
         if located is not None:
@@ -170,17 +205,26 @@ def passage_in(
             return None
         first = max(0, anchor - MAX_WORDS_PER_CHUNK // 2)
         end_word = min(len(spans), first + MAX_WORDS_PER_CHUNK)
+    focus = spans[first if anchor is None else anchor][0]
     start, end = _grow(text, spans[first][0], spans[end_word - 1][1])
     if end - start > MAX_PASSAGE_CHARS:
         match = find_results.anchor_in(text[start:end], query_norm) if query_norm else None
-        start, end = _bound(start, end, start + match[0] if match else spans[first][0])
+        # The cut keeps the query's first match, so whole lines grow around that place, not the chunk start.
+        focus = start + match[0] if match else spans[first][0]
+        start, end = _bound(start, end, focus)
+    timestamp = None
+    if whole_lines and (timed := _whole_timed_lines(text, start, end, focus)) is not None:
+        start, end, timestamp = timed
     shown = extraction_parts.without_spans(text, start, end, withheld)
     stored_start = _stored_position(start, cuts)
     stored_end = _stored_position(end - 1, cuts) + 1 if end > start else stored_start
-    return {
+    result: dict[str, object] = {
         "matched_part": number,
         "passage": {"text": shown, "part": number, "offset": base + stored_start, "length": stored_end - stored_start},
     }
+    if timestamp is not None:
+        result["transcript_ts"] = timestamp
+    return result
 
 
 def _stored_position(at: int, cuts: Sequence[tuple[int, int]]) -> int:

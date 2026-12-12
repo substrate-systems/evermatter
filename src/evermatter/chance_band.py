@@ -29,6 +29,20 @@ def semantic_band(similarities: Any, *, alpha: float, min_population: int) -> fr
     """
     import numpy as np
 
+    threshold = semantic_threshold(similarities, alpha=alpha, min_population=min_population)
+    if threshold is None:
+        return None
+    values = np.asarray(similarities, dtype="float64").reshape(-1)
+    return frozenset(int(i) for i in np.flatnonzero(values >= threshold))
+
+
+def semantic_threshold(similarities: Any, *, alpha: float, min_population: int) -> float | None:
+    """The similarity `m + k·σ` that `semantic_band` requires of a row; None when the population cannot be calibrated.
+
+    A caller tests other rows against the level of this population, so they neither move it nor get one of their own.
+    """
+    import numpy as np
+
     values = np.asarray(similarities, dtype="float64").reshape(-1)
     n = int(values.size)
     if n < max(1, int(min_population)) or not np.all(np.isfinite(values)):
@@ -38,4 +52,4 @@ def semantic_band(similarities: Any, *, alpha: float, min_population: int) -> fr
     if spread < _BAND_MIN_SPREAD:
         return None
     level = statistics.NormalDist().inv_cdf(math.pow(1.0 - float(alpha), 1.0 / n))
-    return frozenset(int(i) for i in np.flatnonzero(values >= centre + level * spread))
+    return centre + level * spread

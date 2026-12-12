@@ -119,10 +119,18 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
     task = packet.get("task_context") or {}
     positions = packet.get("positions") or {}
     skills = packet.get("skills") or {}
-    def routes(items):
+    def identity_of(item):
         # Only these response identity fields belong in private metadata, never source or prompt prose.
-        return [{key: item[key] for key in ("ref", "source_ref", "source_version", "read_ref") if key in item}
-                for item in items]
+        return {key: item[key] for key in ("ref", "source_ref", "source_version", "read_ref") if key in item}
+
+    def routes(items):
+        recorded = []
+        for item in items:
+            recorded.append(identity_of(item))
+            if item.get("recording_passage"):
+                # A later read of the cited recording is a read of what this reply served.
+                recorded[-1]["recording_passage"] = identity_of(item["recording_passage"])
+        return recorded
 
     def leads(items):
         # A later read can be credited to a listed link only if the record names what was offered; titles stay out.
@@ -173,9 +181,10 @@ def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
     yield from positions.get("overflow_refs", ())
     task = values["task_context"]
     for item in (*task.get("candidates", ()), *((task.get("methods") or {}).get("items", ()))):
-        for key in ("ref", "source_ref", "read_ref"):
-            if key in item:
-                yield item[key]
+        for carried in (item, item.get("recording_passage") or {}):
+            for key in ("ref", "source_ref", "read_ref"):
+                if key in carried:
+                    yield carried[key]
         for link in item.get("links", ()):
             if isinstance(link.get("target_ref"), str):
                 yield link["target_ref"]

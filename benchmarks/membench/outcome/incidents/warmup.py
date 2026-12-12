@@ -75,10 +75,33 @@ async def wait_until_warm(
     return round(clock() - started, 1)
 
 
-async def await_warm(ask: Callable[[], Awaitable[dict]], record: dict, **bounds) -> None:
-    """``wait_until_warm``, leaving its seconds in the unit's record; None while it has not succeeded."""
+async def await_warm(
+    ask: Callable[[], Awaitable[dict]],
+    record: dict,
+    *,
+    search: Callable[[], Awaitable[object]] | None = None,
+    **bounds,
+) -> None:
+    """``wait_until_warm``, leaving its seconds in the unit's record; None while it has not succeeded.
+
+    ``search``, when given, runs once after the wait. A long-lived service has served searches before the
+    session, so its corpus matrix is resident; the first search of a new server loads it, and recall never does.
+    """
     record["warm_seconds"] = None
     record["warm_seconds"] = await wait_until_warm(ask, **bounds)
+    if search is not None:
+        await search()
+
+
+def search_over(config: dict, query: str = WARM_TURN) -> Callable[[], Awaitable[object]]:
+    """A ``search`` that calls ``search_memory`` once with ``query`` on the server of an ``--mcp-config`` entry."""
+    from fastmcp import Client
+
+    async def search() -> object:
+        async with Client({"mcpServers": {"exomem": config}}) as client:
+            return await client.call_tool("search_memory", {"query": query}, raise_on_error=False)
+
+    return search
 
 
 def ask_over(config: dict, turn: str = WARM_TURN) -> Callable[[], Awaitable[dict]]:

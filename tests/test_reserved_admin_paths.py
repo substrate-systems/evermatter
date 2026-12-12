@@ -4265,9 +4265,11 @@ def test_readonly_sqlite_connections_retain_their_owner_target_through_open(
         descriptor_id: str,
         *,
         create: bool,
+        read_only: bool = False,
     ):
         assert reserved_paths.owner_authorized(descriptor_id)
-        assert reserved_paths._identity_coordination_active(vault_root)
+        # A read-only open of the governance store takes no identity domain; every other opener holds its own.
+        assert read_only or reserved_paths._identity_coordination_active(vault_root)
         observed.append((descriptor_id, create))
         yield Path(database)
 
@@ -4338,10 +4340,12 @@ def test_private_sqlite_read_probes_retain_their_named_owner_targets(
         descriptor_id: str,
         *,
         create: bool,
+        read_only: bool = False,
     ):
         assert not create
         assert reserved_paths.owner_authorized(descriptor_id)
-        assert reserved_paths._identity_coordination_active(vault_root)
+        # A read-only open of the governance store takes no identity domain; every other opener holds its own.
+        assert read_only or reserved_paths._identity_coordination_active(vault_root)
         observed.append(descriptor_id)
         yield Path(database)
 
