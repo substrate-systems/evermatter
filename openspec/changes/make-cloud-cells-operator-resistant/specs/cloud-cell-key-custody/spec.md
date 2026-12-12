@@ -497,7 +497,7 @@ The sign-in capability SHALL let the owner enrol an authenticator app (TOTP) as 
 
 ### Requirement: A locked authenticator app needs two consecutive codes
 
-While the tenant lock is on and the authenticator app is locked after failed codes, the lock's own app checks SHALL accept only the app's current and next codes, and a pass SHALL clear the app's lock. Wrong pairs SHALL count toward a limit of 30 tries an hour for each owner session. Sign-in and the wait start SHALL still refuse a locked app.
+While the authenticator app is locked after failed codes, the tenant lock's app checks (unlock, turning the lock on, wrap changes, export, deletion and Home's factor changes) SHALL accept only the app's current and next codes, and a pass SHALL clear the app's lock. Wrong pairs SHALL count toward a limit of 30 tries an hour for each owner session. Sign-in, the session's factor check and the wait start SHALL still refuse a locked app.
 
 #### Scenario: A locked app needs two consecutive codes
 
@@ -505,11 +505,31 @@ While the tenant lock is on and the authenticator app is locked after failed cod
 - **THEN** the unwrap step refuses one code and accepts the app's current and next codes, and that pass clears the app's lock
 - **AND** a browser that already holds the unwrapped root signs the cancel without the unwrap step, and the cancel goes through
 
+#### Scenario: A locked app at set-up
+
+- **WHEN** the app is locked after failed codes and the owner, with the lock still off, enrols the first wrap or turns the lock on
+- **THEN** the step accepts the app's current and next codes, and refuses one code
+
 #### Scenario: Guessing pairs is bounded
 
 - **WHEN** a session holder sends wrong pairs for a locked app
 - **THEN** the platform refuses every pair after the 30th within an hour in that session, and compares none of them
 - **AND** the owner's own session still passes with the right pair
+
+### Requirement: An owner who lost only the app device removes it through a notified wait
+
+Under the tenant lock, an owner with no code who cannot pass the app check SHALL be able to remove the confirmed authenticator app through a notified wait of its own. Its start SHALL need a passkey check and a fresh emailed code, and its use SHALL need them again. Its notices SHALL name the app's removal. Any unwrap ceremony SHALL cancel it. A tenant SHALL have at most one live removal wait, beside any other wait. Locking the cell SHALL NOT end it. It SHALL lapse after as long as it waited.
+
+#### Scenario: The owner who lost only the app device
+
+- **WHEN** an owner under the tenant lock who lost the app device, holds no code and still has a sign-in passkey asks to remove the app
+- **THEN** the platform starts the notified wait for that removal, after a passkey check and a fresh emailed code, and the notices name the app's removal
+- **AND** the cell locking does not end that wait, and once it matures, using it with the start checks again removes the app
+
+#### Scenario: A ceremony cancels the removal wait
+
+- **WHEN** a passkey, password or code unwrap ceremony completes while the app's removal wait is live
+- **THEN** the wait ends, and the app stays
 
 ### Requirement: Custody changes need an unwrap ceremony
 
@@ -527,13 +547,13 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: Sign-in factor changes under the lock need an unwrap ceremony
 
-While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check, except the app's removal through its notified wait (task 5.14). A removal SHALL also need the app check, after the proof. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply, and a proof SHALL NOT replace it.
+While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check, except the app's removal through its notified wait. A removal SHALL also need the app check, after the proof. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply, and a proof SHALL NOT replace it.
 
 #### Scenario: A stolen passkey under the lock
 
 - **WHEN** an attacker with a session and a stolen sign-in passkey that holds no wrap on the cell asks, under the tenant lock, to remove the owner's app or another passkey, or to confirm an app of their own
 - **THEN** the platform refuses each change at once, and the account's factors stay unchanged
-- **AND** with the mailbox too, the attacker can start the app's notified removal wait, which any ceremony cancels, besides the waits that the no-secret wait requirement already allows
+- **AND** with the mailbox, which an email change under only the session's factor check can also move, the attacker can start the app's notified removal wait, which any ceremony cancels, besides the waits that the no-secret wait requirement already allows
 
 #### Scenario: The owner removes a factor under the lock
 
@@ -551,11 +571,6 @@ While the tenant lock is on, an owner session's sign-in factor changes in Home (
 - **WHEN** a recovery session under the tenant lock confirms an authenticator app
 - **THEN** the platform asks for the recovery checks, not a ceremony proof
 
-#### Scenario: The owner who lost only the app device
-
-- **WHEN** an owner under the tenant lock who lost the app device, holds no code and still has a sign-in passkey asks to remove the app
-- **THEN** the platform starts the notified wait for that removal, after a passkey check and a fresh emailed code
-- **AND** the cell locking does not end that wait, and once it matures, using it with the start checks again removes the app
 
 #### Scenario: A proof with the lock off
 
@@ -616,6 +631,16 @@ A re-key SHALL create a new tenant-locked cell under a new client-minted root wi
 - **THEN** one transaction marks the new cell `deleted` and clears the re-key marker, and the old cell returns to its prior state, so a cell that was `read_only` stays `read_only`
 - **AND** the tenant's service credentials stay valid, because the old cell is still not deleted
 - **AND** the new cell's deletion signs its deletion grant and revokes the tenant's OAuth grants, as every cell deletion does
+
+### Requirement: A re-key's cell deletions are ordinary deletions
+
+Every cell that a re-key or a leave marks `deleted`, at cutover, on a failed import or when a reservation expires, SHALL be an ordinary cell deletion: it SHALL sign the cell's deletion grant and revoke the tenant's OAuth grants, token families and access tokens. Before the tenant confirms, the product SHALL say that every connected app must reconnect, even if the move fails or is abandoned.
+
+#### Scenario: The cutover is an ordinary deletion
+
+- **WHEN** the cutover transaction marks the old cell `deleted`
+- **THEN** it signs the old cell's deletion grant and revokes the tenant's OAuth grants, token families and access tokens
+- **AND** the tenant's service credentials keep working on the new cell
 
 ### Requirement: The old cell is read-only during a re-key
 
@@ -743,7 +768,7 @@ A re-key, owner export or deletion of a locked cell without any secret SHALL run
 #### Scenario: The notices name the operation
 
 - **WHEN** the platform sends a wait's email, Home notice or reply notice
-- **THEN** the notice names the operation that the wait is for: export, deletion, re-key or the app's removal
+- **THEN** the notice names the operation that the wait is for: export, deletion or re-key
 
 #### Scenario: The real owner cancels
 
