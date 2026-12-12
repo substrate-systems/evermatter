@@ -75,7 +75,7 @@ A governed write in store mode SHALL commit every file it changes, one audit row
 - **AND** reconcile settles a kill on either side of the transaction from the store, never from the Markdown projection
 
 ### Requirement: Derived rows follow their page's derivation intent
-In store mode, the store thread SHALL derive the rows of each path that a derivation intent names, from its stored bytes or its unowned file, with the code that file mode uses. Each transaction SHALL take up to 32 pages in revision order, whole revisions where they fit, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. The store thread SHALL derive due intents before other work, without the vault mutation boundary.
+In store mode, the store thread SHALL derive the rows of each path that an intent names, from its stored bytes or unowned file, with file mode's code. Each transaction SHALL take up to 32 pages in revision order, whole revisions where they fit and larger ones only as the next requirement allows, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. Due intents SHALL derive before other work, outside the vault mutation boundary.
 
 #### Scenario: An intent that failed before runs apart from a later write
 - **WHEN** an intent whose derivation failed before falls due beside the intents of a later write
@@ -96,7 +96,7 @@ In store mode, the store thread SHALL derive the rows of each path that a deriva
 - **AND** no governed write's commit runs that copy
 
 ### Requirement: A stretch of derivation fits its slice
-A drain with a deadline SHALL take only the pages that fit in its time, at the cost that a page took in the last transaction, and at least one page, so that derivation never starves. It SHALL split a revision with more pages than fit, unless it derives an upload's rows on its reserved room or a governed transition's own rows. The first transaction of the store thread's stretch after a start SHALL hold one page, since nothing has measured a page yet.
+A drain with a deadline SHALL take only the pages that fit in its time, at the last transaction's cost per page, and at least one page, so that derivation never starves. It SHALL split a larger revision, except an upload's or a governed transition's own revision, or one up to its own that a commit with no store thread reaches. A drain without a deadline SHALL keep revisions whole. The first transaction of the store thread's stretch after a start SHALL hold one page, as no page is measured yet.
 
 #### Scenario: A turn after a start derives one slice of a large backlog
 - **WHEN** the store thread starts with due intents that take many slices to derive, one of them failed before

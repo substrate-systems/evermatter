@@ -206,8 +206,6 @@ def name_amber_in_notes(store_writer, count):
     write.commit(store_writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
         write.PagePut(f"Knowledge Base/Notes/Name repair {number:02}.md", source) for number in range(count)
     )))
-    # The commit's own drain derives one slice of its pages; the walks that follow need all of them.
-    derivation.drain(store_writer.root, store_writer, walk_names=False)
 
 
 def queue_amber(store_writer, monkeypatch, raw=AMBER_TEXT):
@@ -1339,6 +1337,39 @@ def test_an_upload_behind_a_backlog_derives_its_own_rows_while_it_holds_its_cred
     assert store_rows(
         served, "SELECT fragment FROM graph_unit_links WHERE source_path = ?", upload,
     ) == [("^signal",)]
+
+
+def test_a_drain_that_keeps_its_own_revision_whole_splits_a_later_large_revision(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """An upload's drain keeps its own revision whole and has time left when it reaches another
+    request's later save of more pages than fit. That save ran whole too, past the slice, because
+    the drain kept every revision from its own on whole. Only its own revision stays whole now."""
+    root = served.resolve()
+    commit_pending_pages(served, writer, monkeypatch, 1, "Own")
+    [(own,)] = store_rows(served, "SELECT revision FROM store_derivation_queue")
+    commit_pending_pages(served, writer, monkeypatch, derivation.BATCH_PAGES + 8, "Later")
+    page_cost = derivation.SLICE_SECONDS / 4
+    # The derivation's own clock, which only a derived page moves, so that a batch's length counts pages.
+    clock, batches, real = [0.0], [], derive.derive_paths
+
+    def derive_paths(tx, vault_root, *, written, **keywords):
+        clock[0] += page_cost * len(written)
+        batches.append(len(written))
+        return real(tx, vault_root, written=written, **keywords)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derive, "derive_paths", derive_paths)
+        derivation.drain(
+            root, writer, deadline=clock[0] + derivation.SLICE_SECONDS, from_revision=own, whole_through=own,
+        )
+
+    assert batches[0] == 1, "the drain derived its own revision first"
+    assert sum(batches[1:]) <= derivation.SLICE_SECONDS / page_cost, (
+        f"the later save ran in batches of {batches[1:]}, past one slice of pages"
+    )
+    assert store_rows(served, "SELECT 1 FROM store_derivation_queue LIMIT 1"), "the rest of the later save stays due"
 
 
 def test_a_page_whose_derivation_failed_holds_no_reader_back(served, writer, monkeypatch):  # noqa: F811
