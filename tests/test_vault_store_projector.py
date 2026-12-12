@@ -38,6 +38,7 @@ from evermatter import held_fs, lexstore, reserved_paths, server_runtime
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.vault_store import (
+    importer,
     mode,
     projector,
     read,
@@ -735,6 +736,36 @@ def test_a_projection_with_a_relations_block_that_a_busy_step_left_unrecorded_ta
     assert rows(stored, "SELECT sha256 FROM store_manifest WHERE path = ?", ALPHA) == [
         (hashlib.sha256(projected).hexdigest(),)
     ]
+
+
+def test_the_watcher_and_rollback_recognise_a_flushed_block_before_its_manifest_commit(
+    stored, writer, projecting, monkeypatch
+):
+    """The first watcher event after a crash must not lock the projector out of its own queued file."""
+    commit(writer, puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)))
+    projecting.run_pass()
+    commit(writer, **put(ALPHA, GROWN), relationship_change=TIDE_SUPPORTS_LAMP)
+    record = write.record_manifest
+
+    def stop_after_flush(tx, rel, *args, **kwargs):
+        if rel == ALPHA:
+            raise projector.BoundaryBusy("interrupted after the directory flush")
+        record(tx, rel, *args, **kwargs)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(write, "record_manifest", stop_after_flush)
+        assert projecting.run_pass().busy
+    published = (stored / ALPHA).read_bytes()
+    assert published != GROWN and relationship_files.strip_block(published) == GROWN
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+        assert ALPHA not in rollback.inspect(stored, reader).edited
+
+    watcher = importer.Importer(stored, run=lambda work: work(writer))
+    assert watcher.import_paths([ALPHA]).unchanged == 1
+    projecting.run_pass()
+    assert rows(stored, "SELECT path FROM store_held WHERE path = ?", ALPHA) == []
+    assert rows(stored, "SELECT path FROM store_projection_queue WHERE path = ?", ALPHA) == []
+    assert (stored / ALPHA).read_bytes() == published
 
 
 def test_restoring_an_earlier_relations_block_on_the_same_body_holds_the_file(stored, writer, projecting):

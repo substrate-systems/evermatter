@@ -710,7 +710,7 @@ class Importer:
             disk = self._observe(filesystem, rel, report)
             if rel in report.unjudged:
                 continue
-            facts = projector.read_facts(self._root, rel)
+            facts = projector.read_facts(self._root, rel, observed=disk.sha256 if disk else None)
             verdict = judge(facts, disk)
             if verdict is Verdict.OWN:
                 report.unchanged += 1
@@ -1005,7 +1005,7 @@ class Importer:
         report: ImportReport,
     ) -> None:
         """Decide one path inside the store thread's job, from facts read now: commit or hold."""
-        facts = projector.read_facts(self._root, rel)
+        facts = projector.read_facts(self._root, rel, observed=disk.sha256 if disk else None)
         verdict = judge(facts, disk)
         if verdict is Verdict.OWN:
             report.unchanged += 1

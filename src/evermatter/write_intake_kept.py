@@ -1921,7 +1921,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         ref = write_intake.ref_for(keeping.intake_id)
         error.kept = {"ref": ref, "redeem": redeem_call(ref, fill, overrides)}  # type: ignore[attr-defined]
         error.kept_fate = f"Your input is kept as {ref}."  # type: ignore[attr-defined]
-        if fill is not None:
+        if fill is not None and fill not in (overrides or {}):
             error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return

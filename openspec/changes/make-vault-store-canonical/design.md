@@ -117,9 +117,11 @@ A projector thread writes each queued file after commit as a temporary file, mak
 
 **Pages with a managed relations block.** The page audit covers the authored bytes. A restored block can still verify against its own contents. Only a match against the complete projected file identifies that block as the one the projector last installed.
 
-The projector records the complete file hash in the existing manifest once the install and directory flushes finish, in the same store turn. The projection intent stays queued until the related file settles. This costs one short transaction for a rendered block. A busy later turn can no longer erase the evidence when a save supersedes the intent. The importer, projector and rollback preview use the same hashes without a second file read.
+The projector records the complete file hash in the existing manifest once the install and directory flushes finish, in the same store turn. The projection intent stays queued until the related file settles. This costs one short transaction for a rendered block. A busy later turn can no longer erase the evidence when a save supersedes the intent. For a queued write, the importer, projector and rollback preview use the same whole-file evidence.
 
-A crash between the flush and the manifest commit leaves the intent. The retry can recognise the exact current projection. If a newer save has already replaced the intent and no complete hash proves ownership, hold the file for review. A false hold costs a review. Replacing an unproven file could lose an edit.
+A crash between the flush and the manifest commit leaves the intent. If no recorded hash matches, compare the file with the exact current rendering from one store snapshot. The watcher and rollback preview can run first. Both must recognise that rendering without a projector retry.
+
+A newer save can replace the queued intent. Without a matching whole-file hash, the service holds the file. The disk version may be an outside edit or an earlier projection. Explain that `keep-mine` can replace the newer stored page with the disk version, and `keep-store` restores the stored version on disk.
 
 In the spike, projection cost 69 ms per file at p50 (1.15 s at p95 on a contended machine), and back-to-back writes outran it. With an fsync per file the projector wrote 7.5 files a second on the real-vault copy (1,421 files in 190 s of busy time), while the production peak is 5 writes a minute, about 30 files. A Cloud cell has no editor reading its Markdown, so it can skip per-write projection and export on demand.
 

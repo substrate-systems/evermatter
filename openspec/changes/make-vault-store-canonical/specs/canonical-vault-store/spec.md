@@ -203,6 +203,12 @@ In store mode, Exomem SHALL write each committed file to the vault as a byte-exa
 - **AND** every projected file's bytes equal the store's bytes for that file, apart from one managed relations block
 - **AND** no temporary projection file remains
 
+#### Scenario: A watcher sees a projected block before its manifest commit
+- **WHEN** a queued write installs a page with a managed relations block and stops before recording its hash
+- **AND** the file matches the complete rendering of the still queued write
+- **THEN** the watcher, rollback preview and projector recognise that file without holding it
+- **AND** a self-consistent block alone never proves that Evermatter wrote the file
+
 #### Scenario: Exomem's own projection is not an outside edit
 - **WHEN** the watcher or reconcile sees a file whose hash equals the manifest hash
 - **THEN** Exomem treats the file as unchanged and imports nothing

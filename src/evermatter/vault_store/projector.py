@@ -30,7 +30,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from sqlite3 import Connection
@@ -212,6 +212,8 @@ class Facts:
     #: A queued move names this path as its source. The projector still has to remove the file
     #: here, so Evermatter's link to the path lasts until that removal, as an intent's does.
     moves_away: bool = False
+    #: The exact queued rendering when a crash may have lost the manifest update.
+    rendered_sha256: str | None = None
 
     @property
     def held(self) -> bool:
@@ -250,6 +252,8 @@ class Facts:
         ):
             return frozenset()
         recorded = frozenset() if self.manifest is None else frozenset({self.manifest.sha256})
+        if self.rendered_sha256 is not None:
+            recorded |= {self.rendered_sha256}
         return recorded | self.audited
 
 
@@ -589,10 +593,7 @@ class Projector:
             if not lines:
                 obsolete = related_path if artifact is None and cursor[1] else None
                 return None, artifact, obsolete
-            stored = view.page(page.path)
-            if stored is None or hashlib.sha256(stored.body).hexdigest() != page.sha256:
-                raise Deferred("the stored page does not match its recorded hash")
-            return relationship_files.splice_block(stored.body, lines), artifact, None
+            return _render_block(view, page, lines), artifact, None
 
     def _apply_write(
         self,
@@ -1296,11 +1297,13 @@ def preview_holds(
     held = set()
     for rel, sha256 in written.items():
         if facts[rel].page is not None:
-            if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
+            observed = _recognise_rendering(view, facts[rel], sha256)
+            if _judge_write(observed, sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
                 held.add(rel)
     for rel, sha256 in removed.items():
         if facts[rel].page is not None:  # a page stored again here is written, as a pass writes it
-            if _judge_write(facts[rel], sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
+            observed = _recognise_rendering(view, facts[rel], sha256)
+            if _judge_write(observed, sha256) in (Judgement.HOLD_EDIT, Judgement.HOLD_DELETE):
                 held.add(rel)
         elif _judge_removal(facts[rel], sha256) is Removal.HOLD:
             held.add(rel)
@@ -1310,10 +1313,39 @@ def preview_holds(
 # -- store reads ----------------------------------------------------------------------------------
 
 
-def read_facts(vault_root: Path, rel: str) -> Facts:
-    """What the store records about ``rel``, read in one snapshot; the importer reads it too."""
+def _render_block(view: read.StoreSnapshot, page: read.PageMeta, lines: tuple[str, ...]) -> bytes:
+    stored = view.page(page.path)
+    if stored is None or hashlib.sha256(stored.body).hexdigest() != page.sha256:
+        raise Deferred("the stored page does not match its recorded hash")
+    return relationship_files.splice_block(stored.body, lines)
+
+
+def _recognise_rendering(view: read.StoreSnapshot, facts: Facts, observed: str | None) -> Facts:
+    """A watcher or rollback preview can beat the projector to a file flushed just before a crash."""
+    page = facts.page
+    if (
+        observed is None or page is None or facts.held or facts.intent is None
+        or facts.intent.operation != "write" or observed == page.sha256 or observed in facts.own_hashes
+        or not ownership.is_markdown(page.path)
+    ):
+        return facts
+    from ..cli_ops import OpError
+
+    lines = tuple(relationship_files.projection_lines(view.connection, page.path))
+    if lines:
+        try:
+            rendered = _render_block(view, page, lines)
+        except (OpError, Deferred):
+            return facts  # No proof. Keep an unrecognised file for review.
+        if hashlib.sha256(rendered).hexdigest() == observed:
+            return replace(facts, rendered_sha256=observed)
+    return facts
+
+
+def read_facts(vault_root: Path, rel: str, *, observed: str | None = None) -> Facts:
+    """Read the recorded hashes and any matching queued rendering in one snapshot."""
     with read.snapshot(vault_root) as view:
-        return _facts_for(view, [rel])[rel]
+        return _recognise_rendering(view, _facts_for(view, [rel])[rel], observed)
 
 
 def _facts_for(

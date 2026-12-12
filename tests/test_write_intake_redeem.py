@@ -203,6 +203,7 @@ def test_a_refused_record_key_edit_keeps_the_supplied_version_in_its_retry(vault
     error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
 
     assert error["kept"]["redeem"]["arguments"] == _redeem(ref, overrides)
+    assert "set `record`" not in error["message"]
 
 
 def test_a_record_key_redeem_only_applies_after_the_caller_supplies_the_recorded_id(
