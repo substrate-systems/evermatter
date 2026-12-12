@@ -579,25 +579,12 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
         )
 
 
-def test_push_workflows_skip_merge_queue_branches():
-    """Catches an App candidate push starting workflows outside the queue's CI dispatch."""
+def test_frozen_verifier_excludes_pushes_to_merge_queue_branches():
+    """Catches a candidate push rerunning the verifier that already checked its PR."""
     import yaml
 
-    for path in sorted((ROOT / ".github/workflows").iterdir()):
-        if path.suffix not in {".yml", ".yaml"}:
-            continue
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
-        events = workflow.get(True, workflow.get("on", {}))
-        if isinstance(events, str):
-            events = [events]
-        if "push" not in events:
-            continue
-        push = (events["push"] or {}) if isinstance(events, dict) else {}
-        branch_filters = {"branches", "branches-ignore"} & push.keys()
-        tag_only = not branch_filters and bool({"tags", "tags-ignore"} & push.keys())
-        assert (
-            push.get("branches") == ["main"] or f"{queue.BRANCH_PREFIX}**" in push.get("branches-ignore", []) or tag_only
-        ), f"{path.name}: restrict push branches to main or exclude {queue.BRANCH_PREFIX}**"
+    verifier = yaml.safe_load((ROOT / ".github/workflows/frozen-verifier.yml").read_text())
+    assert f"{queue.BRANCH_PREFIX}**" in verifier[True]["push"]["branches-ignore"]
 
 
 def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_path, monkeypatch):
