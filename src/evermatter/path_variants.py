@@ -184,7 +184,7 @@ def _exists(root: Path, view: Any, rel: str) -> bool:
     return os.path.lexists(root / rel) or (view is not None and bool(view.held_pages((rel,))))
 
 
-def _candidates(root: Path, view: Any, folder: str) -> tuple[list[str], list[dict]]:
+def _candidates(root: Path, view: Any, folder: str) -> tuple[dict[str, str | None], list[dict]]:
     """The files that move out of `folder`, and the hidden files that do not, from one walk.
 
     A captured artifact moves with its page, so only the page of a pair is a candidate.
@@ -194,7 +194,7 @@ def _candidates(root: Path, view: Any, folder: str) -> tuple[list[str], list[dic
     files = _files_under(root, view, folder)
     present = set(files)
     held = (lambda rel: bool(view.held_pages((rel,)))) if view is not None else None
-    candidates: list[str] = []
+    candidates: dict[str, str | None] = {}
     hidden: list[dict] = []
     for rel in files:
         if Path(rel).name.startswith("."):
@@ -203,11 +203,13 @@ def _candidates(root: Path, view: Any, folder: str) -> tuple[list[str], list[dic
         pair = _paired_artifact(root, rel, held)
         if pair is not None and rel == pair[1] and pair[0] in present:
             continue
-        candidates.append(rel)
+        candidates[rel] = pair[1] if pair is not None and pair[0] == rel else None
     return candidates, hidden
 
 
-def _destination(root: Path, view: Any, split: _Split, name: str, rel: str, planned: set[str]) -> dict:
+def _destination(
+    root: Path, view: Any, split: _Split, name: str, rel: str, original: str | None, planned: set[str]
+) -> dict:
     """Where `rel` lands in the canonical spelling, or why it cannot move there.
 
     `planned` holds the name keys of the destinations earlier moves of this plan take.
@@ -215,9 +217,10 @@ def _destination(root: Path, view: Any, split: _Split, name: str, rel: str, plan
     rest = rel[len(split.path(name)) + 1 :]
     target = vault.respell_new_path(root, f"{split.path(split.canonical)}/{rest}", replacing=rel)
     checks = [target]
-    if rel.lower().endswith(".md") and (root / rel[:-3]).is_file():
-        # The page of a captured file: its bytes land beside it.
-        checks.append(target[:-3])
+    if original is not None:
+        from .move_file import _original_destination
+
+        checks.append(_original_destination(rel, original, target))
     for path in checks:
         if _exists(root, view, path) or vault.vault_name_key(path) in planned:
             return {"path": rel, "code": "DESTINATION_TAKEN", "reason": f"{path} already exists"}
@@ -268,8 +271,8 @@ def _plan(root: Path) -> dict[str, Any]:
                 folders.append(split.path(name))
                 candidates, hidden = _candidates(root, view, split.path(name))
                 blocked.extend(hidden)
-                for rel in candidates:
-                    unit = _destination(root, view, split, name, rel, planned)
+                for rel, original in candidates.items():
+                    unit = _destination(root, view, split, name, rel, original, planned)
                     if "to" in unit:
                         moves.append(unit)
                     else:

@@ -1172,9 +1172,31 @@ def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(se
 
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
-@pytest.mark.parametrize("already_moved", [False, True], ids=["pair", "original-left-behind"])
-def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(served, writer, already_moved):  # noqa: F811
+@pytest.mark.parametrize(
+    ("already_moved", "legacy"), [(False, False), (True, False), (False, True)],
+    ids=["pair", "original-left-behind", "legacy-companion"],
+)
+def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(
+    stored, already_moved, legacy, tmp_path,  # noqa: F811
+):
     """A merge repointed the companion but left the original under its old store key."""
+    from test_vault_store_import_release import exported_tree
+
+    from evermatter import writer_lease
+    from evermatter.collection_store.writer import CollectionWriter
+
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        owner = CollectionWriter(stored, handle)
+        with preview.offline_owner(stored, owner, production=False):
+            new, new_page, original = _merge_markdown_pair(stored, owner, already_moved, legacy)
+    if not legacy and not already_moved:
+        writer_lease.reset_managers_for_tests()
+        exported = exported_tree(stored, tmp_path / "export")
+        assert (exported / new).read_bytes() == original
+        assert (exported / new_page).read_bytes() == (stored / new_page).read_bytes()
+
+
+def _merge_markdown_pair(served, writer, already_moved, legacy):  # noqa: F811
     from evermatter import memory_refs, path_variants
     from evermatter.governance import raw_protection
     from evermatter.vault_store import importer, projector
@@ -1182,6 +1204,8 @@ def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(serve
     folder = "Knowledge Base/Evidence/Garden"
     old = f"Knowledge Base/Evidence/garden/{raw_protection.PREFIX}rain.md"
     new = old.replace("garden/", "Garden/")
+    old_page = old.removesuffix(".md") + "-notes.md" if legacy else old + ".md"
+    new_page = old_page.replace("garden/", "Garden/")
     original = b"# Field log\n\nRain overnight.\n"
     page = raw_protection.protect(
         f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Field log\n",
@@ -1190,7 +1214,7 @@ def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(serve
     )
     puts = [write.PagePut(old, original)]
     if not already_moved:
-        puts.append(write.PagePut(old + ".md", page.encode()))
+        puts.append(write.PagePut(old_page, page.encode()))
     write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "an earlier capture", puts=tuple(puts)))
     assert projector.drain(served, writer) == {}
     (served / folder).mkdir()
@@ -1201,8 +1225,13 @@ def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(serve
     if already_moved:
         write.commit(writer, write.StoreChange(
             write.Origin.OUTSIDE_EDITOR, "the page moved alone",
-            puts=(write.PagePut(new + ".md", page.replace(old, new).encode()),),
+            puts=(write.PagePut(new_page, page.replace(old, new).encode()),),
         ))
+    link = old.removeprefix("Knowledge Base/").removesuffix(".md")
+    vault_module.batch_atomic_write(
+        [planned(served, GAMMA, GAMMA_TEXT + f"[[{link}]]\n", create_only=True)],
+        vault_root=served, post_commit_fanout=False,
+    )
     preview = path_variants.preview(served)
     assert preview["move_count"] == 1
     result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the stored pair")
@@ -1211,8 +1240,14 @@ def test_merging_a_split_keeps_a_protected_markdown_original_with_its_page(serve
     assert projector.drain(served, writer) == {}
     assert not (served / old).exists()
     assert (served / new).read_bytes() == original
-    assert raw_protection.binding(served, new)[1] == new + ".md"
-    assert path_variants.preview(served)["move_count"] == 0
+    assert raw_protection.binding(served, new)[1] == new_page
+    assert memory_refs.ref_from_markdown((served / new_page).read_text()) == memory_refs.ref_from_markdown(page)
+    assert link.replace("garden/", "Garden/") in (served / GAMMA).read_text()
+    remaining = path_variants.preview(served)
+    assert remaining["move_count"] == 0
+    if remaining["folder_count"]:
+        path_variants.apply(served, plan_id=remaining["plan_id"], why="remove the empty spelling")
+    return new, new_page, original
 
 
 def _store_pages(root, folder, stems):

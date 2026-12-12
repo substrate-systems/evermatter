@@ -335,7 +335,14 @@ def paired_move(vault_root: Path, old_page: str, new_page: str) -> tuple[str, st
     pair = _paired_artifact(vault_root, old_page)
     if pair is None or pair[0] != old_page:
         return None
-    return pair[1], new_page.removesuffix(".md")
+    return pair[1], _original_destination(old_page, pair[1], new_page)
+
+
+def _original_destination(old_page: str, original: str, new_page: str) -> str:
+    # A folder move also keeps the original's name for a legacy <stem>-notes.md companion.
+    if PurePosixPath(old_page).name == PurePosixPath(new_page).name:
+        return str(PurePosixPath(new_page).with_name(PurePosixPath(original).name))
+    return new_page[:-3] if new_page.lower().endswith(".md") else new_page
 
 
 def _repoint_artifact(old_binary: str, new_binary: str):
@@ -658,7 +665,10 @@ def iter_inbound_rewrites(
     ) if pages else ()
     pointers = page_fields.pointer_fields(vault_root) if pages else frozenset()
     # One matcher holds one resolver for every append-only referrer of the move.
-    matcher = pointer_write.page_matcher(vault_root, {old_rel: new_rel}, resolver_factory=resolver_factory)
+    targets = {old_rel: new_rel}
+    if paired and store_ownership.is_markdown(paired[0]):
+        targets[paired[0]] = paired[1]
+    matcher = pointer_write.page_matcher(vault_root, targets, resolver_factory=resolver_factory)
     # Read on the first append-only page the undo changes, so pages it does not plan never
     # reach the records.
     restore: dict[str, str] | None = None
@@ -668,11 +678,18 @@ def iter_inbound_rewrites(
         and pointer_write.identity_at(vault_root, old_rel) is not None
     )
     # The moved page's readers are decided by the frontmatter it will have, not the one it has.
-    withholds = _name_withholder(vault_root, old_rel, new_rel, moved_text) if pages else None
+    withholds = {old_rel: _name_withholder(vault_root, old_rel, new_rel, moved_text)} if pages else {}
+    if pages and paired and paired[0] in targets:
+        from .vault import served_page_bytes
+
+        original = served_page_bytes(vault_root, paired[0])
+        withholds[paired[0]] = _name_withholder(
+            vault_root, *paired, original.decode("utf-8", errors="replace") if original is not None else None
+        )
     for rel in pages:
         if check is not None:
             check()
-        if rel == old_rel:
+        if rel in targets:
             continue
         if store_read.serves(vault_root, rel):
             # A stored page has no file to resolve, and the reader asks the store for its bytes.
@@ -687,10 +704,17 @@ def iter_inbound_rewrites(
             text, guard = reader(vault_root, abs_file)
         except (OSError, UnicodeDecodeError, PathGuardError):
             continue
-        if withholds is not None and withholds(rel, text):
+        # A companion and its original can have different readers. Check each new name separately.
+        withheld = {path for path, hides in withholds.items() if hides is not None and hides(rel, text)}
+        if len(withheld) == len(targets):
             yield InboundRewrite(rel, abs_file, in_append_only_tree(rel), 0, text, guard, kept=True)
             continue
-        new_text, n_changed = _rewrite_wikilinks(text, old_rel, new_rel)
+        new_text, n_changed = text, 0
+        for before, after in targets.items():
+            if before in withheld:
+                continue
+            new_text, changed = _rewrite_wikilinks(new_text, before, after)
+            n_changed += changed
         append_tree = in_append_only_tree(rel)
         # A generated index inside an append-only tree is not captured
         # content: `add` rewrites `Sources/index.md` on every capture.
@@ -727,7 +751,7 @@ def iter_inbound_rewrites(
                     new_text,
                     # The move changes links to the moved page wherever they sit, and a registry
                     # pointer field whose value holds one changes as a field.
-                    pointer_write.Declared(fields=pointers, moves={old_rel: new_rel}),
+                    pointer_write.Declared(fields=pointers, moves=targets),
                     reason=(
                         f"undo of the move of {new_rel} to {old_rel}"
                         if restored
@@ -747,14 +771,15 @@ def iter_inbound_rewrites(
                 new_text, refusal = text, (error.code, reason)
         # A prose mention in an immutable body can never be rewritten, by this move or any
         # other, so refusing would block every later move of the file; it is left and reported.
+        allowed_moves = tuple(move for move in moves if move.old not in withheld) if withheld else moves
         new_text, n_mentions = path_mentions.rewrite(
-            new_text, moves, apply=not body_immutable
+            new_text, allowed_moves, apply=not body_immutable
         )
         left = n_mentions if body_immutable else 0
         yield InboundRewrite(
             rel, abs_file, append_tree, n_changed, new_text, guard,
             mentions=0 if body_immutable else n_mentions, left_mentions=left,
-            repoint=repoint, restored=restored, refusal=refusal,
+            repoint=repoint, restored=restored, refusal=refusal, kept=bool(withheld) and not n_changed and not n_mentions,
         )
 
 
@@ -1193,9 +1218,9 @@ def _move_file_local(
             else:
                 paired_binary = (binary_rel, new_rel[:-3])
             old_rel = page_rel
-            old_abs = old_abs.with_name(old_abs.name + ".md")
+            old_abs = vault_root / old_rel
         else:
-            new_binary = new_rel[:-3] if new_rel.lower().endswith(".md") else new_rel
+            new_binary = _original_destination(page_rel, binary_rel, new_rel)
             if not new_rel.lower().endswith(".md"):
                 new_rel = f"{new_rel}.md"
                 new_abs = new_abs.with_name(new_abs.name + ".md")
@@ -1226,7 +1251,10 @@ def _move_file_local(
         )
         if store_writer is not None and not addressed_binary:
             # A protected Markdown original is itself a stored page. A disk rename leaves its store key behind.
-            store_targets.refuse_kind_change("move_file", *paired_binary)
+            try:
+                store_targets.refuse_kind_change("move_file", *paired_binary)
+            except OpError as error:
+                raise MoveFileError(error.code, error.message) from error
             if store_ownership.is_markdown(paired_binary[0]):
                 try:
                     paired_page = store_read.owned_meta(vault_root, paired_binary[0])
@@ -1426,13 +1454,17 @@ def _move_file_local(
     visible, restricted, limited_mover = view.visible, view.restricted, view.limited
     referrer_visible = _referrer_proof.visible if _referrer_proof is not None else visible if limited_mover else None
     # Scan inbound links BEFORE the move, while the old path still exists.
-    stored_check: store_targets.InboundCheck | None = None
+    stored_checks: dict[str, store_targets.InboundCheck] = {}
     if store_writer is not None and update_wikilinks:
         # The store's links and the disk's, each once; the commit binds the store's linking pages. A
         # limited mover that rewrites for itself reads its linking pages through its governed views.
         own_view = _referrer_proof is None and referrer_visible is not None
-        stored_check = store_targets.inbound_links(vault_root, [old_rel], governed=own_view)[old_rel]
-        inbound = list(stored_check.links if stored_check.released is None else stored_check.released)
+        targets = [old_rel] if paired_page is None else [old_rel, paired_page.path]
+        stored_checks = store_targets.inbound_links(vault_root, targets, governed=own_view)
+        inbound = [
+            hit for item in stored_checks.values()
+            for hit in (item.links if item.released is None else item.released)
+        ]
     else:
         inbound = (
             find_inbound_wikilinks(
@@ -1441,7 +1473,7 @@ def _move_file_local(
             if update_wikilinks
             else []
         )
-    if referrer_visible is not None and (stored_check is None or stored_check.released is None):
+    if referrer_visible is not None and (not stored_checks or stored_checks[old_rel].released is None):
         inbound = [hit for hit in inbound if referrer_visible(hit.path)]
     # Pages that cite the moved paths in prose come from the catalogue, never from a walk.
     mention_lookup = (
@@ -1460,15 +1492,12 @@ def _move_file_local(
     warnings: list[str] = folder_split_warnings(vault_root, new_abs.parent)
     if mention_lookup is not None and not mention_lookup.complete:
         warnings.append(path_mentions.NOT_CHECKED)
-    if (
-        stored_check is not None
-        and stored_check.unimported
-        and store_targets.caller_is_owner(vault_root)
-    ):
+    unimported = {link.path for item in stored_checks.values() for link in item.unimported}
+    if unimported and store_targets.caller_is_owner(vault_root):
         # A file that nothing imported has no store page to rewrite; it keeps its link. Only the
         # owner hears of it: no policy covers such a file yet.
         warnings.append(
-            f"{len({link.path for link in stored_check.unimported})} file(s) that the store has "
+            f"{len(unimported)} file(s) that the store has "
             "not imported yet keep their link to the old path"
         )
     files_touched: list[str] = []
@@ -2145,10 +2174,13 @@ def _move_file_local(
                     expect={
                         old_rel: Expect(
                             sha256=source_guard.expected_content_hash,
-                            linked_from=None if stored_check is None else stored_check.bound,
+                            linked_from=stored_checks[old_rel].bound if stored_checks else None,
                         ),
                         new_rel: Expect(absent=True),
-                        **{part: Expect(sha256=digest) for part, digest in hashes.items()},
+                        **{
+                            part: Expect(sha256=digest, linked_from=stored_checks[part].bound if part in stored_checks else None)
+                            for part, digest in hashes.items()
+                        },
                         **{moved_to: Expect(absent=True) for moved_to in companion_moves.values()},
                         **relocation.expect(),
                     },
