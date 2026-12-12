@@ -1197,6 +1197,148 @@ def test_a_failed_batch_is_not_taken_whole_again_on_each_turn_of_the_store_threa
     assert code == derivation.FAILED and retry_at is not None
 
 
+def test_a_turn_after_a_start_derives_one_slice_of_a_bulk_save_and_later_turns_derive_the_rest(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """A takeover that finds a save of more pages than a batch holds, all in one revision, and a page
+    whose rows failed before. Each page's rows cost a quarter of a slice. The first turn derived the
+    whole revision in one transaction, many slices long, and every save queued behind it waited past
+    its deadline. A turn now derives the pages that fit in its slice and yields with the rest due, so
+    a save queued meanwhile lands while the backlog stands, and later turns derive the rest."""
+    root = served.resolve()
+    bulk = [f"Knowledge Base/Notes/Bulk {number:02}.md" for number in range(derivation.BATCH_PAGES + 8)]
+    failing, queued = "Knowledge Base/Notes/Zzz Failing.md", "Knowledge Base/Notes/Queued.md"
+    page_cost = derivation.SLICE_SECONDS / 4
+    # The derivation's own clock, which only a derived page moves, so that a turn's length counts pages.
+    clock = [0.0]
+    real = derive.derive_paths
+
+    def derive_paths(tx, vault_root, *, written, **keywords):
+        clock[0] += page_cost * len(written)
+        if failing in written:
+            raise RuntimeError("the derivation broke")
+        return real(tx, vault_root, written=written, **keywords)
+
+    def commit(rels):
+        """A save as the store thread serves it: acknowledged at its commit, its rows left to a turn."""
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+            with writer_lease.get_manager().mutation_guard(served, operation="note_save"):
+                vault_module.batch_atomic_write(
+                    [planned(served, rel, SMALL_TEXT.replace("Small", rel.split("/")[-1][:-3]), create_only=True)
+                     for rel in rels],
+                    vault_root=served,
+                    post_commit_fanout=False,
+                )
+
+    def waiting(rels):
+        return [rel for (rel,) in store_rows(served, "SELECT path FROM store_derivation_queue") if rel in rels]
+
+    def turn():
+        # A turn as the store thread runs it (``StoreServer._derive_owed``).
+        return derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derive, "derive_paths", derive_paths)
+        commit(bulk)
+        commit([failing])
+        [(failing_revision,)] = store_rows(
+            served, "SELECT revision FROM store_derivation_queue WHERE path = ?", failing
+        )
+        derivation.drain(root, writer, from_revision=failing_revision)  # its first attempt fails
+
+        derivation.started(root, writer)  # the takeover makes the failed page due again
+        first = turn()
+        left_after_first = waiting(bulk)
+        commit([queued])  # served between two turns, as the queue is after a cut slice
+        turns = 1
+        while waiting([*bulk, queued]) and turns < 4 * len(bulk):
+            turn()
+            turns += 1
+
+    assert first.cut, "the first turn yielded with intents still due"
+    assert 0 < len(bulk) - len(left_after_first) <= derivation.SLICE_SECONDS / page_cost, (
+        f"the first turn derived {len(bulk) - len(left_after_first)} pages, past one slice of them"
+    )
+    assert read.owned_bytes(served, queued) is not None
+    assert waiting([*bulk, queued]) == [], "later turns derived the rest"
+    assert {*bulk, queued} <= set(bm25_paths(served, "ferry"))
+    [(left, attempts)] = store_rows(served, "SELECT path, attempts FROM store_derivation_queue")
+    # Its retries follow the real clock's backoff, so a slow run can reach a third attempt.
+    assert left == failing and attempts >= 2, "the failed page ran again alone, and held no other page back"
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_one_turn_never_leaves_half_a_two_path_move(served, writer, monkeypatch, restart):  # noqa: F811
+    """A startup probe or a previous slow page split the move's two paths between turns."""
+    root = served.resolve()
+    before = "Knowledge Base/Notes/Before.md"
+    after = "Knowledge Base/Notes/After.md"
+    clock, real = [0.0], derive.derive_paths
+
+    def slow(*args, **kwargs):
+        clock[0] += 2 * derivation.SLICE_SECONDS
+        return real(*args, **kwargs)
+
+    def turn():
+        derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
+
+    monkeypatch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(derive, "derive_paths", slow)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "file note",
+                                               puts=(write.PagePut(before, b"# Seabird"),)))
+    turn()
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "move note",
+                                               moves=(write.PageMove(before, after),)))
+    assert {row[0] for row in store_rows(served, "SELECT path FROM store_derivation_queue")} == {before, after}
+    if restart:
+        derivation.started(root, writer)
+    turn()
+    assert store_rows(served, "SELECT path FROM store_derivation_queue") == []
+    assert set(bm25_paths(served, "seabird")) == {after}
+
+
+def test_a_turn_leaves_a_save_that_fits_a_slice_whole_for_the_next_turn(served, writer, monkeypatch):  # noqa: F811
+    """Two saves of a few pages each, where one slice holds either but not both. The turn split the
+    second at the end of its slice, so a reader could find it half derived, such as one side of a
+    move. The turn now stops at its boundary, and the next turn derives it whole."""
+    root = served.resolve()
+    page_cost = derivation.SLICE_SECONDS / 4
+    # The derivation's own clock, which only a derived page moves, so that a turn's length counts pages.
+    clock, batches, real = [0.0], [], derive.derive_paths
+
+    def derive_paths(tx, vault_root, *, written, **keywords):
+        clock[0] += page_cost * len(written)
+        batches.append(len(written))
+        return real(tx, vault_root, written=written, **keywords)
+
+    def turn():
+        # A turn as the store thread runs it (``StoreServer._derive_owed``).
+        return derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derive, "derive_paths", derive_paths)
+        commit_pending_pages(served, writer, monkeypatch, 1, "Measure")
+        turn()  # measures a page
+        commit_pending_pages(served, writer, monkeypatch, 3, "First")
+        commit_pending_pages(served, writer, monkeypatch, 3, "Second")
+        batches.clear()
+        first = turn()
+        after_first = list(batches)
+        turn()
+
+    assert first.cut, "the first turn yielded with the second save still due"
+    assert after_first == [3], f"the first turn derived batches of {after_first}, not the first save alone"
+    assert batches == [3, 3], f"the next turn derived the second save in batches of {batches[1:]}"
+    assert not store_rows(served, "SELECT 1 FROM store_derivation_queue LIMIT 1")
+
+
 def test_a_check_beside_many_failed_pages_parses_each_of_them_once(served, writer, monkeypatch):  # noqa: F811
     """More pages whose derivation used up its attempts than one check reads, which stay queued for
     good while they fail: each check that reads every pending page parsed all of them again. Each
@@ -1265,6 +1407,39 @@ def test_an_upload_behind_a_backlog_derives_its_own_rows_while_it_holds_its_cred
     assert store_rows(
         served, "SELECT fragment FROM graph_unit_links WHERE source_path = ?", upload,
     ) == [("^signal",)]
+
+
+def test_a_drain_that_keeps_its_own_revision_whole_splits_a_later_large_revision(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """An upload's drain keeps its own revision whole and has time left when it reaches another
+    request's later save of more pages than fit. That save ran whole too, past the slice, because
+    the drain kept every revision from its own on whole. Only its own revision stays whole now."""
+    root = served.resolve()
+    commit_pending_pages(served, writer, monkeypatch, 1, "Own")
+    [(own,)] = store_rows(served, "SELECT revision FROM store_derivation_queue")
+    commit_pending_pages(served, writer, monkeypatch, derivation.BATCH_PAGES + 8, "Later")
+    page_cost = derivation.SLICE_SECONDS / 4
+    # The derivation's own clock, which only a derived page moves, so that a batch's length counts pages.
+    clock, batches, real = [0.0], [], derive.derive_paths
+
+    def derive_paths(tx, vault_root, *, written, **keywords):
+        clock[0] += page_cost * len(written)
+        batches.append(len(written))
+        return real(tx, vault_root, written=written, **keywords)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        patch.setattr(derive, "derive_paths", derive_paths)
+        derivation.drain(
+            root, writer, deadline=clock[0] + derivation.SLICE_SECONDS, from_revision=own, whole_through=own,
+        )
+
+    assert batches[0] == 1, "the drain derived its own revision first"
+    assert sum(batches[1:]) <= derivation.SLICE_SECONDS / page_cost, (
+        f"the later save ran in batches of {batches[1:]}, past one slice of pages"
+    )
+    assert store_rows(served, "SELECT 1 FROM store_derivation_queue LIMIT 1"), "the rest of the later save stays due"
 
 
 def test_a_page_whose_derivation_failed_holds_no_reader_back(served, writer, monkeypatch):  # noqa: F811

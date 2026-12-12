@@ -4077,6 +4077,9 @@ def test_a_stop_drains_no_longer_than_its_bound_and_the_next_start_projects_the_
     activation.vault_projector = idle_service_projector(stored)
     created = [f"{NOTES}/Bounded {n:03d}.md" for n in range(150)]  # about 12 s of drain
     commit(stored, puts=tuple(write.PagePut(rel, f"# {rel}\n".encode()) for rel in created))
+    # A commit this large leaves part of its rows to the store thread's derivation slices, between
+    # which each projection waits its turn; this stop measures the projector's own bound.
+    derived(stored)
 
     began = time.monotonic()
     activation._stop_background_workers()
@@ -4086,6 +4089,51 @@ def test_a_stop_drains_no_longer_than_its_bound_and_the_next_start_projects_the_
     assert stopped_in < 4.0 and left and left <= set(created)
     projector.Projector(stored).run_pass()  # the next start
     assert queued(stored) == set()
+
+
+def test_a_stop_that_meets_a_revision_the_store_thread_has_begun_derives_only_what_fits_its_bound(
+    stored, monkeypatch
+):
+    """A save of more pages than one slice derives, all in one revision, that the store thread has
+    begun in pieces when the service stops. The stop derived the rest of that revision in one
+    transaction, whatever its size, so a large save held the stop past its bound. Every page here
+    costs at least ``page_cost``, so the pages that a stop derives count the time that it took."""
+    page_cost = 0.02
+    monkeypatch.setattr(runtime, "STOP_DERIVATION_SECONDS", 25 * page_cost)
+    bulk = [f"{NOTES}/Stop bulk {number:03d}.md" for number in range(300)]
+    stopping, stop_pages, real = threading.Event(), [], derive.derive_paths
+
+    def derive_paths(tx, vault_root, *, written, **keywords):
+        time.sleep(page_cost * len(written))
+        if stopping.is_set() and threading.current_thread() is not server.thread:
+            stop_pages.append(len(written))
+        return real(tx, vault_root, written=written, **keywords)
+
+    def due():
+        return {rel for (rel,) in store_rows(stored, "SELECT path FROM store_derivation_queue")} & set(bulk)
+
+    monkeypatch.setattr(derive, "derive_paths", derive_paths)
+    # A shutdown long enough to publish under any load: the stop's derivation keeps its own bound.
+    with store_thread(stored, shutdown_seconds=120):
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as patch:
+            # A save acknowledged at its commit, its rows left to the store thread's turns.
+            patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+            commit(stored, puts=tuple(write.PagePut(rel, f"# {rel}\n".encode()) for rel in bulk))
+        deadline = time.monotonic() + 60
+        while len(due()) == len(bulk):
+            assert time.monotonic() < deadline, "the store thread began the save's revision"
+            time.sleep(0.02)
+        served_beside = []
+        projector.store_thread_runner(stored)(lambda _writer: served_beside.append(len(due())))
+        stopping.set()
+    left = due()
+
+    assert served_beside and served_beside[0] > 0, "a request queued meanwhile was served before the revision was derived"
+    assert sum(stop_pages) <= runtime.STOP_DERIVATION_SECONDS / page_cost + derivation.BATCH_PAGES, (
+        f"the stop derived {sum(stop_pages)} pages in batches of {stop_pages}, past its bound"
+    )
+    assert left, "the stop left the rest of the revision to the next start"
 
 
 REST_KEY = "replica-rest-key"

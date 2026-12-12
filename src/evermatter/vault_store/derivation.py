@@ -9,9 +9,12 @@ cut, with intents still due, yields the thread to the requests then queued
 (``StoreServer._derive_owed``). A check that meets a page whose rows still wait reads that page from its
 stored bytes (``underived_parsed``).
 
-A batch takes whole revisions of intents in ``(revision, path)`` order, derives them with the code that
-file mode uses, re-derives the pages whose links they move, deletes the intents and advances the store
-revision. A batch that fails marks each of its intents, so that each is taken alone from then on.
+A batch takes intents in ``(revision, path)`` order, whole revisions where they fit, derives them
+with the code that file mode uses, re-derives the pages whose links they move, deletes the intents
+and advances the store revision. A drain with a deadline sizes each batch to the pages that fit in
+the time it has left, at the cost a page took in the last batch (``_batch_limit``), and runs a
+revision with more pages than that in pieces unless it keeps revisions whole (``drain``). A batch
+that fails marks each of its intents, so that each is taken alone from then on.
 A failed intent keeps its row and its reason code and retries alone, with a growing backoff, so it
 holds back neither the other intents nor any reader; after ``ATTEMPTS`` status counts it as failed.
 """
@@ -20,8 +23,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -53,7 +58,8 @@ DERIVE, REFRESH = "derive", "refresh"
 NO_ROOM, FAILED = "no_room", "derivation_failed"
 #: How many failed attempts make status count an intent as failed; it keeps retrying.
 ATTEMPTS = 3
-#: The most pages that one drain transaction derives; a revision with more runs whole.
+#: The most pages that one drain transaction derives; a drain with a deadline runs a revision with
+#: more than a slice holds in pieces, unless it keeps revisions whole (``drain``).
 BATCH_PAGES = 32
 #: The seconds before the first retry; each later one waits twice as long, up to the most.
 RETRY_SECONDS = 1.0
@@ -64,12 +70,14 @@ MAX_RETRY_SECONDS = 300.0
 #: stays well inside a request's budget, and a backlog past it refuses the check until the drain
 #: shrinks it.
 UNDERIVED_CAP = 256
-#: The longest that one stretch of derivation holds the store thread, whether the thread derives what
+#: How long one stretch of derivation aims to hold the store thread, whether the thread derives what
 #: is owed (``StoreServer._derive_owed``) or a request derives its own intents (``committed``). It
-#: stays well below the mutation timeout (5 s by default), so a queued request is taken in time; a
-#: batch transaction runs whole, so a stretch ends at the first batch boundary after it, and the
-#: first page of a failed batch always runs alone. A request acknowledges with its derived state
-#: pending past it, and the store thread derives the rest in later stretches, between its requests.
+#: stays well below the mutation timeout (5 s by default), so a queued request is taken in time. It is
+#: a target, not a bound: a batch transaction runs whole, so a stretch takes the batches that fit in
+#: the time it has left, at the cost a page took in the last batch, and always at least one, so that
+#: derivation never starves (``drain`` names the ways it overruns). A request acknowledges with its
+#: derived state pending past it, and the store thread derives the rest in later stretches, between
+#: its requests.
 SLICE_SECONDS = 1.0
 #: The longest that a read waits for the derivation of the writes acknowledged before it began
 #: (``caught_up``); its request budget may cut the wait shorter.
@@ -98,6 +106,11 @@ _UNADVANCED_LOCK = threading.Lock()
 #: Per vault, the monotonic time from which the store thread owes a drain: set by a commit, by a start
 #: and by a drain that left due or retrying intents. A plain dict read, so an idle loop pays nothing.
 _OWED: dict[Path, float] = {}
+#: Per writer handle, the seconds that one page of its last derivation transaction took: the cost by
+#: which a drain with a deadline sizes its next batch (``_batch_limit``). Kept per handle, as the
+#: handle's other host-local state is, so a measure taken on another writer never sizes this one's
+#: batches. A new handle starts with one page unless its revision must stay whole.
+_PAGE_SECONDS: weakref.WeakKeyDictionary[connection.WriterConnection, float] = weakref.WeakKeyDictionary()
 
 
 @contextmanager
@@ -228,9 +241,11 @@ def claimants(
 
 @dataclass(slots=True)
 class _Own:
-    """An ``own_rows`` block: the revision of its first commit, where its request's rows begin."""
+    """An ``own_rows`` block: the revision of its first commit, where its request's rows begin, and
+    of its last, through which its drain keeps each revision whole."""
 
     revision: int | None = None
+    through: int | None = None
 
 
 @contextmanager
@@ -260,8 +275,10 @@ def committed(writer: CollectionWriter, before: tuple, after: tuple, paths: tupl
     request derives them once it has released the vault mutation boundary and before it
     acknowledges, for one slice (``SLICE_SECONDS``); so does an upload, whose rows draw on the room
     that its session reserved. A governed transition (``own_rows``) derives its own rows the same
-    way, on the store thread, and an upload derives its own too: both ahead of the older intents. A
-    caller with no boundary and no request (a test, an offline route) derives them here.
+    way, on the store thread, and an upload derives its own too: both ahead of the older intents, and
+    each keeps its own revisions whole. A caller with no boundary and no request (a test, an offline
+    route) derives them here. With no store thread in this process to finish what a slice leaves, as
+    on an offline route, the commit keeps whole every revision up to its own that its slice reaches.
     """
     root = Path(writer.root)
     # An upload's derived rows draw on the room that its session reserved, as its page did.
@@ -273,6 +290,11 @@ def committed(writer: CollectionWriter, before: tuple, after: tuple, paths: tupl
         own = _Own()
     if own is not None and own.revision is None:
         own.revision = after[1]
+    # With no store thread to finish what one slice leaves (an offline route), the commit keeps whole
+    # every revision up to its own: otherwise the rest of its own would wait for the next start.
+    own_whole = after[1] if own is None and not _store_thread_finishes(root) else None
+    if own is not None:
+        own.through = after[1]
     # First, so that nothing below can strand the intents: should the request end before its follow
     # runs, the store thread drains before its next work.
     owe(root)
@@ -291,6 +313,10 @@ def committed(writer: CollectionWriter, before: tuple, after: tuple, paths: tupl
                 drain(
                     root, writer, deadline=time.monotonic() + SLICE_SECONDS,
                     from_revision=0 if own is None or own.revision is None else own.revision,
+                    # An upload's rows draw on its reserved room only during its request, and a
+                    # governed settlement reads the exact rows of its own commits: those stay whole,
+                    # and another request's revision after them runs in pieces.
+                    whole_through=own_whole if own is None else own.through,
                 )
         except Exception:  # noqa: BLE001 - the page is durable; the store thread drains it again
             log.warning("the intents of a commit to %s could not be derived yet", root, exc_info=True)
@@ -309,6 +335,14 @@ def committed(writer: CollectionWriter, before: tuple, after: tuple, paths: tupl
         deferred = False
     if not deferred:
         follow()
+
+
+def _store_thread_finishes(root: Path) -> bool:
+    """Whether a store thread in this process derives what a commit's slice leaves. A plain dict read."""
+    from ..collection_store import runtime
+
+    server = runtime._SERVERS.get(root.resolve())
+    return server is not None and server.thread.is_alive()
 
 
 def owe(root: Path, at: float | None = None) -> None:
@@ -350,7 +384,11 @@ def owed_in(root: Path) -> float | None:
 
 
 def started(root: Path, writer: CollectionWriter) -> None:
-    """Make every intent and name walk due when the store thread opens the store: a start retries each failed one."""
+    """Make every intent and name walk due when the store thread opens the store: a start retries each failed one.
+
+    A failed intent runs alone. A restart measures the new writer independently of the previous one.
+    """
+    _PAGE_SECONDS.pop(writer.handle, None)
     with writer.handle.transaction() as tx:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
@@ -376,7 +414,9 @@ def _advance(root: Path, writer: CollectionWriter) -> None:
     if not contiguous or revision is None or revision[0] != commits[-1][1][1]:
         return
     paths = tuple(dict.fromkeys(rel for _before, _after, named in commits for rel in named))
+    began = time.monotonic()
     find.on_store_commit(root, commits[0][0], commits[-1][1], (), (), paths)
+    _note_long("cache advance", len(paths), "pages", time.monotonic() - began)
 
 
 _DUE = "(retry_at IS NULL OR retry_at <= ?)"
@@ -692,7 +732,7 @@ class Drained:
 
 def drain(
     root: Path, writer: CollectionWriter, *, deadline: float | None = None, from_revision: int = 0,
-    walk_names: bool = True,
+    walk_names: bool = True, whole_through: int | None = None,
 ) -> Drained:
     """Derive every due intent, a batch per transaction, until none is due or ``deadline`` passes.
 
@@ -700,27 +740,55 @@ def drain(
     only the intents that it queued itself (``own_rows``). ``walk_names`` False stops once no intent
     is due and leaves the Entity name walks to the store thread, as a request does.
 
+    With a deadline, each batch takes only the pages that fit in the time left, at the cost that a
+    page took in the last batch (``_batch_limit``), and the drain yields once not one more fits. It
+    runs a revision with more pages than a whole slice holds in pieces, so that a large save holds
+    neither a queued request nor a stop past its deadline. A smaller revision that does not fit the
+    time left waits for the next stretch, which takes it whole. A move can include a log update
+    and link rewrites, so its two ends can derive separately when the revision exceeds a slice.
+    The drain keeps whole each revision up to ``whole_through``: a
+    request's own commits where an upload's rows draw on its reserved room only during its request
+    or a governed transition's settlement reads their exact rows, and every revision up to a commit's
+    own when no store thread would finish the rest. A later revision still runs in pieces. A drain
+    without a deadline yields to nothing, so it keeps every revision whole. Its first batch takes at
+    least one page whatever the cost, so that every drain makes progress.
+
+    The deadline is a target. A drain overruns it by the first page whatever that page costs, by a
+    batch whose pages cost more than the last batch's average, by a one-intent batch that resumes a
+    dependency pass over up to ``BATCH_PAGES`` linking pages, by the first page of a failed batch, by
+    a revision that it keeps whole, and by a first batch whose revision fits a slice but not the time
+    left. ``_note_long`` logs each step that outlasts a slice.
+
     A refusal to start a transaction (lease lost, store handed off) stops the drain and leaves every
     intent as it was. A batch that raises is rolled back and each of its intents is marked
     (``_record_failure``), so that none is taken in a batch again; its paths then run one by one, so
     a single bad page only delays itself. The first of them runs whatever the deadline, so that a
-    batch that fails after the deadline still settles an intent; the next drain takes the others
-    alone.
+    batch that fails after the deadline still settles an intent; the others run while a page still
+    fits, and the next drain takes the rest alone.
     """
     root = Path(root)
     result = Drained()
-    next_dependency_cost = 0.0
-    yielded = False
+    yielded = taken = False
+    kept = math.inf if deadline is None else -math.inf if whole_through is None else whole_through
     with _UNADVANCED_LOCK:
         _OWED.pop(root, None)
     with scope(root):
         _advance(root, writer)
         while not result.stopped and (deadline is None or time.monotonic() < deadline):
-            if deadline is not None and time.monotonic() + next_dependency_cost >= deadline:
-                yielded = True
-                break
+            limit = _batch_limit(writer, deadline)
+            if not limit:
+                if taken:
+                    # Not one more page fits in what is left of the slice: yield before starting it.
+                    yielded = True
+                    break
+                # A turn that would yield before its first page would let a slow page starve.
+                limit = 1
             try:
-                batch = _next_batch(writer, from_revision)
+                batch = _next_batch(writer, from_revision, limit, whole_through=kept, wait=taken)
+                if batch is None:
+                    # The next revision fits a slice but not what is left of this one.
+                    yielded = True
+                    break
                 if not batch:
                     # A request derives only its own intents; the store thread walks the names.
                     if from_revision or not walk_names or not _walk_name_mentions(root, writer, result):
@@ -730,11 +798,10 @@ def drain(
                         yielded = True
                         break
                     continue
-                began, dependency_batches = time.monotonic(), result.dependency_batches
+                began = time.monotonic()
                 completed = _derive(root, writer, batch, result)
-                if result.dependency_batches != dependency_batches:
-                    # Leave enough of this slice for one more transaction before starting it.
-                    next_dependency_cost = max(next_dependency_cost, time.monotonic() - began)
+                _measured(writer, len(batch), time.monotonic() - began, deadline)
+                taken = True
                 if deadline is not None and result.name_lookup_work:
                     # The next name batch may have more expensive pages than this one.
                     # Yield at a committed cursor before starting another on the store thread.
@@ -743,14 +810,51 @@ def drain(
                 if completed or len(batch) == 1:
                     continue
                 for position, intent in enumerate(batch):
-                    if result.stopped or (position and deadline is not None and time.monotonic() >= deadline):
+                    if result.stopped or (position and not _batch_limit(writer, deadline)):
                         break
+                    began = time.monotonic()
                     _derive(root, writer, [intent], result)
+                    _measured(writer, 1, time.monotonic() - began, deadline)
             except connection.CollectionStoreError:
                 result.stopped = True
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
     result.cut = due_now and deadline is not None and (yielded or time.monotonic() >= deadline)
     return result
+
+
+def _batch_limit(writer: CollectionWriter, deadline: float | None) -> int:
+    """The most intents that the next batch of a drain takes; 0 when not one page fits before ``deadline``.
+
+    A fresh handle, including the stop writer, first measures a page. An indivisible revision
+    takes precedence over that estimate in ``_next_batch``.
+    """
+    if deadline is None:
+        return BATCH_PAGES
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return 0
+    return _estimated_pages(writer, left)
+
+
+def _estimated_pages(writer: CollectionWriter, seconds: float) -> int:
+    page = _PAGE_SECONDS.get(writer.handle)
+    if page is None:
+        return 1
+    return min(BATCH_PAGES, int(seconds / page)) if page else BATCH_PAGES
+
+
+def _measured(writer: CollectionWriter, pages: int, seconds: float, deadline: float | None) -> None:
+    """Keep the cost of one page of the transaction that a drain with a deadline just ran, which sizes
+    its next batch. A drain without one sizes nothing, so it leaves the measure to the drains that do."""
+    if deadline is not None:
+        _PAGE_SECONDS[writer.handle] = seconds / max(pages, 1)
+    _note_long("batch", pages, "pages", seconds)
+
+
+def _note_long(step: str, count: int, unit: str, seconds: float) -> None:
+    """Log a derivation step that held the store thread past a slice, so its log names the step."""
+    if seconds > SLICE_SECONDS:
+        log.info("a derivation %s of %d %s took %.2f s, past the %.2f s slice", step, count, unit, seconds, SLICE_SECONDS)
 
 
 def _owe_remaining(root: Path, writer: CollectionWriter, *, stopped: bool) -> bool:
@@ -798,10 +902,14 @@ class _Intent:
 _INTENT_COLUMNS = "path, revision, operation, attempts, metered, failed_code, relationship_move"
 
 
-def _next_batch(writer: CollectionWriter, from_revision: int = 0) -> list[_Intent]:
+def _next_batch(
+    writer: CollectionWriter, from_revision: int, limit: int, *, whole_through: float, wait: bool,
+) -> list[_Intent] | None:
     """The next due intents at ``from_revision`` or later: one that failed before runs alone, so that
-    it never splits a batch of new intents; new ones run in whole revisions of up to ``BATCH_PAGES``
-    pages."""
+    it never splits a batch of new intents; new ones run in whole revisions of up to ``limit`` pages.
+    A revision with more runs whole up to ``whole_through``. After it, a revision with more than a
+    slice holds runs in pieces of ``limit``, and a smaller one runs whole, or returns None when
+    ``wait``, for the next stretch to take whole."""
     first = writer.connection.execute(
         f"SELECT {_INTENT_COLUMNS} FROM store_derivation_queue WHERE {_DUE} "
         "AND revision >= ? ORDER BY revision, path LIMIT 1",
@@ -814,20 +922,27 @@ def _next_batch(writer: CollectionWriter, from_revision: int = 0) -> list[_Inten
     rows = writer.connection.execute(
         f"SELECT {_INTENT_COLUMNS} FROM store_derivation_queue WHERE {_DUE} "
         "AND revision >= ? AND attempts = 0 ORDER BY revision, path LIMIT ?",
-        (_stamp(_now()), from_revision, BATCH_PAGES + 1),
+        (_stamp(_now()), from_revision, limit + 1),
     ).fetchall()
     intents = [_Intent(*row) for row in rows]
-    if len(intents) > BATCH_PAGES:
-        # Whole revisions only. A single revision larger than the bound still runs whole.
-        last = intents[BATCH_PAGES].revision
-        intents = [intent for intent in intents[:BATCH_PAGES] if intent.revision != last]
-        if not intents:
+    if len(intents) > limit:
+        last = intents[limit].revision
+        intents = [intent for intent in intents[:limit] if intent.revision != last]
+        fits = not intents and last > whole_through and _revision_fits_a_slice(writer, last)
+        if fits and wait:
+            # A fresh stretch can take the whole save without splitting a source from its destination.
+            return None
+        if not intents and (last <= whole_through or fits):
             rows = writer.connection.execute(
                 f"SELECT {_INTENT_COLUMNS} FROM store_derivation_queue WHERE {_DUE} "
                 "AND attempts = 0 AND revision = ? ORDER BY path",
                 (_stamp(_now()), last),
             ).fetchall()
             intents = [_Intent(*row) for row in rows]
+        elif not intents:
+            # In pieces under a deadline: a revision run whole whatever its size held the store thread,
+            # or a stop, for as long as all of its pages took, past every queued request's deadline.
+            intents = [_Intent(*row) for row in rows[:limit]]
     cursors = dependency_pass.for_intents(writer.connection, [(it.path, it.revision) for it in intents])
     if cursors:
         first_cursor = min(cursor.revision for cursor in cursors.values())
@@ -837,6 +952,19 @@ def _next_batch(writer: CollectionWriter, from_revision: int = 0) -> list[_Inten
         # A failed page can retry alongside a cursor from the same original revision.
         return [next(intent for intent in intents if intent.path in cursors)]
     return intents
+
+
+def _revision_fits_a_slice(writer: CollectionWriter, revision: int) -> bool:
+    """Whether the due intents of ``revision`` fit in one whole slice, at the cost that a page took in
+    the last batch. A revision of just two paths stays whole even on a cold writer."""
+    # A two-path save is indivisible even when a previous, unrelated page consumed the whole slice.
+    pages = max(2, _estimated_pages(writer, SLICE_SECONDS))
+    (count,) = writer.connection.execute(
+        f"SELECT COUNT(*) FROM (SELECT 1 FROM store_derivation_queue WHERE {_DUE} "
+        "AND attempts = 0 AND revision = ? LIMIT ?)",
+        (_stamp(_now()), revision, pages + 1),
+    ).fetchone()
+    return count <= pages
 
 
 def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: Drained) -> bool:
@@ -966,6 +1094,15 @@ def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -
     keys = name_mention_pass.due_keys(writer.connection, _stamp(_now()))
     if not keys:
         return False
+    began = time.monotonic()
+    try:
+        return _step_name_walks(root, writer, result, keys)
+    finally:
+        _note_long("name walk step", len(keys), "walks", time.monotonic() - began)
+
+
+def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys: list[str]) -> bool:
+    """One step of the due name walks ``keys``, in one transaction (``_walk_name_mentions``)."""
     started = False
     reached: dict[str, tuple[int, str]] = {}
     try:
