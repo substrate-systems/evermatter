@@ -509,11 +509,12 @@ def saved():
 #: the agent reads out to its user: a test that asserts `X == X` would pass
 #: through any rewording, including one that stopped being true.
 EXPECTED_HOOK_CADENCE = {
-    "reads": "operator environment, then this client machine's Evermatter config file",
-    "saved_preference_reaches_hooks": False,
+    "reads": (
+        "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+    ),
     "change_with": (
-        "evermatter prominence <level> on the client machine "
-        "(changes hook cadence only; a saved preference still decides what is served)"
+        "evermatter prominence <level> on the hook machine "
+        "(hook cadence only, below a saved level; a saved preference still decides what is served)"
     ),
 }
 
@@ -579,7 +580,7 @@ def test_the_cadence_block_is_told_even_when_the_saved_level_won(config, saved, 
 
     assert payload["level"] == "off"
     assert payload["source"] == "preference"
-    assert payload["hook_cadence"]["saved_preference_reaches_hooks"] is False
+    assert payload["hook_cadence"] == EXPECTED_HOOK_CADENCE
 
 
 @pytest.mark.parametrize("surface", sorted(prominence.HOOKLESS_SURFACES))

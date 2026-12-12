@@ -619,31 +619,80 @@ def _product_name() -> str:
     return "exomem" if any(os.path.lexists(path) for path in old_locations) else "evermatter"
 
 
+#: Under a saved `off` the hook injects nothing, so it asks only this often whether the level changed: a fetch on
+#: every prompt would spend up to the session fetch budget on each one at the level that asked for quiet.
+_OFF_REFRESH_SECONDS = 300
+
+
+def _canonical_level(value):
+    if not value or not isinstance(value, str):
+        return None
+    v = value.strip().lower()
+    if v in _PROMINENCE_PRESETS:
+        return v
+    return _PROMINENCE_ALIASES.get(v)
+
+
+def _stored_cadence() -> dict | None:
+    """The saved level this hook home's session fetch last carried, or None. Never raises."""
+    try:
+        stored = _state_core().stored_hook_cadence(_hook_home())
+    except Exception:  # noqa: BLE001 - a partial hook update must keep the hook usable
+        return None
+    level = _canonical_level(stored.get("level")) if stored else None
+    return {"level": level, "source": stored["source"]} if level else None
+
+
 def _prominence() -> str:
-    """Active level: `EVERMATTER_PROMINENCE` env -> config file -> balanced.
+    """Active level: `EVERMATTER_PROMINENCE` env -> stored saved level -> config file -> balanced.
+
+    The stored level is the person's saved involvement, which the retrieve hook's session fetch
+    brought from the service. It outranks this machine's config file, as the saved preference does
+    on the server, and a failed fetch never clears it.
 
     Defaults to `balanced` rather than auto-detecting a surface: if this hook is
     running at all, the client supports hooks, which is exactly the case that wants
     the hook-backed default.
     """
-
-    def _canon(value):
-        if not value or not isinstance(value, str):
-            return None
-        v = value.strip().lower()
-        if v in _PROMINENCE_PRESETS:
-            return v
-        return _PROMINENCE_ALIASES.get(v)
-
-    from_env = _canon(os.environ.get("EVERMATTER_PROMINENCE"))
+    from_env = _canonical_level(os.environ.get("EVERMATTER_PROMINENCE"))
     if from_env:
         return from_env
+    stored = _stored_cadence()
+    if stored:
+        return stored["level"]
     try:
         data = json.loads(_config_path().read_text("utf-8"))
-        from_config = _canon(data.get("prominence")) if isinstance(data, dict) else None
+        from_config = _canonical_level(data.get("prominence")) if isinstance(data, dict) else None
     except Exception:  # noqa: BLE001 — missing/corrupt config must degrade to default
         from_config = None
     return from_config or "balanced"
+
+
+def _record_hook_cadence(block) -> None:
+    """Keep the saved level the service just carried, for both hooks to resolve from. Never raises.
+
+    Only a block whose source is a saved preference is kept as a level, so the file can never hold an operator
+    environment, a config file or a default. A block that says no saved level is in force clears it. Nothing
+    else does: a failed, slow or older-service fetch sends no block and leaves the stored one, so a flaky
+    network cannot change a person's cadence.
+    """
+    if not isinstance(block, dict):
+        return
+    try:
+        core = _state_core()
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        return
+    if block.get("source") == core.HOOK_CADENCE_NONE:
+        # The service says no saved level is in force: the stored one stops outranking the config file.
+        document = {"source": core.HOOK_CADENCE_NONE, "received_at": int(time.time())}
+    elif block.get("source") in core.HOOK_CADENCE_SOURCES and _canonical_level(block.get("level")):
+        document = {"level": _canonical_level(block.get("level")), "source": block["source"], "received_at": int(time.time())}
+    else:
+        return
+    try:
+        core.write_nudge_file(core.hook_cadence_path(_hook_home()), json.dumps(document).encode("utf-8"))
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        pass
 
 
 def _hook_client() -> str:
@@ -1299,6 +1348,11 @@ def _gather_packet_with_lane(
     )
 
 
+#: Names this request as the hook's own session fetch, the only request the service answers with the saved level
+#: (`hook_cadence_carrier.HEADER`). The service reads it on the REST door alone, so an agent's own recall never gets it.
+_SESSION_FETCH_HEADERS = {"x-evermatter-hook-session": "1"}
+
+
 def _session_context_packet(
     session_id: str, cwd: str, continuity: str, max_chars: int, deadline: float
 ) -> tuple[dict | None, str]:
@@ -1318,7 +1372,7 @@ def _session_context_packet(
         sent = _attribution_with_native_skills(attribution(session_id, cwd))
         packet = _fetch_packet_via_rest(
             "", lane, continuity, deadline - time.monotonic(), sent,
-            max_chars=max_chars, retry=False, **_local_origin(lane),
+            max_chars=max_chars, retry=False, headers=_SESSION_FETCH_HEADERS, **_local_origin(lane),
         )
         return packet, lane.name
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
@@ -1953,6 +2007,7 @@ def _fetch_packet_via_rest(
     conversation: dict | None = None,
     max_chars: int | None = None,
     retry: bool = True,
+    headers: dict | None = None,
 ) -> dict | None:
     """One POST to the local REST facade's `/api/recall_context`.
 
@@ -1979,6 +2034,9 @@ def _fetch_packet_via_rest(
     body without the identity fields `repository` and `workspace`, which a service
     one release behind refuses and every later field it knows. Both requests share
     `timeout`.
+
+    `headers` ride on every request as given. The session fetch names itself with one: a header, never a body
+    field, so a service that does not know it ignores it instead of refusing the request with a 400.
     """
     if base_url is None:
         port = _rest_port()
@@ -2002,7 +2060,9 @@ def _fetch_packet_via_rest(
         if remaining <= 0:
             return None
         try:
-            status, raw = lane.post(f"{base_url}/api/recall_context", request_body, remaining)
+            status, raw = lane.post(
+                f"{base_url}/api/recall_context", request_body, remaining, **({"headers": headers} if headers else {})
+            )
             if status == 400 and (extra or sent):
                 continue
             if status != 200:
@@ -4739,6 +4799,65 @@ class _ContextFetch(NamedTuple):
     session: str
 
 
+def _bounded_session_fetch(
+    session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts
+) -> tuple[dict | None, str] | None:
+    """The session-context request joined against its budget, and its outcome recorded. `None` is a timeout."""
+    deadline = started + SESSION_CONTEXT_BUDGET_SECONDS
+    request = (session_id, cwd, continuity, max_chars, deadline)
+    gathered = _bounded(lambda: _session_context_packet(*request), deadline - time.monotonic())
+    # The request's own socket timeout is the budget that remains, so a silent service can end the worker
+    # at the deadline before the join gives up: no packet at or after the deadline is a timeout too.
+    if gathered is not None and gathered[0] is None and time.monotonic() >= deadline:
+        gathered = None
+    # Written here, on the prompt's thread: the worker may still run past the deadline and writes nothing.
+    _record_session_fetch(timeouts_path, timeouts, timed_out=gathered is None)
+    return gathered
+
+
+def _refresh_saved_cadence(session_id: str, data: dict) -> None:
+    """Under `off`, still ask the service for the saved level, so a person who turns involvement back up is heard.
+
+    Only when `off` came from a stored saved level (no operator environment says it) and the hook runs native
+    activation. It sends no token and keeps no map, stance or token state, so nothing is marked as shown that
+    the agent never saw: the packet is read for its `hook_cadence` and discarded. At most once per
+    `_OFF_REFRESH_SECONDS` for the hook home, and it shares the session fetch's own backoff, so an unreachable
+    service costs no more than it does at any other level. Never raises.
+    """
+    try:
+        if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or _stored_cadence() is None:
+            return
+        if time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
+            return
+        if not _prompt(data).strip() or _is_task_control_event(data) or _inject_mode() != _MCP_MODE:
+            return
+        started = time.monotonic()
+        timeouts_path = _session_timeouts_path(session_id)
+        timeouts = _read_session_timeouts(timeouts_path)
+        if _session_fetch_held_off(timeouts):
+            return
+        gathered = _bounded_session_fetch(
+            session_id, str(data.get("cwd") or ""), "", _working_set_max_chars(), started, timeouts_path, timeouts
+        )
+        if gathered is not None and isinstance(gathered[0], dict):
+            _record_hook_cadence(gathered[0].get("hook_cadence"))
+        # Any outcome starts the next window: an answer with no block rewrites nothing, and would otherwise
+        # leave the old time in place and send a fetch on every prompt.
+        _touch_hook_cadence()
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        pass
+
+
+def _touch_hook_cadence() -> None:
+    """Rewrite the stored record unchanged, through the private writer, so its time marks this ask. Never raises."""
+    try:
+        core = _state_core()
+        path = core.hook_cadence_path(_hook_home())
+        core.write_nudge_file(path, core.read_nudge_file(path, core.HOOK_CADENCE_MAX_BYTES, private=True))
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        pass
+
+
 def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool = False) -> _ContextFetch:
     """One `recall_context` fetch, rendered and recorded. Never raises.
 
@@ -4781,15 +4900,9 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
         gathered = None
         if session_only:
             max_chars = _working_set_max_chars() if max_chars is None else max_chars
-            deadline = started + SESSION_CONTEXT_BUDGET_SECONDS
-            request = (session_id, str(data.get("cwd") or ""), continuity, max_chars, deadline)
-            gathered = _bounded(lambda: _session_context_packet(*request), deadline - time.monotonic())
-            # The request's own socket timeout is the budget that remains, so a silent service can end the worker
-            # at the deadline before the join gives up: no packet at or after the deadline is a timeout too.
-            if gathered is not None and gathered[0] is None and time.monotonic() >= deadline:
-                gathered = None
-            # Written here, on the prompt's thread: the worker may still run past the deadline and writes nothing.
-            _record_session_fetch(timeouts_path, timeouts, timed_out=gathered is None)
+            gathered = _bounded_session_fetch(
+                session_id, str(data.get("cwd") or ""), continuity, max_chars, started, timeouts_path, timeouts
+            )
             packet, lane = gathered if gathered is not None else (None, "none")
         else:
             packet, lane = _gather_packet_with_lane(
@@ -4804,6 +4917,8 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
             )
         packet_available = isinstance(packet, dict)
         packet = packet if isinstance(packet, dict) else {}
+        if session_only:
+            _record_hook_cadence(packet.get("hook_cadence"))
         hit_count = len(packet.get("anchors") or ())
         delta, delta_delivered = _owed_vocabulary_delta(packet, session_id) if packet_available else (None, False)
         delta_text = _vocabulary_delta_text(delta, _VOCABULARY_DELTA_MAX_CHARS) if delta else ""
@@ -5000,6 +5115,7 @@ def _prompt_context(data: dict) -> str:
         return ""
     preset = _PROMINENCE_PRESETS[_prominence()]
     if preset is None:  # prominence=off — the user asked for explicit invocation only
+        _refresh_saved_cadence(str(data.get("session_id") or data.get("sessionId") or ""), data)
         return ""
 
     prompt = _prompt(data)
