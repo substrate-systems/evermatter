@@ -458,6 +458,7 @@ def attention(
     now: dt.datetime | None = None,
     state: str = "open",
     record_surfacing: bool = True,
+    continuation: str | None = None,
 ) -> AttentionReport:
     """Compose the selected epistemic queues into one ranked review surface. Read-only.
 
@@ -472,6 +473,10 @@ def attention(
     Defaults to `DEFAULT_ATTENTION_CATEGORIES`; the opt-in registered categories
     in `ATTENTION_CATEGORIES` are reachable only by naming them.
     """
+    if continuation is not None:
+        if not isinstance(continuation, str) or (categories and set(categories) != {HOLD_REVIEW_CATEGORY}):
+            raise ValueError(f"A held pack continuation requires categories=[{HOLD_REVIEW_CATEGORY!r}].")
+        categories = [HOLD_REVIEW_CATEGORY]
     resolved = set(DEFAULT_ATTENTION_CATEGORIES) if not categories else set(categories)
     invalid = resolved - set(ATTENTION_CATEGORIES)
     if invalid:
@@ -505,6 +510,7 @@ def attention(
     today = today or effective_now.date()
     audited, stored = _stored_rows(vault_root, resolved)
     pack_coverage: dict[str, str] = {}
+    next_pack = None
     pack_other_states: Counter[str] = Counter()
     if HOLD_REVIEW_CATEGORY in audited:
         from .domain_packs import held as pack_review
@@ -528,7 +534,9 @@ def attention(
                 pack_other_states[current] += 1
                 return False
 
-            pack_findings, status = pack_review.findings(vault_root, limit=limit, select=select)
+            pack_findings, status, next_pack = pack_review.review_page(
+                vault_root, limit=limit, select=select, continuation=continuation,
+            )
             stored.extend(pack_findings)
             if status:
                 pack_coverage[HOLD_REVIEW_CATEGORY] = status
@@ -583,8 +591,15 @@ def attention(
         report.total = report.truncated = report.all_total = None
         report.state_summary = None
         report.summary.pop(HOLD_REVIEW_CATEGORY, None)
-        report.note = ("More held pack items remain. Increase the limit to include them." if pack_status == "partial"
-                       else "The pack record could not be read in full. Restore it from a backup, then refresh the worklist.")
+        report.note = ("A pack record could not be read in full. Restore it from a backup, then refresh the worklist."
+                       if pack_status == "unknown" else "This page covers only part of the installed packs.")
+        if next_pack:
+            if resolved == {HOLD_REVIEW_CATEGORY}:
+                report.meta = {**(report.meta or {}), "continuation": next_pack}
+                report.note += " Pass meta.continuation as continuation to list_review_items for the next page."
+            else:
+                # A mixed page can rank out a pack item. Start the family at its first item to avoid skipping it.
+                report.note += f' Use list_review_items with categories=["{HOLD_REVIEW_CATEGORY}"] for the paged worklist.'
     elif pack_other_states:
         others = pack_other_states.total()
         if report.all_total is not None and report.state_summary is not None:

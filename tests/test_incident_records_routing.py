@@ -1967,6 +1967,55 @@ def test_a_switched_off_skill_is_no_capture_method_until_its_status_is_live(vaul
     assert capture_method.resolve(vault, SKILL_METHOD) is not None
 
 
+def test_warm_routing_tracks_the_capture_skill_switch_without_losing_the_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_property
+) -> None:
+    """An existing projection must pick up a status edit without rebuilding the vault."""
+    import time
+
+    from evermatter import capture_method, lifecycle_statuses
+    from evermatter.latency_watch import nearest_rank
+    from evermatter.request_latency_contract import load_contract
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from synth_vault import gen_dense_vault
+
+    contract = load_contract()
+    bar = contract.bar("foreground-commit-p95")
+    size = max(contract.references[bar.reference]["page_counts"])
+    _write_skill_method(tmp_path)
+    declaration = f'capture:\n  method: "[[{SKILL_METHOD.removesuffix(".md")}]]"\n'
+    _write_incidents(tmp_path, claims=_INCIDENT_CLAIMS + declaration)
+    due_state.reconcile(tmp_path, now=NOW)
+    gen_dense_vault(tmp_path, size, links_per_note=3)
+
+    def advise():
+        return semantic_writes._records_routing_from_terms(tmp_path, ["activation", "capture"])
+
+    active = advise()
+    assert active and active["method"]["read_ref"] == SKILL_METHOD_REF
+    # Compare the same projected route with and without the status read. The ceiling covers the entire commit.
+    samples = {"without_status": [], "with_status": []}
+    for _ in range(bar.min_samples):
+        for label, times in samples.items():
+            with monkeypatch.context() as patch:
+                if label == "without_status":
+                    patch.setattr(capture_method, "_switched_off", lambda *_: False)
+                start = time.perf_counter()
+                result = advise()
+                times.append((time.perf_counter() - start) * 1000)
+                assert result == active
+    record_property("advisory_pages", size)
+    for label, times in samples.items():
+        record_property(f"advisory_{label}_p95_ms", nearest_rank(sorted(times), bar.percentile))
+
+    _write_skill_method(tmp_path, status=lifecycle_statuses.pack_status_for_class("retired"))
+    off = advise()
+    assert off and off["collection"] == active["collection"] and "method" not in off
+    _write_skill_method(tmp_path, status=lifecycle_statuses.pack_status_for_class("live"))
+    assert advise() == active
+
+
 def test_a_retired_page_that_is_no_skill_still_resolves_as_a_method(vault: Path) -> None:
     """Only a skill page is switched off; any other page keeps naming how to capture."""
     from evermatter import capture_method

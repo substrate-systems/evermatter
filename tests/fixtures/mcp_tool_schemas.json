@@ -847,6 +847,10 @@
           "type": "array",
           "description": "Keep only these kinds of item."
         },
+        "continuation": {
+          "type": "string",
+          "description": "Held packs only. Pass meta.continuation."
+        },
         "limit": {
           "type": "integer"
         }

@@ -9,6 +9,7 @@ import os
 import re
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, fields
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -158,7 +159,19 @@ def record_rel(pack_id: str) -> str:
     return _relative(record_key(pack_id))
 
 
-def keys(root: Path, *, after: str = "") -> Iterator[str]:
+# One shared scan budget, including packs without a hold in the requested review state.
+PAGE_SIZE = 16
+
+
+def page_keys(root: Path, start: str = "") -> tuple[list[str], str | None]:
+    """The continuation names the first unread record. Finding it opens no additional record."""
+    if start and not re.fullmatch("[0-9a-f]{64}", start):
+        raise ValueError("Invalid pack cursor. Restart the list without a cursor.")
+    keys = list(islice(_keys(root, start), PAGE_SIZE + 1))
+    return keys[:PAGE_SIZE], keys[PAGE_SIZE] if len(keys) > PAGE_SIZE else None
+
+
+def _keys(root: Path, start: str = "") -> Iterator[str]:
     """Visit records in digest order. A continuation never depends on local directory iteration order."""
     if not os.path.lexists(root / directory()):
         return
@@ -168,10 +181,10 @@ def keys(root: Path, *, after: str = "") -> Iterator[str]:
             names = sorted(fs.iter_names(folder))
         for name in names:
             if len(prefix) == 4:
-                if re.fullmatch(r"[a-f0-9]{60}\.json", name) and (key := prefix + name[:-5]) > after:
+                if re.fullmatch(r"[a-f0-9]{60}\.json", name) and (key := prefix + name[:-5]) >= start:
                     yield key
-            elif re.fullmatch("[a-f0-9]{2}", name) and (start := prefix + name) >= after[:len(prefix) + 2]:
-                yield from visit(fs, f"{relative}/{name}", start)
+            elif re.fullmatch("[a-f0-9]{2}", name) and (branch := prefix + name) >= start[:len(prefix) + 2]:
+                yield from visit(fs, f"{relative}/{name}", branch)
 
     try:
         with held_fs.acquire(root).require() as fs:

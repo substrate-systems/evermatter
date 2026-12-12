@@ -1179,7 +1179,7 @@ def test_a_due_row_with_its_fingerprint_is_read_and_put_down_without_an_audit(
     monkeypatch.setattr(
         audit_module, "audit", lambda *a, **k: (audits.append(a), real(*a, **k))[1]
     )
-    monkeypatch.setattr(pack_review, "findings", lambda *_: pytest.fail("a due row opened the pack worklist"))
+    monkeypatch.setattr(pack_review, "review_page", lambda *_, **__: pytest.fail("a due row opened the pack worklist"))
 
     with library_scope():
         context = commands.op_review_item_context(

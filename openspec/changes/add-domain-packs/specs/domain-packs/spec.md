@@ -376,9 +376,9 @@ Install SHALL use the registry's guarded `upsert` with its validation and caps t
 - **WHEN** the vault holds the reading-list pack at 1.1.0 and the source is 1.0.0
 - **THEN** upgrade refuses, writes nothing, and names 1.1.0 as the installed version
 
-### Requirement: Upgrade applies a part only when the user left it unchanged
+### Requirement: Upgrade applies only unchanged collections and skills
 
-For each part, upgrade SHALL compare the canonical hash as installed (B), the user's current part (C) and the new version's part resolved with the record's bindings (N). When N equals B, it SHALL keep C. When C equals B and N differs, it SHALL apply N: a skill by an edit in place that keeps its identity and created time, a collection by the guarded revise. When C differs from B and equals N, it SHALL record N as the base.
+For each collection and skill, upgrade SHALL compare the canonical hash as installed (B), the user's current part (C) and the new version's part resolved with the record's bindings (N). When N equals B, it SHALL keep C. When C equals B and N differs, it SHALL apply N: a skill by an edit in place that keeps its identity and created time, a collection by the guarded revise. When C differs from B and equals N, it SHALL record N as the base.
 
 #### Scenario: An untouched part updates
 - **WHEN** v2 of the reading-list pack adds a saved view to Reading sessions, which the user never edited
@@ -396,9 +396,9 @@ Upgrade and `take_pack` SHALL apply a skill's body and pack-owned frontmatter in
 - **WHEN** the new pack version changes an untouched skill's body and removes a pack-owned field
 - **THEN** the skill's new body and frontmatter land together
 
-### Requirement: Upgrade holds every part the user changed
+### Requirement: Upgrade holds conflicts in collections and skills
 
-Upgrade SHALL hold a part and keep C when C, B and N all differ, when the user deleted a part that N changes, and when a mapped part's N differs from B. It SHALL never apply a mapped part. It SHALL install a part that only N holds as install does, and SHALL leave a part that N lacks in the vault as user-owned content, marked in the record as no longer in the pack.
+Upgrade SHALL hold a collection or skill and keep C when C, B and N all differ, when the user deleted a part that N changes, and when a mapped part's N differs from B. It SHALL never apply a mapped part. It SHALL install a part that only N holds as install does, and SHALL leave a part that N lacks in the vault as user-owned content, marked in the record as no longer in the pack.
 
 #### Scenario: A user edit survives and the change is held
 - **WHEN** the user edited the installed skill and v2 changes one of its steps
@@ -468,7 +468,11 @@ A held part SHALL appear in the owner's review queue as an item of the registere
 
 ### Requirement: Listing and opening held parts bounds work
 
-Held summaries SHALL use the pack record without opening archives. Lists SHALL select the review state before limiting summaries. Exact totals SHALL stay unknown when eligible parts remain or the record is unreadable. Keyed detail SHALL open one part and show base text only when its hash matches the record.
+Held lists SHALL read at most one page of pack records without opening archives. Lists SHALL filter by review state before limiting summaries. The held queue SHALL return a continuation when work remains, including after an empty page. Partial and unreadable results SHALL leave exact totals unknown. Opening or deciding one item SHALL use its own record. Detail SHALL show base text only when its hash matches the record.
+
+#### Scenario: Only a later pack has a hold
+- **WHEN** the owner lists open holds and the first page of pack records has none
+- **THEN** the empty result gives a continuation that reaches the next page without reading the first page again
 
 #### Scenario: The owner opens one of many held parts
 - **WHEN** the owner lists held parts with a limit and opens one result

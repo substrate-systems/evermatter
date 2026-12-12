@@ -1,7 +1,7 @@
 """The short id an agent names one review item by, and how a decision binds it.
 
-A review item carries a `ref` that names it and a `fingerprint` that names the signal as read. The
-id is `<head of ref>.<tail of fingerprint>`. Triage binds it before writer admission: the item that
+A review item carries a `ref` that names it and a `fingerprint` that names the signal as read. A held
+pack item keeps both for direct lookup across pages. The usual id is `<head of ref>.<tail of fingerprint>`. Triage binds it before writer admission: the item that
 still holds the ref and the fingerprint supplies the guards the decision needs, and a stale id is
 refused with the current one. A stored due entry binds its own id (`bind_decision`); the review
 queues are read for any other id (`bind`).
@@ -14,7 +14,7 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from . import attention, page_ids, relation_queue
+from . import attention, context_refs, page_ids, relation_queue
 from .cli_ops import OpError
 from .public_tools import REVIEW_QUEUES
 
@@ -29,6 +29,8 @@ _WHOLE = sys.maxsize
 def item_id(item: Mapping[str, Any]) -> str | None:
     ref, fingerprint = item.get("ref"), item.get("fingerprint")
     if isinstance(ref, str) and isinstance(fingerprint, str):
+        if context_refs.parse_ref(ref, attention.HOLD_REVIEW_NAMESPACE) is not None:
+            return f"{ref}#{fingerprint}"
         return page_ids.part_id(ref, fingerprint)
     return None
 

@@ -7,7 +7,6 @@ file or the record of installed packs.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -31,10 +30,13 @@ def domain_state_label(entry: dict[str, Any]) -> str:
 
 
 def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
-    """Setup requests every pack. Discard each plan as soon as its display fields are collected."""
+    """Setup and the TUI display one bounded page and direct the owner to the full list."""
     entries, warnings = [], []
     try:
-        for key in record_mod.keys(Path(root)):
+        keys, more = record_mod.page_keys(Path(root))
+        if more:
+            warnings.append("Showing only the first page. Use pack.list for all installed domain packs.")
+        for key in keys:
             try:
                 raw, _ = record_mod.read_document(Path(root), key)
                 pack = record_mod.parse(raw)
@@ -97,7 +99,8 @@ def _domain_summary(root: Path) -> tuple[list[dict[str, Any]], bool]:
     entries = []
     remaining, size = _BOOTSTRAP_RECORD_BYTES, 0
     try:
-        for key in record_mod.keys(root):
+        keys, more = record_mod.page_keys(root)
+        for key in keys:
             if remaining <= 0:
                 return entries, False
             raw, guard = record_mod.read_document(root, key, limit=remaining)
@@ -109,24 +112,27 @@ def _domain_summary(root: Path) -> tuple[list[dict[str, Any]], bool]:
             entries.append(entry)
     except PackError:
         return entries, False
-    return entries, True
+    return entries, more is None
 
 
 def page(root: Path, cursor: str | None) -> dict[str, Any]:
     """The owner can continue past a short bootstrap summary without downloading plans or skill texts."""
-    if cursor is not None and (not isinstance(cursor, str) or not re.fullmatch("[0-9a-f]{64}", cursor)):
-        raise PackError("PACK_CURSOR_INVALID", "the pack list cursor is invalid.", "Start pack.list again without a cursor.")
+    try:
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
+            raise ValueError("empty cursor")
+        keys, more = record_mod.page_keys(root, cursor or "")
+    except ValueError as error:
+        if isinstance(error, PackError):
+            raise
+        raise PackError("PACK_CURSOR_INVALID", "the pack list cursor is invalid.", "Start pack.list again without a cursor.") from error
     entries, warnings = [], []
-    last = None
-    for index, key in enumerate(record_mod.keys(root, after=cursor or "")):
-        if index == 16:
-            return {"outcome": "More packs are available. Pass next_cursor as cursor to pack.list.",
-                    "packs": entries, "warnings": warnings, "next_cursor": last}
-        last = key
+    for key in keys:
         try:
             raw, _ = record_mod.read_document(root, key)
             entries.append(_summary(raw))
         except PackError as error:
             warnings.append(f"{error.reason} {error.fix}")
     outcome = "Some installed packs could not be read." if warnings else "The installed pack list ends here."
-    return {"outcome": outcome, "packs": entries, "warnings": warnings, "next_cursor": None}
+    if more:
+        outcome = ("Some pack records could not be read. " if warnings else "") + "Pass next_cursor as cursor to pack.list for more packs."
+    return {"outcome": outcome, "packs": entries, "warnings": warnings, "next_cursor": more}

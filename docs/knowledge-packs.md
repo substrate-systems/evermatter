@@ -249,7 +249,10 @@ Install never revises a collection that you mapped. When the pack declares a fie
 
 ## Review held parts
 
-A part that needs your decision appears in the review queue as a `pack_part_held` item. It shows the pack, the part, both versions and a bounded diff of the base, your text and the pack's text.
+A part that needs your decision appears in the review queue as a `pack_part_held` item. Open the item to compare the base, your text and the pack's text.
+
+1. Call `list_review_items(categories=["pack_part_held"])` to see the first page.
+2. While `meta.continuation` is present, pass it as `continuation` for the next page, even after an empty page.
 
 Resolve it with `pack.preview` and then `pack.install` at the installed version, or `pack.upgrade` at a new one. Put one verb in `resolutions` for the part:
 
@@ -310,6 +313,6 @@ Every write to the record is guarded by its content hash, so two pack operations
 Setup, the TUI and the bootstrap pack section read the selection file, the shipped catalogue and the record, and show one list:
 
 - Each guidance pack shows whether it is selected.
-- An installed domain pack shows its version and state. Bootstrap gives the owner a bounded summary and flags an incomplete list. Use `pack.list` to see all installed packs. Use `pack.preview` with the source to read the pack's capabilities.
+- An installed domain pack shows its version and state. Setup, the TUI and bootstrap flag an incomplete list. Use `pack.list` to see all installed packs. Use `pack.preview` with the source to read the pack's capabilities.
 
 Reading the list never installs, enables or changes a pack. Setup and the TUI never change a domain pack or the record. Use the pack operations above for that.

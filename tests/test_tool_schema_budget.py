@@ -150,8 +150,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `save_source.options` names `link` (add-link-capture-local-file), so an agent that holds the person's own media
 # file can attach its provider record; the total and the save_source ceiling round the merged wire up to 10.
 # The domain pack operations share the existing read and write doors (add-domain-packs).
-# Discovery measures 37,920 B including the paged list.
-TOTAL_BUDGET = 37_920
+# Discovery measures 38,010 B including the cursor for held pack reviews.
+TOTAL_BUDGET = 38_010
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -174,7 +174,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (classify-sensitive-material-at-capture).
     # `pack.list` and `pack.preview` share the read door (add-domain-packs).
     "inspect_memory": 2460,
-    "list_review_items": 750,
+    "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
     # `maintenance.collections` joined the write door (make-vault-store-canonical D16): 2,761 B.

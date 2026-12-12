@@ -108,6 +108,8 @@ def test_a_limited_worklist_and_keyed_context_build_only_the_selected_holds(vaul
     first = shown.items[0]
     assert built == ["skill-00"] and first.ref.endswith("/reading-list/skill-00")
 
+    second = commands.op_review_memory(vault, mode="attention", limit=1, continuation=shown.meta["continuation"])
+    assert second["total"] is None and second["items"][0]["ref"].endswith("/reading-list/skill-01")
     built.clear()
     opened = commands.op_review_item_context(vault, first.ref, expected_fingerprint=first.fingerprint)
     assert opened["item"]["ref"] == first.ref and set(built) == {"skill-00"}
@@ -116,7 +118,7 @@ def test_a_limited_worklist_and_keyed_context_build_only_the_selected_holds(vaul
     assert result["ref"] == first.ref
     next_item = attention.attention(vault, categories=[held.CATEGORY], limit=1).items[0]
     assert next_item.ref.endswith("/reading-list/skill-01")
-    commands.op_triage_memory(vault, ref=next_item.ref, expected_fingerprint=next_item.fingerprint, action="dismiss", why="test")
+    commands.op_triage_memory(vault, item_id=second["items"][0]["id"], action="dismiss", why="test")
     built.clear()
     still_open = attention.attention(vault, categories=[held.CATEGORY], limit=1)
     assert still_open.items[0].ref.endswith("/reading-list/skill-02")

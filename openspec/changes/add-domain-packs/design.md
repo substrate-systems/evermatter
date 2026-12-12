@@ -137,7 +137,7 @@ A part's canonical form is what the pack controls, with symbols in their resolve
 
 The six shipped knowledge packs become guidance packs. Their only content is guidance, which the product ships and refreshes with its releases. Selecting one writes only the selection file. Setup and the TUI list both kinds of pack. Bootstrap gives the owner a bounded summary and reports when it could not list every installed pack. Preview shows a pack's capabilities.
 
-An owner can call `pack.list` from the connector. It returns up to 16 installed pack summaries, in digest order. Pass the last digest as `cursor` when the result has a `next_cursor`. The next page skips earlier folders. Each page reads only its own records, without a second index that a stopped file write could leave stale. A damaged record produces a warning and leaves the other packs accessible. The list is a live view. A pack installed before the cursor appears on a new traversal.
+An owner can call `pack.list` from the connector. It returns up to 16 installed pack summaries, in digest order. Pass `next_cursor` as `cursor` to start at the first unread digest. Setup and the TUI show one page and point to the full list when more packs remain. The next page skips earlier folders. Each page reads only its own records, without a second index that a stopped file write could leave stale. A damaged record produces a warning and leaves the other packs accessible. The list is a live view. A pack installed before the cursor appears on a new traversal.
 
 The machinery lives in `src/evermatter/domain_packs/`, beside the `packs/` data directory and apart from it. "Pack" in this change means a domain or guidance pack. The vocabulary registries' own shipped entry files under `vocabulary/packs/` keep their code name, and this text calls them shipped entries.
 
@@ -198,7 +198,9 @@ A collection install is a confirmed create, so it does not count toward the boun
 
 ### D8. A held part is a review item
 
-A held part appears in the owner's review queue under `pack_part_held`. The list reads the record and names the calls that resolve each part. The pack, part, and hold version bind triage. The list applies those decisions before it builds each state's limited page. When the limit leaves more eligible parts, the list marks coverage partial and leaves exact totals unknown. An unreadable record also leaves exact totals unknown.
+A held part appears in the owner's review queue under `pack_part_held`. The list reads the record and names the calls that resolve each part. The pack, part, and hold version bind triage. Each request reads at most one record page (D4), even when all items are dismissed. It filters by state before limiting summaries. Exact totals stay unknown for incomplete or unreadable results.
+
+For `pack_part_held` alone, `meta.continuation` names the first unread digest and, within a record, the next eligible part in identifier order. Pass it as `continuation` to `list_review_items`, even after an empty page. Mixed queues can rank a hold below other items, so their note points to the dedicated list from its start. The decision id carries the reference and fingerprint. Triage checks them against that one record.
 
 The item reference identifies one part in one record read. Its detail reads the page, the verified archives, and the part bindings needed to render them. The detail shows the base text only when those bindings reproduce its recorded hash. It names an unavailable base in the diff.
 
@@ -208,7 +210,7 @@ The user resolves a held part as `take_pack` or `keep_mine`, or a held mapped pa
 
 The review family ships with install, not with the deferrable upgrade, because install already holds mapped parts.
 
-### D9. Upgrade is a three-way comparison per part
+### D9. Upgrade compares collections and skills by part and vocabulary by key
 
 For each collection and skill, upgrade resolves the new version with the record's bindings. It compares three canonical hashes: B, the base as installed; C, the user's current part; N, the new version's part.
 
@@ -344,7 +346,9 @@ Records records its load target: a store collection of up to 100,000 rows on one
 - Export reads the selected parts and the identified owner page. It caps the indexed spelling lookups and reads the name facts for those candidates by key. Cold or stale indexes, configured skips, and lookup limits leave a listed finding.
 - A switch uses manifest comparisons and one governed edit per changed skill. It never tests candidate revisions against stored rows. The request budget reserves time to return the result. Test an interrupted call and a retry through the connector.
 
-Pack operations run only when called. The switched-off check is the one change on a request path: it adds one status read for the resolved method page on the write-advisory path. A before-and-after on that route, on production-sized generated data, proves that the route stays within its budget.
+Setup, bootstrap and the review queue read a bounded record page (D4 and D8). Write advice checks the status of the resolved skill on its cached page.
+
+Compare the same projected route before and after the switch check. In CI, use the largest `foreground-reference` vault and alternate warm calls with and without the status read. Keep the route timings in the test results. The `foreground-commit-p95` ceiling covers the whole operation. The advisory has no separate ceiling. Compare its cost against the earlier run-to-run spread and report any regression separately from whole-commit latency.
 
 ## Proof plan
 

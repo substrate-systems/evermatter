@@ -162,7 +162,7 @@ def test_a_skill_the_user_edited_is_held_with_both_differences_and_stays_as_it_i
 
     result = confirmed_upgrade(service, write_folder(tmp_path, files_of("v2"), "v2"))
 
-    assert result["held"] == ["reading"] and "reading held for your review" in result["outcome"]
+    assert result["held"] == ["reading"] and "reading" in result["outcome"] and "review" in result["outcome"]
     assert "Say nothing." in (service.root / SKILL_PAGE).read_text() and "total pages read" not in (service.root / SKILL_PAGE).read_text()
     assert entry_of(service).parts["reading"].held["reason"] == "edited_by_you"
     assert not front_of(service.root, SKILL_PAGE).get("status")

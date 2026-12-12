@@ -4464,6 +4464,7 @@ def op_attention(
     categories: list[str] | None = None,
     limit: int = 25,
     state: str = "open",
+    continuation: str | None = None,
 ) -> dict:
     """Your review queue: the one ranked list of what in the vault needs your attention today. Read-only.
 
@@ -4502,6 +4503,7 @@ def op_attention(
             surface all). Lower-priority items beyond the cap are summarized in
             a "N more not shown" note, never dropped silently.
         state: open (default), all, snoozed, or dismissed.
+        continuation: The next page of held pack parts.
 
     Returns:
         {items: [{path, score, severity, categories, reasons: [{category, rank,
@@ -4511,6 +4513,7 @@ def op_attention(
     """
     report = attention_module.attention(
         vault_root,
+        continuation=continuation,
         categories=categories,
         limit=limit,
         state=state,
@@ -12098,7 +12101,7 @@ def op_review_memory(
             apply-proposal or triage_memory. Modes: references/governance.md.
         categories: Category filter (attention, activation, audit) or upkeep family.
         limit: Result cap; vocabulary defaults to 4, other modes 25.
-        continuation: Pagination token from vocabulary review, a unit reference review item or a queued-write list.
+        continuation: Pagination token from held packs, vocabulary review, a unit reference review item or a queued-write list.
         query: Topic for evolution when `path` is absent; in vocabulary mode, the
             meaning question to record.
         sources: Source paths for compilation.
@@ -12186,9 +12189,9 @@ def op_review_memory(
         )
     if family is not None:
         raise ValueError("INVALID_REVIEW_ARGUMENTS: family is only supported by vocabulary review")
-    if continuation is not None and mode != "item" and mode != "queued-write":
+    if continuation is not None and mode != "item" and mode != "queued-write" and mode != "attention":
         raise ValueError(
-            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review, a unit reference review item "
+            "INVALID_REVIEW_ARGUMENTS: continuation requires a held pack list, vocabulary review, a unit reference review item "
             "or a queued-write list"
         )
     if mode == "upkeep":
@@ -12206,7 +12209,7 @@ def op_review_memory(
     if path:
         path = page_names_module.resolve_page(vault_root, path, field="path")
     if mode == "attention":
-        return op_attention(vault_root, categories=categories, limit=limit, state=state)
+        return op_attention(vault_root, categories=categories, limit=limit, state=state, continuation=continuation)
     if mode == "activation":
         return attention_module.activation(
             vault_root,
@@ -12873,7 +12876,13 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
 
     if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
         return arguments  # a kept save is on no review queue; the leaf takes its decision itself
-    if corpus_aware_module.is_write_advisory_ref(item_id):
+    if context_refs.parse_ref(item_id, attention_module.HOLD_REVIEW_NAMESPACE) is not None:
+        # A hold can be on a later page. The keyed triage path rechecks both the reference and its signal.
+        ref, sep, version = item_id.rpartition("#")
+        if not sep or not version:
+            raise ValueError("INVALID_REVIEW_ACTION: use the current held pack item id.")
+        bound = {"ref": ref, "expected_fingerprint": version}
+    elif corpus_aware_module.is_write_advisory_ref(item_id):
         fingerprint = review_state_module.last_surfaced_fingerprint(
             vault_root, corpus_aware_module.parse_write_advisory_ref(item_id)
         )

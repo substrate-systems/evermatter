@@ -77,20 +77,46 @@ def test_full_bootstrap_keeps_installed_pack_ids_private(vault):
     assert {entry["kind"] for entry in listing["packs"]} == {"guidance"}
 
 
-def test_session_bootstrap_bounds_the_installed_pack_summary(vault):
+def test_setup_bootstrap_and_sparse_review_page_the_installed_records(vault, monkeypatch):
     from evermatter import workflow_skills
+    from evermatter.domain_packs import held, pack_list
 
     expected = {f"pack-{index:02}" for index in range(20)}
+    last = max(expected, key=record.record_key)
     for key in expected:
         current = record.read(vault, key)
         current.entry = record.PackRecord(
             id=key, version="1.0.0", state=record.INSTALLED, plan_id="p" * 64, plan={"parts": []},
             capabilities=[CAPABILITY], source=record.source_rel(key, "1.0.0"),
         )
+        if key == last:
+            current.entry.parts["reading"] = record.PartRecord(
+                "reading", "skill", record.CREATED, "Knowledge Base/Skills/reading/SKILL.md",
+                held={"reason": "edited_by_you"},
+            )
         record.write(vault, current)
 
+    reads = []
+    read = record.read_document
+
+    def track(root, key, **kwargs):
+        reads.append(key)
+        return read(root, key, **kwargs)
+
+    monkeypatch.setattr(record, "read_document", track)
     with request_scope(owner_principal(surface="mcp")):
         listing = commands.op_bootstrap(vault, profile="session", skill_contract=workflow_skills.skill_contract())["knowledge_packs"]["list"]
+
+        reads.clear()
+        installed, warnings = pack_list.domain_packs(vault)
+        assert len(reads) == len(installed) == record.PAGE_SIZE and warnings
+
+        reads.clear()
+        empty = commands.op_review_memory(vault, mode="attention", categories=[held.CATEGORY], limit=1)
+        assert len(reads) == record.PAGE_SIZE and empty["items"] == [] and empty["total"] is None
+        more = commands.op_review_memory(vault, mode="attention", limit=1, continuation=empty["meta"]["continuation"])
+        assert [item["ref"].split("/")[-2] for item in more["items"]] == [last]
+        assert len(reads) == len(expected) and not more["meta"].get("continuation")
 
         page = commands.op_manage_packs(vault, action="list")
         assert 0 < len(page["packs"]) < len(expected) and page["next_cursor"]

@@ -894,7 +894,7 @@ def run_setup(
     try:
         installed, warnings = pack_list_module.domain_packs(vault_path)
         for warning in warnings:
-            print_fn(f"  Installed domain packs unavailable. {warning}")
+            print_fn(f"  Installed domain packs. {warning}")
         selected_ids = _choose_pack_ids(
             input_fn,
             print_fn,

@@ -992,7 +992,7 @@ _REMAINING = {
     )),
     "review_item_context": (None, (_row("item-context", "read_review"),)),
     "review_memory": ("mode", (
-        _row("attention", "read_review", ("categories", "limit", "state")),
+        _row("attention", "read_review", ("categories", "limit", "state", "continuation")),
         _row("activation", "read_review", ("categories", "limit", "state")),
         _row("item", "read_review", ("ref", "limit", "continuation"), ("ref",)),
         _row("audit", "read_review", ("categories", "detail", "legacy_sample_limit")),

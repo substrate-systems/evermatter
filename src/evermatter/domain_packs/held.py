@@ -152,32 +152,48 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
 # --- the review family ----------------------------------------------------------------------------------------------
 
 
-def findings(vault_root: Path, *, limit: int = 0, select: Callable[[HeldPart], bool] | None = None) -> tuple[list[AuditFinding], str | None]:
-    """Build at most the requested number of findings. The list reads no page or archive."""
+def findings(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    found, status, _ = review_page(vault_root)
+    return found, status
+
+
+def review_page(vault_root: Path, *, limit: int = 0, select: Callable[[HeldPart], bool] | None = None,
+                continuation: str | None = None) -> tuple[list[AuditFinding], str | None, str | None]:
+    """Bound records visited as well as findings emitted, even when the owner dismissed every hold."""
     root = Path(vault_root)
     if not egress.unrestricted_content_access(root, effective_principal()):
-        return [], None
-    found: list[AuditFinding] = []
+        return [], None, None
+    start, sep, first_part = (continuation or "").partition("/")
+    if continuation is not None and (not start or (sep and not symbols.SLUG.fullmatch(first_part))):
+        raise ValueError("Invalid pack review continuation. Restart the list without a continuation.")
+    found = []
     try:
-        for key in record_mod.keys(root):
+        keys, more = record_mod.page_keys(root, start)
+    except PackError:
+        return [], "unknown", None
+    status = "partial" if more or start else None
+    for key in keys:
+        try:
             raw, _guard = record_mod.read_document(root, key)
             parts = record_mod.part_documents(raw)
-            for part_id, value in parts.items():
+            for part_id in sorted(parts):
+                if key == start and part_id < first_part:
+                    continue
+                value = parts[part_id]
                 if not isinstance(value, dict):
                     raise ValueError("a pack part must be a keyed record")
-                hold = value.get("held")
-                if hold is None:
+                if value.get("held") is None:
                     continue
                 entry = record_mod.PackRecord.from_dict(raw, part_id=part_id)
                 opened = HeldPart(entry, entry.parts[part_id], parts)
                 if select is not None and not select(opened):
                     continue
                 if limit > 0 and len(found) == limit:
-                    return found, "partial"
+                    return found, status or "partial", f"{key}/{part_id}"
                 found.append(opened.finding())
-    except (PackError, ValueError, TypeError, KeyError):
-        return found, "unknown"
-    return found, None
+        except (PackError, ValueError, TypeError, KeyError):
+            status = "unknown"
+    return found, status, more
 
 
 def reference(meta: Mapping[str, Any]) -> str:
