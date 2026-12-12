@@ -127,7 +127,7 @@ The block SHALL take no I/O per result. The service SHALL read the settings once
 
 ### Requirement: Recall says which vault answered
 
-The `user_summary` of a `recall_context` reply SHALL end with the vault's label in parentheses, or with its store name when no label is set. A reply from a read-only vault SHALL end with "(<label or name>, read-only)". The suffix SHALL NOT add a sentence to the summary.
+The `user_summary` of a `recall_context` reply SHALL end with the vault's label in parentheses, or with its store name when no label is set. A reply from a read-only vault SHALL end with "(<label or name>, read-only; new saves go to <primary label>)", or with "(<label or name>, read-only; it takes no new saves)" when no primary is configured, so that an agent learns where to write before any write is refused. The suffix SHALL NOT add a sentence to the summary.
 
 #### Scenario: A recall names the labelled vault
 
@@ -136,8 +136,8 @@ The `user_summary` of a `recall_context` reply SHALL end with the vault's label 
 
 #### Scenario: A recall from a read-only vault says so
 
-- **WHEN** an agent calls `recall_context` on a read-only vault labelled "Archive vault"
-- **THEN** `user_summary` ends with "(Archive vault, read-only)"
+- **WHEN** an agent calls `recall_context` on a read-only vault labelled "Archive vault" whose primary is labelled "Home notes"
+- **THEN** `user_summary` ends with "(Archive vault, read-only; new saves go to Home notes)"
 - **AND** `store.read_only` is `true`
 
 #### Scenario: An unlabelled vault uses its store name

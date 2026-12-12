@@ -257,13 +257,20 @@ def display_name(vault_root: Path | str | None = None) -> str:
 
 
 def summary_suffix(*, mark_read_only: bool = False) -> str:
-    """The parenthesis that ends a `user_summary`, read at render time: "(Home notes)" or "(Home notes, read-only)".
+    """The parenthesis that ends a `user_summary`, read at render time: "(Home notes)", or on a read-only vault
+    "(Archive, read-only; new saves go to Home notes)" or "(Archive, read-only; it takes no new saves)".
 
     A summary has no vault in scope, so it names the vault that this process serves.
     """
     root = bound_root()
     name = display_name(root)
-    return f"({name}, read-only)" if mark_read_only and read_only(root) else f"({name})"
+    if not (mark_read_only and read_only(root)):
+        return f"({name})"
+    # The block says read_only but not where writes go: an agent that trusts it gives up before any refusal
+    # names the primary, so the summary that leads the result names it.
+    found = primary(root)
+    where = f"new saves go to {found['label']}" if found else "it takes no new saves"
+    return f"({name}, read-only; {where})"
 
 
 _BOUND: list[Path] = []

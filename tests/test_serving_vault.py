@@ -520,7 +520,17 @@ def test_the_recall_summary_names_the_vault_and_its_mode(vault: Path, monkeypatc
 
     reply = _mcp_call(_mcp(monkeypatch), "recall_context", {"turn": "how do we roll out feature flags?"})
 
-    assert reply["user_summary"].endswith("(Archive, read-only)")
+    assert reply["user_summary"].endswith(f"(Archive, read-only; new saves go to {PRIMARY['label']})")
+
+
+def test_a_read_only_recall_without_a_primary_says_it_takes_no_saves(vault: Path, monkeypatch) -> None:
+    """A summary that named a primary which does not exist would send the agent's write nowhere."""
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+
+    reply = _mcp_call(_mcp(monkeypatch), "recall_context", {"turn": "how do we roll out feature flags?"})
+
+    assert reply["user_summary"].endswith("(Archive, read-only; it takes no new saves)")
 
 
 def test_an_unlabelled_cloud_cell_is_named_by_its_kind(monkeypatch) -> None:

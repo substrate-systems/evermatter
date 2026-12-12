@@ -121,7 +121,7 @@ The block is scoped to MCP results. REST and CLI results other than bootstrap st
 ### D8. The vault name in `user_summary`
 
 - The write summary and the recall summary end with the label in parentheses, or the store name when no label is set. The label is the name that the person chose to tell vaults apart.
-- A recall from a read-only vault ends with "(<label or name>, read-only)".
+- A recall from a read-only vault ends with "(<label or name>, read-only; new saves go to <primary label>)", or "(<label or name>, read-only; it takes no new saves)" without a primary. A real-model probe showed an agent that read `store.read_only` give up without writing, so it never saw the refusal that names the primary; the summary names it first.
 - The suffix never adds a sentence, so the recall summary keeps its sentence limit.
 - Both are read at render time from configuration, never from a stored terminal. A replay repeats the stored sentence and shows the current label in the parentheses.
 

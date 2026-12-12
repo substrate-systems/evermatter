@@ -87,7 +87,7 @@ Each test runs on a personal install with `EVERMATTER_VAULT_READ_ONLY=1` in temp
 - [x] 6.2 On a read-only vault, the same reads are served and carry `store.read_only: true` and `pending`.
 - [x] 6.3 An MCP refusal carries the block.
 - [x] 6.4 `vault_id` is `null` before the store exists, the store is probed at most once per interval, and `store_id` appears after the first writer open. A takeover keeps it.
-- [x] 6.5 The recall summary ends with the label, with "(<label>, read-only)" on a read-only vault, and with "(Evermatter Cloud)" on an unlabelled Cloud cell.
+- [x] 6.5 The recall summary ends with the label, with "(<label>, read-only; new saves go to <primary label>)" or "(<label>, read-only; it takes no new saves)" on a read-only vault, and with "(Evermatter Cloud)" on an unlabelled Cloud cell.
 - [x] 6.6 The write summary ends with the label, and a replay after a label change shows the new label.
 - [x] 6.7 The worst-case block is at most 400 bytes, a full record page still fits, and the compact core stays within 15,000 bytes.
 - [x] 6.8 An invalid label is omitted, and the service starts.
