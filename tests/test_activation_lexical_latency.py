@@ -58,10 +58,24 @@ def test_timing_the_store_leaves_the_callers_vault_and_release_settings_intact(m
     report = harness.run(pages=24, turns=1, repeat=1, turn_words=12, seed=4, arm="store")
 
     assert report["bounded"]["lexical.query.match.recorded"] == 1
+    assert report["bounded"]["cold_p95_ms"] is None
     assert os.environ.get("EVERMATTER_VAULT_PATH") == original_vault
     assert "EVERMATTER_WRITER_LEASE_URL" not in os.environ
     assert os.environ[harness.OPERATOR_ENV] == "test-operator"
     assert capability.RELEASED == released
+
+
+def test_file_uploads_ignore_the_callers_writer_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A refused topology fails before any network call if the upload guard inherits it.
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "invalid")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+
+    report = harness.run(pages=24, turns=1, repeat=1, turn_words=12, seed=4, contentions=("upload2",))
+
+    loads = list(report["conditions"]["upload2"]["raw"][0]["load"].values())
+    assert all(not load["uploads_failed"] for load in loads), loads
+    assert sum(load["uploads_completed"] for load in loads) > 0
+    assert os.environ["EVERMATTER_WRITER_LEASE_TOPOLOGY"] == "invalid"
 
 
 def test_shared_rare_words_sit_on_other_anchors_never_together(tmp_path: Path) -> None:

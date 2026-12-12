@@ -13052,7 +13052,7 @@ class LexicalStore:
                 _interrupt_at_budget(conn) if scope is not None and scope.bound_waits else contextlib.nullcontext()
             )
             try:
-                with bounded:
+                with call_spans.span(call_spans.LEXICAL_QUERY), bounded:
                     return query_fn(conn)
             except _CatalogueDeadline as stopped:
                 # A search's deadline stopped this query or a catalogue row fill it reads (`_bounded_fill`). The
@@ -14103,7 +14103,7 @@ class LexicalStore:
             # nothing ranks on the catalogue, and every other request filters
             # and ranks on what it admits, so a withheld page neither takes a
             # row nor moves a score.
-            with call_spans.span("lexical.query.admission", {}) as stage:
+            with call_spans.span(call_spans.LexicalStage.ADMISSION, {}) as stage:
                 current_paths = self._request_admitted_paths(conn, query_context, scope)
                 stage[call_spans.ADMITTED_PAGES] = len(current_paths)
             admitted_paths = None if query_context.complete else current_paths
@@ -14113,7 +14113,7 @@ class LexicalStore:
             raise ValueError("a row limit sized on admitted pages needs the request's query context")
         admitted_entry, admitted_generation = None, None
         if admitted_paths is not None:
-            with call_spans.span("lexical.query.statistics"):
+            with call_spans.span(call_spans.LexicalStage.STATISTICS):
                 admitted_entry, admitted_generation = self._admitted_corpus_statistics(
                     conn, scope, admitted_paths
                 )
@@ -14130,7 +14130,7 @@ class LexicalStore:
                 )
             ]
             if admitted is None:
-                with call_spans.span("lexical.query.statistics"):
+                with call_spans.span(call_spans.LexicalStage.STATISTICS):
                     frequencies, pages = self._catalogue_term_frequencies(conn, measured, scope)
             else:
                 frequencies = {
@@ -14271,7 +14271,7 @@ class LexicalStore:
             try:
                 postings = None
                 if admitted_entry.postings is not None and self._snapshot_generation(conn) == admitted_generation:
-                    with call_spans.span("lexical.query.postings"):
+                    with call_spans.span(call_spans.LexicalStage.POSTINGS):
                         postings = self._admitted_postings(
                             conn, admitted_entry, col, admitted_paths,
                             bm25_words(
@@ -14281,7 +14281,7 @@ class LexicalStore:
                         )
                 pool = None
                 if postings is not None and not excluded_clause:
-                    with call_spans.span("lexical.query.catalogue_rows"):
+                    with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
                         pages = self._stored_page_rows(conn)
                         if pages is not None:
                             # The pool holds admitted pages alone, so no other page's row can match.
@@ -14291,20 +14291,20 @@ class LexicalStore:
                                 else (path for path in allowed_paths if path in admitted_paths),
                             )
                 if pool is not None:
-                    with call_spans.span("lexical.query.match", {}) as stage:
+                    with call_spans.span(call_spans.LexicalStage.MATCH, {}) as stage:
                         paths = [
                             pool[rowid]
                             for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
                         ]
                         stage[call_spans.CANDIDATES] = len(paths)
                     call_spans.measure(call_spans.CANDIDATES, len(paths))
-                    with call_spans.span("lexical.query.scoring"):
+                    with call_spans.span(call_spans.LexicalStage.SCORING):
                         return admitted.score_counts(
                             admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
                         )
                 columns = "p.path, fts.stemmed" if postings is None else "p.path"
                 # SQLite steps to the first row during execute, before iteration starts.
-                with call_spans.span("lexical.query.match", {}) as stage:
+                with call_spans.span(call_spans.LexicalStage.MATCH, {}) as stage:
                     cursor = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
                     with contextlib.closing(cursor) as rows:
                         if postings is None:
@@ -14318,7 +14318,7 @@ class LexicalStore:
                             found = len(paths)
                     stage[call_spans.CANDIDATES] = found
                 call_spans.measure(call_spans.CANDIDATES, found)
-                with call_spans.span("lexical.query.scoring"):
+                with call_spans.span(call_spans.LexicalStage.SCORING):
                     if postings is None:
                         return admitted.score(candidates, tokens, k, **filters)
                     return admitted.score_counts(
@@ -14334,7 +14334,7 @@ class LexicalStore:
             # those rows in rank order, stopping once `k` qualify. No row is
             # left out, so the result is the one-statement query's.
             # The catalogue's own statement matches, ranks and tests the rows in one pass: all of it is the match.
-            with call_spans.span("lexical.query.match"):
+            with call_spans.span(call_spans.LexicalStage.MATCH):
                 return self._corroborated_in_rank_order(
                     conn,
                     f"SELECT p.path, fts.rowid, bm25(fts) FROM {_fts_pages(conn)} "
@@ -14347,7 +14347,7 @@ class LexicalStore:
                 )
         pool = None
         if allowed_paths is not None and not excluded_clause:
-            with call_spans.span("lexical.query.catalogue_rows"):
+            with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
                 pages = self._stored_page_rows(conn)
                 if pages is not None:
                     pool = self._pool_rowids(pages, col, allowed_paths)
@@ -14355,13 +14355,13 @@ class LexicalStore:
             # The statement below, for a store's pool of paths: its rows, scores and order. The
             # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
             # binary collation is Python's string order.
-            with call_spans.span("lexical.query.match"):
+            with call_spans.span(call_spans.LexicalStage.MATCH):
                 ranked = sorted(
                     (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
                 )
             return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
         params.append(k)
-        with call_spans.span("lexical.query.match"):
+        with call_spans.span(call_spans.LexicalStage.MATCH):
             rows = conn.execute(
                 "SELECT p.path, -bm25(fts) AS score "
                 f"FROM {_fts_pages(conn)} "
@@ -15792,7 +15792,7 @@ class LexicalStore:
         a partial answer.
         """
         try:
-            with call_spans.span("lexical.query"), _interrupt_at_budget(conn):
+            with call_spans.span(call_spans.LEXICAL_QUERY), _interrupt_at_budget(conn):
                 value = query_fn(conn)
         except _CatalogueDeadline:
             return CatalogQueryResult(None, CatalogReadiness(DEADLINE_STATUS, False, readiness.backend))
@@ -16629,7 +16629,7 @@ class LexicalStore:
                         return incompatible
                     if stored != checkpoint_state(target):
                         return stale
-                with call_spans.span("lexical.query"):
+                with call_spans.span(call_spans.LEXICAL_QUERY):
                     tokens = {query: query.split() for query in queries}
                     # One extra row establishes overflow. All terms share
                     # the allowance, including pages that match several terms.

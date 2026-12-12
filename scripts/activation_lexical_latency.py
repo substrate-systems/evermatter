@@ -29,10 +29,11 @@ sentences, and each anchor named by two rare kanji words, each its own
 sentence. `--common-turn` makes each turn `--turn-words` distinct words from
 the head of the vocabulary and nothing else: at twelve words it is a short
 turn the budget keeps whole, whose every word is on most pages. Reported per
-shape: p50/p95 of the stage's wall time, for the bounded shape also p95 with
+shape: p50/p95 of the stage's wall time, the bounded file arm's p95 with
 its term-frequency cache emptied before every turn (`cold_p95_ms`), how often
 the page the turn names comes first (None for common turns), and the mean
-kept/dropped unit counts. Run it more than once; one run is not a measurement.
+kept/dropped unit counts. The store uses a separate admitted corpus cache,
+so the file cache measurement is unavailable there. Repeat each comparison.
 
 Arms, contention and repeats (OpenSpec move-store-hot-paths-to-rust, group 1):
 
@@ -58,9 +59,8 @@ A stage that a path does not run is `None`, never 0. `rss_peak_mib` is the proce
 resident set. Each condition's `window` holds its UTC start and end and the host's 1-minute load
 and CPU count at both: a number measured beside other work on the host says so. Native serve share and index update cost have no native path to measure today.
 
-The run reads and writes nothing outside its scratch root, which lives under `TMPDIR`: set that
-to choose where. `--json` lists every path it opened outside that root as `outside_reads`
-(code, the interpreter and kernel interfaces aside); `None` there means the run was not audited.
+The run builds its vault under `TMPDIR`. The optional Python audit reports the paths it
+observes outside scratch under `outside_reads`. See `outside_reads_scope` for its limits.
 """
 
 from __future__ import annotations
@@ -75,7 +75,6 @@ import math
 import mimetypes
 import os
 import random
-import resource
 import socket
 import statistics
 import sys
@@ -102,6 +101,10 @@ if __name__ == "__main__":
     )
 
 import scratch_root  # noqa: E402
+
+from evermatter import call_spans  # noqa: E402
+from evermatter.call_spans import LEXICAL_QUERY as QUERY_SPAN  # noqa: E402
+from evermatter.call_spans import LexicalStage  # noqa: E402
 
 DEFAULT_PAGES = 4000
 DEFAULT_TURNS = 20
@@ -267,12 +270,9 @@ def build_turns(
     return turns
 
 
-#: The stages of the ranked query. Each is a `lexical.query.<stage>` span inside `lexical.query`.
-STAGES = ("admission", "catalogue_rows", "match", "statistics", "postings", "scoring")
-QUERY_SPAN = "lexical.query"
 #: The remainder includes any other catalogue queries in the same call.
 OTHER_SPAN = f"{QUERY_SPAN}.other"
-SPAN_NAMES = (QUERY_SPAN, *(f"{QUERY_SPAN}.{stage}" for stage in STAGES), OTHER_SPAN)
+SPAN_NAMES = (QUERY_SPAN, *LexicalStage, OTHER_SPAN)
 #: Shape A and shape B of one comparison, in the order a pair runs them when it runs A first.
 SHAPES = ("unbounded", "bounded")
 ARMS = ("file", "store")
@@ -310,16 +310,14 @@ item_schema:
 
 
 class ReadAudit:
-    """The paths a run opens or lists outside its scratch root, from a PEP 578 audit hook.
+    """Observe selected Python audit events only between confine and release."""
 
-    The hook cannot be removed, so it is inert until `confine` and again after `release`. Code
-    (this checkout's source and scripts, the interpreter and its libraries) and kernel interfaces
-    are not data and do not count; the temp directory itself is listed once, by the scratch
-    root's sweep of its own abandoned siblings. Everything else is kept and reported. A path that
-    a descriptor-relative open names alone is resolved against the working directory, so `run`
-    makes that the scratch root.
-    """
-
+    SCOPE = (
+        "Python open, directory listing and SQLite connection events with path arguments. "
+        "Excludes code, interpreter, kernel paths and the temp directory itself. "
+        "Relative paths use the working directory. Descriptor-relative opens, symlink targets "
+        "and native I/O can escape observation."
+    )
     _EVENTS = frozenset({"open", "os.listdir", "os.scandir", "sqlite3.connect"})
     _KERNEL = ("/proc/", "/sys/", "/dev/")
 
@@ -365,8 +363,7 @@ class ReadAudit:
             return
         if path.startswith("file:"):  # SQLite's URI form
             path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
-        # The run's working directory is its scratch root, so a relative path, including the
-        # name a guarded writer opens beside a directory descriptor, resolves inside it.
+        # Python does not give the hook a directory descriptor for relative paths.
         path = os.path.normpath(os.path.join(os.getcwd(), path))
         # "/" is where a guarded writer starts walking down to its file; its parts are audited as they open.
         if path in (self._temp, os.sep) or path in allowed or (path + os.sep).startswith(allowed):
@@ -377,29 +374,40 @@ class ReadAudit:
         return [{"path": path, "event": event} for path, event in sorted(self.outside.items())]
 
 
-def _peak_rss_mib() -> float:
-    """The process's peak resident set so far, from the kernel's counter; no path is read."""
-    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+def _peak_rss_mib() -> float | None:
+    from evermatter.runtime_resources import peak_rss_bytes
+
+    peak = peak_rss_bytes()
+    return None if peak is None else round(peak / (1024 * 1024), 1)
 
 
 @contextlib.contextmanager
-def _settings(**values: str) -> Iterator[None]:
-    inherited = {name: os.environ.get(name) for name in values}
-    os.environ.update(values)
-    try:
-        yield
-    finally:
-        for name, value in inherited.items():
+def _settings(**values: str | None) -> Iterator[None]:
+    def apply(settings: dict[str, str | None]) -> None:
+        for name, value in settings.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
 
+    inherited = {name: os.environ.get(name) for name in values}
+    try:
+        apply(values)
+        yield
+    finally:
+        apply(inherited)
+
 
 @contextlib.contextmanager
 def _environment(base: Path) -> Iterator[None]:
     """Point every place the run could write or read config, logs or state into `base`, then restore."""
+    from evermatter import writer_lease
+
+    # File uploads also enter the writer guard. Neither arm may take the caller's lease.
+    authority = os.environ.keys() - writer_lease.without_lease_authority(os.environ).keys()
     values = {
+        **dict.fromkeys(authority),
+        "EVERMATTER_VAULT_PATH": str(base / "vault"),
         "HOME": str(base / "home"),
         # Temp files and the per-user lock directory are made under the temp directory.
         "TMPDIR": str(base / "tmp"),
@@ -437,6 +445,7 @@ class _Arm(NamedTuple):
     #: Brings the catalogue level with what uploads wrote, between shapes and outside the timing.
     settle: Callable[[], None]
     setup: dict[str, float]
+    clear_term_cache: Callable[[], None] | None = None
 
 
 def _vocabulary(script: str) -> list[str]:
@@ -452,6 +461,7 @@ def _file_arm(
     from evermatter.vault import walk_vault_md
 
     vault = base / "vault"
+    stack.callback(_stop_writer)
     started = time.perf_counter()
     paths, named = build_vault(vault, pages, seed, script=script, shared=shared)
 
@@ -493,6 +503,9 @@ def _file_arm(
         seed_registry(vault)
         lexstore.ensure_fresh(vault)
 
+    def clear_term_cache() -> None:
+        lexstore.get_store(vault)._term_frequency_cache = None
+
     return _Arm(
         vault,
         named,
@@ -501,6 +514,7 @@ def _file_arm(
         stage,
         settle,
         {"build_s": time.perf_counter() - started},
+        clear_term_cache,
     )
 
 
@@ -595,7 +609,6 @@ def _store_arm(
     # Held until the served store has stopped: it opens its own custody session when it starts.
     stack.enter_context(_scratch_custody())
     stack.enter_context(_settings(
-        EVERMATTER_VAULT_PATH=str(vault),
         EVERMATTER_WRITER_LEASE_URL=url,
         EVERMATTER_WRITER_LEASE_TOPOLOGY="single-host",
         EVERMATTER_WRITER_LEASE_VAULT_ID="store-mode",
@@ -608,6 +621,7 @@ def _store_arm(
     # Keep the migration capabilities available until the store stops, including on failure.
     stack.callback(setattr, capability, "RELEASED", capability.RELEASED)
     capability.RELEASED = frozenset({capability.COLLECTIONS_MIGRATE_V1, capability.VAULT_STORE_V1})
+    stack.callback(_stop_writer)
     started = time.perf_counter()
     with library_scope():
         # A new vault is `root` layout by default; the knowledge-base folders this corpus uses are `nested`.
@@ -646,8 +660,6 @@ def _store_arm(
             ):
                 raise RuntimeError("the vault did not migrate to store mode")
         migrated = time.perf_counter()
-    # Stopped before the coordinator, by `ExitStack`'s reverse order.
-    stack.callback(_stop_writer)
     store_runtime.serve(vault, writer_lease.get_manager())
     rows = [SimpleNamespace(path=path, title=Path(path).stem) for path in named]
     external = RequestPrincipal(audience_id="external", surface="mcp")
@@ -696,17 +708,30 @@ class _Load:
         self.threads += [
             threading.Thread(target=self._upload, daemon=True) for _ in range(self.uploads)
         ]
-        for thread in self.threads:
-            thread.start()
-        if self.threads:
-            time.sleep(RAMP_SECONDS)
+        try:
+            for thread in self.threads:
+                thread.start()
+            if self.threads:
+                time.sleep(RAMP_SECONDS)
+        except BaseException:
+            self._stop()
+            raise
         return self
 
     def __exit__(self, *_exc: object) -> None:
+        self._stop()
+
+    def _stop(self) -> None:
         self.stop.set()
         for thread in self.threads:
+            if thread.ident is None:
+                continue
             thread.join(120)
-        self.stuck = sum(thread.is_alive() for thread in self.threads)
+            if thread.is_alive():
+                self.stuck += 1
+                # A late upload must finish before the caller's writer settings return.
+                print("Waiting for a slow upload or busy worker to stop", file=sys.stderr, flush=True)
+                thread.join()
 
     def _spin(self) -> None:
         # Pure Python, so it holds the GIL until the switch interval hands it on.
@@ -762,7 +787,7 @@ class _Load:
 class _Turn(NamedTuple):
     wall_ms: float
     cpu_ms: float
-    switches: int
+    switches: int | None
     spans: dict[str, float]
 
 
@@ -775,11 +800,9 @@ def _measure(
 ) -> tuple[list, str, _Turn]:
     """Run the stage once and return its hits, its answer and what it cost: wall and thread CPU time,
     voluntary context switches of this thread, and the call's spans, read from the trace the service records."""
-    from evermatter import call_spans
-
     token = f"activation-lexical-latency-{next(_TOKENS)}"
     handle = call_spans.MCP_CALL_TOKEN.set(token)
-    switches = resource.getrusage(resource.RUSAGE_THREAD).ru_nvcsw
+    before = call_spans.thread_waits()
     cpu = time.thread_time()
     started = time.perf_counter()
     try:
@@ -787,13 +810,14 @@ def _measure(
     finally:
         wall = (time.perf_counter() - started) * 1000.0
         cpu = (time.thread_time() - cpu) * 1000.0
-        switches = resource.getrusage(resource.RUSAGE_THREAD).ru_nvcsw - switches
+        after = call_spans.thread_waits()
+        switches = None if before is None or after is None else after - before
         call_spans.MCP_CALL_TOKEN.reset(handle)
     spans = {
         record["name"]: float(record["ms"]) for record in call_spans.pop_call_spans(token) or ()
     }
     if QUERY_SPAN in spans:
-        staged = sum(spans.get(f"{QUERY_SPAN}.{stage_name}", 0.0) for stage_name in STAGES)
+        staged = sum(spans.get(stage_name, 0.0) for stage_name in LexicalStage)
         # Spans are rounded to 0.01 ms each, so their sum can pass the whole by a few hundredths.
         spans[OTHER_SPAN] = round(max(0.0, spans[QUERY_SPAN] - staged), 2)
     return hits, state, _Turn(wall, cpu, switches, spans)
@@ -806,7 +830,7 @@ def _quantiles(values: list[float], digits: int) -> tuple[float | None, float | 
 
 
 def _time_shape(arm: _Arm, cases, repeat: int, *, bounded: bool) -> dict[str, Any]:
-    from evermatter import lexstore, working_set_runtime
+    from evermatter import working_set_runtime
 
     original = working_set_runtime.lexical_term_budget
     if not bounded:
@@ -820,11 +844,12 @@ def _time_shape(arm: _Arm, cases, repeat: int, *, bounded: bool) -> dict[str, An
     try:
         # One extra pass for the bounded shape with the term-frequency cache
         # emptied before every turn: the cost right after a publish.
-        for attempt in range(repeat + (1 if bounded else 0)):
+        cold_pass = bounded and arm.clear_term_cache is not None
+        for attempt in range(repeat + int(cold_pass)):
             for turn, target in cases:
                 selection: dict = {}
-                if attempt == repeat:
-                    lexstore.get_store(arm.vault)._term_frequency_cache = None
+                if attempt == repeat and arm.clear_term_cache is not None:
+                    arm.clear_term_cache()
                 hits, state, measured = _measure(arm.stage, turn, selection)
                 if state != "available":
                     # Counted and left out of the timings: a stage that answered nothing has no latency.
@@ -852,7 +877,7 @@ def _time_shape(arm: _Arm, cases, repeat: int, *, bounded: bool) -> dict[str, An
     summary["mean_units_dropped"] = round(statistics.mean(dropped), 1) if dropped else None
     summary["cpu_p50_ms"], summary["cpu_p95_ms"] = _quantiles([turn.cpu_ms for turn in turns], 1)
     summary["vcsw_p50"], summary["vcsw_p95"] = _quantiles(
-        [float(turn.switches) for turn in turns], 0
+        [float(turn.switches) for turn in turns if turn.switches is not None], 0
     )
     for name in SPAN_NAMES:
         recorded = [turn.spans[name] for turn in turns if name in turn.spans]
@@ -864,9 +889,13 @@ def _time_shape(arm: _Arm, cases, repeat: int, *, bounded: bool) -> dict[str, An
 
 def _host_state() -> dict[str, Any]:
     """The time and the host's load now: UTC time, the 1-minute load average and the CPU count."""
+    try:
+        load = round(os.getloadavg()[0], 2)
+    except (AttributeError, OSError):
+        load = None
     return {
         "utc": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-        "load_1m": round(os.getloadavg()[0], 2),
+        "load_1m": load,
         "cpus": os.cpu_count(),
     }
 
@@ -992,6 +1021,7 @@ def run(
         },
         "conditions": conditions,
         "outside_reads": audit.report() if audit is not None else None,
+        "outside_reads_scope": audit.SCOPE if audit is not None else None,
     }
     return report
 
@@ -1016,11 +1046,13 @@ _TEXT_ROWS = (
 
 
 def _print_report(report: dict) -> None:
+    rss = report["rss_peak_mib"]["end"]
+    peak = "unavailable" if rss is None else f"{rss} MiB"
     print(
         f"\n{report['arm']} arm: {report['pages']} pages, {report['anchors']} anchors, {report['turns']} turns "
         f"of ~{report['turn_words']} {report['script']} words, rare words on {report['shared']} other anchors"
         f"{', common words only' if report['common_turn'] else ''} (built in {report['build_seconds']}s, "
-        f"switch interval {report['switch_interval_ms']} ms, peak RSS {report['rss_peak_mib']['end']} MiB)"
+        f"switch interval {report['switch_interval_ms']} ms, peak RSS {peak})"
     )
     for name, condition in report["conditions"].items():
         window = condition["window"]
@@ -1045,8 +1077,10 @@ def _print_report(report: dict) -> None:
             )
     reads = report["outside_reads"]
     print(
-        f"\n  paths opened outside the scratch root: {'not audited' if reads is None else len(reads)}"
+        f"\n  outside paths observed by the Python audit: {'not audited' if reads is None else len(reads)}"
     )
+    if reads is not None:
+        print(report["outside_reads_scope"])
     for read in (reads or [])[:20]:
         print(f"    {read['event']} {read['path']}")
 
@@ -1068,6 +1102,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pairs", type=int, default=DEFAULT_PAIRS)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.pairs < 1:
+        parser.error("--pairs must be at least one")
     audit = ReadAudit()
     reports = {
         arm: run(
