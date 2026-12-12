@@ -12,7 +12,14 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from evermatter import commands, hook_cadence_carrier, server, writer_lease
+from evermatter import (
+    commands,
+    hook_cadence_carrier,
+    prominence_preferences,
+    server,
+    state_paths,
+    writer_lease,
+)
 from evermatter.governance.principal import RequestPrincipal, request_scope
 
 KEY = "hook-cadence-key"
@@ -29,10 +36,12 @@ def rest(vault, tmp_path, monkeypatch) -> TestClient:
     return TestClient(server.build_server(require_auth=False).http_app())
 
 
-def _post(client: TestClient, route: str, body: dict, *, hook: bool = False) -> dict:
+def _post(client: TestClient, route: str, body: dict, *, hook: bool = False, recovery: bool = False) -> dict:
     headers = {"Authorization": f"Bearer {KEY}"}
     if hook:
         headers[hook_cadence_carrier.HEADER] = "1"
+    if recovery:
+        headers[hook_cadence_carrier.ONLY_HEADER] = "1"
     reply = client.post(f"/api/{route}", json=body, headers=headers)
     assert reply.status_code == 200, reply.text
     return reply.json()["data"]
@@ -48,6 +57,37 @@ def _save(client: TestClient, level: str) -> None:
 
 def _session_fetch(client: TestClient, **body) -> dict:
     return _post(client, "recall_context", {"turn": "", **body}, hook=True)
+
+
+def test_recovery_can_report_a_clearance_or_a_choice_without_delivering_context(rest) -> None:
+    def recover():
+        return _post(rest, "recall_context", {"turn": ""}, hook=True, recovery=True)
+
+    assert recover()["hook_cadence"] == {"source": "none"}
+    _save(rest, "off")
+    packet = recover()
+    assert packet["hook_cadence_only"] is True
+    assert packet["hook_cadence"]["level"] == "off"
+    assert not {"map", "capture_policy", "continuity", "upkeep", "vocabulary_delta"}.intersection(packet)
+
+
+def test_recovery_header_alone_cannot_shorten_an_agents_recall(rest) -> None:
+    for hook, body in [(False, {"turn": ""}), (True, {"turn": TURN}), (True, {"turn": "", "conversation": {}})]:
+        packet = _post(rest, "recall_context", body, hook=hook, recovery=True)
+        assert "hook_cadence_only" not in packet
+        assert "capture_policy" in packet
+
+
+def test_an_unreadable_saved_off_with_a_machine_setting_never_signals_clearance(rest, vault, tmp_path) -> None:
+    _save(rest, "off")
+    (tmp_path / "machine.json").write_text(json.dumps({"prominence": "maximal"}), encoding="utf-8")
+    directory = state_paths.vault_state_dir(vault) / prominence_preferences._DIRECTORY
+    (record,) = directory.glob("*.json")
+    record.write_text("{", encoding="utf-8")
+
+    for recovery in (False, True):
+        packet = _post(rest, "recall_context", {"turn": ""}, hook=True, recovery=recovery)
+        assert "hook_cadence" not in packet
 
 
 def test_the_hook_session_fetch_is_told_the_saved_level_and_its_source(rest) -> None:

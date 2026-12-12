@@ -7772,6 +7772,10 @@ def op_activate_context(
             try:
                 with ownership.read_scope(vault_root, finalize=True):
                     bounded = working_set_conversation_module.bound(conversation)
+                    if trigger == "user_turn" and turn == "" and conversation is None and not anchor:
+                        packet = hook_cadence_carrier_module.recovery_packet()
+                        if packet is not None:
+                            return packet
                     if bounded.refs:
                         # A title is resolved over the pages this caller may see for the purpose it declares.
                         with principal_module.declared_purpose_scope(purpose):

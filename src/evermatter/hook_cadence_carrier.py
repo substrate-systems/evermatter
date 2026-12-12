@@ -37,6 +37,9 @@ PACKET_KEY = "hook_cadence"
 #: The request header the retrieve hook's session fetch sends. Not stripped by the ingress, which
 #: removes only the `x-*-internal-` family.
 HEADER = "x-evermatter-hook-session"
+#: An older service ignores this header and still honors the ordinary session header.
+ONLY_HEADER = "x-evermatter-hook-cadence-only"
+ONLY_KEY = "hook_cadence_only"
 
 #: The resolution sources that are a person's saved choice, which is all the hooks may be told.
 SAVED_SOURCES = frozenset({"preference:context", "preference"})
@@ -46,17 +49,18 @@ UNSAVED_SOURCES = frozenset({"config", "default"})
 #: The block's `source` when no saved level is in force; the hook then drops the level it stored.
 NO_SAVED_LEVEL = "none"
 
-_SESSION_FETCH: ContextVar[bool] = ContextVar("evermatter_hook_session_fetch", default=False)
+# None for ordinary recall. Only a hook session fetch can opt into a smaller reply.
+_CADENCE_ONLY: ContextVar[bool | None] = ContextVar("evermatter_hook_cadence_only", default=None)
 
 
 @contextmanager
-def session_fetch(active: bool) -> Iterator[None]:
+def session_fetch(active: bool, *, cadence_only: bool = False) -> Iterator[None]:
     """Mark the request in scope as the hook's own session fetch, when `active`."""
-    token = _SESSION_FETCH.set(bool(active))
+    token = _CADENCE_ONLY.set(cadence_only if active else None)
     try:
         yield
     finally:
-        _SESSION_FETCH.reset(token)
+        _CADENCE_ONLY.reset(token)
 
 
 def block() -> dict[str, str] | None:
@@ -68,6 +72,9 @@ def block() -> dict[str, str] | None:
     if served["source"] in SAVED_SOURCES:
         return {"level": served["level"], "source": served["source"]}
     if served["source"] in UNSAVED_SOURCES:
+        # A machine level can win even when the preference read failed. Only a successful read proves clearance.
+        if not prominence.preference_read_succeeded():
+            return None
         # No saved level is in force, so a hook home still holding one would keep a level the person cleared.
         return {"source": NO_SAVED_LEVEL}
     return None
@@ -76,11 +83,23 @@ def block() -> dict[str, str] | None:
 def current(continuity: str | None, *, room: int) -> capture_carrier.Policy | None:
     """What this request is owed of the block, or None. Never raises: it is advice to a read."""
     try:
-        if not _SESSION_FETCH.get():
+        if _CADENCE_ONLY.get() is None:
             return None
         served = block()
         # No continuity: whether this session holds the block says nothing about the shared hook home.
         return None if served is None else capture_carrier.owed(served, None, PACKET_KEY, room=room)
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("hook cadence unavailable (non-fatal)", exc_info=True)
+        return None
+
+
+def recovery_packet() -> dict | None:
+    """Resolve the same saved choice without assembling or acknowledging any session context."""
+    if not _CADENCE_ONLY.get():
+        return None
+    try:
+        served = block()
+        return None if served is None else {ONLY_KEY: True, PACKET_KEY: served}
+    except Exception:  # noqa: BLE001 - optional recovery cannot prevent ordinary recall
+        log.debug("hook cadence recovery unavailable", exc_info=True)
         return None
