@@ -216,6 +216,21 @@ def producing(vault_root: Path, writer: CollectionWriter) -> Iterator[None]:
         _BOUND.reset(token)
 
 
+@contextmanager
+def offline_owner(vault_root: Path, writer: CollectionWriter, *, production: bool) -> Iterator[None]:
+    """Bind the offline owner's ``writer`` for its step, as ``preview_store`` binds a served request's.
+
+    A governed write in the step then takes the served path (``vault.batch_atomic_write``), so no
+    step keeps its own copy of the store's file writer. ``producing`` cannot do this: it leaves a
+    context with no binding unbound.
+    """
+    token = _BOUND.set((Path(vault_root).resolve(), writer, production))
+    try:
+        yield
+    finally:
+        _BOUND.reset(token)
+
+
 def _bound_to(binding: tuple[Path, CollectionWriter, bool], vault_root: Path) -> bool:
     # The vault root's canonical form is configuration, so a request's resolution scope resolves it once.
     return binding[0] == state_paths.resolved_vault_path(vault_root, expanduser=False)
