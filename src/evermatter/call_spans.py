@@ -51,10 +51,9 @@ log = logging.getLogger(__name__)
 _LOCK = threading.Lock()
 _SPANS: dict[str, dict[str, Any]] = {}
 _TTL_SECONDS = 300.0
-#: Distinct phase names kept for one call. Exceeding this means the caller is
-#: generating names, which is a caller bug; truncate rather than let one call
-#: grow without bound.
-MAX_NAMES_PER_CALL = 64
+#: Leave room for command and egress timings after a restricted activation's
+#: lexical stages while bounding the names each call can generate.
+MAX_NAMES_PER_CALL = 96
 #: The last of those slots. Spans under names past the bound are summed here, so
 #: a call that ran out of names reports how many calls and how much time it
 #: could not name instead of dropping them.

@@ -51,7 +51,9 @@ Arms, contention and repeats (OpenSpec move-store-hot-paths-to-rust, group 1):
 Per shape it also reports the stage's thread CPU time and voluntary context switches, and the
 time of `lexical.query` and of each of its stages (`lexical.query.admission`, `.catalogue_rows`,
 `.match`, `.statistics`, `.postings`, `.scoring`), read from the same call trace the service
-records. `other` is `lexical.query` less its stages: choosing the units and building the SQL.
+records. `other` is the time left in `lexical.query` after subtracting the stages. It includes
+unit selection and SQL construction. Live calls also add other catalogue queries to that total,
+including the carry term query and its own admission check.
 A stage that a path does not run is `None`, never 0. `rss_peak_mib` is the process's peak
 resident set. Each condition's `window` holds its UTC start and end and the host's 1-minute load
 and CPU count at both: a number measured beside other work on the host says so. Native serve share and index update cost have no native path to measure today.
@@ -268,7 +270,7 @@ def build_turns(
 #: The stages of the ranked query. Each is a `lexical.query.<stage>` span inside `lexical.query`.
 STAGES = ("admission", "catalogue_rows", "match", "statistics", "postings", "scoring")
 QUERY_SPAN = "lexical.query"
-#: What the query records beyond its stages: choosing the units and building the SQL.
+#: The remainder includes any other catalogue queries in the same call.
 OTHER_SPAN = f"{QUERY_SPAN}.other"
 SPAN_NAMES = (QUERY_SPAN, *(f"{QUERY_SPAN}.{stage}" for stage in STAGES), OTHER_SPAN)
 #: Shape A and shape B of one comparison, in the order a pair runs them when it runs A first.
@@ -381,7 +383,21 @@ def _peak_rss_mib() -> float:
 
 
 @contextlib.contextmanager
-def _environment(base: Path, **extra: str) -> Iterator[None]:
+def _settings(**values: str) -> Iterator[None]:
+    inherited = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for name, value in inherited.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+@contextlib.contextmanager
+def _environment(base: Path) -> Iterator[None]:
     """Point every place the run could write or read config, logs or state into `base`, then restore."""
     values = {
         "HOME": str(base / "home"),
@@ -391,12 +407,9 @@ def _environment(base: Path, **extra: str) -> Iterator[None]:
         "EVERMATTER_LOG_DIR": str(base / "log"),
         "EVERMATTER_WRITER_LEASE_STATE_DIR": str(base / "state" / "writer-lease"),
         "EVERMATTER_DISABLE_EMBEDDINGS": "1",
-        **extra,
     }
     for name in ("home", "config", "log", "tmp"):
         (base / name).mkdir(exist_ok=True)
-    inherited = {name: os.environ.get(name) for name in values}
-    os.environ.update(values)
     temp_directory, tempfile.tempdir = tempfile.tempdir, str(base / "tmp")
     # `mimetypes` reads the system's /etc/mime.types, which is a path outside the scratch root;
     # its built-in table names the types an upload needs.
@@ -404,17 +417,13 @@ def _environment(base: Path, **extra: str) -> Iterator[None]:
     mimetypes.knownfiles = []
     mimetypes.init()
     try:
-        yield
+        with _settings(**values):
+            yield
     finally:
         tempfile.tempdir = temp_directory
         mimetypes.knownfiles = known_files
         if not was_initialised:
             mimetypes.inited = False
-        for name, value in inherited.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
 
 
 class _Arm(NamedTuple):
@@ -554,15 +563,6 @@ def _scratch_custody() -> Iterator[None]:
         custody.verify = verify
 
 
-@contextlib.contextmanager
-def _operator_credential() -> Iterator[None]:
-    os.environ[OPERATOR_ENV] = OPERATOR_SECRET
-    try:
-        yield
-    finally:
-        os.environ.pop(OPERATOR_ENV, None)
-
-
 def _store_arm(
     base: Path, pages: int, seed: int, script: str, shared: int, stack: contextlib.ExitStack
 ) -> _Arm:
@@ -594,20 +594,19 @@ def _store_arm(
     url = _start_coordinator(base, stack)
     # Held until the served store has stopped: it opens its own custody session when it starts.
     stack.enter_context(_scratch_custody())
-    os.environ.update(
-        {
-            "EVERMATTER_VAULT_PATH": str(vault),
-            "EVERMATTER_WRITER_LEASE_URL": url,
-            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
-            "EVERMATTER_WRITER_LEASE_VAULT_ID": "store-mode",
-            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
-            "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
-            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(base / "lease-service"),
-            "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
-            "EVERMATTER_WRITER_LEASE_TTL": "10",
-        }
-    )
-    # Store mode is not released in the shipped build. This process turns it on, as the migration tests do.
+    stack.enter_context(_settings(
+        EVERMATTER_VAULT_PATH=str(vault),
+        EVERMATTER_WRITER_LEASE_URL=url,
+        EVERMATTER_WRITER_LEASE_TOPOLOGY="single-host",
+        EVERMATTER_WRITER_LEASE_VAULT_ID="store-mode",
+        EVERMATTER_WRITER_LEASE_REPLICA_ID="service",
+        EVERMATTER_WRITER_LEASE_TOKEN="lease",
+        EVERMATTER_WRITER_LEASE_STATE_DIR=str(base / "lease-service"),
+        EVERMATTER_WRITER_LEASE_PREFERRED="1",
+        EVERMATTER_WRITER_LEASE_TTL="10",
+    ))
+    # Keep the migration capabilities available until the store stops, including on failure.
+    stack.callback(setattr, capability, "RELEASED", capability.RELEASED)
     capability.RELEASED = frozenset({capability.COLLECTIONS_MIGRATE_V1, capability.VAULT_STORE_V1})
     started = time.perf_counter()
     with library_scope():
@@ -618,7 +617,7 @@ def _store_arm(
             vault, COLLECTION_PATH, COLLECTION_MANIFEST, why="harness collection"
         )
         _stop_writer()
-        with _operator_credential(), contextlib.redirect_stdout(io.StringIO()):
+        with _settings(**{OPERATOR_ENV: OPERATOR_SECRET}), contextlib.redirect_stdout(io.StringIO()):
             if cli._collections_main(["migrate", "--vault", str(vault), "--apply"]) != 0:
                 raise RuntimeError("the collection store did not migrate")
         governance = policy.governance_root(vault)
@@ -638,7 +637,7 @@ def _store_arm(
         memory_refs.ReferenceIndex(vault).rebuild_all()
         indexed = time.perf_counter()
         _stop_writer()
-        with _operator_credential(), contextlib.redirect_stdout(io.StringIO()):
+        with _settings(**{OPERATOR_ENV: OPERATOR_SECRET}), contextlib.redirect_stdout(io.StringIO()):
             if (
                 cli._store_mode_main(
                     ["migrate", "--vault", str(vault), "--apply", "--why", "harness"]

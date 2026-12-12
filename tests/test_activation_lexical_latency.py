@@ -8,6 +8,7 @@ keeps the budget and still puts the named page first.
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -44,6 +45,23 @@ def test_the_harness_reports_both_shapes(monkeypatch: pytest.MonkeyPatch) -> Non
     assert 0 < bounded["mean_units_kept"] <= working_set_runtime.ACTIVATION_LEXICAL_MAX_TERMS
     assert bounded["mean_units_dropped"] > 0
     assert report["unbounded"]["mean_units_kept"] is None
+
+
+def test_timing_the_store_leaves_the_callers_vault_and_release_settings_intact(monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter.collection_store import capability
+
+    released = capability.RELEASED
+    monkeypatch.setenv(harness.OPERATOR_ENV, "test-operator")
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
+    original_vault = os.environ.get("EVERMATTER_VAULT_PATH")
+
+    report = harness.run(pages=24, turns=1, repeat=1, turn_words=12, seed=4, arm="store")
+
+    assert report["bounded"]["lexical.query.match.recorded"] == 1
+    assert os.environ.get("EVERMATTER_VAULT_PATH") == original_vault
+    assert "EVERMATTER_WRITER_LEASE_URL" not in os.environ
+    assert os.environ[harness.OPERATOR_ENV] == "test-operator"
+    assert capability.RELEASED == released
 
 
 def test_shared_rare_words_sit_on_other_anchors_never_together(tmp_path: Path) -> None:

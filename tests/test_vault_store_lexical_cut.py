@@ -404,6 +404,8 @@ def test_a_restricted_activation_times_each_stage_of_its_lexical_query(vault, bu
     ]
     assert not packet["abstained"] and CARRY_PAGE in {item["path"] for item in packet["turn_slice"]["items"]}
     assert [name for name in stages if name not in spans] == [], sorted(spans)
+    assert call_spans.OVERFLOW_SPAN not in spans
+    assert "command.body" in spans
     # The stages are disjoint parts of the query, so together they cannot outlast it. Each span's
     # milliseconds are rounded to 0.01.
     assert sum(spans[name]["ms"] for name in stages) <= spans["lexical.query"]["ms"] + 0.005 * len(stages)

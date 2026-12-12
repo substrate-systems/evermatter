@@ -14303,10 +14303,10 @@ class LexicalStore:
                             admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
                         )
                 columns = "p.path, fts.stemmed" if postings is None else "p.path"
-                rows = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
-                try:
-                    # The statement runs as the rows are read, so the match is timed through the read.
-                    with call_spans.span("lexical.query.match", {}) as stage:
+                # SQLite steps to the first row during execute, before iteration starts.
+                with call_spans.span("lexical.query.match", {}) as stage:
+                    cursor = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
+                    with contextlib.closing(cursor) as rows:
                         if postings is None:
                             # Unproved postings retain text scoring, over admitted matches alone.
                             candidates = {
@@ -14316,16 +14316,14 @@ class LexicalStore:
                         else:
                             paths = [path for (path,) in rows if admitted_candidate(path)]
                             found = len(paths)
-                        stage[call_spans.CANDIDATES] = found
-                    call_spans.measure(call_spans.CANDIDATES, found)
-                    with call_spans.span("lexical.query.scoring"):
-                        if postings is None:
-                            return admitted.score(candidates, tokens, k, **filters)
-                        return admitted.score_counts(
-                            admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
-                        )
-                finally:
-                    rows.close()
+                    stage[call_spans.CANDIDATES] = found
+                call_spans.measure(call_spans.CANDIDATES, found)
+                with call_spans.span("lexical.query.scoring"):
+                    if postings is None:
+                        return admitted.score(candidates, tokens, k, **filters)
+                    return admitted.score_counts(
+                        admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                    )
             finally:
                 if owns_snapshot:
                     conn.rollback()
