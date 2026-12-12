@@ -4,7 +4,7 @@
 - [ ] 1.2 Have an evaluator lane draw the seeded windows, state the frame count, and key slide changes from raw frames without the detector's output
 - [ ] 1.3 Have an evaluator lane key search questions from slide text, from speech and from both, with a non-video control set
 - [ ] 1.4 Measure detection on the current code: I-frame candidates per minute and the keyed changes no candidate reaches, recall at ceilings of 40, 80, 120, 160 and 240, precision, and frames per minute on the ordinary set
-- [ ] 1.5 Measure a run on the current code: the 40-frame commit hold as the median of 5 runs, peak worker memory and CPU per video hour
+- [ ] 1.5 Measure a run on the current code: the 40-frame commit hold as the median of 5 interleaved runs, peak worker memory and CPU per video hour
 - [ ] 1.6 Replay the search cases on the current code and record each "both" question that misses where its slide form and its speech form hit
 
 ## 2. The moment read (ships first)
@@ -26,11 +26,12 @@
 
 - [ ] 4.1 Test the budget: the formula, the long presentation, the short video, the default ceiling, the limit and the exact-v4 capacity
 - [ ] 4.2 Add the budget, the frames-per-minute and ceiling settings, and the exact-v4 capacity
-- [ ] 4.3 Test the batches on a real media worker: 120 scenes hold at most one decode batch, commit in 3 holds, and admit a foreground save between holds; a partial set makes `backfill-media` complete it; exact-v4 commits one batch
-- [ ] 4.4 Decode, encode and release frames in batches of 8; commit frames in batches of at most 40; count a video done only when each picture-vector time has a frame
-- [ ] 4.5 Test re-detection: an unchanged set, a gained set with kept names, a linked frame that stays, a failed batch, a busy boundary, an interrupted job, a changed video, a video without frames, and the refusals on exact-v4 and with scene frames or picture search off
-- [ ] 4.6 Add the `redetect-scenes` operation, its job and its status report
-- [ ] 4.7 Regenerate the MCP schema fixtures, the tool-surface contract, the hosted renders and the ChatGPT pending digest for the new operation; describe it in the scaffold's media skill; `tests/test_mcp_schema_fidelity.py` and `tests/test_scaffold_no_leak.py` pass
+- [ ] 4.3 Test the batches on a real media worker: 120 scenes hold at most one decode batch, commit in 3 holds, and admit a foreground save between holds; a failed later batch keeps the earlier frames; `backfill-media` adds the missing frames and removes none; a frame that `drop_reserved` skips causes no removal; exact-v4 commits one batch
+- [ ] 4.4 Decode, encode and release frames in batches of 8; commit frames in batches of at most 40 by the add rule; count a video done only when each picture-vector time has a frame
+- [ ] 4.5 Outside exact-v4, pass no picture samples to `prepare_scene_frames` for a batch or an added subset; compare times as integer milliseconds through `frame_timestamp_ms`
+- [ ] 4.6 Test re-detection: an unchanged set, a gained set with kept names, a linked frame that stays, a failed batch, a busy boundary, an interrupted job, a changed video, a video without frames, and the refusals on exact-v4 and with scene frames or picture search off
+- [ ] 4.7 Add the `redetect-scenes` operation, its job and its status report
+- [ ] 4.8 Regenerate the MCP schema fixtures, the tool-surface contract, the hosted renders and the ChatGPT pending digest for the new operation; describe it in the scaffold's media skill; `tests/test_mcp_schema_fidelity.py` and `tests/test_scaffold_no_leak.py` pass
 
 ## 5. Verification and delivery
 

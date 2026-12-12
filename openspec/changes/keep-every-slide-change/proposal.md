@@ -21,8 +21,8 @@ Many kept videos are presentations: a talk, a course, a call with shared slides.
 **Ships when the gate sets a frame limit:**
 
 - **The scene budget follows the video's length.** The budget is the larger of today's cap and the video's minutes times a frames-per-minute setting, up to a ceiling. The ceiling defaults to today's cap. An install raises it up to a built-in limit that the gate sets.
-- **Frames commit in batches of at most 40.** Each batch takes its own hold, so no frame commit holds the vault longer than today's. A video counts as done only when each of its picture vectors has a frame, so `backfill-media` completes a partial set.
-- **Re-detection is an owner action.** The media command gains a `redetect-scenes` operation for named videos. It keeps each stored frame whose time detection keeps and adds the missing ones. Then it moves the rest to the vault trash, except frames that another page links to.
+- **Frames commit in batches of at most 40.** Each batch takes its own hold, so no frame commit holds the vault longer than today's. A commit adds missing frames and never clears frames of the video's current bytes. A video counts as done only when each of its picture vectors has a frame. A re-run, `backfill-media` in file mode or re-detection in store mode completes a partial set.
+- **Re-detection is an owner action.** The media command gains a `redetect-scenes` operation for named videos. It keeps each stored frame whose time detection keeps and adds the missing ones. Then it moves the rest to the vault trash, except frames that another page links to. A trashed frame page stays readable, but recovery cannot restore it into Evidence.
 
 **What each serving path gets:**
 
@@ -50,7 +50,7 @@ Out of scope:
 - Picture-search vectors per frame page, and face recognition on frames.
 - Re-detection and a budget above 40 on an exact-v4 vault.
 
-**Open question for the owner.** Detection tuning here is one value per install. Is tuning per client wanted beyond that, per source or per collection? Until the owner answers, the design works with one value per install.
+**Open question for the owner.** Detection tuning here is one value per install. Is tuning per client wanted beyond that? "Client" can mean a customer, a vault, a source or a collection. Until the owner answers, the design works with one value per install.
 
 ## Capabilities
 
@@ -67,7 +67,7 @@ Out of scope:
   - `mode.py`: a float setting reader;
   - `embeddings.py`: settings reads, the budget and bounded decode batches;
   - `scene_frames.py` and the media worker: bounded commit batches, the time comparison and the trash step;
-  - `backfill.py`: the completeness check;
+  - `backfill.py`: the completeness check and the add rule;
   - the media command and the media worker: the `redetect-scenes` operation and its job.
 - **Tool surface:** no new tool. The media command gains one operation, and a windowed video read gains spoken lines. The schema fixtures, the tool-surface contract, the hosted renders and the skill scaffold follow.
 - **Storage and compute:** up to the limit in frames, OCR runs and page-index rows per long video. Frame pages count against the page target, and nothing caps them across the vault.

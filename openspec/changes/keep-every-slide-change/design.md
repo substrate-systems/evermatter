@@ -12,7 +12,7 @@
   - `clear_scene_frames` unlinks the files. Nothing goes to the trash.
   - A batch failure after the clear soft-fails to an empty result, so the video keeps no frames.
   - On an exact-v4 vault the commit refuses ("requires a removal successor").
-- **Backfill.** `backfill-media` skips a video with any stored frame (`_scenes_done`). The `reprocess` operation re-extracts the transcript only.
+- **Backfill.** `backfill-media` skips a video with any stored frame (`_scenes_done`), and it is the only reader of that check. A store-mode vault has no `backfill-media` (`vault_store/cli_fence.py`). The `reprocess` operation re-extracts the transcript only.
 - **Search.** `find_candidates.collapse_frame_children` maps each frame candidate onto its video before fusion, in every lane. The hit carries `scene_frame` and `scene_match_at`. A speech match or a picture match attaches the nearest stored frame (`scene_frames.nearest_frame`). Its `scene_match_at` then names that frame's time, not the match's.
 - **Next action.** `read_next_action._media_view_move` gives the first viewable hit `read_media(media="video", path=…)` with no window. Its `say` tells the agent to call another hit by its `media_file`. `read_media` accepts `start_sec` and `end_sec`, and returns frames with their times. It returns no transcript text.
 - **Settings.** `mode.int_setting` reads `EVERMATTER_<NAME>`, then the install's configuration file, then the default. `EVERMATTER_VIDEO_SCENE_THRESHOLD` and `EVERMATTER_VIDEO_SCENE_MIN_SECS` are environment-only. The histogram threshold is a constant.
@@ -40,7 +40,7 @@ Three facts follow for an exact-v4 vault:
 | Spoken lines (D2) | yes | yes | yes, through the same release gate | no: its read keeps its own contract |
 | Settings (D3) | yes | yes | yes | no effect: no scene frames |
 | Budget above 40 (D4) | yes | yes | no: the catalog's capacity is 40 | no effect |
-| Bounded frame batches (D5) | yes | yes | no: one batch, as today | no effect |
+| Bounded frame batches (D5) | yes | yes; `redetect-scenes` completes a partial set, because store mode has no `backfill-media` | no: one batch, as today | no effect |
 | Re-detection (D6) | yes | yes | refused: it needs a removal successor | no effect |
 
 **Capabilities.** `video-frames` owns the `read_media` video read, so D1 and D2 change that capability. D3 to D6 change `video-scene-frames`.
@@ -126,13 +126,18 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 
 **D5. Frames commit in bounded batches.**
 - Outside an exact-v4 vault, the worker commits a video's frames in batches of at most 40, today's default keyframe cap. Each batch takes its own hold of the vault boundary. A foreground save then waits behind at most one batch.
-- A replacement still clears the stored set inside the first batch's hold.
+- **Add, never clear.** When stored frames name the video's current bytes (`governance_parent_sha256`), a commit adds a frame for each detected time that no stored frame has. It removes no stored frame of those bytes. Only D6 removes one.
+- Frames that name other bytes belong to a changed video. A replacement clears them inside the first batch's hold, as today.
+- Times compare in milliseconds: `frame_timestamp_ms` of each vector time against the time in each frame name.
+- Outside exact-v4, a batch passes no picture samples to `prepare_scene_frames`, which requires them to match the frames it writes.
 - An exact-v4 vault commits one batch. Its budget stays at 40, and its catalog binds the video's picture samples to the whole set in one successor.
 - **Why batches, not the linear follow-up.** `keep-derivation-out-of-media-holds` set batches aside because they give up the one rollback set of an exact-v4 catalog successor. That reason does not hold outside exact-v4. Batches also bound today's `EVERMATTER_MAX_VIDEO_KEYFRAMES` override.
-- **Completeness.** A failed batch or a stop between batches leaves a partial set.
-  - A video counts as done only when each of its picture-vector times (`ClipIndex.frame_timestamps`) has a stored frame. `backfill-media` (`_scenes_done`) then processes a partial set again.
-  - In process mode, an interrupted job returns to the queue (`MediaJobStore.recover_interrupted`).
-  - A frame that a moved page's claim skips (`drop_reserved`) leaves its time without a frame. Each `backfill-media` run then processes that video again.
+- **Completeness.** A failed batch or a stop between batches leaves a partial set. The stored frames stay, because a commit never clears frames of the same bytes.
+  - A video counts as done only when each of its picture-vector times (`ClipIndex.frame_timestamps`) has a stored frame.
+  - In file mode, `backfill-media` (`_scenes_done`) completes a partial set by the add rule above.
+  - In store mode, the owner completes it with `redetect-scenes` (D6), which uses the same add rule.
+  - In process mode, an interrupted job returns to the queue (`MediaJobStore.recover_interrupted`) and adds what is missing.
+  - A frame that a moved page's claim skips (`drop_reserved`) leaves its time without a frame. Each `backfill-media` run then decodes that video again and adds nothing.
 - **Decoding.** The worker decodes representative frames in batches of 8. Each batch passes the picture-search encode, the face scan and the JPEG encode, and then the worker releases it. `prepare_scene_frames` takes the encoded JPEGs. Only JPEG bytes and vectors grow with the frame count.
 
 **D6. Owner re-detection.**
@@ -145,11 +150,14 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
   2. If any stored frame names other bytes of the video (`governance_parent_sha256`), write nothing and report `video_changed`. Re-processing the changed video replaces its frames, as today.
   3. If the stored times equal the detected times, write nothing and report `unchanged`.
   4. Run the picture-search step with the detected scenes, as a new upload does. It replaces the video's picture vectors, and the job commits the frames itself.
-  5. Commit a frame for each detected time that no stored frame has, in D5's batches. Queue OCR for each new frame.
+  5. Commit the missing frames by D5's add rule, in D5's batches. Queue OCR for each new frame.
   6. After every new frame commits, move each unmatched stored frame and its page to the vault trash, at most 40 per hold. Skip a frame that another page links to.
   7. Queue the re-embed of the video's page. Report the frames kept, added and trashed, and name each linked frame it skipped.
 - **Names.** A kept frame keeps its name and its page, with any owner edits. A new frame takes its scene's index in the new detection. Its time differs from every stored time, so its name is new. A folder listing by name may then leave time order, and code orders frames by time.
-- **Trash.** The job uses the trash that `delete_file` uses, with its recovery record, so the owner can restore a frame. `delete_file` refuses Evidence trees as append-only. A frame is derived from its video, and today's re-processing already removes frames, so the job does not stop there.
+- **Trash.** The job moves a removed frame and its page to the trash that `delete_file` uses, so the page, with any owner edits, stays readable there.
+  - Recovery cannot put a frame back: `recover_from_trash` refuses Evidence destinations as append-only, and this change keeps that guard.
+  - Re-detection at the earlier settings regenerates the removed frames, without their owner edits.
+  - `delete_file` also refuses Evidence trees. A frame is derived from its video, and today's re-processing already removes frames, so the job does not stop there.
 - **Failure.** Step 6 runs only after every batch of step 5 commits. A failed batch removes no stored frame. The job reports the failure and does not report done.
 - **Crash.** In process mode, an interrupted job returns to the queue. Its next run keeps the frames it added, adds the rest and then trashes the unmatched ones. In inline mode the queue is in memory, so the owner runs the operation again. No stop removes a frame before every detected time has one.
 - **Busy boundary.** A job that cannot take the vault boundary retries later. It does not report done while an unmatched frame remains.
@@ -157,8 +165,8 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
   - `prepare_scene_frames` requires the picture samples to match the frames it writes, so an added subset cannot publish.
   - Removal needs one successor that binds the page removals, the graph deletion and the new set. `prepare_planned_markdown_batch` passes no removals.
   - Re-detection on exact-v4 gets its own change when a certified profile runs the picture-search step.
-- **No preview.** An unchanged video gets no write, a linked frame stays, and a removed frame waits in the trash. A preview would decode each video twice for no further protection.
-- `backfill-media` keeps its role: it fills a video whose frame set is incomplete and skips the rest.
+- **No preview.** An unchanged video gets no write, a linked frame stays, and a removed page stays readable in the trash. A preview would decode each video twice for no further protection.
+- `backfill-media` keeps its role in file mode: it completes a video whose frame set is incomplete and skips the rest. It never trashes a frame.
 
 **D7. Proving sets, key and gate.**
 - **Sets** (private, outside the repository):
@@ -184,7 +192,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - **Gate for a candidate limit.** One run on the held-out part decides. All of these must hold:
   - recall at the candidate exceeds recall at 40, with the interval's lower bound above zero;
   - precision does not fall by more than 0.05;
-  - the longest hold at the candidate is at most the 40-frame commit hold. Both are medians of 5 interleaved runs on the same instrument;
+  - no hold covers more than 40 frames, and the median longest hold at the candidate is at most twice the median 40-frame commit hold, over 5 interleaved runs. Holds of equal work vary widely between runs on one instrument, so the bound allows for noise and still catches a hold that grows with the frame count;
   - peak worker memory stays at or below the baseline's at 40 frames;
   - no search case, the control set included, regresses without a matching gain;
   - `governed-hybrid` passes at the candidate under Scale's latency proof.
@@ -213,8 +221,8 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - **The gate may admit a low limit, or none.** Mitigation: the baseline reports recall at each ceiling, and the I-frame candidates show how much recall no budget can reach.
 - **Frame pages crowd the page target.** Nothing enforces a share. Mitigation: the default ceiling keeps today's budget, the user note states pages per video hour, and the latency proof covers a vault whose pages are half frames.
 - **A threshold set low fragments ordinary video.** Mitigation: the minimum scene length and the budget bound the frames per minute.
-- **A partial frame set.** A failed batch leaves one until `backfill-media` or a re-run completes it. Search still works on the frames that committed.
-- **Re-detection trashes frame pages.** Mitigation: a linked frame stays, a trashed frame keeps its recovery record, and an unchanged video is left alone.
+- **A partial frame set.** A failed batch leaves one until a re-run, `backfill-media` in file mode, or `redetect-scenes` in store mode completes it. A store-mode vault does not complete a failed batch on its own. Search still works on the frames that committed.
+- **Re-detection trashes frame pages, and recovery cannot restore them into Evidence.** Mitigation: a linked frame stays, a trashed page stays readable, re-detection at the earlier settings regenerates the frames, and an unchanged video is left alone.
 - **The spoken lines are a new release of page text.** Mitigation: one gate (`release_level_for`), full release only, the page read's receipt, and a review of D2 as a release surface.
 - **A window centered on speech can miss a matched frame.** Mitigation: the hit's `scene_frame` still names that frame, and the agent can read it or widen the window.
 
@@ -224,5 +232,5 @@ No migration. The defaults keep today's detection, budget and hit fields. Commit
 
 ## Open Questions
 
-- **For the owner: tuning per client.** This design gives one detection setting per install. Is tuning per source or per collection wanted beyond that? Until the owner answers, the design keeps one value per install.
+- **For the owner: tuning per client.** This design gives one detection setting per install. Is tuning per client wanted beyond that? "Client" can mean a customer, a vault, a source or a collection. Until the owner answers, the design keeps one value per install.
 - These wait for their own changes: default-on, a higher default ceiling, the linear frame commit, re-detection on exact-v4, scene frames in a Cloud cell, and an index join if the baseline shows a miss.

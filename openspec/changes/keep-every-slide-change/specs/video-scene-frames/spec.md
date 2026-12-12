@@ -50,7 +50,7 @@ The scene-frame path SHALL soft-fail. A frame-write failure (unwritable director
 
 ### Requirement: Idempotent Backfill
 
-`backfill-media` SHALL, when scene frames are enabled, regenerate scene frames and scene-aware vectors for videos whose frame set is incomplete, including videos indexed by the earlier uniform sampler. A frame set SHALL count as complete only when each of the video's picture-vector times has a stored frame. It SHALL skip videos whose frame set is complete. Dry-run output SHALL name the pending scene work.
+`backfill-media` SHALL, when scene frames are enabled, regenerate scene frames and scene-aware vectors for videos whose frame set is incomplete, including videos indexed by the earlier uniform sampler. It SHALL complete a partial set by adding the missing frames. A frame set SHALL count as complete only when each of the video's picture-vector times has a stored frame. It SHALL skip videos whose frame set is complete. Dry-run output SHALL name the pending scene work.
 
 #### Scenario: Legacy video is upgraded once
 
@@ -62,7 +62,7 @@ The scene-frame path SHALL soft-fail. A frame-write failure (unwritable director
 #### Scenario: A partial frame set is completed
 
 - **WHEN** a video's frame commit stopped after its first batch, and `backfill-media` runs with scene frames enabled
-- **THEN** the video gets a frame for each of its picture-vector times, and a second run makes no changes
+- **THEN** the frames from the first batch stay with their names and pages, each other picture-vector time gains a frame, and a second run makes no changes
 
 ## ADDED Requirements
 
@@ -99,12 +99,17 @@ A video's scene budget SHALL be the larger of the keyframe cap and its minutes t
 
 ### Requirement: Frames Commit In Bounded Batches
 
-Outside an exact-v4 vault, the system SHALL commit a video's frames in batches of at most 40 frames, each in its own hold of the vault boundary. An exact-v4 vault SHALL commit a video's frames in one batch.
+Outside an exact-v4 vault, the system SHALL commit a video's frames in batches of at most 40 frames, each in its own hold of the vault boundary. A commit SHALL add a frame for each time without one and SHALL NOT remove a stored frame of the video's current bytes. An exact-v4 vault SHALL commit a video's frames in one batch.
 
 #### Scenario: A long video commits in several holds
 
 - **WHEN** a file-mode vault commits 120 frames for one video
 - **THEN** the frames commit in 3 batches, each in its own hold, and a foreground save can commit between two batches
+
+#### Scenario: A failed later batch keeps the earlier frames
+
+- **WHEN** a video's second batch fails to commit
+- **THEN** the first batch's frames stay, and the video does not count as done
 
 ### Requirement: Detection Settings Are Configuration
 
