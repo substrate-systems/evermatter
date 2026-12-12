@@ -59,7 +59,7 @@ variable "gateway_hostname" {
 }
 
 variable "gateway_additional_hostnames" {
-  description = "Further Cloud MCP hostnames, each mapped to the 32-character ID of the Cloudflare zone that holds it. Each resolves to the fleet node like gateway_hostname. Together, gateway_hostname and these names list every name the chart serves. DNS has no primary: when the chart swaps cloudGateway.hostname and additionalHostnames at a cutover, leave this map and gateway_hostname unchanged, because each name keeps its record address for life."
+  description = "Further Cloud MCP hostnames, each mapped to the 32-character ID of its Cloudflare zone. Each resolves to the fleet node like gateway_hostname. Together, these values name every host the chart serves. When changing the discovery preference, keep both DNS inputs as they are so each hostname keeps its address."
   type        = map(string)
   default     = {}
 
