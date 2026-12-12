@@ -57,20 +57,52 @@ async def test_packs_multi_select_persists_across_visits(make_app, fake_backend)
 
 
 async def test_an_installed_domain_pack_shows_in_the_list_and_never_joins_the_selection(make_app, fake_backend):
-    fake_backend.pack_warnings = ["Use pack.list for all installed domain packs."]
-    fake_backend.domain_packs = [{"kind": "domain", "id": "reading-list", "version": "1.0.0", "state": "disabled"}]
+    fake_backend.pack_warnings = ["An installed pack record is unreadable."]
+    fake_backend.pack_cursor = "later"
+    fake_backend.domain_packs = [
+        {"kind": "domain", "id": "reading-list", "version": "1.0.0", "state": "disabled", "incomplete": "install"},
+    ]
     app = make_app()
     async with app.run_test(size=(100, 30)) as pilot:
         await _open(app, pilot, "packs")
         selection_list = app.screen.query_one("#packs-list")
-        assert "pack.list" in _text(app, "#packs-status")
+        status = _text(app, "#packs-status")
+        assert "1 shown" in status and "total unknown" in status and "n next page" in status
+        assert "Unreadable pack" in status and "pack.list" not in status
         assert selection_list.option_count == 4
-        assert "reading-list 1.0.0" in str(selection_list.get_option_at_index(3).prompt)
+        assert "reading-list 1.0.0 — domain pack, disabled, incomplete install" in str(selection_list.get_option_at_index(3).prompt)
+        await pilot.press("space")
+        chosen = sorted(selection_list.selected)
+        fake_backend.pack_cursor = None
+        fake_backend.pack_warnings = []
+        fake_backend.domain_packs = [{"id": "reading-log", "version": "2.0.0", "state": "installed"}]
+        await pilot.press("n")
+        await _settle(app, pilot)
+        assert ("packs_state", {"cursor": "later"}) in fake_backend.calls
+        assert "reading-log 2.0.0" in str(selection_list.get_option_at_index(3).prompt)
+        assert "next page" not in _text(app, "#packs-status")
         await pilot.press("a")
         await _settle(app, pilot)
         applied = [call for call in fake_backend.calls if call[0] == "apply_packs"]
-        assert sorted(applied[0][1]["pack_ids"]) == ["business", "technical"]
-        assert "pack.list" in _text(app, "#packs-status")
+        assert sorted(applied[0][1]["pack_ids"]) == chosen
+        assert "first page" in _text(app, "#packs-status")
+
+
+async def test_a_full_pack_page_keeps_navigation_visible_and_the_last_disabled_row_reachable(make_app, fake_backend):
+    from evermatter.domain_packs import record
+
+    fake_backend.domain_packs = [
+        {"id": f"pack-{index}", "version": "1.0.0", "state": "installed"} for index in range(record.PAGE_SIZE)
+    ]
+    fake_backend.pack_cursor = "later"
+    app = make_app()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _open(app, pilot, "packs")
+        assert app.screen.region.contains_region(app.screen.query_one("#packs-status").region)
+        options = app.screen.query_one("#packs-list")
+        await pilot.press("pagedown")
+        await pilot.wait_for_scheduled_animations()
+        assert options.scroll_y == options.max_scroll_y > 0
 
 
 async def test_packs_error_recovers(make_app, fake_backend):

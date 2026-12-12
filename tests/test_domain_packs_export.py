@@ -73,8 +73,8 @@ NOTE_PACK = {
 }
 
 
-def installed_notes(vault_root: Path, tmp_path: Path) -> dict:
-    source = write_folder(tmp_path, NOTE_PACK)
+def installed_notes(vault_root: Path, tmp_path: Path, files=None) -> dict:
+    source = write_folder(tmp_path, files or NOTE_PACK)
     plan = pack_plan.preview(vault_root, source, None, surface="local")
     return pack_install.install(vault_root, source, None, plan["plan_id"], surface="local")
 
@@ -131,7 +131,9 @@ def fold_catalogue(vault_root: Path) -> None:
 
 
 def test_an_installed_pack_exports_as_the_pack_it_came_from_without_identity_storage_status_or_rows(vault, tmp_path):
-    installed = installed_notes(vault, tmp_path)
+    files = {**NOTE_PACK, "skills/keeper/SKILL.md": NOTE_PACK["skills/keeper/SKILL.md"].replace(
+        b"small note kept.", b"small note kept in [[@notes]].")}
+    installed = installed_notes(vault, tmp_path, files)
     person(vault, ADA)
     mark_owner(vault, ADA)
     collection = next(part["target"] for part in installed["parts"] if part["part"] == "notes")
@@ -146,7 +148,7 @@ def test_an_installed_pack_exports_as_the_pack_it_came_from_without_identity_sto
     assert result["path"] == EXPORT_ZIP and not result["refused"]
     pack = exported_pack(vault)
     assert [item.as_dict() for item in pack.capabilities] == [capability]
-    original = pack_format.parse({name: content for name, content in NOTE_PACK.items()})
+    original = pack_format.parse(files)
     for part_id in ("notes", "keeper"):
         # The pack file declared the skill's status; the exported skill leaves it to the importing vault.
         declared = {key: value for key, value in original.part(part_id).frontmatter.items() if key != "status"}
@@ -158,7 +160,11 @@ def test_an_installed_pack_exports_as_the_pack_it_came_from_without_identity_sto
     assert b"row-only-mood" not in b"".join(pack.files.values())
 
 
-def test_upgrade_preview_reads_a_file_collection_by_its_recorded_path(vault, tmp_path, monkeypatch):
+def test_install_and_upgrade_read_a_file_collection_by_its_recorded_path(vault, tmp_path, monkeypatch):
+    def unexpected_discovery(*_args, **_kwargs):
+        pytest.fail("A file-backed install and upgrade must use the planned manifest path.")
+
+    monkeypatch.setattr(structured_collections, "discover_collections", unexpected_discovery)
     installed_notes(vault, tmp_path)
     upgraded = {
         **NOTE_PACK,
@@ -167,10 +173,6 @@ def test_upgrade_preview_reads_a_file_collection_by_its_recorded_path(vault, tmp
     }
     source = write_folder(tmp_path, upgraded, "v2")
 
-    def unexpected_discovery(*_args, **_kwargs):
-        pytest.fail("A file-backed upgrade preview must use the installed manifest path.")
-
-    monkeypatch.setattr(structured_collections, "discover_collections", unexpected_discovery)
     shown = pack_plan.preview(vault, source, None, surface="local")
 
     assert shown["plan_id"]
@@ -295,20 +297,25 @@ def test_an_alias_of_the_owner_in_prose_refuses_the_export(vault):
     assert (refusal["kind"], refusal["where"], refusal["found"]) == ("owner_name", "body line 1", "Countess Ada")
 
 
-def test_another_persons_name_in_prose_is_listed_and_a_page_of_a_type_without_self_identity_is_not(vault):
-    identify_owner(vault)
+@pytest.mark.parametrize(("spelling", "found"), [
+    ("Grace Hopper", "Grace Hopper"), ("Grace-Hopper", "Grace-Hopper"),
+    ("Grace%20Hopper", "Grace Hopper"), ("GraceHopper", "GraceHopper"),
+])
+def test_another_persons_name_in_prose_is_listed_and_a_page_of_a_type_without_self_identity_is_not(vault, spelling, found):
+    person(vault, ADA)
+    mark_owner(vault, ADA)
     person(vault, GRACE)
     concept = vault / "Knowledge Base/Entities/Concepts/Rolling Review.md"
     concept.parent.mkdir(parents=True, exist_ok=True)
     concept.write_text("---\ntype: entity\nentity_type: concept\nstatus: active\n---\n\n# Rolling Review\n\n## Summary\n\nA habit.\n", encoding="utf-8")
-    write_skill(vault, "note-keeper", "Use when a note is kept.", "Ask Grace Hopper. Run the Rolling Review weekly.")
+    write_skill(vault, "note-keeper", "Use when a note is kept.", f"Ask {spelling}. Run the Rolling Review weekly.")
     fold_catalogue(vault)
 
     result = export(vault, collections=[])
 
     (name,) = result["listed"]
-    assert (name["kind"], name["found"], name["of"]) == ("name", "Grace Hopper", "Grace Hopper")
-    assert result["status"] == "needs_acceptance"
+    assert (name["kind"], name["found"], name["of"]) == ("name", found, "Grace Hopper")
+    assert result["status"] == "needs_acceptance" and not (vault / EXPORT_ZIP).exists()
 
 
 def test_an_owner_page_that_is_not_identified_is_listed_because_the_owner_check_did_not_run(vault):
@@ -726,6 +733,30 @@ def test_export_reads_a_collection_manifest_from_one_bounded_snapshot(vault, tmp
     assert reads == [pack_format.MAX_PART_BYTES]
     body = exported_pack(vault).part("notes").body
     assert "Small notes, kept by [[@keeper]]" in body and "Replacement text" not in body
+
+
+def test_exporting_more_collections_does_not_issue_more_store_queries(store):  # noqa: F811
+    from test_collection_store_writer import OTHER, manifest_text
+
+    create(store)
+    second = manifest_path().replace("Work", "Home")
+    store.create_collection(second, manifest_text().replace(CID, OTHER).replace("Work", "Home"), why="capture", scaffold=False)
+    store.reconcile_views()
+
+    def queries(selected):
+        calls = []
+        store.connection.set_trace_callback(calls.append)
+        try:
+            result = export(store.root, collections=selected, skills=[])
+            assert not result["refused"]
+        finally:
+            store.connection.set_trace_callback(None)
+        return sum(sql.lstrip().upper().startswith("SELECT") for sql in calls)
+
+    with request_scope(owner_principal(surface="mcp")), preview_store(store.root, store.handle):
+        one = queries([CID])
+        both = queries([CID, second])
+        assert 0 < both <= one, (one, both)
 
 
 def test_export_releases_a_store_manifest_without_releasing_its_rows(store):  # noqa: F811

@@ -35,7 +35,7 @@ class VocabularyState:
 def classify(root: Path, part: Part, *, skipped: bool = False, confirmed: Collection[str] | None = None,
              previous: Collection[str] = ()) -> VocabularyState:
     """Which of the part's keys install adds, finds present, or finds colliding, and the registry with the additions."""
-    spec = _spec(part)
+    spec = vocabulary.registry_spec(str(part.registry))
     snapshot = registry.load(spec, Path(root))
     state = VocabularyState(registry=spec.name, expected_hash=snapshot.content_hash)
     held: dict[str, Any] = {}
@@ -56,12 +56,15 @@ def classify(root: Path, part: Part, *, skipped: bool = False, confirmed: Collec
         # A skipped part leaves every key to the vault's own entry.
         state.adds = {}
     if state.adds:
-        verdict = contract.propose(Path(root), spec, {"upsert": state.adds})
-        if verdict.get("valid") is not True:
-            findings = verdict.get("findings") or [verdict]
-            first = findings[0]
-            raise _invalid(part, str(first.get("detail") or first.get("reason") or first))
+        validate_additions(root, part, state.adds)
     return state
+
+
+def validate_additions(root: Path, part: Part, adds: dict[str, Any]) -> None:
+    verdict = contract.propose(Path(root), vocabulary.registry_spec(str(part.registry)), {"upsert": adds})
+    if verdict.get("valid") is not True:
+        first = (verdict.get("findings") or [verdict])[0]
+        raise _invalid(part, str(first.get("detail") or first.get("reason") or first))
 
 
 def proposed_view(root: Path, spec: registry.RegistrySpec, adds: dict[str, Any]) -> Any:
@@ -113,7 +116,7 @@ def apply(root: Path, part: Part, state: VocabularyState, *, why: str) -> dict[s
     """Add the keys that ``classify`` found absent, through the registry save; the registry's history names ``why``."""
     if not state.adds:
         return {"registry": state.registry, "added": []}
-    spec = _spec(part)
+    spec = vocabulary.registry_spec(str(part.registry))
     result = contract.save(Path(root), spec, delta={"upsert": state.adds}, expected_hash=state.expected_hash, why=why)
     if result.get("valid") is not True or not result.get("saved"):
         findings = result.get("findings") or [result]
@@ -123,16 +126,8 @@ def apply(root: Path, part: Part, state: VocabularyState, *, why: str) -> dict[s
 
 def entry_hashes(root: Path, part: Part, keys: list[str]) -> dict[str, str]:
     """The canonical hash of each named key as the vault now holds it."""
-    snapshot = registry.load(_spec(part), Path(root))
+    snapshot = registry.load(vocabulary.registry_spec(str(part.registry)), Path(root))
     return {key: canonical.vocabulary_entry(snapshot.entries[key]) for key in keys if key in snapshot.entries}
-
-
-def _spec(part: Part):
-    try:
-        return vocabulary.registry_spec(str(part.registry))
-    except registry.RegistryError as error:
-        raise PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {part.id!r} names the registry {part.registry!r}, which does not exist.",
-                        "Name one of the vault's registries, such as relations.", part=part.id) from error
 
 
 def _invalid(part: Part, detail: str) -> PackError:

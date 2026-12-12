@@ -144,7 +144,7 @@ def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record
         landed.base_hash = build.skill_hash(part, links)
         landed.skill_base_fields = build.skill_fields(part)
     else:
-        landed.base_hash = canonical.collection(build.resolved_front(part, identities, methods), symbols.resolve_prose(part.body, links))
+        landed.base_hash = canonical.collection(build.resolved_front(part, identities, methods, links), symbols.resolve_prose(part.body, links))
     landed.base_version = pack.version
     landed.base_skill_paths = apply.base_skill_paths(part, entry)
 
@@ -277,7 +277,7 @@ def context(root: Path, item: dict[str, Any], opened: HeldPart) -> dict[str, Any
     sources: dict[str, Pack | PackError] = {}
     pack = _pack_lines(root, opened, entry.version, sources)
     base = _pack_lines(root, opened, part.base_version, sources, old=True) if part.base_version else None
-    user = _user_lines(root, _page_of(entry, part))
+    user = _user_lines(root, entry, part)
     base_source = sources.get(part.base_version) if part.base_version else None
     diff = {"base_to_yours": _diff(base, user, "the page of your part", base_source),
             "base_to_pack": _diff(base, pack, "the kept source", base_source, sources.get(entry.version))}
@@ -310,10 +310,13 @@ def _page_of(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -
     return str(entry.part_pages().get(part_record.id) or part_record.target)
 
 
-def _user_lines(root: Path, page: str) -> list[str] | None:
+def _user_lines(root: Path, entry: record_mod.PackRecord, part: record_mod.PartRecord) -> list[str] | None:
     """The part's text as lines from its page; None when the page cannot be read."""
     try:
-        raw, _ = vault.read_bounded_guarded_bytes(root, page, limit=MAX_PART_BYTES)
+        if part.kind == KIND_SKILL:
+            found = switch.find_skill(root, part, limit=MAX_PART_BYTES) if part.skill_identity else None
+            return _lines(*build.page_parts(found[1])) if found else None
+        raw, _ = vault.read_bounded_guarded_bytes(root, _page_of(entry, part), limit=MAX_PART_BYTES)
         return _lines(*build.page_parts(raw.decode("utf-8")))
     except (CollectionError, OpError, OSError, ValueError, vault.VaultPathError):
         return None
@@ -344,8 +347,11 @@ def _pack_lines(root: Path, opened: HeldPart, version: str, sources: dict[str, P
         bindings = apply.bindings_from_record(root, pack, entry)
         if old:
             bindings = apply.base_bindings(opened.part, bindings)
-        front = build.resolved_front(part, bindings.identities, bindings.methods)
-        body = symbols.resolve_prose(part.body, bindings.links)
+        if part.kind == KIND_SKILL:
+            front, body = build.skill_content(part, bindings.links, status=None)
+        else:
+            front = build.resolved_front(part, bindings.identities, bindings.methods, bindings.links)
+            body = symbols.resolve_prose(part.body, bindings.links)
         if old:
             digest = canonical.skill if part.kind == KIND_SKILL else canonical.collection
             spellings = build.body_spellings(root, body, read_only=True) if part.kind == KIND_SKILL else (body,)

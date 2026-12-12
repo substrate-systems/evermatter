@@ -840,6 +840,27 @@ def read_keyed_row(vault_root: Path, collection: str, item_key: str, *, profile:
         return read(writer, collection, item_key, profile=profile, columns=columns)
 
 
+def export_manifests(vault_root, proof, collection_ids, *, limit):
+    """Use the same ownership proof for selection and the capability check of each released manifest."""
+    if not collection_ids:
+        return {}
+    binding = _BOUND.get()
+    writer = bound_writer(vault_root)
+    if writer is None or binding is None:
+        raise CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", UNSERVED)
+
+    def prove():
+        return proof
+
+    for cid in collection_ids:
+        if selected_writer(vault_root, cid, prove=prove) is None:
+            raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+    found = writer.manifests_for_export(collection_ids, store_id=proof.marker["store_id"], limit=limit)
+    for cid, (manifest, _) in found.items():
+        _dispatch_arguments(vault_root, binding, "manifest_text", {"collection": cid}, prove, released_manifest=manifest)
+    return found
+
+
 def dispatch(
     vault_root: Path, profile: str, action: str, values: Mapping[str, Any]
 ) -> tuple[bool, Any]:
@@ -867,9 +888,7 @@ def dispatch(
         return True, _mutate(vault_root, method, collection, **args)
     writer = binding[1]
     prove = _prover(vault_root, writer, binding)
-    # Export already reads and releases the manifest before applying the summary route gate.
-    manifest_export = action == "manifest_text" and values.get("export_limit") is not None
-    args = values if manifest_export else _dispatch_arguments(vault_root, binding, action, values, prove)
+    args = _dispatch_arguments(vault_root, binding, action, values, prove)
     if action == "import" and profile == "records" and args.get("collection") is None:
         from . import importer
 
@@ -923,10 +942,6 @@ def dispatch(
             return False, None
         return True, writer.validate_revision(args["collection"], manifest_text=args["manifest_text"])
     if action == "manifest_text":
-        if manifest_export:
-            manifest, text = writer.manifest_for_export(args["collection"], limit=args["export_limit"])
-            _dispatch_arguments(vault_root, binding, action, values, prove, released_manifest=manifest)
-            return True, (manifest, text)
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
     # Records inspection is generic in file mode; only its mutations require

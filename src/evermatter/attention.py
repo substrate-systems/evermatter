@@ -587,19 +587,15 @@ def attention(
         held,
     )
     pack_status = pack_coverage.get(HOLD_REVIEW_CATEGORY)
+    # State filtering runs before ranking for holds. A mixed queue can hide even the last hold below its limit.
+    pack_count = report.summary.get(HOLD_REVIEW_CATEGORY, 0)
+    hidden_holds = pack_count > 0 and pack_count > sum(HOLD_REVIEW_CATEGORY in item.categories for item in report.items)
     if pack_status:
         report.total = report.truncated = report.all_total = None
         report.state_summary = None
         report.summary.pop(HOLD_REVIEW_CATEGORY, None)
         report.note = ("A pack record could not be read in full. Restore it from a backup, then refresh the worklist."
                        if pack_status == "unknown" else "This page covers only part of the installed packs.")
-        if next_pack:
-            if resolved == {HOLD_REVIEW_CATEGORY}:
-                report.meta = {**(report.meta or {}), "continuation": next_pack}
-                report.note += " Pass meta.continuation as continuation to list_review_items for the next page."
-            else:
-                # A mixed page can rank out a pack item. Start the family at its first item to avoid skipping it.
-                report.note += f' Use list_review_items with categories=["{HOLD_REVIEW_CATEGORY}"] for the paged worklist.'
     elif pack_other_states:
         others = pack_other_states.total()
         if report.all_total is not None and report.state_summary is not None:
@@ -607,6 +603,15 @@ def attention(
             for other_state, count in pack_other_states.items():
                 report.state_summary[other_state] += count
         report.summary[HOLD_REVIEW_CATEGORY] = report.summary.get(HOLD_REVIEW_CATEGORY, 0) + others
+    if resolved == {HOLD_REVIEW_CATEGORY}:
+        if next_pack:
+            report.meta = {**(report.meta or {}), "continuation": next_pack}
+            report.note = f"{report.note or ''} Pass meta.continuation as continuation to list_review_items for the next page.".strip()
+    elif next_pack or hidden_holds:
+        # Start the dedicated worklist at its first hold, including any the mixed queue ranked out.
+        report.meta = {**(report.meta or {}), "pack_worklist": HOLD_REVIEW_CATEGORY}
+        instruction = f'Use list_review_items with categories=["{HOLD_REVIEW_CATEGORY}"] for the paged worklist.'
+        report.note = f"{report.note or ''} {instruction}".strip()
     return report
 
 

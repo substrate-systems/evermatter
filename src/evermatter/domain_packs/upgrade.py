@@ -227,6 +227,17 @@ def _plan_existing(root: Path, plan: Plan, entry: record_mod.PackRecord, landed:
     if resolution is not None and skill_hashes.get(part.id) != UNREADABLE:
         return _plan_resolution(root, plan, landed, part, resolution, page, inventory)
     found = assess(root, entry, landed, part, bindings, kept, inventory, page, skill_hashes=skill_hashes)
+    if landed.disposition == record_mod.MAPPED and part.kind == KIND_COLLECTION:
+        # A mapping's decision depends only on the pack. Its displayed differences and confirmation share one snapshot.
+        try:
+            manifest, text = inventory.resolve(str(landed.target), recorded_page=page)
+            page = manifest.path
+            plan.mapped_fronts[part.id] = build.page_parts(text)[0]
+            found.current = vault.content_hash(text)
+        except (OpError, CollectionError) as error:
+            found.current = None if error.code == "COLLECTION_NOT_FOUND" else UNREADABLE
+        except (ValueError, OSError, vault.VaultPathError):
+            found.current = UNREADABLE
     if found.current == UNREADABLE:
         fix = f"Check {page}. If the {landed.kind} moved, let the serving vault index its new path, then preview again."
         plan.needs.append({

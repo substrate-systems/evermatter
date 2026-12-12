@@ -119,7 +119,9 @@ def _edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings:
         raise edit.EditError("STALE_EDIT", ["path"], f"{editable.rel_path} changed since the upgrade assessed it.")
     wanted_front, wanted_body = build.skill_content(part, bindings.links, status=None)
     removed = tuple(key for key in landed.skill_base_fields if key in front and key not in wanted_front)
-    changes = {key: value for key, value in wanted_front.items() if key not in front or front[key] != value}
+    # Python equality treats True and 1 as the same field value, including inside lists and mappings.
+    changes = {key: value for key, value in wanted_front.items()
+               if key not in front or canonical.encoded(front[key]) != canonical.encoded(value)}
     body_changed = _trimmed(body) not in {_trimmed(text) for text in build.body_spellings(root, wanted_body)}
     if not (body_changed or changes or removed):
         return canonical.skill({key: front[key] for key in wanted_front}, body)
@@ -183,6 +185,6 @@ def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bind
     return None
 
 
-def stored_collection_hash(root: Path, collection_id: str) -> str:
+def stored_collection_hash(root: Path, reference: str) -> str:
     """The canonical hash of the collection's manifest as the store holds it now."""
-    return canonical.collection(*build.page_parts(record_memory.collection_manifest(root, collection_id)[1]))
+    return canonical.collection(*build.page_parts(record_memory.collection_manifest(root, reference)[1]))

@@ -82,26 +82,34 @@ def _format_selected_pack_names(selection: dict) -> str:
 
 
 def _choose_pack_ids(
-    input_fn, print_fn, *, available: list[dict], suggested: list[dict], yes: bool, installed: list[dict] | None = None
+    input_fn, print_fn, *, available: list[dict], suggested: list[dict], yes: bool, vault_path: Path
 ) -> list[str]:
     default_ids = _default_pack_ids(suggested)
-    if yes:
-        return default_ids
+    if not yes:
+        suggested_set = set(default_ids)
+        print_fn("  Choose starter knowledge packs (guidance only; no folders are created):")
+        for index, pack in enumerate(available, start=1):
+            marker = "*" if pack.get("id") in suggested_set else " "
+            desc = pack.get("beginner_description") or pack.get("description") or ""
+            print_fn(f"    {index}. [{marker}] {pack.get('name')} - {desc}")
 
-    suggested_set = set(default_ids)
-    print_lines = ["  Choose starter knowledge packs (guidance only; no folders are created):"]
-    for index, pack in enumerate(available, start=1):
-        marker = "*" if pack.get("id") in suggested_set else " "
-        desc = pack.get("beginner_description") or pack.get("description") or ""
-        print_lines.append(f"    {index}. [{marker}] {pack.get('name')} - {desc}")
-    # Listed with the guidance packs, and not numbered: setup never changes an installed domain pack.
-    for pack in installed or []:
-        print_lines.append(f"    -  {pack['id']} {pack['version']} - domain pack, {pack_list_module.domain_state_label(pack)}")
-    print_lines.append("  Press Enter to accept the marked packs, or enter numbers/IDs separated by commas.")
-    for line in print_lines:
-        print_fn(line)
-
-    answer = input_fn("Packs: ").strip()
+    cursor = None
+    while True:
+        installed, warnings, more = pack_list_module.domain_packs(vault_path, cursor)
+        for warning in warnings:
+            print_fn(f"  Installed domain packs. {warning}")
+        if yes:
+            return default_ids
+        # Only guidance packs have numbers. Setup never changes an installed domain pack.
+        for pack in installed:
+            print_fn(f"    -  {pack['id']} {pack['version']} - domain pack, {pack_list_module.domain_state_label(pack)}")
+        if more or cursor or warnings:
+            print_fn(f"  Domain packs · {len(installed)} shown · total unknown" + (" · > next page" if more else ""))
+        print_fn("  Press Enter to accept the marked packs, or enter numbers/IDs separated by commas.")
+        answer = input_fn("Packs: ").strip()
+        if answer != ">" or not more:
+            break
+        cursor = more
     if not answer:
         return default_ids
     by_number = {str(index): str(pack.get("id")) for index, pack in enumerate(available, start=1)}
@@ -892,16 +900,13 @@ def run_setup(
     if saved_packs["manifest_present"]:
         packs = saved_packs["packs"]
     try:
-        installed, warnings = pack_list_module.domain_packs(vault_path)
-        for warning in warnings:
-            print_fn(f"  Installed domain packs. {warning}")
         selected_ids = _choose_pack_ids(
             input_fn,
             print_fn,
             available=available_packs,
             suggested=packs,
             yes=yes,
-            installed=installed,
+            vault_path=vault_path,
         )
         unchanged = (saved_packs["manifest_present"] and list(knowledge_packs_module.normalize_pack_ids(selected_ids))
                      == saved_packs["selected_pack_ids"])

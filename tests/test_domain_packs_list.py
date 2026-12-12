@@ -108,12 +108,19 @@ def test_setup_bootstrap_and_sparse_review_page_the_installed_records(vault, mon
         listing = commands.op_bootstrap(vault, profile="session", skill_contract=workflow_skills.skill_contract())["knowledge_packs"]["list"]
 
         reads.clear()
-        installed, warnings = pack_list.domain_packs(vault)
-        assert len(reads) == len(installed) == record.PAGE_SIZE and warnings
+        installed, warnings, cursor = pack_list.domain_packs(vault)
+        assert len(reads) == len(installed) == record.PAGE_SIZE and cursor and not warnings
+        remaining, warnings, end = pack_list.domain_packs(vault, cursor)
+        assert end is None and not warnings and {item["id"] for item in installed + remaining} == expected
+
+        mixed = commands.op_review_memory(vault, mode="attention", limit=1)
+        assert mixed["total"] is None and mixed["meta"]["pack_worklist"] == held.CATEGORY
+        assert "list_review_items" in mixed["note"] and "continuation" not in mixed["meta"]
 
         reads.clear()
         empty = commands.op_review_memory(vault, mode="attention", categories=[held.CATEGORY], limit=1)
         assert len(reads) == record.PAGE_SIZE and empty["items"] == [] and empty["total"] is None
+        assert "list_review_items" in empty["note"]
         more = commands.op_review_memory(vault, mode="attention", limit=1, continuation=empty["meta"]["continuation"])
         assert [item["ref"].split("/")[-2] for item in more["items"]] == [last]
         assert len(reads) == len(expected) and not more["meta"].get("continuation")
@@ -128,6 +135,25 @@ def test_setup_bootstrap_and_sparse_review_page_the_installed_records(vault, mon
     domains = [item for item in listing["packs"] if item["kind"] == "domain"]
     assert 0 < len(domains) < len(expected)
     assert "installed pack summary is incomplete" in " ".join(listing["warnings"])
+
+
+def test_a_mixed_queue_can_reach_a_hold_ranked_out_even_on_the_last_record_page(vault):
+    from evermatter.domain_packs import held
+
+    install_record(vault, record.INSTALLED)
+    current = record.read(vault, "reading-list")
+    current.entry.parts["reading"] = record.PartRecord(
+        "reading", "skill", record.CREATED, "Knowledge Base/Skills/reading/SKILL.md", held={"reason": "edited_by_you"},
+    )
+    record.write(vault, current)
+    backend = EvermatterBackend(str(vault))
+    backend.resolve_vault()
+    mixed = backend.attention(limit=1)
+    assert mixed["shown"] == 1 and held.CATEGORY not in mixed["items"][0]["categories"]
+    assert "list_review_items" in mixed["note"]
+    dedicated = backend.attention(limit=1, categories=[mixed["meta"]["pack_worklist"]])
+    assert [item["ref"].split("/")[-2:] for item in dedicated["items"]] == [["reading-list", "reading"]]
+    assert dedicated["total"] == 1 and not (dedicated.get("meta") or {}).get("continuation")
 
 
 def test_the_tui_backend_returns_the_installed_domain_pack_beside_the_catalogue(vault):

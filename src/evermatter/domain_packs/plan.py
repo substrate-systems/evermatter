@@ -21,6 +21,7 @@ from .. import (
     records,
     relation_registry,
     semantic_writes,
+    structured_collections,
     vault,
     vault_skills,
 )
@@ -448,7 +449,7 @@ def check_needs(plan: Plan) -> None:
     """A skipped or open part that another part's symbol needs leaves the plan incomplete, naming the dependent part."""
     by_id = {item.id: item for item in plan.parts}
     for part_id, current in plan.mapped_fronts.items():
-        front = build.resolved_front(plan.pack.part(part_id), plan.identities, plan.methods)
+        front = build.resolved_front(plan.pack.part(part_id), plan.identities, plan.methods, plan.links)
         by_id[part_id].detail["differences"] = [item.as_dict() for item in mapped.differences(front, current)]
     for part in plan.pack.parts:
         for target in part.depends_on:
@@ -479,6 +480,16 @@ def validate_skills(root: Path, plan: Plan, live: collisions.SkillNames | None =
             plan.needs.append({"part": item.id, "problem": f"two skills have the name {name!r}",
                                "fix": f"Give {names[name]} and {item.id} different skill names, then preview again."})
         names[name] = item.id
+        front, body = build.skill_content(plan.pack.part(item.id), plan.links, status=None)
+        block = vault.serialize_frontmatter(front)
+        yaml_text.require_rendered_shape(f"{block}\n{body}", where=plan.pack.part(item.id).file,
+                                         code="PACK_PART_INVALID", part=item.id)
+        # The page writer can turn a list of scalar values into a list of strings. Reject that loss before any write.
+        stored = vault.yaml_safe_load(block)
+        for key, value in front.items():
+            if key not in stored or canonical.encoded(stored[key]) != canonical.encoded(value):
+                raise PackError("PACK_PART_INVALID", f"The page writer cannot preserve field {key!r} of skill {item.id!r}.",
+                                "Use text for items in a simple list, or put typed fields in a mapping.", part=item.id, key=key)
         if item.action != CREATE:
             if live is None:
                 live = collisions.live_skill_names(root, [skill_name(part) for part in plan.pack.parts if part.kind == KIND_SKILL])
@@ -489,9 +500,6 @@ def validate_skills(root: Path, plan: Plan, live: collisions.SkillNames | None =
             elif not live.checked:
                 item.detail["name_check"] = "the catalogue could not complete its name check"
             continue
-        front, body = build.skill_content(plan.pack.part(item.id), plan.links, status=None)
-        yaml_text.require_rendered_shape(f"{vault.serialize_frontmatter(front)}\n{body}", where=plan.pack.part(item.id).file,
-                                         code="PACK_PART_INVALID", part=item.id)
         try:
             preflight = create_file.create_file(root, path=str(item.page), content=body, frontmatter=front, validate_only=True,
                                                 _assign_identity=build.new_identity())
@@ -512,6 +520,8 @@ def refused_skill(part_id: str, error: create_file.CreateFileError) -> PackError
 def validate_collections(root: Path, plan: Plan) -> None:
     relations = _relations_view(root, plan)
     parsed: dict[str, Any] = {}
+    destinations = [(item.page, item.id) for item in plan.parts if item.action == CREATE and item.page]
+    inventory = collisions.Inventory(root)
     # A part that needs a skipped or colliding part has no identity to resolve yet; the plan already says what completes it.
     open_parts = {item.id for item in plan.parts if item.action in (SKIP_ACTION, COLLISION)}
     for item in plan.parts:
@@ -532,6 +542,7 @@ def validate_collections(root: Path, plan: Plan) -> None:
             if item.action == CREATE:
                 # Create's own path checks (a path a moved page still claims, a case variant, an existing source), so install refuses nothing more.
                 records.require_creatable_collection(root, root / build.manifest_page(part), manifest)
+                destinations.append((manifest.storage.source, part.id))
         except CollectionError as error:
             raise PackError(error.code, f"the part {part.id!r} is refused as a collection: {error.reason}.",
                             "Correct the part's manifest so that it passes, then preview again.", part=part.id,
@@ -539,6 +550,7 @@ def validate_collections(root: Path, plan: Plan) -> None:
         # References target the owner's actual mapped schema, not the pack's candidate.
         if item.action != MAP_ACTION:
             parsed[part.id] = manifest
+    _check_destinations(destinations)
     for item in plan.parts:
         if item.kind != KIND_COLLECTION or item.action not in (CREATE, PRESENT):
             continue
@@ -549,7 +561,15 @@ def validate_collections(root: Path, plan: Plan) -> None:
             target_id = symbols.part_id_of(str(value))
             target = parsed.get(target_id)
             if target is None:
-                target = _mapped_target(root, plan, target_id)
+                item_target = plan.part(target_id)
+                if item_target.target is not None:
+                    try:
+                        target = inventory.resolve(item_target.target, recorded_page=item_target.page)[0]
+                    except (CollectionError, OpError) as error:
+                        raise PackError(error.code, f"The reference target {target_id!r} of {part.id!r} could not be verified.",
+                                        "Restore the referenced collection or remove the reference, then preview again.",
+                                        part=part.id, target=target_id) from error
+                    parsed[target_id] = target
             if target is not None:
                 try:
                     reference_declarations.require_target_shape(target, derived=bool(target.derived), field=location)
@@ -559,19 +579,30 @@ def validate_collections(root: Path, plan: Plan) -> None:
                                     part=part.id, target=target_id) from error
 
 
-def _mapped_target(root: Path, plan: Plan, target_id: str):
-    item = plan.part(target_id)
-    if item.action != MAP_ACTION or item.target is None:
-        return None
-    return record_memory.collection_manifest(root, item.page or item.target)[0]
+def _check_destinations(destinations: list[tuple[str, str]]) -> None:
+    """A planned page or storage folder must still be absent after the other parts land."""
+    paths = sorted((structured_collections._portable_path_key(path).split("/"), part) for path, part in destinations)
+    for (parent, first), (child, second) in zip(paths, paths[1:], strict=False):
+        if child[:len(parent)] == parent:
+            raise PackError("CREATE_ONLY_CONFLICT", f"Parts {first!r} and {second!r} overlap at {'/'.join(parent)}.",
+                            "Give each part a separate path outside the other part's pages and storage, then preview again.",
+                            part=second, target=first)
 
 
 def _relations_view(root: Path, plan: Plan) -> Any:
-    """Validate a new collection against all relation entries that this plan adds."""
-    spec = relation_registry.SPEC
-    adds = {key: plan.pack.part(item.id).entries[key] for item in plan.parts if item.kind == KIND_VOCABULARY
-            and item.target == spec.name for key in item.detail.get("adds", ())}
-    return vocab.proposed_view(root, spec, adds) if adds else None
+    """Each save must fit on its own and the combined additions must fit the current overlay."""
+    groups: dict[str, list[PartPlan]] = {}
+    for item in plan.parts:
+        if item.kind == KIND_VOCABULARY and item.target and item.detail.get("adds"):
+            groups.setdefault(item.target, []).append(item)
+    relations = None
+    for name, items in groups.items():
+        additions = {key: plan.pack.part(item.id).entries[key] for item in items for key in item.detail["adds"]}
+        if len(items) > 1:
+            vocab.validate_additions(root, plan.pack.part(items[-1].id), additions)
+        if name == relation_registry.SPEC.name:
+            relations = vocab.proposed_view(root, relation_registry.SPEC, additions)
+    return relations
 
 
 def _store_precondition(plan: Plan, part: Part, refusal: CollectionError) -> None:
@@ -640,7 +671,7 @@ def resolution_detail(root: Path, plan: Plan, part: Part, landed: record_mod.Par
             before_hash = None
         else:
             before_hash = vault.content_hash(text)
-            front = build.resolved_front(part, plan.identities, plan.methods)
+            front = build.resolved_front(part, plan.identities, plan.methods, plan.links)
             hold, accepted = mapped.assessment(front, _current_front(text), landed.accepted_differences)
             detail["held"] = hold
             if verb == TAKE_PACK:

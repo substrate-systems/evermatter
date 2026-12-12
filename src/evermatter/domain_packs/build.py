@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -10,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import automatic_collection, find, kbdir, memory_refs, record_memory, vault
+from ..structured_collections import MANIFEST_FILENAME
 from . import canonical, symbols, yaml_text
 from . import record as record_mod
 from .format import (
@@ -23,14 +23,13 @@ from .format import (
     Part,
 )
 
-COLLECTION_FILE = "_collection.md"
 #: Namespace of the placeholder identities that preview validates against, so a plan never mints a real one.
 _PLACEHOLDER = uuid.UUID("5b0f0f6e-7a6f-4c64-8a39-0f1d6a7f2f10")
 
 
 def manifest_page(part: Part) -> str:
     """The vault path of a collection part's manifest."""
-    return kbdir.managed_join(f"{part.path}/{COLLECTION_FILE}")
+    return kbdir.managed_join(f"{part.path}/{MANIFEST_FILENAME}")
 
 
 def skill_page(part: Part) -> str:
@@ -105,8 +104,8 @@ def order(parts: Sequence[Part], *, created: frozenset[str]) -> Order:
 
 
 def resolved_front(part: Part, identities: Mapping[str, str], methods: Mapping[str, str],
-                   *, leave_out: frozenset[str] = frozenset()) -> dict[str, Any]:
-    return symbols.resolve_manifest(part.frontmatter, identities, methods, leave_out=leave_out)
+                   links: Mapping[str, str], *, leave_out: frozenset[str] = frozenset()) -> dict[str, Any]:
+    return symbols.resolve_manifest(part.frontmatter, identities, methods, links, leave_out=leave_out)
 
 
 def collection_text(
@@ -114,7 +113,7 @@ def collection_text(
     links: Mapping[str, str], leave_out: frozenset[str] = frozenset(), strategy: str | None = None,
 ) -> str:
     """The manifest a create writes: symbols resolved and the vault's storage block. ``identity`` None lets the vault assign it."""
-    front = resolved_front(part, identities, methods, leave_out=leave_out)
+    front = resolved_front(part, identities, methods, links, leave_out=leave_out)
     front[STORAGE_KEY] = automatic_collection.storage_block(strategy or automatic_collection.create_storage(root))
     if identity is not None:
         key, value = memory_refs.identity_entry(identity)
@@ -131,7 +130,7 @@ def revision_text(
     refuses a change of storage and the vault alone assigns the rest.
     """
     current, _body = page_parts(current_text)
-    front = resolved_front(part, identities, methods)
+    front = resolved_front(part, identities, methods, links)
     for key in (*SYSTEM_KEYS, STORAGE_KEY):
         front.pop(key, None)
         if key in current:
@@ -141,12 +140,12 @@ def revision_text(
 
 def collection_hash(part: Part, identities: Mapping[str, str], methods: Mapping[str, str], links: Mapping[str, str]) -> str:
     """The canonical hash of the part with every symbol resolved: the base that a later comparison uses."""
-    return canonical.collection(resolved_front(part, identities, methods), symbols.resolve_prose(part.body, links))
+    return canonical.collection(resolved_front(part, identities, methods, links), symbols.resolve_prose(part.body, links))
 
 
 def skill_content(part: Part, links: Mapping[str, str], *, status: str | None) -> tuple[dict[str, Any], str]:
     """A skill page's frontmatter and body, with ``status`` as the status that the page carries (None: none)."""
-    front = copy.deepcopy(dict(part.frontmatter))
+    front = symbols.map_prose(dict(part.frontmatter), lambda text: symbols.resolve_prose(text, links))
     front.pop(canonical.STATUS_KEY, None)
     if status is not None:
         front[canonical.STATUS_KEY] = status
@@ -159,7 +158,7 @@ def skill_fields(part: Part) -> list[str]:
 
 
 def skill_hash(part: Part, links: Mapping[str, str]) -> str:
-    return canonical.skill(part.frontmatter, symbols.resolve_prose(part.body, links))
+    return canonical.skill(*skill_content(part, links, status=None))
 
 
 def skill_hashes(root: Path, part: Part, links: Mapping[str, str], *, read_only: bool = False) -> set[str]:
@@ -167,8 +166,8 @@ def skill_hashes(root: Path, part: Part, links: Mapping[str, str], *, read_only:
 
     The writer rewrites a link to a page that exists when it writes, so one install can store two spellings of the same step.
     """
-    return {canonical.skill(part.frontmatter, text)
-            for text in body_spellings(root, symbols.resolve_prose(part.body, links), read_only=read_only)}
+    front, body = skill_content(part, links, status=None)
+    return {canonical.skill(front, text) for text in body_spellings(root, body, read_only=read_only)}
 
 
 def body_spellings(root: Path, body: str, *, read_only: bool = False) -> set[str]:

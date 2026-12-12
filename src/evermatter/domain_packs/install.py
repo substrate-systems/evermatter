@@ -261,7 +261,7 @@ class _Run:
                 self._create(part, str(item.page), leave_out)
             identity = self.identities[part_id]
             self.land(record_mod.PartRecord(part.id, part.kind, record_mod.CREATED, identity,
-                                            base_hash=apply.stored_collection_hash(self.root, identity), base_version=self.pack.version))
+                                            base_hash=apply.stored_collection_hash(self.root, str(item.page)), base_version=self.pack.version))
         for part_id, closing in order.closing.items():
             self._close(self.pack.part(part_id), self.identities[part_id], closing)
 
@@ -283,10 +283,10 @@ class _Run:
         """Only this operation's collection can have landed without a receipt."""
         if collection_id != self.entry.creation_ids[part.id]:
             raise _unexpected(part.id, "another collection already exists at its target")
-        _manifest, text = record_memory.collection_manifest(self.root, collection_id)
+        _manifest, text = record_memory.collection_manifest(self.root, str(self.plan.part(part.id).page))
         have = canonical.collection(*build.page_parts(text))
         bodies = build.body_spellings(self.root, symbols.resolve_prose(part.body, self.plan.links))
-        wanted = {canonical.collection(build.resolved_front(part, self.identities, self.plan.methods, leave_out=variant), body)
+        wanted = {canonical.collection(build.resolved_front(part, self.identities, self.plan.methods, self.plan.links, leave_out=variant), body)
                   for variant in {leave_out, frozenset()} for body in bodies}
         if have not in wanted:
             raise _unexpected(part.id, "a collection that is not this pack's part already exists at its target")
@@ -294,7 +294,9 @@ class _Run:
 
     def _close(self, part: Any, collection_id: str, closing: frozenset[str]) -> None:
         """Add the references that close a cycle, by a guarded revise of the collection that create left without them."""
-        manifest, text = record_memory.collection_manifest(self.root, collection_id)
+        manifest, text = record_memory.collection_manifest(self.root, str(self.plan.part(part.id).page))
+        if manifest.collection_id != collection_id:
+            raise _unexpected(part.id, "the collection at the planned path changed before the pack could close its references")
         landed = self.entry.parts[part.id]
         current_hash = canonical.collection(*build.page_parts(text))
         declared = {item.collection for item in collections.declared_references(manifest.schema)}
@@ -314,11 +316,11 @@ class _Run:
             record_memory.record_memory(self.root, action="revise", collection=collection_id, manifest_text=revised,
                                         why=why_of(self.plan, f"install {part.id}: add the references that close a cycle"), **guards)
         landed = self.entry.parts[part.id]
-        landed.base_hash, landed.closing_hash = apply.stored_collection_hash(self.root, collection_id), None
+        landed.base_hash, landed.closing_hash = apply.stored_collection_hash(self.root, manifest.path), None
         self.land(landed)
 
     def _full_hash(self, part: Any) -> str:
-        return canonical.collection(build.resolved_front(part, self.identities, self.plan.methods), symbols.resolve_prose(part.body, self.plan.links))
+        return canonical.collection(build.resolved_front(part, self.identities, self.plan.methods, self.plan.links), symbols.resolve_prose(part.body, self.plan.links))
 
     # -- the last step (7) --
 

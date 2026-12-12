@@ -13,11 +13,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..vocabulary import registry
+from .format import STATUS_KEY as STATUS_KEY
 from .format import STORAGE_KEY, SYSTEM_KEYS
-
-#: A skill's status is written by the switch rule alone; the page format fixes the key name.
-STATUS_KEY = "status"
-
 
 #: The keys that a collection's comparison leaves out, as ``collection`` does.
 SYSTEM_AND_STORAGE = frozenset({*SYSTEM_KEYS, STORAGE_KEY})
@@ -50,9 +47,12 @@ def _without(frontmatter: Mapping[str, Any], keys: set[str]) -> dict[str, Any]:
     return {key: value for key, value in frontmatter.items() if key not in keys}
 
 
+def encoded(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
 def _digest(kind: str, front: Mapping[str, Any], body: str) -> str:
     # `default=str` writes a date as the date text, so a manifest that YAML parsed into a date hashes as it reads.
     text = "\n".join(body.replace("\r\n", "\n").replace("\r", "\n").strip("\n").splitlines())
-    document = json.dumps({"kind": kind, "frontmatter": front, "body": text}, sort_keys=True,
-                          separators=(",", ":"), ensure_ascii=False, default=str)
+    document = encoded({"kind": kind, "frontmatter": front, "body": text})
     return hashlib.sha256(document.encode("utf-8")).hexdigest()

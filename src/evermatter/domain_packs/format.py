@@ -28,8 +28,10 @@ from .. import (
     reserved_paths,
     vault,
     vault_skills,
+    vocabulary,
 )
 from .. import structured_collections as collections
+from ..vocabulary import registry as registry_module
 from . import symbols, yaml_text
 from .errors import PackError
 
@@ -39,12 +41,13 @@ MAX_TITLE = 80
 README = "README.md"
 
 MAX_PARTS = 64
-#: Each skill is one governed page write at install, enable and disable, and a write costs seconds; more skills than this are a second pack.
+#: Each installed skill can require a governed page write every time the owner switches a pack.
 MAX_SKILL_PARTS = 12
-#: A skill's frontmatter is a name, a description and a few fields: the page writer re-reads its bytes dozens of times per status write.
+#: The page writer parses a skill's frontmatter again on a status change.
 MAX_SKILL_FRONTMATTER_BYTES = 4 * 1024
 MAX_PART_BYTES = 256 * 1024
-MAX_TOTAL_BYTES = 1024 * 1024  # a pack is text; the YAML gate costs about a second per 256 KiB, and a route may read a pack more than once
+#: Preview and confirmation both parse the entire pack, including its YAML.
+MAX_TOTAL_BYTES = 1024 * 1024
 MAX_ENTRIES = 256
 # The bounds as messages spell them, so a changed bound changes the message with it.
 _TOTAL_MIB = f"{MAX_TOTAL_BYTES // (1024 * 1024)} MiB"
@@ -68,7 +71,8 @@ SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, "exom
 STORAGE_KEY = "storage"
 #: Keys only a stored row carries, so a part file that holds one is a row and no manifest. The record format fixes them.
 ROW_KEYS = frozenset({"record_id", "collection_id", "item_version"})  # nosemgrep: ep-word-set -- row keys fixed by the record format.
-SKILL_FILE_NAME = "SKILL.md"
+SKILL_FILE_NAME = vault_skills.SKILL_FILE
+STATUS_KEY = "status"
 
 _ROOT_KEYS = frozenset({"pack_format", "id", "version", "title", "description", "parts", "capabilities"})  # nosemgrep: ep-word-set -- the keys of pack format 1.
 _PART_KEYS = frozenset({"id", "kind", "file", "path", "registry"})  # nosemgrep: ep-word-set -- the keys of a part in pack format 1.
@@ -261,9 +265,10 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     _check_files(files, headers)
     parts = tuple(_read_part(header, files) for header in headers)
     _check_vocabulary_totals(parts)
-    links = sum(part.text.count("[[") for part in parts)
+    links = sum(max(part.text.count("[["), part.body.count("[[") + sum(text.count("[[") for text in yaml_text.strings(part.frontmatter)))
+                for part in parts)
     if links > yaml_text.MAX_LINK_OPENINGS_PER_PACK:
-        # Each link resolves through the vault's alias lookup at about 3 ms, in preview and again at install.
+        # Both preview and install resolve each link through the vault's alias index.
         raise PackError("PACK_TOO_LARGE", f"the pack has {links} links; the limit is {yaml_text.MAX_LINK_OPENINGS_PER_PACK}.", "Link fewer pages in the pack.", key="parts")
     skills = sum(1 for part in parts if part.kind == KIND_SKILL)
     if skills > MAX_SKILL_PARTS:
@@ -444,14 +449,13 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
     elif block is not None and len(block.encode("utf-8")) > MAX_SKILL_FRONTMATTER_BYTES:
         raise PackError("PACK_PART_INVALID", f"skill part {header.id!r} has more than {MAX_SKILL_FRONTMATTER_BYTES // 1024} KiB of frontmatter.",
                         "Keep the skill's frontmatter to its name, description and a few fields; put the instructions in the body.", part=header.id)
+    elif frontmatter.get(STATUS_KEY) is not None and not isinstance(frontmatter[STATUS_KEY], str):
+        raise PackError("PACK_PART_INVALID", f"skill part {header.id!r} has a status that is not text.",
+                        "Give the skill a status as text or leave it out.", part=header.id)
     elif vault_skills.recognise(Path(header.file).name, frontmatter) is None:
         raise PackError("PACK_PART_INVALID", f"skill part {header.id!r} lacks a text name or a text description in its frontmatter.",
                         "Give the skill a name and a description; without both no turn offers it.", part=header.id)
     return Part(header.id, header.kind, header.file, text, path=header.path, frontmatter=frontmatter, body=body)
-
-
-#: A vocabulary registry holds at most this many vault entries (the registries' own cap, 512); a longer part is refused before any key is proposed.
-MAX_VOCABULARY_ENTRIES = 512
 
 
 def _check_manifest(header: _Header, frontmatter: Mapping[str, Any]) -> None:
@@ -482,9 +486,14 @@ def _check_vocabulary_totals(parts: tuple[Part, ...]) -> None:
         keys[part.registry] = keys.get(part.registry, 0) + len(part.entries)
         size[part.registry] = size.get(part.registry, 0) + len(part.text.encode("utf-8"))
     for registry in keys:
-        if keys[registry] > MAX_VOCABULARY_ENTRIES or size[registry] > MAX_VOCABULARY_TEXT_BYTES:
+        try:
+            cap = vocabulary.registry_spec(registry).cap
+        except registry_module.RegistryError as error:
+            raise PackError("PACK_VOCABULARY_INVALID", f"The registry {registry!r} does not exist.",
+                            "Name one of the vault's registries, such as relations.") from error
+        if keys[registry] > cap or size[registry] > MAX_VOCABULARY_TEXT_BYTES:
             raise PackError("PACK_VOCABULARY_INVALID", f"the vocabulary parts for the {registry} registry hold more than one registry holds "
-                            f"({MAX_VOCABULARY_ENTRIES} keys or {MAX_VOCABULARY_TEXT_BYTES // 1024} KiB).",
+                            f"({cap} keys or {MAX_VOCABULARY_TEXT_BYTES // 1024} KiB).",
                             f"Add fewer keys to the {registry} registry.", registry=registry)
 
 
@@ -498,9 +507,6 @@ def _vocabulary_entries(header: _Header, text: str) -> Mapping[str, Any]:
     if not isinstance(entries, dict) or not entries or not all(isinstance(key, str) and isinstance(value, dict) for key, value in entries.items()):
         raise PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {header.id!r} has no upsert entries.",
                         "Write upsert: as a mapping of key to entry.", part=header.id)
-    if len(entries) > MAX_VOCABULARY_ENTRIES:
-        raise PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {header.id!r} holds more than {MAX_VOCABULARY_ENTRIES} keys, which no registry holds.",
-                        f"Split the vocabulary into parts of at most {MAX_VOCABULARY_ENTRIES} keys, or add fewer.", part=header.id)
     return entries
 
 
@@ -551,7 +557,7 @@ def _named(part: Part, where: str, target: str, by_id: Mapping[str, Part], kind:
 def _prose_symbols(part: Part, by_id: Mapping[str, Part], paths: Mapping[str, Part]) -> tuple[str, ...]:
     """The parts a part's links name. A literal link to a part's own path is refused: it breaks when the part moves."""
     named: list[str] = []
-    for page, _span in symbols.prose_targets(part.text):
+    for page in symbols.document_targets(part.frontmatter, part.body):
         if symbols.is_symbol(page):
             target = by_id.get(symbols.part_id_of(page))
             if target is None or target.kind == KIND_VOCABULARY:
@@ -560,7 +566,7 @@ def _prose_symbols(part: Part, by_id: Mapping[str, Part], paths: Mapping[str, Pa
             named.append(target.id)
             continue
         below = symbols.below_managed_root(page)
-        for candidate in (below, below.removesuffix("/_collection"), below.removesuffix(f"/{SKILL_FILE_NAME.removesuffix('.md')}")):
+        for candidate in (below, below.removesuffix(f"/{collections.MANIFEST_FILENAME.removesuffix('.md')}"), below.removesuffix(f"/{SKILL_FILE_NAME.removesuffix('.md')}")):
             target = paths.get(candidate.casefold())
             if target is not None:
                 raise PackError("PACK_SYMBOL_INVALID", f"part {part.id!r} links {page!r}, which is the path of part {target.id!r}.",

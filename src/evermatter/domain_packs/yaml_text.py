@@ -10,7 +10,7 @@ import datetime
 import math
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 import yaml
@@ -164,17 +164,22 @@ def require_decoded_shape(value: object, *, where: str, code: str, **detail: Any
 
     The writers render the decoded strings, and the link scan and code-span mask read what they render.
     """
-    openings = 0
-    stack = [value]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, str):
-            openings += _shape(node, where=where, code=code, **detail)
-        elif isinstance(node, dict):
-            stack.extend((*node.keys(), *node.values()))  # a key is rendered and re-read like a value
-        elif isinstance(node, (list, tuple)):
-            stack.extend(node)
+    openings = sum(_shape(text, where=where, code=code, **detail) for text in strings(value, keys=True))
     _require_few_links(openings, where=where, code=code, **detail)
+
+
+def strings(value: object, *, keys: bool = False) -> Iterator[str]:
+    """Visit decoded scalars. Shape checks cover keys too, but only values carry prose."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        if keys:
+            yield from (key for key in value if isinstance(key, str))
+        for child in value.values():
+            yield from strings(child, keys=keys)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from strings(child, keys=keys)
 
 
 def require_shallow(text: str, *, where: str, code: str, **detail: Any) -> None:

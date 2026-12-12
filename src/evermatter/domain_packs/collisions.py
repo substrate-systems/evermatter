@@ -45,8 +45,8 @@ class Inventory:
             return {"manifest_path": page}
         return {"collection_id": manifest.collection_id, "manifest_path": manifest.path, "title": manifest.title}
 
-    def resolve(self, reference: str, *, recorded_page: str | None = None, export_limit: int | None = None):
-        read_manifest = partial(record_memory.collection_manifest, self.root, export_limit=export_limit)
+    def resolve(self, reference: str, *, recorded_page: str | None = None):
+        read_manifest = partial(record_memory.collection_manifest, self.root)
         identity = memory_refs.parse_memory_ref(reference) or memory_refs.normalize_id(reference)
         if identity:
             if self.proof.selected(self.root, identity) is not None:

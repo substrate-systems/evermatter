@@ -159,6 +159,27 @@ def test_a_vault_that_changed_after_preview_refuses_the_old_plan_id(service, tmp
     assert pack_record.read(service.root, "reading-list").entry is None
 
 
+def test_two_additions_that_only_fit_the_registry_separately_fail_at_preview(service, tmp_path):  # noqa: F811
+    from evermatter import relation_registry
+
+    path = "vocabulary/relations.yaml"
+    initial = {"pack.yaml": RELATIONS_ONLY, path: files_of("v1")[path]}
+    confirmed_install(service, write_folder(tmp_path, initial, "initial"))
+    manifest = RELATIONS_ONLY.replace(b"id: relations-only", b"id: additions")
+    manifest += b"  - {id: extra, kind: vocabulary, registry: relations, file: vocabulary/extra.yaml}\n"
+    half = relation_registry.SPEC.cap // 2
+
+    def additions(start, end):
+        return ("upsert:\n" + "".join(f"  vault.entry{i}: {{parent: supports, description: One entry {i}}}\n"
+                                        for i in range(start, end))).encode()
+
+    files = {"pack.yaml": manifest, path: additions(0, half), "vocabulary/extra.yaml": additions(half, relation_registry.SPEC.cap)}
+    with pytest.raises(PackError) as refused:
+        preview(service, write_folder(tmp_path, files, "additions"))
+    assert refused.value.code == "PACK_VOCABULARY_INVALID"
+    assert str(relation_registry.SPEC.cap) in str(refused.value)
+
+
 def test_installing_the_installed_version_again_changes_nothing(service, tmp_path):  # noqa: F811
     source = write_folder(tmp_path, files_of("v1"))
     confirmed_install(service, source)

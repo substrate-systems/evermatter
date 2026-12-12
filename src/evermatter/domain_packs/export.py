@@ -7,7 +7,7 @@ else: no row, no other page. It writes only when no finding is refused and the c
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -16,6 +16,7 @@ from typing import Any
 from .. import (
     memory_refs,
     page_names,
+    record_memory,
     relation_registry,
     reserved_paths,
     structured_collections,
@@ -165,19 +166,23 @@ def _check_vocabulary_selection(selected: Mapping[str, Sequence[str]]) -> None:
 
 def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
     found = []
-    inventory = collisions.Inventory(root)
-    for position, (reference, part_id) in enumerate(selected, start=1):
-        try:
-            manifest, text = inventory.resolve(reference, export_limit=pack_format.MAX_PART_BYTES)
-        except (structured_collections.CollectionError, OpError) as error:
-            # Echoing the selector lets terminal redaction reopen the refused manifest.
-            if error.code == structured_collections.MANIFEST_READ_REFUSED:
-                raise PackError(
-                    "PACK_EXPORT_SELECTION_INVALID", f"The manifest for collection {position} exceeds the pack's file limit.",
-                    f"Shorten the manifest to {pack_format.MAX_PART_BYTES} bytes or less, or omit it.",
-                ) from error
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"The manifest for collection {position} could not be read for export.",
-                            "Use the exact vault path of a readable manifest within the pack's file limit.") from error
+    if not selected:
+        return found
+    try:
+        manifests = record_memory.collection_manifests_for_export(
+            root, [ref for ref, _ in selected], proof=collisions.Inventory(root).proof, limit=pack_format.MAX_PART_BYTES,
+        )
+    except (structured_collections.CollectionError, OpError) as error:
+        # Echoing the selector lets terminal redaction reopen the refused manifest.
+        subject = "The manifest for collection 1" if len(selected) == 1 else "A selected collection manifest"
+        if error.code == structured_collections.MANIFEST_READ_REFUSED:
+            raise PackError(
+                "PACK_EXPORT_SELECTION_INVALID", f"{subject} exceeds the pack's file limit.",
+                f"Shorten the manifest to {pack_format.MAX_PART_BYTES} bytes or less, or omit it.",
+            ) from error
+        raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{subject} could not be read for export.",
+                        "Use the exact vault path of a readable manifest within the pack's file limit.") from error
+    for (_, part_id), (manifest, text) in zip(selected, manifests, strict=True):
         front, body, _block = yaml_text.frontmatter(text, strict=False)
         found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, dict(front), body, manifest.path, manifest.collection_id, schema=manifest.schema))
     return found
@@ -289,7 +294,7 @@ def _exact_page(root: Path, reference: str, *, selected_paths: Mapping[str, _Par
 
 def _linked_reference_ids(parts: list[_Part]) -> Iterator[str]:
     for part in parts:
-        for page, _span in symbols.prose_targets(part.body):
+        for page in symbols.document_targets(part.front, part.body):
             if identity := memory_refs.parse_memory_ref(page):
                 yield identity
         if part.kind == pack_format.KIND_COLLECTION and isinstance(method := symbols.method_value(part.front), str):
@@ -338,12 +343,23 @@ def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
             front, unresolved = symbols.symbolise_manifest(front, identity_of, method_of)
             findings += [_outside_manifest(part, where, value) for where, value in unresolved]
         else:
-            front.pop("status", None)
+            front.pop(pack_format.STATUS_KEY, None)
+
+        front = _symbolise_fields(part, front, part_of, findings)
         body, links = symbols.symbolise_prose(part.body, part_of)
         findings += [_outside_link(part, line, page) for line, page in links]
         part.front, part.body = front, body
         part.text = symbols.render_document(front, body, {})
     return findings
+
+
+def _symbolise_fields(part: _Part, front: dict[str, Any], part_of: Callable[[str], str | None], findings: list[Finding]) -> dict[str, Any]:
+    def field_links(value: str) -> str:
+        result, outside = symbols.symbolise_prose(value, part_of)
+        findings.extend(_outside_link(part, None, page) for _line, page in outside)
+        return result
+
+    return symbols.map_prose(front, field_links)
 
 
 def _outside_manifest(part: _Part, where: str, value: str) -> Finding:
@@ -354,8 +370,8 @@ def _outside_manifest(part: _Part, where: str, value: str) -> Finding:
                    "Add the referenced collection to the export, or remove the reference from the field.")
 
 
-def _outside_link(part: _Part, line: int, page: str) -> Finding:
-    return Finding(REFUSED, "link_outside", part.id, f"body line {line}", page,
+def _outside_link(part: _Part, line: int | None, page: str) -> Finding:
+    return Finding(REFUSED, "link_outside", part.id, f"body line {line}" if line else "frontmatter", page,
                    "Use an exact vault path to a selected part, include that part in the export, or remove the link.")
 
 

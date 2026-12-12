@@ -100,6 +100,8 @@ async function mockApi(page, calls, controls = {}) {
         };
         data.shown = data.groups.flatMap((group) => group.items).length;
         data.pages_shown = data.groups.length;
+      } else if (controls.worklist) {
+        data = controls.worklist(body);
       } else {
         data = body.mode === "activation"
           ? {items: activationItems, shown: 1, total: 1, truncated: 0, coverage: {eligible_pages: 8, typed_relation_pages: 3}}
@@ -180,6 +182,33 @@ test("authenticated Inbox inspection, triage, evolution, and history navigation"
   await expect(page.getByRole("dialog")).toContainText("First measured conclusion");
   await page.getByRole("button", {name: "Confirm dismiss"}).click();
   await expect.poll(() => calls.some((call) => call.name === "triage_memory" && call.body.action === "dismiss")).toBeTruthy();
+});
+
+test("Inbox reaches later held parts through an empty page in the same review state", async ({page}) => {
+  const calls = [];
+  const category = "pack_part_held";
+  const partial = {total: null, truncated: null, note: "Use list_review_items for the paged worklist."};
+  await connect(page, calls, {worklist: (body) => {
+    if (!body.categories) return {...partial, items: inboxItems, meta: {pack_worklist: category}};
+    if (!body.continuation) {
+      return {...partial, items: [], meta: {coverage: {[category]: "unknown"}, continuation: "later"}};
+    }
+    return {...partial, items: [{...inboxItems[0], categories: [category], title: "Later held part"}]};
+  }});
+  await page.getByLabel("State", {exact: true}).selectOption("dismissed");
+  await expect(page.locator("#worklist-status")).toContainText("2 shown · total unknown");
+  await page.getByRole("button", {name: "Show held parts"}).click();
+  await expect(page.locator("#worklist-status")).toContainText("0 shown · total unknown");
+  await expect(page.locator("#worklist-status")).toContainText("Unreadable pack");
+  await expect(page.getByText("list_review_items", {exact: false})).toHaveCount(0);
+  await page.getByRole("button", {name: "Next pack page"}).click();
+  await expect(page.getByText("Later held part")).toBeVisible();
+  await expect(page.getByRole("button", {name: "Next pack page"})).toHaveCount(0);
+  expect(calls.slice(-2).map(({body}) => [body.state, body.categories, body.continuation])).toEqual([
+    ["dismissed", [category], undefined], ["dismissed", [category], "later"],
+  ]);
+  await page.getByRole("button", {name: "Back to inbox"}).click();
+  await expect(page.getByText("First measured conclusion")).toBeVisible();
 });
 
 test("activation stays separate and governed relation requires confirmation", async ({page}) => {

@@ -206,6 +206,22 @@ def test_a_collection_change_that_existing_rows_refuse_is_held_and_the_collectio
     assert "long-sittings" in collection_text(service, "Reading sessions")
 
 
+def test_a_new_reference_to_a_retained_compound_key_fails_before_upgrade(service, tmp_path):  # noqa: F811
+    from test_domain_packs_switch import NOTES_PACK
+
+    initial = edited(NOTES_PACK, "collections/notes.md", "natural_key: [note_key]", "natural_key: [note_key, mood]")
+    initial = edited(initial, "collections/notes.md", "mood: {type: string}", "mood: {type: string, required: true}")
+    confirmed_install(service, write_folder(tmp_path, initial, "initial"))
+    changed = edited(initial, "pack.yaml", "version: 1.0.0", "version: 1.1.0")
+    changed["pack.yaml"] += b"  - {id: replies, kind: collection, file: replies.md, path: Records/Replies}\n"
+    changed["replies.md"] = NOTES_PACK["collections/notes.md"].replace(b"Pack notes", b"Replies").replace(
+        b"mood: {type: string}", b"note: {type: string, references: {collection: '@notes'}}")
+    with pytest.raises(PackError) as refused:
+        preview_upgrade(service, write_folder(tmp_path, changed, "next"))
+    assert refused.value.code == "UNSUPPORTED_REFERENCE_TARGET"
+    assert pack_record.read(service.root, "note-pack").entry.state == "installed"
+
+
 def test_a_changed_natural_key_is_held_and_says_that_the_version_needs_a_new_collection(service, tmp_path):  # noqa: F811
     confirmed_install(service, write_folder(tmp_path, files_of("v1"), "v1"))
     new_key = edited(files_of("v2"), "collections/books.md", "natural_key: [book_key]", "natural_key: [title]")

@@ -348,10 +348,14 @@ class EvermatterBackend:
             },
         )
 
-    def attention(self, *, limit: int = 25, state: str = "open") -> dict:
-        result = self._call(
-            "review_memory", {"mode": "attention", "limit": limit, "state": state}
-        )
+    def attention(self, *, limit: int = 25, state: str = "open", categories: list[str] | None = None,
+                  continuation: str | None = None) -> dict:
+        request: dict[str, Any] = {"mode": "attention", "limit": limit, "state": state}
+        if categories:
+            request["categories"] = categories
+        if continuation:
+            request["continuation"] = continuation
+        result = self._call("review_memory", request)
         return result if isinstance(result, dict) else {"items": []}
 
     def item_context(self, ref: str) -> dict:
@@ -571,7 +575,7 @@ class EvermatterBackend:
             raise BackendError(error.code, str(error)) from error
         return {"name": name, "samples": kept["samples"]}
 
-    def packs_state(self) -> dict:
+    def packs_state(self, cursor: str | None = None) -> dict:
         from .. import knowledge_packs
         from ..domain_packs import pack_list
 
@@ -580,13 +584,15 @@ class EvermatterBackend:
         if root is None:
             return {"catalog": catalog, "selected": [], "manifest_present": False, "domain_packs": []}
         state = knowledge_packs.selected_pack_state(root)
-        domain, domain_warnings = pack_list.domain_packs(root)
+        domain, domain_warnings, more = pack_list.domain_packs(root, cursor)
         return {
             "catalog": catalog,
             "selected": list(state.get("selected_pack_ids") or []),
             "manifest_present": bool(state.get("manifest_present")),
             "source": state.get("source"),
-            "warnings": [*(state.get("warnings") or []), *domain_warnings],
+            "warnings": list(state.get("warnings") or []),
+            "domain_warnings": domain_warnings,
+            "next_cursor": more,
             # Shown beside the catalogue and never selectable: the owner changes a domain pack through a pack operation.
             "domain_packs": domain,
         }

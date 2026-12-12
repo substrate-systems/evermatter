@@ -221,7 +221,7 @@ Every pack operation is owner-only, because an installed skill changes what ever
 
 | Operation | Door | What it does |
 | --- | --- | --- |
-| `pack.list` | `inspect_memory` | Lists installed domain packs. Pass `next_cursor` as `cursor` for the next page. |
+| `pack.list` | `inspect_memory` | Lists installed domain packs. Pass `next_cursor` in `arguments={"cursor": next_cursor}` for the next page. |
 | `pack.preview` | `inspect_memory` | Shows what install or upgrade would do, with the `plan_id` that confirms it. Writes nothing. |
 | `pack.install` | `manage_memory` | Applies the previewed plan, or resumes an unfinished install. |
 | `pack.upgrade` | `manage_memory` | Applies a higher version of an installed pack. |

@@ -21,6 +21,7 @@ const workspaceError = byId("workspace-error");
 const dialog = byId("action-dialog");
 let route = readRoute();
 let report = null;
+let packPage = null;
 let context = null;
 let queue = null;
 let dialogAction = null;
@@ -126,6 +127,7 @@ function showAuth(error = null) {
 
 async function authenticate(key = "") {
   byId("auth-error").hidden = true;
+  packPage = null;
   try {
     // A cheap review_memory call is the shared auth probe for both views.
     const data = await command("review_memory", {mode: route.mode, state: route.state, limit: 50}, {key});
@@ -150,16 +152,21 @@ async function authenticate(key = "") {
   }
 }
 
-async function loadWorklist({focusRef = ""} = {}) {
+async function loadWorklist({focusRef = "", packs = null} = {}) {
+  byId("pack-pages").hidden = true;
+  packPage = packs;
   if (route.mode === "relation-queue") return loadRelationQueue();
   byId("relation-queue-panel").hidden = true;
   status.textContent = route.mode === "activation" ? "Measuring corpus activation…" : "Loading Inbox…";
   try {
-    report = await command("review_memory", {mode: route.mode, state: route.state, limit: 50});
+    const data = await command("review_memory", {mode: route.mode, state: route.state, limit: 50, ...packs});
+    if (packPage !== packs) return;
+    report = data;
     renderWorklist();
     if (route.ref) await restoreSelection();
     if (focusRef) focusItem(focusRef);
   } catch (error) {
+    if (packPage !== packs) return;
     if (error instanceof ApiError && (error.status === 401 || error.code === "REST_DISABLED")) {
       showAuth(error);
       return;
@@ -168,6 +175,25 @@ async function loadWorklist({focusRef = ""} = {}) {
     replaceChildren(reviewList);
     status.textContent = `Worklist unavailable: ${errorMessage(error)}`;
   }
+}
+
+function showPackPage(packs) {
+  route = routePatch(route, {ref: "", category: ""});
+  writeRoute(route, {replace: true});
+  replaceChildren(reviewList);
+  byId("workspace-content").hidden = true;
+  byId("workspace-empty").hidden = false;
+  return loadWorklist({packs});
+}
+
+function worklistStatus() {
+  const counts = reportStatus(report, visibleItems(report, route.category).length);
+  const category = report?.meta?.pack_worklist || packPage?.categories[0];
+  if (!category) return report?.note ? `${counts} · ${report.note}` : counts;
+  if (report.meta?.coverage?.[category] === "unknown") {
+    return `${counts} · Unreadable pack records. Restore from backup and refresh.`;
+  }
+  return counts;
 }
 
 function renderWorklist() {
@@ -182,8 +208,12 @@ function renderWorklist() {
   renderCategoryOptions();
   renderCoverage();
   const items = visibleItems(report, route.category);
-  status.textContent = reportStatus(report, items.length);
-  if (report?.note) status.textContent += ` · ${report.note}`;
+  status.textContent = worklistStatus();
+  const start = report?.meta?.pack_worklist;
+  byId("pack-pages").hidden = !packPage && !start;
+  byId("pack-back").hidden = !packPage;
+  byId("pack-next").hidden = !start && !report?.meta?.continuation;
+  byId("pack-next").textContent = start ? "Show held parts" : "Next pack page";
   replaceChildren(reviewList, items.map(renderReviewItem));
   if (!items.length) {
     const emptyText = report?.total == null ? "No items shown." :
@@ -195,6 +225,11 @@ function renderWorklist() {
 
 function renderCategoryOptions() {
   const select = byId("category-filter");
+  select.disabled = Boolean(packPage);
+  if (packPage) {
+    replaceChildren(select, [new Option("Held pack parts", "")]);
+    return;
+  }
   const options = [new Option("All categories", "")];
   for (const category of categoriesFor(report)) options.push(new Option(label(category), category));
   replaceChildren(select, options);
@@ -255,7 +290,7 @@ async function selectItem(item, {push = true} = {}) {
   try {
     context = await command("review_item_context", {ref: item.ref, expected_fingerprint: item.fingerprint});
     renderContext(context);
-    status.textContent = reportStatus(report, visibleItems(report, route.category).length);
+    status.textContent = worklistStatus();
   } catch (error) {
     if (error instanceof ApiError && error.code === "REVIEW_ITEM_CHANGED") {
       route = routePatch(route, {ref: ""});
@@ -276,7 +311,7 @@ async function restoreSelection() {
     writeRoute(route, {replace: true});
     byId("workspace-content").hidden = true;
     byId("workspace-empty").hidden = false;
-    status.textContent = `${reportStatus(report, visibleItems(report, route.category).length)} · Prior selection is no longer in this view.`;
+    status.textContent = `${worklistStatus()} · Prior selection is no longer in this view.`;
     return;
   }
   await selectItem(item, {push: false});
@@ -582,7 +617,7 @@ async function submitTriage() {
     writeRoute(route, {replace: true});
     byId("workspace-content").hidden = true;
     byId("workspace-empty").hidden = false;
-    await loadWorklist({focusRef: restoreRef});
+    await loadWorklist({focusRef: restoreRef, packs: packPage});
   } catch (error) {
     if (error instanceof ApiError && error.code === "REVIEW_ITEM_CHANGED") {
       showError(byId("dialog-error"), new ApiError("The review signal changed. Nothing was written; refresh and inspect the current context."));
@@ -975,7 +1010,12 @@ function wireEvents() {
     authenticate(byId("api-key").value);
   });
   byId("access-connect").addEventListener("click", () => authenticate(""));
-  byId("refresh").addEventListener("click", () => loadWorklist({focusRef: route.ref}));
+  byId("refresh").addEventListener("click", () => loadWorklist({focusRef: route.ref, packs: packPage}));
+  byId("pack-back").addEventListener("click", () => showPackPage(null));
+  byId("pack-next").addEventListener("click", () => {
+    const {pack_worklist, continuation} = report.meta;
+    return showPackPage(pack_worklist ? {categories: [pack_worklist]} : {...packPage, continuation});
+  });
   for (const tab of document.querySelectorAll("[data-mode]")) {
     tab.addEventListener("click", async () => {
       route = routePatch(route, {mode: tab.dataset.mode, category: "", ref: ""});

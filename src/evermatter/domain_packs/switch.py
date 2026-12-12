@@ -10,11 +10,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .. import lifecycle_statuses, memory_refs, record_memory, skill_block, vault, vault_skills
+from .. import lifecycle_statuses, memory_refs, skill_block, vault, vault_skills
 from ..cli_ops import OpError
 from ..set_frontmatter_field import SetFrontmatterError, set_frontmatter_field
 from ..structured_collections import CollectionError
-from . import build, canonical, mapped, yaml_text
+from . import build, canonical, collisions, mapped, yaml_text
 from . import record as record_mod
 from .errors import PackError, checkpoint
 from .format import KIND_COLLECTION, KIND_SKILL, Pack
@@ -38,7 +38,9 @@ def kept_pack(root: Path, entry: record_mod.PackRecord) -> Pack:
 def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[str]:
     """Created collections keep their revision holds. Recheck mapped ones against the current manifest."""
     held: list[str] = []
-    identities, methods, _ = build.symbols_from_record(root, pack, entry)
+    inventory = collisions.Inventory(root)
+    pages = entry.part_pages()
+    identities, methods, links = build.symbols_from_record(root, pack, entry)
     for part_record in entry.parts.values():
         if part_record.kind != KIND_COLLECTION or part_record.target is None or not part_record.in_pack:
             continue
@@ -48,13 +50,13 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
             continue
         part = pack.part(part_record.id)
         try:
-            _manifest, text = record_memory.collection_manifest(Path(root), part_record.target)
+            _manifest, text = inventory.resolve(part_record.target, recorded_page=pages.get(part_record.id))
         except (CollectionError, OpError):
             part_record.held = {"reason": BLOCKING, "differences": [], "blocking": [],
                                 "note": "the mapped collection no longer exists", "proposed": {}}
             held.append(part_record.id)
             continue
-        front = build.resolved_front(part, identities, methods)
+        front = build.resolved_front(part, identities, methods, links)
         hold, _ = mapped.assessment(front, yaml_text.frontmatter(text, strict=False)[0], part_record.accepted_differences)
         if hold or (part_record.held or {}).get("reason") == BLOCKING:
             part_record.held = hold
@@ -79,6 +81,8 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
     placeholder = off_status()
     written: list[dict[str, Any]] = []
     left_alone: list[dict[str, Any]] = []
+    pending = []
+    restoring: dict[str, list[str]] = {}
     for part_record in entry.parts.values():
         # A skill that a later version dropped is the user's own now, so no pack operation writes its status.
         if part_record.kind != KIND_SKILL or part_record.target is None or not part_record.in_pack:
@@ -101,42 +105,64 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
         wanted = part_record.declared_status if on else placeholder
         current = _page_status(text)
         interrupted = part_record.switch_before_hash is not None and part_record.switch_before_hash == guard.expected_content_hash
-        part_record.switch_before_hash = None
         if current == wanted and (current == part_record.written_status or interrupted):
+            part_record.switch_before_hash = None
             continue
         if current == part_record.written_status or interrupted:
-            checkpoint()
-            # No status to restore: remove the key the placeholder added, unless the pack's own file carries an empty one.
-            drop = wanted is None and pack is not None and canonical.STATUS_KEY not in pack.part(part_record.id).frontmatter
-            # A retry may decide the opposite status. Record who wrote this status in the same governed batch.
-            part_record.written_status = wanted
-            part_record.switch_before_hash = guard.expected_content_hash
-            try:
-                set_frontmatter_field(root, path=path, field=canonical.STATUS_KEY, value=wanted, why=why, drop=drop,
-                                      expected_hash=guard.expected_content_hash,
-                                      _auxiliary_writes=(record_mod.planned_write(root, record),))
-            except SetFrontmatterError as error:
-                raise PackError(error.code, error.reason, f"Check {path}, then repeat the pack operation.") from error
-            record_mod.rebind_written(root, record)
-            part_record.switch_before_hash = None
-            written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
+            pending.append((part_record, path, guard, wanted))
+            if on:
+                front = yaml_text.frontmatter(text, strict=False)[0]
+                front[canonical.STATUS_KEY] = wanted
+                skill, off = skill_block.identify(root, path, front)
+                if skill and not off:
+                    restoring.setdefault(skill.name, []).append(path)
         else:
+            part_record.switch_before_hash = None
             # Whether the hand-set status leaves the skill off is the lifecycle class's answer, never a comparison of status keys.
             skill, off = skill_block.identify(root, path, yaml_text.frontmatter(text, strict=False)[0])
             off = off or skill is None  # A page that is no skill serves nothing, so nothing of it is on.
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": current, "off": off,
                                "note": f"the status was set by hand and the skill stays {'off' if off else 'on'}", "cause": "set_by_hand"})
-    return {"on": on, "held": held, "written": written, "left_alone": left_alone}
+    # Check the whole set before restoring any status. A different skill can take a name while this pack is off.
+    live = collisions.live_skill_names(root, list(restoring))
+    for name, paths in restoring.items():
+        others = [path for path in live.names.get(name, ()) if path != paths[0]]
+        if len(paths) > 1 or others:
+            conflict = paths[1] if len(paths) > 1 else others[0]
+            raise PackError("PACK_SKILL_CONFLICT", f"Restoring {paths[0]} would duplicate the skill name {name!r} at {conflict}.",
+                            "Give the two skills different names, then repeat the pack operation.", path=paths[0], conflict=conflict)
+    for part_record, path, guard, wanted in pending:
+        checkpoint()
+        # No status to restore: remove the key the placeholder added, unless the pack's own file carries an empty one.
+        drop = wanted is None and pack is not None and canonical.STATUS_KEY not in pack.part(part_record.id).frontmatter
+        # A retry may decide the opposite status. Record who wrote this status in the same governed batch.
+        part_record.written_status = wanted
+        part_record.switch_before_hash = guard.expected_content_hash
+        try:
+            set_frontmatter_field(root, path=path, field=canonical.STATUS_KEY, value=wanted, why=why, drop=drop,
+                                  expected_hash=guard.expected_content_hash,
+                                  _auxiliary_writes=(record_mod.planned_write(root, record),))
+        except SetFrontmatterError as error:
+            raise PackError(error.code, error.reason, f"Check {path}, then repeat the pack operation.") from error
+        record_mod.rebind_written(root, record)
+        part_record.switch_before_hash = None
+        written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
+    return {"on": on, "held": held, "written": written, "left_alone": left_alone, "name_check_complete": live.checked}
 
 
 def exceptions(summary: dict[str, Any]) -> str:
     """Identify skills the pack could not switch or that the owner controls."""
-    return "".join(f" {item['path']}: {item['note']}." for item in summary["left_alone"])
+    warning = "" if summary["name_check_complete"] else " The catalogue could not check every skill name for duplicates."
+    return warning + "".join(f" {item['path']}: {item['note']}." for item in summary["left_alone"])
 
 
-def _read_skill(root: Path, path: str, identity: str | None) -> tuple[str, str, vault.PathGuard] | None:
+def _read_skill(root: Path, path: str, identity: str | None, limit: int | None) -> tuple[str, str, vault.PathGuard] | None:
     try:
-        text, guard = vault.read_guarded_text(root, root / path)
+        if limit is None:
+            text, guard = vault.read_guarded_text(root, root / path)
+        else:
+            raw, guard = vault.read_bounded_guarded_bytes(root, path, limit=limit)
+            text = raw.decode("utf-8")
     except (OSError, UnicodeError, vault.PathGuardError, vault.VaultPathError):
         return None
     if identity is not None and memory_refs.identity_from_markdown(text) != identity:
@@ -144,10 +170,10 @@ def _read_skill(root: Path, path: str, identity: str | None) -> tuple[str, str, 
     return path, text, guard
 
 
-def find_skill(root: Path, part: record_mod.PartRecord) -> tuple[str, str, vault.PathGuard] | None:
+def find_skill(root: Path, part: record_mod.PartRecord, *, limit: int | None = None) -> tuple[str, str, vault.PathGuard] | None:
     """Keep the original path fast, and verify any move through the published identity map."""
     path = str(part.target)
-    page = _read_skill(root, path, part.skill_identity) if vault_skills.is_skill_file(path) else None
+    page = _read_skill(root, path, part.skill_identity, limit) if vault_skills.is_skill_file(path) else None
     if page is not None:
         return page
     owners = (memory_refs.owners_without_walk(root, memory_refs.memory_ref(part.skill_identity))
@@ -155,7 +181,7 @@ def find_skill(root: Path, part: record_mod.PartRecord) -> tuple[str, str, vault
     if owners == ():
         return None
     if owners is not None and len(owners) == 1 and owners[0] != path:
-        page = _read_skill(root, owners[0], part.skill_identity)
+        page = _read_skill(root, owners[0], part.skill_identity, limit)
         if page is not None:
             return page if vault_skills.is_skill_file(owners[0]) else None
     raise PackError("PACK_SWITCH_SKILL_UNVERIFIED", f"The current page for skill {part.id!r} could not be verified.",

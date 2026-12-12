@@ -1,9 +1,13 @@
 """A mapped collection must admit the rows the pack declares."""
 
 import pytest
+from domain_pack_support import edited, write_folder
+from test_domain_packs_switch import MY_NOTES, NOTES_PACK, install, my_notes, record_of
 
+from evermatter import automatic_collection, record_memory
 from evermatter import structured_collections as collections
-from evermatter.domain_packs import mapped
+from evermatter.domain_packs import mapped, plan, upgrade
+from evermatter.domain_packs.errors import PackError
 
 
 def manifest(value, **extra):
@@ -61,3 +65,30 @@ def test_a_different_nested_type_still_requires_consent_when_the_collection_acce
     current = manifest(objects(amount={"type": "number"}))
     hold, _ = mapped.assessment(pack, current, [])
     assert hold and hold["blocking"] and not hold["proposed"]
+
+
+def test_upgrade_shows_the_current_mapping_and_refuses_a_plan_after_the_owner_fixes_it(vault, tmp_path):
+    mine = my_notes(vault)
+    install(vault, tmp_path, {"notes": {"map": MY_NOTES}})
+    files = edited(NOTES_PACK, "pack.yaml", "1.0.0", "1.1.0")
+    files = edited(files, "collections/notes.md", "mood: {type: string}", "mood: {type: integer}")
+    source = write_folder(tmp_path, files, "new")
+
+    before = plan.preview(vault, source, surface="local")
+    notes = next(part for part in before["parts"] if part["part"] == "notes")
+    assert notes["action"] == "hold"
+    assert [item["field"] for item in notes["differences"] if item["blocking"]] == ["mood"]
+
+    _, text = record_memory.collection_manifest(vault, mine)
+    revised = automatic_collection.with_added_fields(text, {"mood": {"type": "integer"}})
+    guards = record_memory.record_memory(vault, action="inspect", collection=mine)["lifecycle_guards"]
+    record_memory.record_memory(vault, action="revise", collection=mine, manifest_text=revised, why="Add mood", **guards)
+
+    after = plan.preview(vault, source, surface="local")
+    notes = next(part for part in after["parts"] if part["part"] == "notes")
+    assert notes["action"] == "hold" and notes["differences"] == []
+    assert after["plan_id"] and after["plan_id"] != before["plan_id"]
+    with pytest.raises(PackError) as refused:
+        upgrade.upgrade(vault, source, plan_id=before["plan_id"], surface="local")
+    assert refused.value.code == "PACK_PLAN_CHANGED"
+    assert record_of(vault).version == "1.0.0"

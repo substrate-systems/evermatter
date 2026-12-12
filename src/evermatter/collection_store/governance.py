@@ -783,12 +783,13 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
 
 
-def manifest_catalogue(operation, collection_ids, *, store_id, check):
+def manifest_catalogue(operation, collection_ids, *, store_id, check, text_limit=None):
     """Read the manifest subjects and exact declaration bytes in one bounded catalogue batch."""
     rows = operation.conn.execute(
-        f"SELECT c.collection_id,m.manifest_text,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
+        "SELECT c.collection_id,CASE WHEN ? IS NULL OR length(CAST(m.manifest_text AS BLOB)) <= ? "
+        f"THEN m.manifest_text END,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
         "WHERE c.collection_id IN (SELECT value FROM json_each(?)) ORDER BY c.collection_id",
-        (_json(collection_ids),),
+        (text_limit, text_limit, _json(collection_ids)),
     )
     remaining = set(collection_ids)
     logical_vault_id = operation.logical_vault_id

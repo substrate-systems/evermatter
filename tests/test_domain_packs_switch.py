@@ -152,6 +152,54 @@ def skill_without_status(status_line: bytes) -> dict:
     return {**NOTES_PACK, "skills/keeper/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"].replace(b"status: active\n", status_line)}
 
 
+def test_preview_rejects_a_skill_inside_a_planned_collection_source(vault, tmp_path):
+    files = {**NOTES_PACK, "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"Skills/note-keeper", b"Records/Notes/Items/keeper")}
+    with pytest.raises(PackError) as refused:
+        pack_plan.preview(vault, write_folder(tmp_path, files), surface="local")
+    assert refused.value.code == "CREATE_ONLY_CONFLICT"
+    assert not (vault / PACK_NOTES).exists()
+
+
+@pytest.mark.parametrize("fields", [b"status: [retired]\n", b"example: [1]\n"])
+def test_preview_refuses_skill_fields_that_would_change_type_on_install(vault, tmp_path, fields):
+    files = skill_without_status(fields)
+    with pytest.raises(PackError) as refused:
+        pack_plan.preview(vault, write_folder(tmp_path, files), surface="local")
+    assert refused.value.code == "PACK_PART_INVALID"
+
+
+def test_skill_description_and_body_resolve_the_same_link_and_keep_field_types_on_upgrade(vault, tmp_path):
+    files = skill_without_status(b"example: 1\nstatus: active\n")
+    skill = "skills/keeper/SKILL.md"
+    files[skill] = files[skill].replace(b"Use when the user wants a small note kept.", br'"Keep a note in \x5b\x5b@notes]]."')
+    install(vault, tmp_path, files=files)
+    description = vault_front(vault)["description"]
+    assert "@notes" not in description and "Records/Notes" in description
+    files[skill] = files[skill].replace(b"example: 1", b"example: true")
+    files["pack.yaml"] = files["pack.yaml"].replace(b"1.0.0", b"1.1.0")
+    source = write_folder(tmp_path, files, "upgrade")
+    shown = pack_plan.preview(vault, source, surface="local")
+    result = pack_upgrade.upgrade(vault, source, plan_id=shown["plan_id"], surface="local")
+    assert not result["held"]
+    assert vault_front(vault)["example"] is True
+
+
+def test_enable_leaves_a_skill_off_when_another_live_skill_took_its_name(vault, tmp_path):
+    from test_context_catalogue import _built
+
+    install(vault, tmp_path)
+    pack_disable.disable(vault, "note-pack")
+    other = "Knowledge Base/Skills/independent/SKILL.md"
+    (vault / other).parent.mkdir()
+    (vault / other).write_text("---\nname: note-keeper\ndescription: Another note taker.\n---\n\nSave the note.\n")
+    _built(vault).close()
+
+    with pytest.raises(PackError) as refused:
+        pack_disable.enable(vault, "note-pack")
+    assert refused.value.details["conflict"] == other
+    assert status_of(vault) == switch.off_status() and record_of(vault).state == "disabled"
+
+
 def test_enable_leaves_no_status_key_on_a_skill_whose_pack_file_declares_none(vault, tmp_path):
     install(vault, tmp_path, files=skill_without_status(b""))
     pack_disable.disable(vault, "note-pack")
@@ -362,7 +410,7 @@ def test_a_governed_move_keeps_rewritten_skill_links_equivalent_to_the_base(vaul
 
 
 @library_scope()
-def test_held_diff_keeps_the_installed_link_to_a_removed_part(vault, tmp_path):
+def test_held_diff_follows_a_moved_skill_and_keeps_the_link_to_a_removed_part(vault, tmp_path, monkeypatch):
     install(vault, tmp_path)
     page = vault / SKILL_PAGE
     installed = page.read_text()
@@ -377,10 +425,20 @@ def test_held_diff_keeps_the_installed_link_to_a_removed_part(vault, tmp_path):
     result = pack_upgrade.upgrade(vault, source, plan_id=shown["plan_id"], surface="local")
     assert result["held"] == ["keeper"]
 
-    detail = commands.op_review_item_context(vault, "evermatter://review/pack/note-pack/keeper")
+    moved = page.parent.with_name("moved") / page.name
+    moved.parent.mkdir()
+    page.rename(moved)
+    page.write_text("---\nname: replacement\ndescription: An unrelated skill.\n---\n")
+    ref = "evermatter://review/pack/note-pack/keeper"
+    monkeypatch.setattr(memory_refs, "owners_without_walk", lambda *_: None)
+    unavailable = commands.op_review_item_context(vault, ref)
+    assert unavailable["item"]["reasons"][0]["meta"]["diff"]["base_to_yours"]["unreadable"]
+    monkeypatch.setattr(memory_refs, "owners_without_walk", lambda *_: (moved.relative_to(vault).as_posix(),))
+    detail = commands.op_review_item_context(vault, ref)
 
     diff = detail["item"]["reasons"][0]["meta"]["diff"]
     assert f"-{linked_line}" in diff["base_to_pack"]["lines"]
+    assert any("Keep this note" in line for line in diff["base_to_yours"]["lines"])
 
 
 def test_upgrade_refuses_a_collection_that_reuses_a_skill_id(vault, tmp_path):

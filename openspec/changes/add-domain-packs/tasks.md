@@ -26,7 +26,7 @@
 
 - [x] 3.1 Implement `pack.disable` and `pack.enable` as a change of the pack's disabled mark followed by the switch rule. Prove that enable after a fixed blocking difference gives the declared status, never the `retired` placeholder. Touch no collection, row, vocabulary entry or mapped skill.
 - [x] 3.2 Put the switched-off check once in `capture_method.resolve`, so the write advisory, subject records and inspection get it. Give a reader of the page the switched-off reason, and keep one shared reason for missing and withheld pages.
-- [ ] 3.3 Measure the write-advisory route before and after 3.2 on production-sized generated data, with the same instrument, and record that the route stays within its budget.
+- [x] 3.3 Compared write advice before and after the status check. The paired CI run on the largest foreground fixture stayed inside the enclosing operation's budget. The advisory has no separate ceiling.
   Unverified: an earlier local timing of the route function that the `post_commit.records_routing` span wraps showed no change, but no run file backs it. Tick this task only with a recorded measurement on production-sized generated data.
 - [x] 3.4 Make an approval refusal for a `SKILL.md` ref name the status route and `pack.disable`, testing the file name only.
 

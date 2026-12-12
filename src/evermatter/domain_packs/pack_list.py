@@ -26,16 +26,15 @@ _BOOTSTRAP_DOMAIN_BYTES = 1024
 
 
 def domain_state_label(entry: dict[str, Any]) -> str:
-    return "switch pending" if entry.get("switch_pending") else str(entry["state"])
+    state = "switch pending" if entry.get("switch_pending") else str(entry["state"])
+    return f"{state}, incomplete {entry['incomplete']}" if entry.get("incomplete") else state
 
 
-def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
-    """Setup and the TUI display one bounded page and direct the owner to the full list."""
+def domain_packs(root: Path | str, cursor: str | None = None) -> tuple[list[dict[str, Any]], list[str], str | None]:
+    """Setup and the TUI read one page at a time. A cursor and an unreadable record can occur together."""
     entries, warnings = [], []
     try:
-        keys, more = record_mod.page_keys(Path(root))
-        if more:
-            warnings.append("Showing only the first page. Use pack.list for all installed domain packs.")
+        keys, more = record_mod.page_keys(Path(root), cursor or "")
         for key in keys:
             try:
                 raw, _ = record_mod.read_document(Path(root), key)
@@ -51,18 +50,8 @@ def domain_packs(root: Path | str) -> tuple[list[dict[str, Any]], list[str]]:
                 ],
             })
     except PackError as error:
-        warnings.append(f"{error.reason} {error.fix}")
-    return sorted(entries, key=lambda entry: entry["id"]), warnings
-
-
-def one_list(root: Path | str, *, selection: dict | None = None) -> dict[str, Any]:
-    """Every pack with its kind and state: the guidance packs of the catalogue, then the installed domain packs.
-
-    A caller that already read the selection passes it as ``selection``.
-    """
-    selection = selection if selection is not None else knowledge_packs.selected_pack_state(root)
-    domain, warnings = domain_packs(root)
-    return {"packs": [*_guidance(selection), *domain], "warnings": [*selection["warnings"], *warnings]}
+        return [], [f"{error.reason} {error.fix}"], None
+    return sorted(entries, key=lambda entry: entry["id"]), warnings, more
 
 
 def _guidance(selection: dict, *, selected_only: bool = False) -> list[dict[str, Any]]:
@@ -134,5 +123,5 @@ def page(root: Path, cursor: str | None) -> dict[str, Any]:
             warnings.append(f"{error.reason} {error.fix}")
     outcome = "Some installed packs could not be read." if warnings else "The installed pack list ends here."
     if more:
-        outcome = ("Some pack records could not be read. " if warnings else "") + "Pass next_cursor as cursor to pack.list for more packs."
+        outcome = ("Some pack records could not be read. " if warnings else "") + 'Call inspect_memory with operation="pack.list" and arguments={"cursor": next_cursor} for more packs.'
     return {"outcome": outcome, "packs": entries, "warnings": warnings, "next_cursor": more}

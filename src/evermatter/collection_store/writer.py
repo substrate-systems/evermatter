@@ -3801,29 +3801,34 @@ class CollectionWriter:
             ).fetchone()
             return current, text
 
-    def manifest_for_export(self, collection, *, limit: int):
-        """Return the bounded, fully released declaration from one snapshot without inspecting row subjects."""
+    def manifests_for_export(self, collection_ids, *, store_id, limit: int):
+        """Read the selected declarations under one release snapshot, without inspecting row subjects."""
+        from .. import request_budget
+
+        found = {}
         with self.read_snapshot():
-            row = self._collection_row(collection)
             operation = self._operation
-            manifest_subject = operation.manifest_subject(row["collection_id"])
-            decision = operation.decision(manifest_subject, mutation=False)
-            if decision.level < governance.egress.LEVEL_FULL or decision.release_strip:
-                operation.refuse()
-            result = self.connection.execute(
-                "SELECT CASE WHEN length(CAST(manifest_text AS BLOB)) <= ? THEN manifest_text END "
-                "FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
-                (limit, row["collection_id"], row["manifest_version"]),
-            ).fetchone()
-            if result is None:
-                operation.refuse()
-            (text,) = result
-            if text is None:
-                raise collections.CollectionError(collections.MANIFEST_READ_REFUSED, "the manifest exceeds the requested byte limit")
-            manifest, _declared = self._collection_manifest(row, text=text)
-            if not operation.holds_every_field(manifest):
-                operation.refuse()
-            return manifest, text
+            operation._load_grants()
+            for subject, _, text, _ in governance.manifest_catalogue(
+                operation, collection_ids, store_id=store_id, check=request_budget.checkpoint, text_limit=limit,
+            ):
+                cid = subject.collection_id
+                connection.track_release_collection(self.connection, cid)
+                decision = operation.decision(subject, mutation=False)
+                if decision.level < governance.egress.LEVEL_FULL or decision.release_strip:
+                    operation.refuse()
+                if text is None:
+                    raise collections.CollectionError(collections.MANIFEST_READ_REFUSED, "the manifest exceeds the requested byte limit")
+                manifest = collections.parse_manifest_bytes(
+                    self.root, subject.basis.identity, text.encode(), planning_values=PlanningValues(self.root, server_side=True),
+                )
+                declared = types.type_for_manifest(manifest)
+                if (manifest.collection_id != cid or manifest.manifest_version.hash != subject.basis.manifest_hash
+                        or (declared.name, declared.version) != (subject.basis.type_name, subject.basis.type_version)
+                        or not operation.holds_every_field(manifest)):
+                    operation.refuse()
+                found[cid] = manifest, text
+        return found
 
     def validate_revision(self, collection, *, manifest_text):
         """Return current guards for a valid proposal without writer admission or side effects."""

@@ -89,6 +89,22 @@ def prose_targets(text: str) -> list[tuple[str, tuple[int, int]]]:
     return found
 
 
+def document_targets(front: Mapping[str, Any], body: str) -> Iterator[str]:
+    for text in (*yaml_text.strings(front), body):
+        if "[[" in text:
+            for page, _span in prose_targets(text):
+                yield page
+
+
+def map_prose(value: Any, transform: Callable[[str], str]) -> Any:
+    """Rewrite decoded string values before serialisation, preserving types and field names."""
+    if isinstance(value, dict):
+        return {key: map_prose(child, transform) for key, child in value.items()}
+    if isinstance(value, list):
+        return [map_prose(child, transform) for child in value]
+    return transform(value) if isinstance(value, str) and "[[" in value else value
+
+
 def resolve_prose(text: str, links: Mapping[str, str]) -> str:
     """``text`` with each ``[[@id]]`` link target replaced by ``links[id]``; the anchor and the alias stay."""
     pieces: list[str] = []
@@ -151,7 +167,7 @@ def symbolise_manifest(
 
 def resolve_manifest(
     frontmatter: Mapping[str, Any], identities: Mapping[str, str], methods: Mapping[str, str],
-    *, leave_out: frozenset[str] = frozenset(),
+    links: Mapping[str, str], *, leave_out: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """A copy of a manifest's frontmatter with each symbol replaced by what the vault assigned.
 
@@ -159,7 +175,7 @@ def resolve_manifest(
     page. ``leave_out`` names the part ids whose references are dropped, which is how install creates a collection
     in a reference cycle without the references that close the cycle.
     """
-    resolved = copy.deepcopy(dict(frontmatter))
+    resolved = map_prose(dict(frontmatter), lambda text: resolve_prose(text, links))
     for _location, spec in reference_holders(resolved):
         declared = spec.get("references")
         if not isinstance(declared, dict) or _REFERENCE_KEY not in declared:
@@ -182,4 +198,4 @@ def render_document(frontmatter: Mapping[str, Any], body: str, links: Mapping[st
     from prose that quotes one.
     """
     block = yaml_text.dump(frontmatter).rstrip("\n")
-    return resolve_prose(vault.render_frontmatter_document(block, body, blank_line=True), links)
+    return vault.render_frontmatter_document(block, resolve_prose(body, links), blank_line=True)

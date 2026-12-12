@@ -137,18 +137,26 @@ def name_check(root: Path, texts: list[Text]) -> NameCheck:
     return NameCheck(owner.state, page.path, owner_index, index, complete)
 
 
+def _name_prefixes(value: str) -> Iterator[str]:
+    """The published index seeks a whole first word. A joined name can end that word anywhere in a token."""
+    for variant in _variants(value):
+        for spelling in dict.fromkeys((variant, _as_words(variant))):
+            for word in name_mentions.lookup_words(spelling):
+                if parts := working_set_index.normalize(word).split():
+                    for end in range(1, len(parts[0]) + 1):
+                        yield parts[0][:end]
+
+
 def _indexed_names(root: Path, texts: list[Text]) -> tuple[name_mentions.NameIndex | None, bool]:
     checkpoint = freshness.live_recall_checkpoint(root, "kb")
     if checkpoint is None:
         return None, False
     prefixes: set[str] = set()
     reached_end = False
-    words = (word for text in texts for word in name_mentions.lookup_words(text.value))
-    for word in words:
-        if prefix := working_set_index.normalize(word).split()[:1]:
-            if prefix[0] not in prefixes and len(prefixes) == _MAX_NAME_PREFIXES:
-                break
-            prefixes.add(prefix[0])
+    for prefix in (prefix for text in texts for prefix in _name_prefixes(text.value)):
+        if prefix not in prefixes and len(prefixes) == _MAX_NAME_PREFIXES:
+            break
+        prefixes.add(prefix)
     else:
         reached_end = True
     convention = activation_conventions.load_conventions(root)
@@ -207,16 +215,10 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
         for match in links.match(text.value) or ():
             add(Finding(LISTED, "url", text.part, _place(text, match.index), match.url,
                         "Accept it when the pack may carry this address, or remove it."))
-        owner_found: list[name_mentions.Mention] = []
-        for variant in _variants(text.value):
-            found_here = _spaced(variant, lambda value: name_mentions.find_mentions(value, names.owner_index, ()))
-            known = {mention.start for mention in found_here}
-            found_here += [mention for mention in _run_together(variant, names.owner_index) if mention.start not in known]
-            owner_found += [mention for mention in found_here if all((mention.path, mention.start) != (seen.path, seen.start) for seen in owner_found)]
-        for mention in owner_found:
+        for mention in _name_matches(text.value, names.owner_index, owner=True):
             add(Finding(REFUSED, "owner_name", text.part, _place(text, mention.start), mention.written,
                         "Replace the owner's name with a neutral example, or remove it.", of=Path(mention.path).stem))
-        for mention in [m for variant in _variants(text.value) for m in _spaced(variant, lambda value: _mentions(value, names.index))]:
+        for mention in _name_matches(text.value, names.index):
             if mention.path != names.owner_path:
                 add(Finding(LISTED, "name", text.part, _place(text, mention.start), mention.written,
                             "Accept it when the pack may carry this person or organisation, or replace it with a neutral example.",
@@ -241,6 +243,23 @@ def _as_words(value: str) -> str:
     whitespace only and never spans a line, so a list of joiners could never be complete.
     """
     return "".join(character if character.isalnum() else " " for character in value)
+
+
+def _name_matches(value: str, index: name_mentions.NameIndex | None, *, owner: bool = False) -> Iterator[name_mentions.Mention]:
+    """Count a name once when more than one spelling finds it at the same place."""
+    if index is None or not index.owners:
+        return
+
+    def find(text: str) -> list[name_mentions.Mention]:
+        return name_mentions.find_mentions(text, index, ()) if owner else _mentions(text, index)
+
+    seen: set[tuple[str, int]] = set()
+    for variant in _variants(value):
+        for mention in _spaced(variant, find) + _run_together(variant, index):
+            key = (mention.path, mention.start)
+            if key not in seen:
+                seen.add(key)
+                yield mention
 
 
 def _spaced(value: str, find: Callable[[str], list[name_mentions.Mention]]) -> list[name_mentions.Mention]:

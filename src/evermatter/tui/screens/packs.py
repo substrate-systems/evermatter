@@ -30,6 +30,10 @@ class PacksScreen(EvermatterScreen):
     BINDINGS = [
         *EvermatterScreen.BINDINGS,
         Binding("a", "apply", "apply selection"),
+        Binding("n", "next_page", "next domain packs"),
+        # SelectionList skips disabled rows, so its normal page keys cannot reach the last installed packs.
+        Binding("pagedown", "scroll_packs(1)", "scroll down", priority=True),
+        Binding("pageup", "scroll_packs(-1)", "scroll up", priority=True),
     ]
 
     def __init__(self) -> None:
@@ -37,6 +41,8 @@ class PacksScreen(EvermatterScreen):
         self._catalog: list[dict] = []
         self._persisted: list[str] = []
         self._warnings: list[str] = []
+        self._next_cursor: str | None = None
+        self._page_label = ""
 
     def compose(self) -> ComposeResult:
         yield AppHeader(self.SCREEN_TITLE)
@@ -63,17 +69,43 @@ class PacksScreen(EvermatterScreen):
         # keep their instance across navigation.
         self.refresh_data()
 
-    def refresh_data(self) -> None:
+    def action_scroll_packs(self, direction: int) -> None:
+        options = self.query_one("#packs-list", SelectionList)
+        if direction > 0:
+            options.scroll_page_down()
+        else:
+            options.scroll_page_up()
+
+    def action_next_page(self) -> None:
+        if self._next_cursor:
+            self.refresh_data(self._next_cursor)
+
+    def refresh_data(self, cursor: str | None = None) -> None:
         backend = self.app.backend
         self.query_one("#packs-recovery", RecoveryPanel).hide()
-        self.run_backend(backend.packs_state, self._on_state, self._on_error, group="packs")
+        self.run_backend(
+            lambda: backend.packs_state(cursor), lambda state: self._on_state(state, cursor),
+            lambda error: self.app.notify(error.message, severity="error"), group="packs",
+        )
 
-    def _on_state(self, state: dict) -> None:
+    def _on_state(self, state: dict, cursor: str | None) -> None:
         skin = self.app.skin
         self._catalog = list(state.get("catalog") or [])
         self._persisted = list(state.get("selected") or [])
         self._warnings = list(dict.fromkeys(state.get("warnings") or []))
+        domains = state.get("domain_packs") or []
+        self._next_cursor = state.get("next_cursor")
+        self._page_label = ""
+        if cursor or self._next_cursor or state.get("domain_warnings"):
+            self._page_label = f"domain packs · {len(domains)} shown · total unknown"
+            if self._next_cursor:
+                self._page_label += " · n next page"
+            if cursor:
+                self._page_label += " · u first page"
+        if state.get("domain_warnings"):
+            self._warnings.append("Unreadable pack records. Restore from backup and refresh.")
         selection_list = self.query_one("#packs-list", SelectionList)
+        selected = selection_list.selected if cursor else self._persisted
         selection_list.clear_options()
         for pack in self._catalog:
             pack_id = str(pack.get("id") or "")
@@ -82,13 +114,16 @@ class PacksScreen(EvermatterScreen):
             description = str(pack.get("description") or "")
             if description:
                 prompt.append(f" — {description}", style=skin.dim)
-            selection_list.add_option(Selection(prompt, pack_id, pack_id in self._persisted))
-        for domain in state.get("domain_packs") or []:
+            selection_list.add_option(Selection(prompt, pack_id, pack_id in selected))
+        for domain in domains:
             # A disabled option shows in the same list but never joins the selection that apply writes.
             prompt = Text(no_wrap=True)
             prompt.append(f"{domain['id']} {domain['version']}", style=skin.text)
             prompt.append(f" — domain pack, {domain_state_label(domain)}", style=skin.dim)
             selection_list.add_option(Selection(prompt, f"domain:{domain['id']}", False, disabled=True))
+        # A full page must scroll within the space above its count and navigation keys.
+        selection_list.styles.height = "1fr"
+        selection_list.styles.max_height = selection_list.option_count
         selection_list.focus()
         self._update_status()
 
@@ -106,6 +141,8 @@ class PacksScreen(EvermatterScreen):
             )
         block = Text("\n  ")
         block.append_text(line)
+        if self._page_label:
+            block.append(f"\n  {self._page_label}", style=skin.secondary)
         for warning in self._warnings:
             for part in wrap(warning, self.content_budget() - 2):
                 block.append(f"\n  {part}", style=skin.warn)

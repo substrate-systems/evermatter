@@ -723,28 +723,47 @@ def _current_manifest(
 
 
 def collection_manifest(
-    vault_root: Path, collection: Any, *, export_limit: int | None = None,
+    vault_root: Path, collection: Any,
 ) -> tuple[structured_collections.CollectionManifest, str]:
     """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
 
     A store collection's file is a projection that can lag its revision, so a reader of the current manifest asks here.
     """
-    if export_limit is not None:
-        return _manifest_for_export(vault_root, collection, export_limit)
     manifest, text, _created_automatically = _current_manifest(vault_root, collection, "inspect")
     return manifest, text
 
 
-def _manifest_for_export(vault_root: Path, collection: str, limit: int) -> tuple[structured_collections.CollectionManifest, str]:
+def collection_manifests_for_export(vault_root: Path, selectors: list[str], *, proof, limit: int):
+    """Read selected store manifests together. File selectors must name one exact file or its published identity."""
+    from . import memory_refs
     from .collection_store import preview
+
+    entries = [proof.selected(vault_root, selector) for selector in selectors]
+    ids = sorted({entry["collection_id"] for entry in entries if entry is not None})
+    stored = preview.export_manifests(vault_root, proof, ids, limit=limit)
+    identities = [memory_refs.parse_memory_ref(value) or memory_refs.normalize_id(value) for value in selectors]
+    files = {identity for identity, entry in zip(identities, entries, strict=True) if identity and entry is None}
+    owners = memory_refs.owners_by_id_without_walk(vault_root, files) or {}
+    result = []
+    for value, identity, entry in zip(selectors, identities, entries, strict=True):
+        if entry is not None:
+            manifest, text = stored[entry["collection_id"]]
+        else:
+            if identity:
+                candidates = owners.get(identity, ())
+                if len(candidates) != 1:
+                    raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+                value = candidates[0]
+            manifest, text = _file_manifest_for_export(vault_root, value, limit)
+        if identity and manifest.collection_id != identity:
+            raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+        result.append((record_governance.require_records_profile(manifest, "inspect"), text))
+    return result
+
+
+def _file_manifest_for_export(vault_root: Path, collection: str, limit: int):
     from .governance import egress
 
-    selected, found = preview.dispatch(vault_root, "records", "manifest_text", {
-        "collection": collection, "export_limit": limit,
-    })
-    if selected:
-        manifest, text = found
-        return record_governance.require_records_profile(manifest, "inspect"), text
     path = structured_collections._reference_key(vault_root, collection)  # noqa: SLF001 - the same exact path spelling as Records
     if path is None or Path(path).name != structured_collections.MANIFEST_FILENAME:
         raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
@@ -757,10 +776,7 @@ def _manifest_for_export(vault_root: Path, collection: str, limit: int) -> tuple
     level = egress.release_level_for(vault_root, path, page_snapshot=raw, require_unstripped=True, record=False)
     if level != egress.LEVEL_FULL:
         raise structured_collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
-    manifest = record_governance.require_records_profile(
-        structured_collections.parse_manifest_bytes(vault_root, path, raw), "inspect",
-    )
-    return manifest, raw.decode("utf-8")
+    return structured_collections.parse_manifest_bytes(vault_root, path, raw), raw.decode("utf-8")
 
 
 def _field_revision(
