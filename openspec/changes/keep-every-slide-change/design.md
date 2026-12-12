@@ -80,12 +80,13 @@ Three facts follow for an exact-v4 vault:
 - The move reads the time with the inverse of `find_types._format_timestamp`, kept beside it. The hit gains no field.
 - The move keeps the video kind of `read_media`. A Cloud cell does not serve the image kind.
 - Only the first viewable hit gets the call. Its `say` tells the agent to give another video hit the same window around that hit's matched time. The text stays within its 240-character bound with every surface's tool names.
-- A hit without a matched time keeps today's call. A video of unknown length refuses a windowed read and names the retry without a window, as today.
+- A hit without a matched time keeps today's call.
+- **Unknown length.** A hit does not carry the video's length; the read probes the container when it runs (`video_frames._probe_duration`). On a video of unknown length the windowed call fails with `NO_DECODABLE_FRAMES`, and its message names the retry without `start_sec`/`end_sec`. Such a video costs one extra call; every other video saves the whole-video read.
 - The move applies to every video hit with a matched time, with scene frames on or off.
 
 **D2. A windowed video read returns the spoken lines.**
 - A `read_media` video read with `start_sec` or `end_sec` adds `spoken` to its metadata block. `spoken` holds the timed transcript lines of the video's page in the window, each with its time and speaker.
-- **Selection.** The read takes the lines whose time falls in the window, and the line in progress at the window's start. It returns at most 2,000 characters, and `spoken_truncated` marks a cut. Selection by time is new code: `_window_extracted_text` windows by character offset.
+- **Selection.** The read takes the lines whose time falls in the window, and the line in progress at the window's start. It returns at most 2,000 characters, and `spoken_truncated` marks a cut. Selection by time is new code: `_window_extracted_text` windows by character offset. The new selection parses lines with `semantic_segments.TIMED_LINE_RE` and `ts_from_match`, and adds no second pattern. `speaker_names.timed_spans` drops the last line and unlabelled lines, so the read does not use it as is.
 - **Source.** The read takes the stored extracted text of the video's own page, with its part pages (`extraction_parts`). It uses the page reader that `read_memory` uses, so it works in file mode and in store mode. It reads no frame page.
 - **Release.** The read returns lines only when `egress.release_level_for` gives the reader full release of that page.
   - It removes the spans that `egress.carrier_spans_for_caller` withholds, and it records the release as a page read does.
@@ -114,12 +115,13 @@ Three facts follow for an exact-v4 vault:
 The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they ship first.
 
 **D4. The scene budget follows the video's length.**
-- Scene budget = min(ceiling, max(keyframe cap, minutes × `video_scene_frames_per_minute`)), rounded up.
+- The keyframe cap is today's effective cap: 40 (`MAX_VIDEO_KEYFRAMES`), or `EVERMATTER_MAX_VIDEO_KEYFRAMES` when an install sets it.
+- Scene budget = max(keyframe cap, min(ceiling, minutes × `video_scene_frames_per_minute`)), rounded up. The limit bounds only the length term, so an override above the limit keeps today's budget.
 - `video_scene_frames_per_minute` defaults to 2. `video_scene_max_frames`, the ceiling, defaults to the keyframe cap. So a default install keeps today's budget.
 - The budget never drops below today's. At the default density, a video of 20 minutes or less keeps the keyframe cap.
 - **Limit.** The ceiling's valid range is any positive whole number, and a ceiling above the built-in frame limit reads as the limit.
   - The gate sets the limit to the largest candidate of 80, 120, 160 and 240 that passes.
-  - If no candidate passes, the limit is the keyframe cap, and this decision changes nothing.
+  - If no candidate passes, the limit is 40, and this decision changes nothing.
 - **Why a limit.** Each frame adds a page, an OCR run and a picture-search encode, and a face scan when faces are on. Each video hit's hydration lists the video's frames folder (`nearest_frame`), so it grows with the frames per video. The limit bounds these costs per video.
 - **Exact-v4.** On a vault with a schema v4 governance store, the budget never exceeds `MAX_PROJECTED_CLIP_SAMPLES_PER_VARIANT`. Above it the catalog refuses the video's picture samples.
 - The uniform sampler, its cap and the candidate thinning are unchanged. Up to one hour, the thinning stays at or below the minimum scene length.
@@ -130,7 +132,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - **Changed bytes.** Frames that name other bytes belong to a changed video. The worker removes them, with their index rows, in holds of at most 40 removals, before the first new batch. A stop part way leaves frames of other bytes, so the next run clears the rest first.
 - **Frames without a hash.** Frame pages written before frames recorded the video hash carry no `parent_sha256`. Every job counts such a frame as a frame of the current bytes and never removes it as a replacement.
   - No job can tell new bytes from a touch, a move or a restart: `MediaJob` records no changed-bytes marker, and every path queues the same job. So the rule needs no marker.
-  - Every new frame carries the hash: `preserve._render_sidecar` refuses a scene-frame page without one. A frame without a hash therefore predates that check.
+  - Every new frame carries the hash: `prepare_scene_frames` passes it with each frame (`scene_frames.py`), and `preserve._render_sidecar` refuses a partial scene binding. A frame without a hash therefore predates the hash.
   - Trade-off: a replaced video whose frames predate the hash keeps them, and hits may attach them, until the owner re-detects it. D6 then trashes the unmatched, unlinked ones. No owner edit is lost.
 - **One time list.** The worker stores a video's picture vectors before its first frame batch, as `_run_clip` does today. The frames then follow the stored vector times.
 - Times compare in milliseconds: `frame_timestamp_ms` of each vector time against the time in each frame name.
@@ -138,11 +140,13 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
 - An exact-v4 vault commits one batch. Its budget stays at 40, and its catalog binds the video's picture samples to the whole set in one successor.
 - **Why batches, not the linear follow-up.** `keep-derivation-out-of-media-holds` set batches aside because they give up the one rollback set of an exact-v4 catalog successor. That reason does not hold outside exact-v4. Batches also bound today's `EVERMATTER_MAX_VIDEO_KEYFRAMES` override.
 - **Completeness.** A failed batch or a stop between batches leaves a partial set. The stored frames stay, because a commit never clears frames of the same bytes.
-  - A video counts as done only when each of its picture-vector times (`ClipIndex.frame_timestamps`) has a stored frame.
+  - A video counts as done only when it has picture vectors and each vector time (`ClipIndex.frame_timestamps`) has a stored frame. A video with frames and no vectors is not done.
+  - **Lost vectors are rebuilt, not detected.** When frames of the current bytes exist and the video has no picture vectors, the job decodes the stored frame times (`_decode_frames_at`), encodes them and stores them as the vectors. It detects nothing and writes no frame. The startup scan (`has_frames`, `media_worker.py`) queues exactly this job after a picture index is lost or purged, and D3's rule that only re-detection changes a stored video holds.
   - **Completion detects nothing.** When frames of the current bytes exist, completion reads the stored vector times, decodes the times without a frame (`_decode_frames_at`) and commits them by the add rule. It keeps the stored vectors. A settings change since the partial commit therefore cannot leave frames at times without a vector.
   - In file mode, `backfill-media` (`_scenes_done`) completes a partial set. Today it detects again and replaces the vectors; it now does that only when no frame names the current bytes.
   - In process mode, an interrupted job returns to the queue (`MediaJobStore.recover_interrupted`) and completes the set the same way.
-  - In store mode, a failed batch or a stopped replacement has no automatic completion. The owner runs `redetect-scenes` (D6), which finishes the replacement, detects with the current settings and trashes unmatched frames.
+  - In store mode, a failed batch or a stopped replacement has no automatic completion. `media.process` without a path, where the store fence sends `backfill-media` users, does not complete it: `reconcile_media` reads neither picture vectors nor frames.
+  - The owner runs `redetect-scenes` (D6). It finishes a replacement and adds the missing frames. At unchanged settings every stored time is detected again, so it trashes nothing; after a settings change it trashes unmatched, unlinked frames.
   - A frame that a moved page's claim skips (`drop_reserved`) leaves its time without a frame. Each `backfill-media` run then decodes that one time and adds nothing.
 - **Decoding.** The worker decodes representative frames in batches of 8. Each batch passes the picture-search encode, the face scan and the JPEG encode, and then the worker releases it. `prepare_scene_frames` takes the encoded JPEGs. Only JPEG bytes and vectors grow with the frame count.
 

@@ -9,7 +9,7 @@
 
 ## 2. The moment read (ships first)
 
-- [ ] 2.1 Test the window: the matched-time order with a nearest-frame `scene_match_at`, a frame match alone, the time format's inverse, the start at 0, a hit without a matched time, and the `say` bound with the longest tool names
+- [ ] 2.1 Test the window: the matched-time order with a nearest-frame `scene_match_at`, a frame match alone, the time format's inverse, the start at 0, a hit without a matched time, a video of unknown length whose refusal names the plain retry, and the `say` bound with the longest tool names
 - [ ] 2.2 Add the window to a video hit's `read_media` move, and the windowing rule for other hits to its `say`
 - [ ] 2.3 Test the spoken lines: selection in a window, the line in progress, the cut, part pages, an untimed transcript, pending and failed processing, no transcript, and release at full, at excerpt level and withheld, with and without a transcript, plus one case on an exact-v4 vault
 - [ ] 2.4 Return the spoken lines and their states on a windowed video read through the page reader and the page release gate, in file mode and in store mode; leave a Cloud cell's read unchanged
@@ -26,7 +26,7 @@
 
 - [ ] 4.1 Test the budget: the formula, the long presentation, the short video, the default ceiling, the limit and the exact-v4 capacity
 - [ ] 4.2 Add the budget, the frames-per-minute and ceiling settings, and the exact-v4 capacity
-- [ ] 4.3 Test the batches on a real media worker: 120 scenes hold at most one decode batch, commit in 3 holds, and admit a foreground save between holds; a failed later batch keeps the earlier frames; a changed video with 120 stored frames clears in 3 holds; after a settings change, `backfill-media` adds frames at the stored vector times, keeps the vectors and removes none; a frame that `drop_reserved` skips causes no removal; exact-v4 commits one batch
+- [ ] 4.3 Test the batches on a real media worker: 120 scenes hold at most one decode batch, commit in 3 holds, and admit a foreground save between holds; a failed later batch keeps the earlier frames; a changed video with 120 stored frames clears in 3 holds; a video with frames and no picture vectors gets vectors at its stored frame times, with no detection and no frame write; after a settings change, `backfill-media` adds frames at the stored vector times, keeps the vectors and removes none; a frame that `drop_reserved` skips causes no removal; exact-v4 commits one batch
 - [ ] 4.4 Test an old frame set without video hashes: `backfill-media`, a startup scan, a job for a touched file and a replacement upload keep it; re-detection trashes only its unmatched, unlinked frames
 - [ ] 4.5 Decode, encode and release frames in batches of 8; commit frames in batches of at most 40 by the add rule; clear a changed video's frames in holds of at most 40; complete a partial set at the stored vector times without detecting again; count a video done only when each picture-vector time has a frame
 - [ ] 4.6 Outside exact-v4, pass no picture samples to `prepare_scene_frames` for a batch or an added subset; compare times as integer milliseconds through `frame_timestamp_ms`

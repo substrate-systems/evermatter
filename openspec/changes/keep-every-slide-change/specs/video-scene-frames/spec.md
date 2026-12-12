@@ -2,7 +2,7 @@
 
 ### Requirement: Visual-Change Scene Detection
 
-With scene frames enabled, the system SHALL choose a video's CLIP keyframes by anchor-based visual-change detection with a minimum scene duration. Detection SHALL read I-frame metrics only: an average hash and a grayscale histogram. Each scene SHALL contribute the frame nearest its temporal midpoint. Above the scene budget, the weakest boundaries SHALL merge first. The worker SHALL hold a bounded batch of decoded frames. Detection SHALL use only PyAV, Pillow and numpy.
+With scene frames enabled, the system SHALL choose a video's CLIP keyframes by anchor-based visual-change detection with a minimum scene duration. Detection SHALL compare I-frames by an average hash and a grayscale histogram, or fall back to uniform sampling. Each scene SHALL contribute the frame nearest its temporal midpoint. Above the scene budget, the weakest boundaries SHALL merge first. The worker SHALL hold a bounded batch of decoded frames. Detection SHALL use only PyAV, Pillow and numpy.
 
 #### Scenario: Slide change becomes a scene boundary
 
@@ -72,7 +72,7 @@ The scene-frame path SHALL soft-fail. A frame-write failure (unwritable director
 
 ### Requirement: Idempotent Backfill
 
-With scene frames enabled, `backfill-media` SHALL regenerate scene frames and scene-aware vectors for a video without a frame of its current bytes, including videos indexed by the earlier uniform sampler. A frame set SHALL count as complete only when each picture-vector time has a frame. For a partial set, it SHALL add frames at the stored vector times that lack one, without detecting again. It SHALL skip complete sets. Dry-run output SHALL name the pending scene work.
+With scene frames enabled, `backfill-media` SHALL regenerate scene frames and scene-aware vectors for a video without a frame of its current bytes, including videos indexed by the earlier uniform sampler. A set SHALL be complete only when the video has picture vectors and each vector time has a frame. Without detecting again, it SHALL encode missing vectors at stored frame times and add missing frames at vector times. It SHALL skip complete sets. A dry run SHALL name the pending scene work.
 
 #### Scenario: Legacy video is upgraded once
 
@@ -86,6 +86,11 @@ With scene frames enabled, `backfill-media` SHALL regenerate scene frames and sc
 - **WHEN** a video's stored frames carry no video hash, and `backfill-media`, a startup scan or a job for a touched file processes it
 - **THEN** those frames stay as frames of the current bytes, and the job only adds frames at stored vector times without one
 
+#### Scenario: Lost picture vectors are rebuilt from the stored frames
+
+- **WHEN** a video's frames name its current bytes, its picture vectors are missing, and the startup scan or `backfill-media` processes it
+- **THEN** the job stores vectors at the stored frame times, detects nothing, writes no frame, and the video then counts as complete
+
 #### Scenario: A partial frame set is completed
 
 - **WHEN** a video's frame commit stopped after its first batch, a detection setting then changed, and `backfill-media` runs with scene frames enabled
@@ -95,7 +100,7 @@ With scene frames enabled, `backfill-media` SHALL regenerate scene frames and sc
 
 ### Requirement: Scene Budget Follows Video Length
 
-A video's scene budget SHALL be the larger of the keyframe cap and its minutes times the configured frames per minute. The budget SHALL NOT exceed the configured ceiling. The ceiling SHALL default to the keyframe cap, and a ceiling above the built-in frame limit SHALL be read as that limit. On an exact-v4 vault the budget SHALL NOT exceed the catalog's picture-sample capacity for one item.
+A video's scene budget SHALL be the larger of the keyframe cap and the smaller of the ceiling and its minutes times the frames per minute. The keyframe cap SHALL be 40 unless `EVERMATTER_MAX_VIDEO_KEYFRAMES` sets it. The ceiling SHALL default to the keyframe cap, and a ceiling above the built-in frame limit SHALL be read as that limit. On an exact-v4 vault the budget SHALL NOT exceed the catalog's picture-sample capacity for one item.
 
 #### Scenario: A long presentation keeps its slide changes
 
@@ -112,6 +117,11 @@ A video's scene budget SHALL be the larger of the keyframe cap and its minutes t
 
 - **WHEN** no ceiling is configured, the keyframe cap is 40, and a 90-minute video yields 70 detected scenes
 - **THEN** 40 scenes are kept
+
+#### Scenario: A keyframe override above the limit keeps its budget
+
+- **WHEN** an install sets `EVERMATTER_MAX_VIDEO_KEYFRAMES` to 300, sets no ceiling, and the built-in frame limit is 120
+- **THEN** a 10-minute video's budget is 300, as today
 
 #### Scenario: A ceiling above the limit is read as the limit
 
