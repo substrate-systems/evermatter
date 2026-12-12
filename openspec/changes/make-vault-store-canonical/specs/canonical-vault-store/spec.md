@@ -96,7 +96,11 @@ In store mode, the store thread SHALL derive the rows of each path that an inten
 - **AND** no governed write's commit runs that copy
 
 ### Requirement: A drain splits only a revision larger than a slice
-A drain with a deadline SHALL split only a revision with more pages than one slice derives. It SHALL leave a smaller revision that does not fit its time left to the next stretch, which derives it whole, so that a reader never finds an ordinary save, such as a move, half derived. An upload's or a governed transition's own revision, a revision up to its own that a commit with no store thread reaches, and every revision of a drain without a deadline SHALL stay whole.
+A drain SHALL keep one or two pending paths of a revision together. It MAY split larger revisions only above one full slice's estimated capacity. Otherwise it SHALL start a fresh stretch if needed and take the revision whole. It SHALL keep an upload’s or governed transition’s own revision whole, all revisions through an offline commit’s own, and every revision without a deadline.
+
+#### Scenario: A two-path move is first after a restart or an expensive page
+- **WHEN** the next revision contains the two paths of one move and the estimate allows only one page
+- **THEN** the store thread derives both paths in one transaction on a fresh turn
 
 #### Scenario: A save that fits a slice but not the time left waits for the next turn
 - **WHEN** a turn has derived one save and the next save fits in one slice but not in the time left
@@ -108,17 +112,17 @@ A drain with a deadline SHALL split only a revision with more pages than one sli
 - **THEN** it derives that revision over several turns
 - **AND** a request queued meanwhile is served while pages of that revision are still due
 
-#### Scenario: A stop that meets a partly derived revision keeps to its bound
+#### Scenario: A stop meets a partly derived revision
 - **WHEN** the service stops while the store thread has derived part of a revision
-- **THEN** the stop derives only the pages that fit in its bound, and at least one
-- **AND** the rest of the revision stays due for the next start
+- **THEN** the stop applies the same sizing rules to the remaining paths and finishes the transaction in progress
+- **AND** it starts no further batch past its deadline and leaves pending paths due for the next start
 
 ### Requirement: A stretch of derivation fits its slice
-A drain with a deadline SHALL take only the pages that fit in its time, at the last transaction's cost per page, and at least one page, so that derivation never starves. The first transaction of the store thread's stretch after a start SHALL hold one page, as no page is measured yet.
+A drain with a deadline SHALL estimate the pages that fit from the last transaction's cost per page. A writer without a measurement SHALL start with one page. The whole-revision rules above take precedence over both estimates. A drain with time to start SHALL take at least one page when due work exists.
 
 #### Scenario: A turn after a start derives one slice of a large backlog
 - **WHEN** the store thread starts with due intents that take many slices to derive, one of them failed before
-- **THEN** each turn derives only the pages that fit in one slice, and at least one
+- **THEN** each turn sizes its transactions to the remaining time, except for work it must keep whole
 - **AND** later turns derive the rest, and the failed intent runs alone
 
 ### Requirement: Link and identity reads do not trust rows that lag their page

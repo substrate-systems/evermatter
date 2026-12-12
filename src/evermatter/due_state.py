@@ -1862,7 +1862,7 @@ def _collection_observation_coverages(
     # deriving them per entry made the read's cost grow with the entries.
     keep = _decided_once(authorize_path)
     routing = _routing_snapshot(vault_root, payload, keep)
-    entries = _observation_entries_by_collection(payload)
+    entries = _observation_entries_by_collection(payload, frozenset(paths))
     # Only the requested collections' entries: the read authorizes and looks up no path
     # of a collection it does not read.
     refs = _refs_resolver(
@@ -1894,8 +1894,10 @@ def _decided_once(keep: Callable[[str], bool]) -> Callable[[str], bool]:
     return decided
 
 
-def _observation_entries_by_collection(payload: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
-    """The stored observation entries, read out of their buckets once and grouped by collection."""
+def _observation_entries_by_collection(
+    payload: Mapping[str, Any], requested: frozenset[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Walk the projection once and retain only the observations of the requested manifests."""
     categories = payload.get("categories")
     pages = categories.get(_OBSERVATION_FAMILY) if isinstance(categories, Mapping) else None
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -1905,7 +1907,9 @@ def _observation_entries_by_collection(payload: Mapping[str, Any]) -> dict[str, 
         for entry in _unbucket(bucket):
             component = entry.get("component")
             if isinstance(component, Mapping) and component.get("family") == _OBSERVATION_FAMILY:
-                grouped.setdefault(str(component.get("collection") or ""), []).append(entry)
+                path = str(component.get("collection") or "")
+                if path in requested:
+                    grouped.setdefault(path, []).append(entry)
     return grouped
 
 

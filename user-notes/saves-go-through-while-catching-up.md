@@ -1,4 +1,4 @@
 ---
 title: Saves go through while memory catches up
 ---
-Saving right after your memory restarts no longer fails as busy while it catches up on a large batch of earlier changes.
+After a restart, Evermatter can take new saves between batches of earlier changes that still need indexing.

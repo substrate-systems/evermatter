@@ -1,4 +1,4 @@
 ---
-title: Your list of records answers again
+title: Your records overview
 ---
-Asking your assistant which records you keep now answers quickly again on a large memory, instead of running out of time and giving no answer.
+When you ask about one collection, Evermatter checks only that collection’s observations for records you may have missed.

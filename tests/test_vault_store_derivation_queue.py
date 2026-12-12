@@ -1269,6 +1269,40 @@ def test_a_turn_after_a_start_derives_one_slice_of_a_bulk_save_and_later_turns_d
     assert left == failing and attempts >= 2, "the failed page ran again alone, and held no other page back"
 
 
+@pytest.mark.parametrize("restart", [True, False])
+def test_one_turn_never_leaves_half_a_two_path_move(served, writer, monkeypatch, restart):  # noqa: F811
+    """A startup probe or a previous slow page split the move's two paths between turns."""
+    root = served.resolve()
+    before = "Knowledge Base/Notes/Before.md"
+    after = "Knowledge Base/Notes/After.md"
+    clock, real = [0.0], derive.derive_paths
+
+    def slow(*args, **kwargs):
+        clock[0] += 2 * derivation.SLICE_SECONDS
+        return real(*args, **kwargs)
+
+    def turn():
+        derivation.drain(root, writer, deadline=clock[0] + derivation.SLICE_SECONDS)
+
+    monkeypatch.setattr(derivation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(derive, "derive_paths", slow)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "file note",
+                                               puts=(write.PagePut(before, b"# Seabird"),)))
+    turn()
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "move note",
+                                               moves=(write.PageMove(before, after),)))
+    assert {row[0] for row in store_rows(served, "SELECT path FROM store_derivation_queue")} == {before, after}
+    if restart:
+        derivation.started(root, writer)
+    turn()
+    assert store_rows(served, "SELECT path FROM store_derivation_queue") == []
+    assert set(bm25_paths(served, "seabird")) == {after}
+
+
 def test_a_turn_leaves_a_save_that_fits_a_slice_whole_for_the_next_turn(served, writer, monkeypatch):  # noqa: F811
     """Two saves of a few pages each, where one slice holds either but not both. The turn split the
     second at the end of its slice, so a reader could find it half derived, such as one side of a

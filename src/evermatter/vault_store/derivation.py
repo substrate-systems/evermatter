@@ -109,8 +109,7 @@ _OWED: dict[Path, float] = {}
 #: Per writer handle, the seconds that one page of its last derivation transaction took: the cost by
 #: which a drain with a deadline sizes its next batch (``_batch_limit``). Kept per handle, as the
 #: handle's other host-local state is, so a measure taken on another writer never sizes this one's
-#: batches. A start sets it to infinity for the stretch that follows (``started``). Best effort: a lost
-#: or dropped measure only lets the next batch take ``BATCH_PAGES``.
+#: batches. A new handle starts with one page unless its revision must stay whole.
 _PAGE_SECONDS: weakref.WeakKeyDictionary[connection.WriterConnection, float] = weakref.WeakKeyDictionary()
 
 
@@ -387,12 +386,9 @@ def owed_in(root: Path) -> float | None:
 def started(root: Path, writer: CollectionWriter) -> None:
     """Make every intent and name walk due when the store thread opens the store: a start retries each failed one.
 
-    The retries do not make one long turn: a failed intent runs alone, and each turn takes only the
-    pages that fit in its slice. The first batch of the stretch after a start holds one page, because
-    nothing has measured a page on the new writer yet. That probe is kept per writer handle and is best
-    effort: a stretch that derives nothing drops it, and a drain on another handle never sees it.
+    A failed intent runs alone. A restart measures the new writer independently of the previous one.
     """
-    _PAGE_SECONDS[writer.handle] = math.inf
+    _PAGE_SECONDS.pop(writer.handle, None)
     with writer.handle.transaction() as tx:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
@@ -820,11 +816,6 @@ def drain(
                     _measured(writer, 1, time.monotonic() - began, deadline)
             except connection.CollectionStoreError:
                 result.stopped = True
-    if _PAGE_SECONDS.get(writer.handle) == math.inf:
-        # A start's one-page probe covers only the stretch after it: a start that found nothing to
-        # derive leaves no measure, so it never splits the batch of the first save after it. Another
-        # drain on the handle may have dropped it meanwhile, hence the default.
-        _PAGE_SECONDS.pop(writer.handle, None)
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
     result.cut = due_now and deadline is not None and (yielded or time.monotonic() >= deadline)
     return result
@@ -833,20 +824,22 @@ def drain(
 def _batch_limit(writer: CollectionWriter, deadline: float | None) -> int:
     """The most intents that the next batch of a drain takes; 0 when not one page fits before ``deadline``.
 
-    ``BATCH_PAGES`` without a deadline or before any batch on ``writer`` has measured a page. With
-    both, the pages that fit in the time left at the cost that a page took in the last batch, which a
-    start sets to infinity (``started``). A slow batch thus shrinks the next one, down to one page,
-    and a quick one lets it grow back.
+    A fresh handle, including the stop writer, first measures a page. An indivisible revision
+    takes precedence over that estimate in ``_next_batch``.
     """
     if deadline is None:
         return BATCH_PAGES
     left = deadline - time.monotonic()
     if left <= 0:
         return 0
+    return _estimated_pages(writer, left)
+
+
+def _estimated_pages(writer: CollectionWriter, seconds: float) -> int:
     page = _PAGE_SECONDS.get(writer.handle)
-    if not page:
-        return BATCH_PAGES
-    return min(BATCH_PAGES, int(left / page))
+    if page is None:
+        return 1
+    return min(BATCH_PAGES, int(seconds / page)) if page else BATCH_PAGES
 
 
 def _measured(writer: CollectionWriter, pages: int, seconds: float, deadline: float | None) -> None:
@@ -936,8 +929,7 @@ def _next_batch(
         intents = [intent for intent in intents[:limit] if intent.revision != last]
         fits = not intents and last > whole_through and _revision_fits_a_slice(writer, last)
         if fits and wait:
-            # Whole in the next stretch: a reader then never finds an ordinary save, such as a move,
-            # half derived.
+            # A fresh stretch can take the whole save without splitting a source from its destination.
             return None
         if not intents and (last <= whole_through or fits):
             rows = writer.connection.execute(
@@ -963,11 +955,9 @@ def _next_batch(
 
 def _revision_fits_a_slice(writer: CollectionWriter, revision: int) -> bool:
     """Whether the due intents of ``revision`` fit in one whole slice, at the cost that a page took in
-    the last batch. None fit after a start, before any batch has measured a page."""
-    page = _PAGE_SECONDS.get(writer.handle)
-    pages = BATCH_PAGES if not page else min(BATCH_PAGES, int(SLICE_SECONDS / page))
-    if not pages:
-        return False
+    the last batch. A move's source and destination must stay together even on a cold writer."""
+    # A two-path save is indivisible even when a previous, unrelated page consumed the whole slice.
+    pages = max(2, _estimated_pages(writer, SLICE_SECONDS))
     (count,) = writer.connection.execute(
         f"SELECT COUNT(*) FROM (SELECT 1 FROM store_derivation_queue WHERE {_DUE} "
         "AND attempts = 0 AND revision = ? LIMIT ?)",
