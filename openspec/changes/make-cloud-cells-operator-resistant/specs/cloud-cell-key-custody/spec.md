@@ -527,13 +527,13 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: Sign-in factor changes under the lock need an unwrap ceremony
 
-While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check. A removal SHALL also need the app check, after the proof, except the app's removal through its notified wait (task 5.14). A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply, and a proof SHALL NOT replace it.
+While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check, except the app's removal through its notified wait (task 5.14). A removal SHALL also need the app check, after the proof. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply, and a proof SHALL NOT replace it.
 
 #### Scenario: A stolen passkey under the lock
 
 - **WHEN** an attacker with a session and a stolen sign-in passkey that holds no wrap on the cell asks, under the tenant lock, to remove the owner's app or another passkey, or to confirm an app of their own
 - **THEN** the platform refuses each change at once, and the account's factors stay unchanged
-- **AND** with the mailbox too, the attacker can start only the app's notified removal wait, which any ceremony cancels
+- **AND** with the mailbox too, the attacker can start the app's notified removal wait, which any ceremony cancels, besides the waits that the no-secret wait requirement already allows
 
 #### Scenario: The owner removes a factor under the lock
 
@@ -613,7 +613,8 @@ A re-key SHALL create a new tenant-locked cell under a new client-minted root wi
 #### Scenario: A failed import
 
 - **WHEN** the import into the new cell fails verification
-- **THEN** one transaction deletes the new cell and clears the re-key marker, and the old cell returns to its prior state, so a cell that was `read_only` stays `read_only`
+- **THEN** one transaction marks the new cell `deleted` and clears the re-key marker, and the old cell returns to its prior state, so a cell that was `read_only` stays `read_only`
+- **AND** the tenant's service credentials and OAuth grants stay valid, because the old cell is still not deleted
 
 ### Requirement: The old cell is read-only during a re-key
 
