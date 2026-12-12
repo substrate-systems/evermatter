@@ -1449,15 +1449,22 @@ def store_reader(path: Path, pool: ReaderPool | None = None, *, oldest: int | No
     return pool.lend(head=False, oldest=oldest)
 
 
+#: The pragmas of a query connection's memory policy. The SQL worker process runs them too, so they live here as data.
+QUERY_MEMORY_PRAGMAS = (
+    "PRAGMA cache_size=-8192",
+    "PRAGMA mmap_size=0",
+    "PRAGMA temp_store=FILE",
+    "PRAGMA temp.cache_size=-1024",
+)
+
+
 def apply_query_memory_policy(conn: sqlite3.Connection) -> None:
     """Bound a query connection's memory: a small page cache, no memory map, and TEMP on disk.
 
     Changing `temp_store` deletes every TEMP object, so a caller creates its TEMP objects after this.
     """
-    conn.execute("PRAGMA cache_size=-8192")
-    conn.execute("PRAGMA mmap_size=0")
-    conn.execute("PRAGMA temp_store=FILE")
-    conn.execute("PRAGMA temp.cache_size=-1024")
+    for pragma in QUERY_MEMORY_PRAGMAS:
+        conn.execute(pragma)
 
 
 def open_query_reader(path: Path, *, busy_timeout_ms: int = 200) -> sqlite3.Connection:

@@ -11,7 +11,6 @@ overflow, statistic or plan in the sandbox can depend on a row or value the call
 
 from __future__ import annotations
 
-import functools
 import json
 import math
 import os
@@ -28,90 +27,20 @@ from ..collection_store.native_layout import Codec
 from . import cursors, reductions, reference_resolution, typed_rows
 from .route import Refusal
 from .runtime import _PROGRESS_PERIOD, QueryError
+from .sql_policy import (
+    MIB,
+    quote,
+    strict_names,
+)
 from .validation import Finding
 
-#: SQLite's documented built-in functions that a statement may call, by group (lang_corefunc, lang_aggfunc,
-#: windowfunctions, lang_datefunc, lang_mathfunc, json1). SQLite's specification fixes this set, so code holds
-#: it; `available_functions` intersects it with the running SQLite. Left out on purpose: load_extension,
-#: randomblob, zeroblob, random, the sqlite_ introspection functions, likely, unlikely, likelihood, the change
-#: counters, and median and the percentile functions, which the design defers.
-FUNCTION_GROUPS = {
-    "scalar": (
-        "abs", "char", "coalesce", "concat", "concat_ws", "format", "glob", "hex", "if", "ifnull", "iif",
-        "instr", "length", "like", "lower", "ltrim", "max", "min", "nullif", "octet_length", "printf", "quote",
-        "replace", "round", "rtrim", "sign", "soundex", "substr", "substring", "trim", "typeof", "unhex",
-        "unicode", "unistr", "unistr_quote", "upper"),
-    "aggregate": ("avg", "count", "group_concat", "max", "min", "string_agg", "sum", "total"),
-    "window": ("cume_dist", "dense_rank", "first_value", "lag", "last_value", "lead", "nth_value", "ntile",
-               "percent_rank", "rank", "row_number"),
-    "date": ("date", "datetime", "julianday", "strftime", "time", "timediff", "unixepoch"),
-    "math": ("acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "ceil", "ceiling", "cos", "cosh",
-             "degrees", "exp", "floor", "ln", "log", "log10", "log2", "mod", "pi", "pow", "power", "radians",
-             "sin", "sinh", "sqrt", "tan", "tanh", "trunc"),
-    "json": ("->", "->>", "json", "json_array", "json_array_insert", "json_array_length", "json_error_position",
-             "json_extract", "json_group_array", "json_group_object", "json_insert", "json_object", "json_patch",
-             "json_pretty", "json_quote", "json_remove", "json_replace", "json_set", "json_type", "json_valid",
-             "jsonb", "jsonb_array", "jsonb_array_insert", "jsonb_extract", "jsonb_group_array",
-             "jsonb_group_object", "jsonb_insert", "jsonb_object", "jsonb_patch", "jsonb_remove", "jsonb_replace",
-             "jsonb_set"),
-}
-ALLOWED_FUNCTIONS = frozenset(name for names in FUNCTION_GROUPS.values() for name in names)
-#: The table-valued functions a statement may read. SQLite reports them to the authorizer as a table read.
-TABLE_FUNCTIONS = frozenset({"json_each", "json_tree"})
-#: SQLite's authorizer action codes by name, from its C API (sqlite3_set_authorizer), to name a refused construct.
-_ACTIONS = {code: name.replace("_", " ") for name in (
-    "ALTER_TABLE", "ANALYZE", "ATTACH", "CREATE_INDEX", "CREATE_TABLE", "CREATE_TEMP_INDEX", "CREATE_TEMP_TABLE",
-    "CREATE_TEMP_TRIGGER", "CREATE_TEMP_VIEW", "CREATE_TRIGGER", "CREATE_VIEW", "CREATE_VTABLE", "DELETE",
-    "DETACH", "DROP_INDEX", "DROP_TABLE", "DROP_TEMP_INDEX", "DROP_TEMP_TABLE", "DROP_TEMP_TRIGGER",
-    "DROP_TEMP_VIEW", "DROP_TRIGGER", "DROP_VIEW", "DROP_VTABLE", "FUNCTION", "INSERT", "PRAGMA", "READ",
-    "REINDEX", "SAVEPOINT", "TRANSACTION", "UPDATE",
-) if (code := getattr(sqlite3, f"SQLITE_{name}", None)) is not None}
-_RECURSIVE = getattr(sqlite3, "SQLITE_RECURSIVE", 33)
-_MIB = 1024 * 1024
-#: Bounds on what a statement may build. Discovery and the sandbox apply the same ones, so a statement that
-#: compiles against the catalogue compiles in the sandbox.
-#: Bounds the program that SQLite generates for a statement, which the length, compound and depth limits do not see.
-#: It does not bound the parse-tree copy per reference to a nested common table expression, which SQLite makes
-#: before any program exists (task 6.1). A program past this size fails at prepare time as an out-of-memory
-#: error that Python raises as ``MemoryError``.
-STATEMENT_OPS = 50_000
-LIKE_PATTERN_BYTES = 500
-STATEMENT_LIMITS = (
-    (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 32 * 1024),
-    (sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 64),
-    (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 200),
-    (sqlite3.SQLITE_LIMIT_VDBE_OP, STATEMENT_OPS),
-    # LIKE and GLOB cost grows with pattern length times value length inside one step that no deadline can interrupt.
-    (sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, LIKE_PATTERN_BYTES),
-)
-_SANDBOX_LIMITS = (
-    *STATEMENT_LIMITS,
-    (sqlite3.SQLITE_LIMIT_LENGTH, _MIB),
-    (sqlite3.SQLITE_LIMIT_ATTACHED, 0),
-    (sqlite3.SQLITE_LIMIT_WORKER_THREADS, 0),
-)
 #: Rows decided together for link and reference resolution, so one lookup serves many rows.
 _BATCH = 128
 #: Bump when a converter changes what a copy holds: the data's own basis cannot see that, so an old copy would serve.
 COPY_FORMAT = 1
 #: The copy cache's bytes on disk per store (design §7).
-CACHE_BYTES = 256 * _MIB
+CACHE_BYTES = 256 * MIB
 _INT64 = (-(2 ** 63), 2 ** 63)
-
-
-def available_functions() -> dict[str, list[str]]:
-    """The allowlist's functions that the running SQLite provides, by group."""
-    try:
-        with closing(sqlite3.connect(":memory:")) as conn:
-            present = {row[0] for row in conn.execute("SELECT name FROM pragma_function_list")}
-    except sqlite3.Error:
-        present = set(ALLOWED_FUNCTIONS)  # without the pragma the allowlist stands; an absent function fails to compile
-    return {group: [name for name in names if name in present] for group, names in FUNCTION_GROUPS.items()}
-
-
-def quote(name: str) -> str:
-    """An SQL identifier for ``name``, whatever characters it holds."""
-    return '"' + name.replace('"', '""') + '"'
 
 
 def _copy_order(columns: tuple[str, ...]) -> str:
@@ -123,62 +52,6 @@ def _copy_order(columns: tuple[str, ...]) -> str:
     return ""  # Every spelling of the internal row id is hidden by a declared column.
 
 
-#: Whether this Python can turn off SQLite's double-quoted string fallback (``Connection.setconfig``, Python 3.12).
-#: Left on, a misspelled ``"name"`` reads as the text 'name' and the statement answers wrong instead of failing.
-STRICT_NAMES = hasattr(sqlite3.Connection, "setconfig")
-
-
-def strict_names(conn: sqlite3.Connection) -> None:
-    """Make a double-quoted name only an identifier on ``conn``, so an unknown one is an error, as SQL reads it."""
-    conn.setconfig(sqlite3.SQLITE_DBCONFIG_DQS_DML, False)
-    conn.setconfig(sqlite3.SQLITE_DBCONFIG_DQS_DDL, False)
-
-
-#: The schema tables SQLite's file format names; a write to one is the first action of CREATE, DROP and ALTER.
-_SCHEMA_TABLES = frozenset({"sqlite_master", "sqlite_temp_master"})
-_SCHEMA_WRITES = frozenset({sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE})
-#: SQLite's compiler names an unresolved table in this message.
-NO_SUCH_TABLE_PREFIX = "no such table: "
-
-
-@functools.cache
-def _virtual_names() -> frozenset[str]:
-    """Names the running SQLite resolves as virtual table sources."""
-    with closing(sqlite3.connect(":memory:")) as conn:
-        modules = {row[0].casefold() for row in conn.execute("PRAGMA module_list")}
-        pragmas = {"pragma_" + row[0].casefold() for row in conn.execute("PRAGMA pragma_list")}
-        resolved = set()
-        for name in modules | pragmas:
-            try:
-                # The module list includes names that only CREATE VIRTUAL TABLE can use.
-                conn.execute(f"EXPLAIN SELECT 1 FROM {quote(name)}").close()
-            except sqlite3.Error as error:
-                # A module requiring arguments also reserves its name, so exclude only a missing table.
-                if str(error) == NO_SUCH_TABLE_PREFIX + name:
-                    continue
-            resolved.add(name)
-    return frozenset(resolved)
-
-
-def virtual_table_name(name: str) -> bool:
-    """Whether SQLite can reserve this name for an eponymous module or a table-valued pragma."""
-    folded = name.casefold()
-    return folded in TABLE_FUNCTIONS or folded in _virtual_names()
-
-
-def construct(action: int, first, second) -> str:
-    """The construct an authorizer call names, as a refusal says it."""
-    if action in _SCHEMA_WRITES and first in _SCHEMA_TABLES:
-        return "a schema change (CREATE, DROP or ALTER)"
-    kind = _ACTIONS.get(action, f"action {action}")
-    if action == sqlite3.SQLITE_FUNCTION:
-        return f"function {(second or '').lower()}"
-    if action == sqlite3.SQLITE_READ:
-        return f"table {first}"
-    named = first or second
-    return f"{kind} {named}" if named else kind
-
-
 def refusal_at_sql(code: str, expected: str, repair: str, allowed=()) -> Refusal:
     """A refusal of the statement itself, located at ``sql``."""
     return Refusal(Finding(code, "sql", expected, tuple(allowed), repair))
@@ -188,53 +61,6 @@ def unsupported(what: str) -> Refusal:
     return refusal_at_sql("QUERY_UNSUPPORTED", f"{what} is not allowed: a statement may only SELECT from the "
                           "listed relations and call the listed functions",
                           "Use one SELECT statement; describe lists the relations and the function groups.")
-
-
-def authorizer(tables, denied: list, selects: list | None = None, reads: list | None = None, *, unread=()):
-    """The authorizer of discovery and the sandbox: SELECT, reads of ``tables``, json_each and json_tree,
-    recursive common table expressions and the allowlisted functions; every other action is denied and named.
-
-    Discovery passes ``selects`` and ``reads`` to learn whether the statement selects and which
-    ``(table, column)`` pairs it reads; a column of "" is a read of the table's rows alone.
-    """
-    allow, deny = sqlite3.SQLITE_OK, sqlite3.SQLITE_DENY
-    read, select, function = sqlite3.SQLITE_READ, sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION
-
-    def decide(action, first, second, _database, _source):
-        if action == select:
-            if selects is not None:
-                selects.append(True)
-            return allow
-        if action == read and first in tables and (first, second) not in unread:
-            if reads is not None:
-                reads.append((first, second))
-            return allow
-        if action == read and first in TABLE_FUNCTIONS:
-            return allow
-        if action == read and second == "" and _database is None and _common_table(first):
-            return allow
-        if action == function and (second or "").lower() in ALLOWED_FUNCTIONS:
-            return allow
-        if action == _RECURSIVE:
-            return allow
-        denied.append(construct(action, first, second))
-        return deny
-    return decide
-
-
-def _common_table(name) -> bool:
-    """Whether a read of rows alone (``count(*)``) names a common table expression of the statement.
-
-    SQLite reports such a read with the expression's name and no database, as it reports one of an internal
-    or eponymous virtual table; a name of neither kind can only be the statement's own expression, since an
-    unknown table fails to compile first. Exclude the module names and the documented internal table namespace.
-    """
-    return bool(name) and not name.casefold().startswith("sqlite_") and not virtual_table_name(name)
-
-
-def apply_limits(conn: sqlite3.Connection, limits) -> None:
-    for category, value in limits:
-        conn.setlimit(category, value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,13 +119,12 @@ class Copied:
 
 
 class Sandbox:
-    """A temporary database that holds the call's copies and runs its statement under the authorizer."""
+    """A temporary database that holds the call's copies. The worker process runs the statement on it."""
 
-    def __init__(self, limits, deadline) -> None:
-        self._directory = tempfile.TemporaryDirectory(prefix="evermatter-sql-")
+    def __init__(self, limits, deadline, directory: Path) -> None:
+        self._path = directory / "sandbox.sqlite"
         # URI filenames let the copy cache attach a copy read-only; the statement itself may attach nothing.
-        self.connection = sqlite3.connect(Path(self._directory.name) / "sandbox.sqlite", isolation_level=None,
-                                          uri=True)
+        self.connection = sqlite3.connect(self._path, isolation_level=None, uri=True)
         conn = self.connection
         strict_names(conn)
         store_connection.apply_query_memory_policy(conn)
@@ -313,13 +138,9 @@ class Sandbox:
         self._profile = limits.profile
         self.tables: dict[str, tuple[str, ...]] = {}
         self.unread: set[tuple[str, str]] = set()
-        self.denied: list[str] = []
 
     def close(self) -> None:
-        try:
-            self.connection.close()
-        finally:
-            self._directory.cleanup()
+        self.connection.close()
 
     def __enter__(self) -> Sandbox:
         return self
@@ -359,35 +180,16 @@ class Sandbox:
         self.connection.execute(f"INSERT INTO {quote(name)}({columns}) SELECT {columns} FROM {quote(source)}"
                                 f"{_copy_order(names)}")
 
-    def seal(self, tables) -> None:
-        """End the copy: from here the connection only reads, within the statement limits and the authorizer."""
-        conn = self.connection
-        conn.execute("PRAGMA query_only=ON")
-        apply_limits(conn, _SANDBOX_LIMITS)
-        conn.set_authorizer(authorizer(frozenset(tables), self.denied, unread=self.unread))
+    def hand_over(self) -> Path:
+        """End the copy: close the connection and name the file, which the worker process opens to run the statement."""
+        self.close()
+        return self._path
 
     def check_deadline(self) -> None:
         """Bound result encoding and statements too short to call the SQLite progress handler."""
         if self._deadline.expired() is not None:
             raise cost_limit("running the statement or encoding its result passed the profile's time limit",
                              profile=self._profile)
-
-    def refusal(self, error: sqlite3.Error) -> QueryError:
-        """The refusal of a statement that failed in the sandbox."""
-        code = getattr(error, "sqlite_errorcode", 0) & 255
-        if self.denied:
-            return unsupported(self.denied[0])
-        if code == sqlite3.SQLITE_INTERRUPT or self._deadline.expired() is not None:
-            return cost_limit("the statement ran past the profile's CPU deadline", profile=self._profile)
-        if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_TOOBIG, sqlite3.SQLITE_NOMEM):
-            return cost_limit("the statement passed the sandbox's byte cap", profile=self._profile)
-        # SQLite reports an over-long pattern as a statement error; the prefix check names the cap to change.
-        if str(error).startswith("LIKE or GLOB pattern too complex"):
-            return refusal_at_sql("QUERY_SQL_INVALID", str(error),
-                                  f"Use a LIKE or GLOB pattern of at most {LIKE_PATTERN_BYTES} bytes.")
-        # The statement compiled against the catalogue and failed on the caller's own admitted values.
-        return refusal_at_sql("QUERY_SQL_INVALID", str(error),
-                              "Revise the statement; SQLite stopped it on a value it holds.")
 
 
 def cost_limit(why: str, *, profile: str, every_column: bool = False, copying: bool = False) -> Refusal:

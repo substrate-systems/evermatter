@@ -2,7 +2,7 @@
 name: evermatter-ingest
 description: 'Add an external article, PDF, pasted text, dataset, image, audio, video or a whole folder to Evermatter: keep the original, then compile what matters. Use when the user says ingest, import, add this, process this source, or shares a file to keep.'
 metadata:
-  skill_contract: 942fb379e468b2cb5242ed559c74d4cf1bdaec353716fdfa385ce7de2914c71b
+  skill_contract: cffcb24be336e920b198a06174c1143b3303ab2394b0bc36515dbdd42940d77b
   version: "0.2.0"
 ---
 
@@ -23,7 +23,7 @@ The user asks to ingest, add, import, process or keep an external source, a file
 
 ## Workflow
 1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to extract and where it goes.
-2. Keep the original. Call `save_source` with `content` for text or `files` for attachments, and with `source_kind` and `domain` (open vocabularies: name the label that fits). Proof-bearing material goes to `save_evidence`. With no file handle, `upload_files(lane="source", ...)` sends the bytes and saves them on arrival. Never retype a file. For the media behind a link, such as a video post, follow [Save the media behind a link](../evermatter/references/tools.md#save-the-media-behind-a-link): the person runs `evermatter save` on their own machine.
+2. Keep the original. Call `save_source` with `content` for text or `files` for attachments, and with `source_kind` and `domain` (open vocabularies: name the label that fits). Proof-bearing material goes to `save_evidence`. With no file handle, `upload_files(lane="source", ...)` sends the bytes and saves them on arrival. Never retype a file. For the media behind a link, such as a video post, follow [Save the media behind a link](../evermatter/references/tools.md#save-the-media-behind-a-link): the person runs `evermatter save` on their own machine, and with `--file` it files a media file the person already holds, with the post's link and, when they hold its metadata file for `--info`, its comments.
 3. For a whole folder or archive, follow [importing](../evermatter/references/importing.md): `manage_memory(operation="imports.file", arguments={"path": ...})`, repeated with its `continuation` until filing ends.
 4. Read what you will compile from: the extracted text with `read_page`, and for media the views in the evermatter-media workflow. Record the scope you actually read; media extraction runs on its own and may still be pending.
 5. Decide whether the Source's claims will be reused. If not, pass `options={"custody_only": true}` on the save and report it as kept for custody. If so, prepare the note with `inspect_memory(operation="sources.compile", arguments={"sources": [...]})` and follow the [source compilation pass](../evermatter/references/writing.md#source-compilation-pass). Keeping a Source verifies none of its claims, and the adjacent pages and suggested connections that preparation returns are unreviewed candidates, never accepted edges.

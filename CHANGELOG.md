@@ -5,6 +5,102 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.238.0](https://github.com/substrate-systems/evermatter/compare/v0.237.0...v0.238.0) (2026-12-12)
+
+
+### What's new
+
+- **Reminders follow your saved level**
+
+  Your assistant\'s reminders on your computer now follow the involvement level you saved in Evermatter\, instead of a separate setting on that computer\.
+
+
+### Features
+
+* **bench:** write an eval-runs record draft beside each outcome report ([#4041](https://github.com/substrate-systems/evermatter/issues/4041)) ([5b42b74](https://github.com/substrate-systems/evermatter/commit/5b42b7403f8099f375d5dab9a187fe32b7ec71c8))
+* **prominence:** run the client hooks at the saved involvement level ([#4042](https://github.com/substrate-systems/evermatter/issues/4042)) ([ea24f02](https://github.com/substrate-systems/evermatter/commit/ea24f02c9cc1f079bfce6747512b09385f981f5f))
+
+
+## [0.237.0](https://github.com/substrate-systems/evermatter/compare/v0.236.0...v0.237.0) (2026-12-12)
+
+
+### What's new
+
+- **One unusual word can find your note**
+
+  When one word in your message is unusual\, your assistant now finds the note that says it in the same sentence as another word you used\, instead of coming back empty\.
+
+- **Merging look\-alike folders finishes**
+
+  Merging two folders whose names differ only in capital letters now moves every file\, including files in subfolders that only one of them had\, instead of skipping most of them\.
+
+- **Keep a video you hold with its link**
+
+  Your assistant can now keep a video you already have together with its link and the post\'s comments\, and saving a short video from a link no longer fails\.
+
+- **Updates install the tested versions**
+
+  After an update\, your Evermatter runs the exact library versions that release was tested with\, so an update no longer pulls in untested newer ones\.
+
+- **Searches keep working during saves**
+
+  Searching your memory no longer fails with a busy message while another save is under way\.
+
+- **Run setup after a storage upgrade**
+
+  After your vault moves to the new storage format\, you can run setup again to refresh its guidance and save your pack choices\.
+
+
+### Features
+
+* **link-capture:** keep a video you already hold with its link and comments ([#3795](https://github.com/substrate-systems/evermatter/issues/3795)) ([2331c33](https://github.com/substrate-systems/evermatter/commit/2331c33397713bc7df8709da50416895f05ea383))
+* **query:** run a caller's SQL statement in a worker process under a wall-clock kill ([#4023](https://github.com/substrate-systems/evermatter/issues/4023)) ([107d3db](https://github.com/substrate-systems/evermatter/commit/107d3db33428438120a18e91cd47e3183050934a))
+
+
+### Bug Fixes
+
+* **governance:** read the governance store without its identity domain ([#4026](https://github.com/substrate-systems/evermatter/issues/4026)) ([192e38c](https://github.com/substrate-systems/evermatter/commit/192e38cdeea7ee6ea7ab567db1b3aa661eda4482))
+* **merge-queue:** test a head only when auto-merge was enabled after it appeared ([#4037](https://github.com/substrate-systems/evermatter/issues/4037)) ([14ff9cb](https://github.com/substrate-systems/evermatter/commit/14ff9cb34f313e8e4f23fb17c04f66a73d0441fa))
+* **recall:** lead to the page that holds a turn's one distinctive word beside another turn word ([#4024](https://github.com/substrate-systems/evermatter/issues/4024)) ([7e804cb](https://github.com/substrate-systems/evermatter/commit/7e804cbfef589f495c72aa4113104e59ad81fa93))
+* **store:** let a folder merge move subfolders that only one spelling holds ([#4036](https://github.com/substrate-systems/evermatter/issues/4036)) ([c518bf6](https://github.com/substrate-systems/evermatter/commit/c518bf6c7c548e2a02fdca7067898a0c8fd211f0))
+* **store:** run setup and scaffold updates on migrated vaults ([#3998](https://github.com/substrate-systems/evermatter/issues/3998)) ([51b217e](https://github.com/substrate-systems/evermatter/commit/51b217eba36f6a3c053393e6ff885e3c41379b49))
+* **upgrade:** install each release's locked dependency set when staging ([#4030](https://github.com/substrate-systems/evermatter/issues/4030)) ([6b7c58f](https://github.com/substrate-systems/evermatter/commit/6b7c58f6197407659db55f1094d7e7e2e53672b5))
+
+
+## [0.236.0](https://github.com/substrate-systems/evermatter/compare/v0.235.1...v0.236.0) (2026-12-11)
+
+
+### What's new
+
+- **First rows of new collections are not lost**
+
+  When a new collection is still being set up\, its first row is no longer dropped while the save reports success\; your assistant is told it was not saved and can add it again\.
+
+- **New collections finish after a slow copy**
+
+  When a copy stalls while a collection is created\, reading keeps working\, saving resumes on its own once the collection is ready\, and leftover empty copies clear on their own\.
+
+- **Exports carry your latest collection changes**
+
+  Exporting your vault now includes every collection change you have saved\, and it stops instead of making a copy that cannot be restored\.
+
+- **Your goals say which project they came from**
+
+  Goals that come from the project you are working in now say which project they belong to\, and still arrive when the topic match could not run\, with a note that the topics were not checked\.
+
+
+### Features
+
+* **store:** export the collection member from a live-store snapshot ([#4011](https://github.com/substrate-systems/evermatter/issues/4011)) ([f297996](https://github.com/substrate-systems/evermatter/commit/f297996c878294c7b7bb73bdef82248756ca3d9d))
+
+
+### Bug Fixes
+
+* **links:** read People/Name and people/Name as paths, not titles ([#4010](https://github.com/substrate-systems/evermatter/issues/4010)) ([3c55d87](https://github.com/substrate-systems/evermatter/commit/3c55d8749c5c345ab1508b76a407ed0cbe5c6207))
+* **profiles:** name the project behind served goals and keep them when selection cannot run ([#4015](https://github.com/substrate-systems/evermatter/issues/4015)) ([d6bda2f](https://github.com/substrate-systems/evermatter/commit/d6bda2fe97d0fd2d14a9ccf795e1ad63e809669c))
+* **store:** keep a store vault serving while a collection create waits, and never lose its first row ([#4017](https://github.com/substrate-systems/evermatter/issues/4017)) ([2927547](https://github.com/substrate-systems/evermatter/commit/292754778d157ee53271ac7d37df44fd3342c116))
+
+
 ## [0.235.1](https://github.com/substrate-systems/evermatter/compare/v0.235.0...v0.235.1) (2026-12-11)
 
 

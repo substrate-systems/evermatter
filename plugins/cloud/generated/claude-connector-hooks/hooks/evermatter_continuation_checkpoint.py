@@ -1904,6 +1904,40 @@ def unlink_nudge_file(path: Path) -> None:
         _unlink_at(directory, path.name)
 
 
+#: The saved involvement level that the retrieve hook's session fetch last carried, one file per hook home. Both
+#: nudge hooks read it through `stored_hook_cadence`, so there is one reader. The closed source set is the server's
+#: `hook_cadence_carrier.SAVED_SOURCES`, and `HOOK_CADENCE_NONE` is its `NO_SAVED_LEVEL`; a test keeps them equal.
+HOOK_CADENCE_MAX_BYTES = 512
+HOOK_CADENCE_SOURCES = ("preference:context", "preference")
+HOOK_CADENCE_NONE = "none"
+#: Only a hook in MCP activation mode refreshes the record, on every prompt. One that left that mode would otherwise
+#: let a stale level outrank this machine's config file for good.
+HOOK_CADENCE_MAX_AGE_SECONDS = 86400
+
+
+def hook_cadence_path(hook_home: Path) -> Path:
+    return hook_home / ".cache" / "exomem-nudge" / "hook_cadence"
+
+
+def stored_hook_cadence(hook_home: Path) -> dict | None:
+    """The saved level and source this hook home last received, or None. Never raises.
+
+    Read through the private, no-follow reader, and trusted for its source and age as well as its level:
+    a record from any source but a saved preference, or older than `HOOK_CADENCE_MAX_AGE_SECONDS`, is refused.
+    The level is returned as stored; each hook resolves it against its own level table.
+    """
+    try:
+        data = json.loads(read_nudge_file(hook_cadence_path(hook_home), HOOK_CADENCE_MAX_BYTES, private=True))
+    except Exception:  # noqa: BLE001 - a missing or damaged record is no record
+        return None
+    if not isinstance(data, dict) or data.get("source") not in HOOK_CADENCE_SOURCES:
+        return None
+    received = data.get("received_at")
+    if type(received) is not int or time.time() - received > HOOK_CADENCE_MAX_AGE_SECONDS:
+        return None
+    return {"level": data.get("level"), "source": data["source"]}
+
+
 def write_nudge_file(path: Path, content: bytes, *, append: bool = False) -> None:
     """Private, no-follow advisory writes using the held-directory primitives."""
     path = Path(path).absolute()

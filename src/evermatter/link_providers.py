@@ -264,9 +264,11 @@ def canonical_url(extractor: str | None, provider_id: str | None) -> str | None:
     return None
 
 
+def matched_source_kind(extractor: str | None) -> str | None:
+    """The source kind of the row that names `extractor`, or None: the fallback row's kind suits a saved note, not a media file."""
+    return next((row.source_kind for row in rows() if row.extractor is not None and row.extractor == extractor), None)
+
+
 def source_kind(extractor: str | None) -> str:
     """The shipped source kind a link's Source is filed under, from the row that `keeps` reads."""
-    for row in rows():
-        if row.extractor is not None and row.extractor == extractor:
-            return row.source_kind
-    return next(row.source_kind for row in rows() if row.fallback)
+    return matched_source_kind(extractor) or next(row.source_kind for row in rows() if row.fallback)

@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -555,6 +556,9 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     controller = yaml.safe_load((ROOT / ".github/workflows/merge-queue.yml").read_text())
 
     assert workflow["jobs"]["gate"]["name"] == queue.PR_GATE
+    # The queue dates a head by this workflow's newest check suite, so it must run only when a head enters.
+    assert workflow["name"] == queue.CI_WORKFLOW
+    assert workflow[True]["pull_request"]["types"] == ["opened", "synchronize", "reopened"]
     assert [job["name"] for job in title["jobs"].values()] == [queue.TITLE_CHECK]
     # PyYAML reads the bare `on` key as True. The controller wakes when either required check finishes.
     assert controller[True]["workflow_run"]["workflows"] == [workflow["name"], title["name"]]
@@ -603,8 +607,14 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
     second = {
         "pageInfo": {"hasNextPage": False, "endCursor": None},
         "nodes": [
-            {"__typename": "CheckRun", "name": queue.PR_GATE, "conclusion": "SUCCESS"},
-            {"__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS"},
+            {
+                "__typename": "CheckRun", "name": queue.PR_GATE, "conclusion": "SUCCESS",
+                "checkSuite": {"createdAt": "2026-11-23T10:40:00Z", "workflowRun": {"workflow": {"name": queue.CI_WORKFLOW}}},
+            },
+            {
+                "__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS",
+                "checkSuite": {"createdAt": "2026-11-23T10:50:00Z", "workflowRun": {"workflow": {"name": "PR title"}}},
+            },
             {
                 "__typename": "StatusContext",
                 "context": queue.CONTEXT,
@@ -640,3 +650,71 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
     assert pulls[0].checks_passed
     assert pulls[0].queue.state == "pending" and pulls[0].queue.description.startswith(queue.TESTING)
     assert queue.busy(pulls, NOW) == "#7 is in a queue run"
+    # The CI workflow's check suite dates the head's push; a title edit reruns only the title workflow.
+    assert pulls[0].head_since == datetime(2026, 11, 23, 10, 40, tzinfo=timezone.utc)
+
+
+def test_a_head_pushed_after_auto_merge_was_enabled_waits_for_auto_merge_again(monkeypatch):
+    # Auto-merge was enabled on a reviewed head; a later push kept it enabled, and the
+    # queue tested the new head before its review came back. Only the merge guard
+    # checks a review, when auto-merge is enabled, so the queue takes only a head
+    # that auto-merge was enabled on.
+    armed = NOW - timedelta(hours=3)
+    pushed = NOW - timedelta(minutes=40)
+    moved = replace(_pull(5), auto_merge=armed, head_since=pushed)
+    ready = replace(_pull(12), auto_merge=pushed + timedelta(minutes=30), head_since=pushed)
+    assert queue.plan([moved, ready], NOW).members == (ready,)
+
+    posted = []
+    monkeypatch.setattr(queue, "set_status", lambda sha, state, description, url="": posted.append((sha, state, description)))
+    monkeypatch.setattr(queue, "open_pulls", lambda: ("a" * 40, [moved, ready]))
+    monkeypatch.setattr(queue, "busy", lambda pulls, now: "a run is in progress")
+    queue.advance()
+    monkeypatch.undo()
+
+    assert posted == [(moved.head, "failure", posted[0][2])]
+    assert posted[0][2].startswith(f"{queue.FAILED}: auto-merge was enabled before this head")
+    told = replace(moved, queue=_status("failure", posted[0][2]))
+    assert queue.stale_arms([told]) == []
+    enabled_again = replace(told, auto_merge=NOW)
+    assert queue.plan([enabled_again], NOW).members == (enabled_again,)
+
+
+def test_a_branch_moved_back_to_an_older_commit_is_dated_by_its_latest_push(monkeypatch):
+    # A commit first pushed before auto-merge was enabled and pushed again after it
+    # (a force-push back to it) has its own early check suites; only the gate's
+    # newest suite shows that it entered the pull request after the review's check.
+    head = "c" * 40
+
+    def run_at(name, conclusion, created, workflow):
+        suite = {"createdAt": created, "workflowRun": {"workflow": {"name": workflow}} if workflow else None}
+        return {"__typename": "CheckRun", "name": name, "conclusion": conclusion, "checkSuite": suite}
+
+    # Pushed again at 11:00: the new CI run has started but has not reached its gate,
+    # so the only gate run on the head is still the passed one from the first push.
+    contexts = {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [
+            run_at("secret scan", "SUCCESS", "2026-11-23T08:00:00Z", None),
+            run_at(queue.PR_GATE, "SUCCESS", "2026-11-23T08:00:00Z", queue.CI_WORKFLOW),
+            run_at(queue.TITLE_CHECK, "SUCCESS", "2026-11-23T11:00:00Z", "PR title"),
+            run_at("scope", "SUCCESS", "2026-11-23T11:00:00Z", queue.CI_WORKFLOW),
+            run_at("core tests", None, "2026-11-23T11:00:00Z", queue.CI_WORKFLOW),
+        ],
+    }
+    pull = {
+        "number": 7, "title": "fix: a change", "isDraft": False, "isCrossRepository": False,
+        "headRefOid": head, "headRefName": "fix/a-change", "labels": {"nodes": []},
+        "autoMergeRequest": {"enabledAt": "2026-11-23T10:00:00Z"},
+        "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": contexts}}}]},
+    }
+    page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [pull]}
+    reply = {"data": {"repository": {"ref": {"target": {"oid": "a" * 40}}, "pullRequests": page}}}
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "run", lambda *args: json.dumps(reply))
+
+    _, pulls = queue.open_pulls()
+
+    assert pulls[0].head_since == datetime(2026, 11, 23, 11, 0, tzinfo=timezone.utc)
+    assert not queue.armed_on_head(pulls[0])
+    assert queue.plan(pulls, NOW).members == ()

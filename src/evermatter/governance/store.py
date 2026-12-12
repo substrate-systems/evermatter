@@ -21,7 +21,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -43,6 +43,9 @@ _INITIALIZED_SIDECARS: OrderedDict[
 ] = OrderedDict()
 _INITIALIZED_SIDECARS_LOCK = threading.Lock()
 _Read = TypeVar("_Read")
+#: The `user_version` of a file that `open_connection` has created and not yet migrated. A read holds no lock against its
+#: creator, so it can open the file in that state and takes it for a store that is not there yet.
+_STORE_IN_CREATION = 0
 
 
 class UnsupportedGovernanceSchema(RuntimeError):
@@ -116,36 +119,24 @@ def _open_existing_read_connection(
         connection: sqlite3.Connection | None = None
         # Scope exit can refuse the opened target, so cleanup encloses every scope.
         try:
-            with reserved_paths._subsystem_authority_scope("governance.store"):
-                with reserved_paths._identity_coordination_scope(
-                    vault_root,
-                    descriptor_ids=("governance-store",),
-                    deadline=deadline,
-                ):
-                    path = sidecar_path(vault_root)
-                    with reserved_paths._sqlite_owner_target_scope(
-                        vault_root,
-                        path,
-                        "governance-store",
-                        create=False,
-                    ) as retained_path:
-                        connection = _connect_read(f"{retained_path.as_uri()}?mode=ro")
-                        _interrupt_at_deadline(connection, deadline)
-                        connection.execute("PRAGMA query_only=ON")
-                        version = int(
-                            connection.execute("PRAGMA user_version").fetchone()[0]
-                        )
-                        from . import schema_v4
+            path = sidecar_path(vault_root)
+            with _unguarded_read_target(vault_root, path) as retained_path:
+                connection = _connect_read(f"{retained_path.as_uri()}?mode=ro")
+                _interrupt_at_deadline(connection, deadline)
+                connection.execute("PRAGMA query_only=ON")
+                version = int(
+                    connection.execute("PRAGMA user_version").fetchone()[0]
+                )
+                from . import schema_v4
 
-                        if version not in (SCHEMA_USER_VERSION, schema_v4.SCHEMA_USER_VERSION):
-                            raise UnsupportedGovernanceSchema(
-                                "governance read requires an existing v3 or v4 store",
-                                version=version,
-                            )
-                        reserved_paths._publish_sqlite_owner_family(
-                            vault_root, path, "governance-store", connection
-                        )
-                        _wait_for_locks_after_the_guard(connection, deadline, 5)
+                if version == _STORE_IN_CREATION:
+                    raise FileNotFoundError(path)
+                if version not in (SCHEMA_USER_VERSION, schema_v4.SCHEMA_USER_VERSION):
+                    raise UnsupportedGovernanceSchema(
+                        "governance read requires an existing v3 or v4 store",
+                        version=version,
+                    )
+                _wait_for_locks_after_the_guard(connection, deadline, 5)
             return connection, version
         except BaseException:
             if connection is not None:
@@ -167,21 +158,35 @@ def open_connection(
     if check is not None:
         check()
     deadline = check.budget.deadline if check is not None else None
+
+    def attempt() -> sqlite3.Connection:
+        opened: sqlite3.Connection | None = None
+        try:
+            with (
+                reserved_paths._subsystem_authority_scope("governance.store"),
+                reserved_paths._identity_coordination_scope(
+                    vault_root, descriptor_ids=("governance-store",), deadline=deadline,
+                ),
+            ):
+                path = sidecar_path(vault_root)
+                with reserved_paths._sqlite_owner_target_scope(
+                    vault_root, path, "governance-store", create=True,
+                ) as retained_path:
+                    opened = _open_connection_retained(
+                        vault_root, retained_path, check_same_thread=check_same_thread, check=check,
+                    )
+            return opened
+        except BaseException:
+            if opened is not None:
+                opened.close()
+            raise
+
     conn: sqlite3.Connection | None = None
     try:
-        with (
-            reserved_paths._subsystem_authority_scope("governance.store"),
-            reserved_paths._identity_coordination_scope(
-                vault_root, descriptor_ids=("governance-store",), deadline=deadline,
-            ),
-        ):
-            path = sidecar_path(vault_root)
-            with reserved_paths._sqlite_owner_target_scope(
-                vault_root, path, "governance-store", create=True,
-            ) as retained_path:
-                conn = _open_connection_retained(
-                    vault_root, retained_path, check_same_thread=check_same_thread, check=check,
-                )
+        # The open waits for no SQLite lock while it holds the domain, which every other open of this store needs. An
+        # unbounded open waits here instead, between attempts, with the domain released. A bounded one makes one
+        # attempt: its caller waits outside the locks of its own (`receipts._admitted_receipt_writer`).
+        conn = attempt() if check is not None else _attempts_outside_the_guard(None, 5, attempt)
         if check is not None:
             check()
         return conn
@@ -379,13 +384,27 @@ class _BoundedReadConnection(sqlite3.Connection):
 _LOCK_PAUSE_SECONDS = (0.001, 0.05)
 
 
-def _connect_read(uri: str) -> _BoundedReadConnection:
-    """Open a read-only connection that waits for no lock while the store's identity guard is held.
+@contextmanager
+def _unguarded_read_target(vault_root: Path, path: Path) -> Iterator[Path]:
+    """Retain the sidecar's identity across one read-only, non-creating open that takes no identity domain.
 
-    The guard serializes this store's readers. A reader that waited inside it for a write's lock would hold every other
-    reader for that whole wait, a read queued for the store thread included. So the read waits between attempts
-    instead (`_attempts_outside_the_guard`), and its statements after the guard wait as
-    `_wait_for_locks_after_the_guard` sets.
+    A read that took the domain queued every other read, and every write, behind each domain holder, and a holder's wait
+    on SQLite then failed the reads. The identity check around the open (`_sqlite_owner_target_scope`) is what keeps a
+    read from a replaced file, and a replaced file raises `SqliteTargetChanged`, which the read tries again.
+    """
+    with reserved_paths._subsystem_authority_scope("governance.store"):
+        with reserved_paths._sqlite_owner_target_scope(
+            vault_root, path, "governance-store", create=False, read_only=True,
+        ) as retained_path:
+            yield retained_path
+
+
+def _connect_read(uri: str) -> _BoundedReadConnection:
+    """Open a read-only connection that waits for no lock inside the open.
+
+    A read that waited there for a write's lock would hold the open for that whole wait, a read queued for the store
+    thread included. So the read waits between attempts instead (`_attempts_outside_the_guard`), and its statements
+    after the open wait as `_wait_for_locks_after_the_guard` sets.
     """
     return sqlite3.connect(uri, uri=True, timeout=0, factory=_BoundedReadConnection)
 
@@ -402,10 +421,10 @@ def _locked_out(error: BaseException) -> bool:
 
 
 def _attempts_outside_the_guard(deadline: float | None, unbounded: float, attempt: Callable[[], _Read]) -> _Read:
-    """Return what ``attempt`` reads under the store's identity guard, trying again while a write's lock keeps it out.
+    """Return what ``attempt`` returns, trying again while a write's lock or a replaced sidecar keeps it out.
 
-    ``attempt`` waits for no lock (`_connect_read`). The read waits between attempts, outside the guard: until its
-    deadline, else for ``unbounded`` seconds, the bound of its one lock wait inside the guard before. A bounded read
+    ``attempt`` holds no lock while it waits (`_connect_read`; a write's open holds the identity domain only while it
+    makes no wait). The wait is between attempts: until the deadline, else for ``unbounded`` seconds. A bounded read
     queued for the store thread makes one attempt, so it never holds that thread and the writes queued behind it
     (``request_budget.ReadCheckpoint.queued``).
     """
@@ -414,8 +433,10 @@ def _attempts_outside_the_guard(deadline: float | None, unbounded: float, attemp
     while True:
         try:
             return attempt()
-        except sqlite3.Error as error:
-            if not _locked_out(error) or deadline is not None and _queued_read():
+        except (sqlite3.Error, reserved_paths.SqliteTargetChanged) as error:
+            if not (_locked_out(error) or isinstance(error, reserved_paths.SqliteTargetChanged)) or (
+                deadline is not None and _queued_read()
+            ):
                 raise
             time.sleep(max(0.0, min(pause, until - time.monotonic())))
             if time.monotonic() >= until:
@@ -438,7 +459,7 @@ def _stop_contended_read(error: BaseException, deadline: float | None) -> None:
     if deadline is None:
         return
     if (_locked_out(error)
-            or isinstance(error, reserved_paths.SqliteIdentityBusyError)
+            or isinstance(error, (reserved_paths.SqliteIdentityBusyError, reserved_paths.SqliteTargetChanged))
             or isinstance(error, OpError) and error.code == "MUTATION_BUSY"):
         raise GovernanceStoreBusy() from None
     if time.monotonic() >= deadline:
@@ -462,43 +483,25 @@ def _acquire_policy_read(
         version = None
         # Scope exit can refuse the opened target, so cleanup encloses every scope.
         try:
-            with reserved_paths._subsystem_authority_scope("governance.store"):
-                with reserved_paths._identity_coordination_scope(
-                    vault_root,
-                    descriptor_ids=("governance-store",),
-                    deadline=deadline,
-                ):
-                    path = sidecar_path(vault_root)
-                    with reserved_paths._sqlite_owner_target_scope(
-                        vault_root,
-                        path,
-                        "governance-store",
-                        create=False,
-                    ) as retained_path:
-                        connection = _connect_read(f"{retained_path.as_uri()}?mode=ro")
-                        _interrupt_at_deadline(connection, deadline)
-                        from . import schema_v4
+            with _unguarded_read_target(vault_root, sidecar_path(vault_root)) as retained_path:
+                connection = _connect_read(f"{retained_path.as_uri()}?mode=ro")
+                _interrupt_at_deadline(connection, deadline)
+                from . import schema_v4
 
-                        version = int(
-                            connection.execute("PRAGMA user_version").fetchone()[0]
-                        )
-                        if version != schema_v4.SCHEMA_USER_VERSION and not observe_legacy:
-                            raise UnsupportedGovernanceSchema(
-                                "active governance requires an existing exact-v4 store"
-                            )
-                        connection.execute("PRAGMA query_only=ON")
-                        reserved_paths._publish_sqlite_owner_family(
-                            vault_root,
-                            path,
-                            "governance-store",
-                            connection,
-                        )
-                        if version != schema_v4.SCHEMA_USER_VERSION:
-                            observation = _guard_generation_observation(connection, version, require_clear=require_clear)
-                            connection.close()
-                            connection = None
-                        else:
-                            _wait_for_locks_after_the_guard(connection, deadline, 0.05)
+                version = int(
+                    connection.execute("PRAGMA user_version").fetchone()[0]
+                )
+                if version != schema_v4.SCHEMA_USER_VERSION and not observe_legacy:
+                    raise UnsupportedGovernanceSchema(
+                        "active governance requires an existing exact-v4 store"
+                    )
+                connection.execute("PRAGMA query_only=ON")
+                if version != schema_v4.SCHEMA_USER_VERSION:
+                    observation = _guard_generation_observation(connection, version, require_clear=require_clear)
+                    connection.close()
+                    connection = None
+                else:
+                    _wait_for_locks_after_the_guard(connection, deadline, 0.05)
             return _InitialPolicyRead(connection, observation)
         except BaseException:
             if connection is not None:
@@ -550,6 +553,8 @@ def authorization_session_schema_version(vault_root: Path) -> int | None:
     try:
         connection, version = _open_existing_read_connection(vault_root)
         return version
+    except FileNotFoundError:
+        return None  # the file went, or was still being created, since the lstat above
     except UnsupportedGovernanceSchema as error:
         from . import schema_v4
 
@@ -902,9 +907,8 @@ def _open_connection_retained(
     check: request_budget.ReadCheckpoint | None,
 ) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(
-        path, check_same_thread=check_same_thread, timeout=0 if check is not None else 5,
-    )
+    # timeout=0 for the whole open, which runs under the identity domain: a lock waits in `open_connection`, outside it.
+    conn = sqlite3.connect(path, check_same_thread=check_same_thread, timeout=0)
     try:
         with request_budget.checking(check), request_budget.locked(_INITIALIZED_SIDECARS_LOCK):
             state = _connection_state(conn, path)
@@ -913,13 +917,10 @@ def _open_connection_retained(
                 # WAL mode persists. Apply handle-local settings without
                 # repeating journal negotiation or DDL on each receipt.
                 conn.execute("PRAGMA synchronous=FULL")
-                if check is None:
-                    conn.execute("PRAGMA busy_timeout=5000")
                 _INITIALIZED_SIDECARS.move_to_end(path)
             else:
                 sidecar_store.apply_sidecar_pragmas(conn)
-                if check is not None:
-                    conn.execute("PRAGMA busy_timeout=0")
+                conn.execute("PRAGMA busy_timeout=0")  # `apply_sidecar_pragmas` sets 5000
                 conn.execute("PRAGMA synchronous=FULL")
                 _migrate(conn)
                 if int(conn.execute("PRAGMA user_version").fetchone()[0]) <= SCHEMA_USER_VERSION:
@@ -935,8 +936,7 @@ def _open_connection_retained(
             "governance-store",
             conn,
         )
-        if check is not None:
-            conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA busy_timeout=5000")  # the caller's statements wait for a lock, outside the domain
         return conn
     except BaseException:
         conn.close()
@@ -963,7 +963,7 @@ def _connection_state(
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Apply known sidecar migrations without ever lowering a newer version."""
-    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    version = stored = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if version < 1:
         conn.execute(
             f"CREATE TABLE IF NOT EXISTS {DATA_TABLE} ("
@@ -1027,7 +1027,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "governance_session_grants",
             "policy_fingerprint TEXT NOT NULL DEFAULT ''",
         )
-    if version <= SCHEMA_USER_VERSION:
+    if version <= SCHEMA_USER_VERSION and version != stored:
+        # A write even when it changes nothing, and its lock wait is the one that held the identity domain for 5 s.
         conn.execute(f"PRAGMA user_version = {version}")
 
 
@@ -1415,24 +1416,8 @@ def guard_generation_probe(vault_root: Path) -> dict[str, object]:
     deadline = _read_deadline()
 
     def attempt() -> dict[str, object]:
-        with reserved_paths._subsystem_authority_scope("governance.store"):
-            with reserved_paths._identity_coordination_scope(
-                vault_root,
-                descriptor_ids=("governance-store",),
-                deadline=deadline,
-            ):
-                with reserved_paths._sqlite_owner_target_scope(
-                    vault_root,
-                    path,
-                    "governance-store",
-                    create=False,
-                ) as retained_path:
-                    return _guard_generation_probe_retained(
-                        vault_root,
-                        path,
-                        retained_path,
-                        deadline=deadline,
-                    )
+        with _unguarded_read_target(vault_root, path) as retained_path:
+            return _guard_generation_probe_retained(retained_path, deadline=deadline)
 
     try:
         return _attempts_outside_the_guard(deadline, 0.05, attempt)
@@ -1449,8 +1434,6 @@ def guard_generation_probe(vault_root: Path) -> dict[str, object]:
 
 
 def _guard_generation_probe_retained(
-    vault_root: Path,
-    path: Path,
     retained_path: Path,
     *,
     deadline: float | None = None,
@@ -1458,12 +1441,6 @@ def _guard_generation_probe_retained(
     conn = _connect_read(f"{retained_path.as_uri()}?mode=ro")
     try:
         _interrupt_at_deadline(conn, deadline)
-        reserved_paths._publish_sqlite_owner_family(
-            vault_root,
-            path,
-            "governance-store",
-            conn,
-        )
         conn.execute("PRAGMA query_only=ON")
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         return _guard_generation_observation(conn, version)
@@ -1474,6 +1451,8 @@ def _guard_generation_probe_retained(
 def _guard_generation_observation(
     conn: sqlite3.Connection, version: int, *, require_clear: bool = False,
 ) -> dict[str, object]:
+    if version == _STORE_IN_CREATION:
+        return {"state": "clear", "generation": "absent", "event_ids": ()}
     if version < SCHEMA_USER_VERSION:
         return {
             "state": "clear",

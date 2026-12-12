@@ -28,6 +28,7 @@ from .vault import (
     PlannedWrite,
     batch_atomic_write,
     find_body_wikilinks,
+    read_guarded_bytes,
     read_guarded_text,
     render_wikilinks_for_vault,
     shipped_schema_target,
@@ -230,14 +231,12 @@ def _store_mode(vault_root: Path) -> bool:
     return mode.store_mode_active(vault_root)
 
 
-def _commit_offline(vault_root: Path, operation: str, change_of, then=None) -> None:
+def _commit_offline(vault_root: Path, operation: str, change_of) -> dict:
     """Commit ``change_of(view)`` to a store-mode vault as the offline owner, in one transaction.
 
-    The CLIs that overlay or reclaim schema pages run with the service stopped, so they take the
-    route that ``store-mode migrate`` and ``rollback`` take: the owner's lease, the operator
-    credential and the store's one writer. ``change_of`` reads the store under that writer and
-    returns the change, or None when there is nothing to commit. ``then`` writes what the store
-    does not own, after the commit and still as the owner: nothing is written before admission.
+    Reclaiming schema pages takes the same lease and writer as ``store-mode migrate`` and
+    ``rollback``. ``change_of`` reads the store under that writer and returns the change,
+    or None when there is nothing to commit.
     """
     from .collection_store import admission
     from .vault_store import read, write
@@ -247,10 +246,8 @@ def _commit_offline(vault_root: Path, operation: str, change_of, then=None) -> N
             change = change_of(view)
         if change is not None:
             write.commit(writer, change)
-        if then is not None:
-            then()
 
-    admission.store_mode_route(Path(vault_root).resolve(), operation, step)
+    return admission.store_mode_route(Path(vault_root).resolve(), operation, step)
 
 
 def scaffold_folders() -> tuple[str, ...]:
@@ -300,17 +297,16 @@ def _scaffold_plan(
 def _overlay_in_store(vault_root: Path) -> dict:
     """``init --force`` on a store-mode vault, as the offline owner.
 
-    Nothing is written before the owner's route admits the call. Then one commit puts each scaffold
-    page that the store holds differently or not at all, and the migration marker and activation
-    manifest that file mode would create when the vault lacks them; the projector writes their
-    files afterwards, and nothing writes their Markdown here. An Entities index that exists is
-    kept, as file mode keeps it, and its counts are refreshed from the stored pages in the same
-    commit. What the store does not own (the folders, the product-owned copies under the dot
-    folder) is written on disk after the commit, as file mode writes it.
+    One guarded batch commits the scaffold pages that the store holds differently or lacks, and
+    writes the shipped files that differ on disk and the missing scaffold folders. The projector
+    publishes the stored pages. Keep an existing Entities index and refresh its counts from the
+    store in the same commit. A rerun with nothing to change commits nothing.
     """
     from . import workflow_contracts
     from .activation_manifest import manifest_path, new_manifest
-    from .vault_store import ownership, read, write
+    from .cli_ops import OpError
+    from .collection_store import admission
+    from .vault_store import ownership, read
 
     vault_layout = layout.bind(vault_root).layout
     kb = managed_root(vault_root)
@@ -325,12 +321,11 @@ def _overlay_in_store(vault_root: Path) -> dict:
             copies.append((src, dest))
     marker = workflow_contracts.migration_marker_path(vault_root).relative_to(vault_root).as_posix()
     manifest = manifest_path(vault_root).relative_to(vault_root).as_posix()
-    entity_index = managed_join("Entities/index.md")
-    entities = managed_join("Entities/")
+    entity_directory = kb / _entity_area(vault_layout)
+    entities = entity_directory.relative_to(vault_root).as_posix()
+    entity_index = f"{entities}/index.md"
     entity_registry = load_entity_types(vault_root)
-    created: list[str] = []
-
-    def overlay(view) -> write.StoreChange | None:
+    def page_writes(view: read.StoreSnapshot) -> list[PlannedWrite]:
         current = view.bodies(pages)
         puts: dict[str, bytes] = {}
         for rel, src in pages.items():
@@ -341,8 +336,12 @@ def _overlay_in_store(vault_root: Path) -> dict:
         index = puts.get(entity_index, current.get(entity_index))
         if index is not None:
             text = index.decode("utf-8")
-            counts = indexes.count_entity_pages(
-                (meta.path[len(entities):] for meta in view.pages(entities)), entity_registry
+            counts = indexes._count_entities(
+                entity_directory, registry=entity_registry,
+                stored_folders={
+                    parent[len(entities) + 1:].removesuffix("/"): count
+                    for _, parent, count in view.index_folder_counts((entities,))
+                },
             )
             refreshed = render_wikilinks_for_vault(
                 indexes._rewritten_in_place(
@@ -355,66 +354,69 @@ def _overlay_in_store(vault_root: Path) -> dict:
             )
             if refreshed != text:
                 puts[entity_index] = refreshed.encode("utf-8")
-        created.extend(sorted(puts))
-        # The marker comes first in file mode, before any scaffold change; here it is in the commit.
         for rel, missing in (
             (marker, workflow_contracts.new_migration_marker(vault_root)),
             (manifest, new_manifest(vault_root)),
         ):
             if missing is not None:
                 puts[rel] = missing.encode("utf-8")
-        if manifest in puts:
-            created.append(manifest)
-        if not puts:
-            return None
-        return write.StoreChange(
-            write.Origin.GOVERNED,
-            "evermatter init --force",
-            puts=tuple(write.PagePut(rel, body) for rel, body in sorted(puts.items())),
-            expect={
-                rel: write.Expect(sha256=hashlib.sha256(current[rel]).hexdigest())
-                if rel in current
-                else write.Expect(absent=True)
-                for rel in puts
-            },
-        )
+        return [
+            PlannedWrite(vault_root / rel, body.decode("utf-8"), guard=PathGuard.of_stored(
+                rel, hashlib.sha256(current[rel]).hexdigest() if rel in current else None,
+            ))
+            for rel, body in sorted(puts.items())
+        ]
 
-    def write_files() -> None:
-        from . import package_skills
+    def shipped_differs(dest: Path, data: bytes) -> bool:
+        try:
+            return read_guarded_bytes(vault_root, dest)[0] != data
+        except (OSError, PathGuardError):
+            return True  # The write's own guard judges a path that this read cannot.
 
-        for folder in folders:
-            folder.mkdir(parents=True, exist_ok=True)
-        for src, dest in copies:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            package_skills.copy_shipped_file(src, dest)
-            _adapt_copy_to_layout(src, dest, vault_layout)
-            created.append(dest.relative_to(vault_root).as_posix())
-        for folder in _area_folders(vault_layout, vault_root):
-            (kb / folder).mkdir(parents=True, exist_ok=True)
-        # The registry is a page: the store says whether the vault holds it, not its file.
+    def overlay() -> dict:
+        directories = folders + [kb / folder for folder in _area_folders(vault_layout, vault_root)]
         registry = extension_registry_path(vault_root).relative_to(vault_root).as_posix()
         if read.page_exists(vault_root, registry):
-            for definition in entity_registry.extensions.values():
-                if definition.status == "active":
-                    (kb / _entity_area(vault_layout) / definition.folder).mkdir(
-                        parents=True, exist_ok=True
-                    )
+            directories.extend(
+                entity_directory / definition.folder
+                for definition in entity_registry.extensions.values() if definition.status == "active"
+            )
+        try:
+            with read.snapshot(vault_root) as view:
+                writes = page_writes(view)
+            shipped = [(dest, _shipped_bytes(src, vault_layout)) for src, dest in copies]
+            changed = [(dest, data) for dest, data in shipped if shipped_differs(dest, data)]
+            if not changed and not all(directory.is_dir() for directory in directories):
+                # A missing folder rides on a shipped file's guarded write, which the batch needs to create it.
+                changed = shipped[:1]
+            for position, (dest, data) in enumerate(changed):
+                relative = dest.relative_to(vault_root).as_posix()
+                policy = "stable" if dest.exists() else "absent"
+                writes.append(PlannedWrite(
+                    dest, data.decode("utf-8"),
+                    guard=PathGuard.capture(vault_root, relative, leaf_policy=policy),
+                    ensure_directories=tuple(directories) if position == 0 else (),
+                ))
+            written = batch_atomic_write(writes, vault_root=vault_root, post_commit_fanout=False) if writes else []
+        except PathGuardError as error:
+            raise OpError(error.code, str(error), "Restore safe scaffold destinations and retry.") from error
+        return {"created": [dest.relative_to(vault_root).as_posix() for dest in written]}
 
-    _commit_offline(vault_root, "evermatter init --force", overlay, then=write_files)
-    return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": vault_layout.value}
+    report = admission.store_mode_write(vault_root, "evermatter init --force", overlay, operator=True)
+    return {"vault": str(vault_root), "kb": str(kb), "layout": vault_layout.value, **report}
 
 
 def _existing_layout(vault_root: Path) -> Layout | None:
     """The layout of the vault that `vault_root` already holds, or None for a folder that holds no vault.
 
-    A layout record decides, and a wrapper folder with no record is a `nested` vault, as for every vault
-    that exists today. A `_Schema/` at the vault root with no record refuses (`LayoutError`), so `init`
-    never lays a scaffold over a vault whose layout it cannot read.
+    The layout record decides. An older nested store remains a vault when its wrapper projection
+    is absent. A `_Schema/` at the vault root with no record refuses (`LayoutError`).
     """
     resolved = layout.inspect(vault_root)
-    if resolved.record is not None:
+    wrapper = managed_root(vault_root, layout=Layout.NESTED)
+    if resolved.record is not None or wrapper.exists() or _store_mode(vault_root):
         return resolved.layout
-    return Layout.NESTED if managed_root(vault_root, layout=Layout.NESTED).exists() else None
+    return None
 
 
 def layout_for(vault_root: Path) -> tuple[Layout, bool]:
@@ -512,8 +514,8 @@ def init_vault(
     kb = managed_root(vault_root)
     if not fresh_vault and not force:
         raise FileExistsError(
-            f"{kb} already exists. Pass force=True to overlay the scaffold "
-            "(existing files are kept), or choose an empty vault."
+            f"{vault_root} already holds a vault. Use --force to replace its scaffold files, "
+            "or choose an empty vault."
         )
 
     created: list[str] = []

@@ -79,26 +79,34 @@ def _digest(served: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(served, sort_keys=True).encode()).hexdigest()[:24]
 
 
-def current(continuity: str | None, *, room: int) -> Policy | None:
-    """The policy this request is under, or None. Never raises: the policy is advice to a read.
+def owed(served: dict[str, str], continuity: str | None, key: str, *, room: int) -> Policy:
+    """What the caller of this request is owed of `served`, a block carried under `key`.
 
-    `room` is the characters the packet can spend on map and block together.
+    `room` is the characters the packet can spend on map and block together. Shared with
+    `hook_cadence_carrier`, so a second block follows the same delivery rule rather than a copy of it.
     """
-    try:
-        from . import working_set, working_set_runtime
+    from . import working_set, working_set_runtime
 
-        served = block()
-        digest = _digest(served)
-        held = (working_set_runtime.decode_continuity(continuity) or {}).get("capture_policy") == digest
-        fits = room - size(served) >= working_set.MIN_BUDGET_CHARS
-        return Policy(served, digest, held, 0 if held or not fits else size(served))
+    digest = _digest(served)
+    held = (working_set_runtime.decode_continuity(continuity) or {}).get(key) == digest
+    fits = room - size(served) >= working_set.MIN_BUDGET_CHARS
+    return Policy(served, digest, held, 0 if held or not fits else size(served))
+
+
+def current(continuity: str | None, *, room: int) -> Policy | None:
+    """The policy this request is under, or None. Never raises: the policy is advice to a read."""
+    try:
+        return owed(block(), continuity, PACKET_KEY, room=room)
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("capture policy unavailable (non-fatal)", exc_info=True)
         return None
 
 
-def for_packet(packet: dict[str, Any], policy: Policy | None) -> None:
-    """Attach the owed block to an activation packet, counted inside its `limit_chars` but for `rules`. Never raises."""
+def for_packet(packet: dict[str, Any], policy: Policy | None, key: str = PACKET_KEY) -> None:
+    """Attach the owed block under `key` to an activation packet, counted inside its `limit_chars` but for `rules`. Never raises.
+
+    `key` lets the hook cadence block (`hook_cadence_carrier`) ride the same mechanism without a second copy of it.
+    """
     if policy is None or not policy.reserve:
         return
     try:
@@ -107,11 +115,11 @@ def for_packet(packet: dict[str, Any], policy: Policy | None) -> None:
             return
         from . import context_views
 
-        packet[PACKET_KEY] = policy.block
+        packet[key] = policy.block
         context_views.count_attached(packet, policy.reserve)
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("capture policy unavailable (non-fatal)", exc_info=True)
-        packet.pop(PACKET_KEY, None)
+        packet.pop(key, None)
 
 
 def stamp(packet: dict[str, Any], policy: Policy | None) -> None:
