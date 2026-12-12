@@ -1,0 +1,324 @@
+"""A person's saved involvement level reaches the nudge hooks through the retrieve hook's session fetch.
+
+Every case runs the shipped hook scripts as subprocesses over loopback HTTP, the way the client does: the
+retrieve hook's own session fetch brings the saved level, stores it under its hook home, and both hooks then
+resolve their level from environment, the stored level, this machine's config file and their default, in that
+order. `HOME`, the hook home and the config file all live in `tmp_path`, so no live state is read or written.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from evermatter import hook_cadence_carrier
+from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
+
+HOOKS = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_hooks"
+SESSION = "saved-level-session"
+KEY = "saved-level-key"
+PROMPT = "Please look at how the depot ledger reconciles and tell me what changed."
+SAVED = "preference"
+#: Long enough to pass the `maximal` Stop hook's length gate.
+REPLY = "Pushed the reconciliation fix for the depot ledger and confirmed that every total now agrees with the supplier statement."
+
+
+class _Service:
+    """A loopback stand-in for the REST door: answers scripted packets and records each request's headers and body."""
+
+    def __init__(self, packets: list[dict]) -> None:
+        self.packets = list(packets)
+        self.requests: list[dict] = []
+        service = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler's name
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                service.requests.append({"headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
+                if not service.packets:
+                    self.send_response(409)
+                    self.end_headers()
+                    return
+                payload = json.dumps({"success": True, "data": service.packets.pop(0)}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args) -> None:  # noqa: A003 - silence the stub
+                return
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self) -> _Service:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        return False
+
+    @property
+    def port(self) -> int:
+        return int(self.server.server_address[1])
+
+
+def _carried(level: str, source: str = SAVED, **more) -> dict:
+    return {"hook_cadence": {"level": level, "source": source}, **more}
+
+
+def _env(tmp_path: Path, port: int = 1, **extra: str) -> dict[str, str]:
+    """No `EVERMATTER_PROMINENCE`, so only the stored level, the config file and the default can decide."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    keep = {k: v for k, v in os.environ.items() if k.startswith(("PATH", "SYSTEMROOT", "LANG"))}
+    return {
+        **keep,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "EVERMATTER_HOOK_HOME": str(tmp_path / "state"),
+        "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_CONFIG_PATH": str(tmp_path / "config.json"),
+        "EVERMATTER_SERVICE_ENV": str(tmp_path / "absent-service.env"),
+        "EVERMATTER_RETRIEVE_INJECT": "mcp",
+        "EVERMATTER_REST_API_KEY": KEY,
+        "EVERMATTER_HOST": "127.0.0.1",
+        "EVERMATTER_REST_PORT": str(port),
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
+        "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_EPISODE_ASK_TURNS": "0",
+        **extra,
+    }
+
+
+def _prompt(env: dict[str, str]) -> str:
+    event = {"hook_event_name": "UserPromptSubmit", "session_id": SESSION, "prompt": PROMPT}
+    done = subprocess.run(
+        [sys.executable, str(HOOKS / "evermatter_retrieve_nudge.py")],
+        input=json.dumps(event), capture_output=True, text=True, env=env, timeout=60, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"] if done.stdout.strip() else ""
+
+
+def _level(script: str, env: dict[str, str]) -> str:
+    """The level the named shipped hook resolves in this environment."""
+    code = (
+        "import importlib.util, sys; "
+        "spec = importlib.util.spec_from_file_location('hook', sys.argv[1]); "
+        "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+        "print(module._prominence())"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(HOOKS / script)],
+        capture_output=True, text=True, env=env, timeout=30, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def _both_levels(env: dict[str, str]) -> tuple[str, str]:
+    return _level("evermatter_retrieve_nudge.py", env), _level("evermatter_capture_nudge.py", env)
+
+
+def _stored(tmp_path: Path) -> dict | None:
+    path = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+    return json.loads(path.read_text("utf-8")) if path.exists() else None
+
+
+@pytest.mark.parametrize("config", [None, "light"], ids=["no config file", "config file says light"])
+def test_a_saved_level_the_session_fetch_carried_beats_this_machines_config(tmp_path, config):
+    if config:
+        (tmp_path / "config.json").write_text(json.dumps({"prominence": config}), encoding="utf-8")
+    with _Service([_carried("maximal")]) as service:
+        env = _env(tmp_path, service.port)
+        before = _both_levels(env)
+        _prompt(env)
+
+    assert before == (config or "balanced",) * 2
+    assert _both_levels(env) == ("maximal", "maximal")
+    assert service.requests[0]["headers"].get(hook_cadence_carrier.HEADER) == "1"
+    assert service.requests[0]["body"]["turn"] == ""
+    assert _stored(tmp_path)["source"] == SAVED
+
+
+def test_an_operator_environment_still_beats_the_stored_level(tmp_path):
+    with _Service([_carried("maximal")]) as service:
+        env = _env(tmp_path, service.port)
+        _prompt(env)
+
+    assert _both_levels({**env, "EVERMATTER_PROMINENCE": "light"}) == ("light", "light")
+    assert _stored(tmp_path)["level"] == "maximal"
+
+
+def test_a_level_from_any_source_but_a_saved_preference_is_never_stored(tmp_path):
+    with _Service([_carried("off", "config")]) as service:
+        env = _env(tmp_path, service.port)
+        _prompt(env)
+
+    assert _stored(tmp_path) is None
+    assert _both_levels(env) == ("balanced", "balanced")
+
+
+def test_a_cleared_saved_level_stops_outranking_this_machines_config(tmp_path):
+    """A person who clears their saved level must not keep running their hooks at it."""
+    (tmp_path / "config.json").write_text(json.dumps({"prominence": "light"}), encoding="utf-8")
+    with _Service([_carried("maximal"), {"hook_cadence": {"source": "none"}}]) as service:
+        env = _env(tmp_path, service.port)
+        _prompt(env)
+        assert _both_levels(env) == ("maximal", "maximal")
+        _prompt(env)
+
+    assert _both_levels(env) == ("light", "light")
+
+
+def test_a_stored_file_that_names_another_source_is_never_used(tmp_path):
+    env = _env(tmp_path)
+    path = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+    checkpoint.write_nudge_file(path, json.dumps({"level": "off", "source": "env"}).encode())
+
+    assert _both_levels(env) == ("balanced", "balanced")
+
+
+def test_a_failed_fetch_leaves_the_stored_level_in_force(tmp_path):
+    with _Service([_carried("maximal")]) as service:
+        env = _env(tmp_path, service.port)
+        _prompt(env)
+        _prompt(env)  # the service has nothing scripted left and answers 409
+
+    assert len(service.requests) == 2
+    assert _both_levels(env) == ("maximal", "maximal")
+
+
+def test_a_saved_off_still_asks_the_service_so_a_later_change_arrives(tmp_path):
+    """The failure: `off` stops the hook asking, so turning involvement back up never reaches it."""
+    with _Service([_carried("off"), _carried("light", continuity="TOKEN-AT-OFF")]) as service:
+        env = _env(tmp_path, service.port)
+        _prompt(env)
+        assert _both_levels(env) == ("off", "off")
+        # Within the refresh window a prompt under a saved off asks nothing: off must not cost a fetch per prompt.
+        assert _prompt(env) == ""
+        assert len(service.requests) == 1
+        stored = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+        aged = stored.stat().st_mtime - retrieve_hook._OFF_REFRESH_SECONDS - 1
+        os.utime(stored, (aged, aged))
+        injected = _prompt(env)
+
+    assert injected == ""
+    assert len(service.requests) == 2
+    assert _both_levels(env) == ("light", "light")
+    # The off-path fetch must not mark anything as shown that the agent never saw.
+    assert not checkpoint.activation_token_path(tmp_path / "state", "claude", SESSION).exists()
+
+
+def test_an_operator_environment_that_says_off_asks_the_service_nothing(tmp_path):
+    with _Service([_carried("light")]) as service:
+        env = _env(tmp_path, service.port, EVERMATTER_PROMINENCE="off")
+        _prompt(env)
+
+    assert service.requests == []
+
+
+def test_a_saved_off_silences_the_stop_hook_although_the_config_file_says_maximal(tmp_path):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"prominence": "maximal", "capture_nudge_delivery": "next-turn"}), encoding="utf-8"
+    )
+    landing = [
+        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "q"}]}},
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git push"}}],
+            },
+        },
+    ]
+    transcript = tmp_path / "turn.jsonl"
+    transcript.write_text("\n".join(json.dumps(row) for row in landing), encoding="utf-8")
+    event = {"session_id": SESSION, "transcript_path": str(transcript), "last_assistant_message": REPLY}
+
+    def pending(env: dict[str, str]) -> list[Path]:
+        # The Stop hook's deferred reminder is the classic-mode path; native activation changes its delivery.
+        classic = {k: v for k, v in env.items() if k != "EVERMATTER_RETRIEVE_INJECT"}
+        done = subprocess.run(
+            [sys.executable, str(HOOKS / "evermatter_capture_nudge.py")],
+            input=json.dumps(event), capture_output=True, text=True, env=classic, timeout=30, check=False,
+            cwd=env["HOME"],
+        )
+        assert done.returncode == 0, done.stderr
+        return sorted((tmp_path / "state" / ".cache" / "exomem-nudge").glob("pending_*"))
+
+    env = _env(tmp_path)
+    control = pending(env)
+    assert control, "with no stored level the config file's maximal defers a reminder"
+    for marker in control:
+        marker.unlink()
+    with _Service([_carried("off")]) as service:
+        _prompt(_env(tmp_path, service.port))
+
+    assert pending(env) == []
+
+
+def test_the_hooks_name_the_header_and_sources_the_service_reads():
+    """The hook scripts cannot import the service, so their copies drift silently: the level then never arrives."""
+    assert retrieve_hook._SESSION_FETCH_HEADERS == {hook_cadence_carrier.HEADER: "1"}
+    assert set(checkpoint.HOOK_CADENCE_SOURCES) == hook_cadence_carrier.SAVED_SOURCES
+    assert checkpoint.HOOK_CADENCE_NONE == hook_cadence_carrier.NO_SAVED_LEVEL
+
+
+def test_a_saved_off_answered_without_a_level_still_waits_out_its_window(tmp_path):
+    """An answer that carries no level must still count as the ask, or every prompt under off fetches again."""
+    with _Service([_carried("off"), {}, _carried("light")]) as service:
+        env = _env(tmp_path, service.port)
+        _prompt(env)
+        stored = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+        aged = stored.stat().st_mtime - retrieve_hook._OFF_REFRESH_SECONDS - 1
+        os.utime(stored, (aged, aged))
+        _prompt(env)  # answered with no `hook_cadence` block
+        _prompt(env)
+
+    assert len(service.requests) == 2
+    assert _both_levels(env) == ("off", "off")
+
+
+def test_a_stored_level_no_fetch_has_renewed_for_a_day_stops_outranking_the_config(tmp_path):
+    """Only an MCP-mode hook renews the record; after an install leaves that mode, the config file must win again."""
+    (tmp_path / "config.json").write_text(json.dumps({"prominence": "light"}), encoding="utf-8")
+    env = _env(tmp_path)
+    stale = int(time.time()) - checkpoint.HOOK_CADENCE_MAX_AGE_SECONDS - 60
+    checkpoint.write_nudge_file(
+        checkpoint.hook_cadence_path(tmp_path / "state"),
+        json.dumps({"level": "maximal", "source": SAVED, "received_at": stale}).encode(),
+    )
+
+    assert _both_levels(env) == ("light", "light")
+
+
+def test_the_first_prompt_after_a_saved_off_expired_injects_nothing_when_the_fetch_says_off_again(tmp_path):
+    """A day away expires the stored `off`; the fetch that renews it must silence that same prompt, not the next."""
+    env = _env(tmp_path)
+    stale = int(time.time()) - checkpoint.HOOK_CADENCE_MAX_AGE_SECONDS - 60
+    checkpoint.write_nudge_file(
+        checkpoint.hook_cadence_path(tmp_path / "state"),
+        json.dumps({"level": "off", "source": SAVED, "received_at": stale}).encode(),
+    )
+    with _Service([_carried("off")]) as service:
+        env = _env(tmp_path, service.port)
+        assert _prompt(env) == ""
+
+    assert len(service.requests) == 1
+    assert _both_levels(env) == ("off", "off")

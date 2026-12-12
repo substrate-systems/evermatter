@@ -19,7 +19,7 @@ Only an explicit user request to change the setting authorizes a `memory_setting
 `change` or `reset`. Call `memory_settings` with nothing first; it shows the settings and
 guards the change itself. Recall, capture, reading instructions,
 installation and missing hooks never authorize a change. When `engagement` carries `hook_cadence`,
-`evermatter prominence <level>` (CLI only) changes that client's local reminders, not the saved level.
+`evermatter prominence <level>` (CLI only) sets that client's local reminders only while no saved level reaches its hooks, and never changes the saved level.
 
 ## Proactive retrieval
 

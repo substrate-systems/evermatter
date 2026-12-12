@@ -105,6 +105,7 @@ from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
 from . import get_page as get_page_module
 from . import held_operation as held_operation_module
+from . import hook_cadence_carrier as hook_cadence_carrier_module
 from . import import_filing as import_filing_module
 from . import import_windows as import_windows_module
 from . import install_info as install_info_module
@@ -7848,6 +7849,15 @@ def op_activate_context(
                         capture_policy = capture_carrier_module.current(
                             continuity, room=requested_chars - read_next_action.MAX_CHARS - later_turns
                         )
+                        # Only the hook's own session fetch is owed this; any other caller gets None.
+                        hook_cadence = hook_cadence_carrier_module.current(
+                            continuity,
+                            room=requested_chars - read_next_action.MAX_CHARS - later_turns
+                            - (capture_policy.reserve if capture_policy else 0),
+                        )
+                        carried_reserve = (capture_policy.reserve if capture_policy else 0) + (
+                            hook_cadence.reserve if hook_cadence else 0
+                        )
                         # A ledger the turn touches holds back its own room the same way, so the packet's other
                         # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
                         # as the block itself is.
@@ -7858,7 +7868,7 @@ def op_activate_context(
                         ):
                             ledger_reserve = subject_records.reserve(
                                 vault_root, turn, requested_chars - read_next_action.MAX_CHARS - later_turns
-                                - (capture_policy.reserve if capture_policy else 0),
+                                - carried_reserve,
                             )
                         packet = _op_activate_context_body(
                             vault_root,
@@ -7876,8 +7886,7 @@ def op_activate_context(
                             observation_timings=observation_timings,
                             trigger=trigger,
                             intent_resolution=intent_resolution,
-                            reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
-                            + later_turns,
+                            reserved_chars=carried_reserve + ledger_reserve + later_turns,
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
                         # Spend the reserved move before optional carriers share the public ceiling.
@@ -7887,6 +7896,7 @@ def op_activate_context(
                         read_next_action.attach_later_turns(packet, continuity)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
+                        capture_carrier_module.for_packet(packet, hook_cadence, hook_cadence_carrier_module.PACKET_KEY)
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
