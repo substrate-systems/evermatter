@@ -518,7 +518,7 @@ While the authenticator app is locked after failed codes, the tenant lock's app 
 
 ### Requirement: An owner who lost only the app device removes it through a notified wait
 
-Under the tenant lock, an owner with no code who cannot pass the app check SHALL be able to remove the confirmed app through a notified wait as long as the other waits. Its start SHALL need a passkey check and a fresh emailed code, and its use SHALL need them again. Its notices SHALL name the app's removal. Any unwrap ceremony SHALL cancel it. A tenant SHALL have at most one live removal wait. Locking the cell SHALL NOT end it; deleting the cell SHALL. It SHALL lapse after as long as it waited.
+Under the tenant lock, an owner with no code who fails the app check SHALL be able to remove the app through a notified wait of the other waits' length. Its start and its use SHALL need a passkey check and a fresh emailed code. Its notices SHALL name the removal. Any unwrap ceremony SHALL cancel it. A tenant SHALL have one live removal wait at most, beside any other wait. Locking the cell SHALL NOT end it; deleting the cell SHALL. It SHALL lapse after as long as it waited.
 
 #### Scenario: The owner who lost only the app device
 
