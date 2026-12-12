@@ -60,6 +60,8 @@ from release_evidence import RECONCILE_PREFIX
 #: The pull request's own required checks (ci.yml's gate and pr-title.yml's title check).
 #: The queue tests only a pull request that can land once the queue passes it.
 PR_GATE = "required CI gate"
+# ci.yml's workflow name. It runs on a pull request only when a head enters it, so its newest check suite dates the head.
+CI_WORKFLOW = "CI"
 TITLE_CHECK = "Conventional Commit title"
 #: GitHub refuses the workflow token a push that changes workflow files, and tests
 #: read those files, so such a pull request passes without a queue run and main's
@@ -198,7 +200,7 @@ _CONTEXTS = """contexts(first: 100, after: $contexts) {
   pageInfo { hasNextPage endCursor }
   nodes {
     __typename
-    ... on CheckRun { name conclusion checkSuite { createdAt } }
+    ... on CheckRun { name conclusion checkSuite { createdAt workflowRun { workflow { name } } } }
     ... on StatusContext { context state description createdAt targetUrl }
   }
 }"""
@@ -266,12 +268,12 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
                 queue = Status(c["state"].lower(), c.get("description") or "", _time(c["createdAt"]), c.get("targetUrl") or "")
             auto = node["autoMergeRequest"]
             # ci.yml starts a new check suite each time a head enters the pull request, and a rerun keeps
-            # its suite. The newest gate suite dates the latest push, even of a commit pushed before;
-            # the earliest suite of any app dates only the commit's first push anywhere.
+            # its suite, so its newest suite dates the latest push, even of a commit pushed before. Any of
+            # its check runs names the suite: the gate's own run appears only when every other job is done.
             suites = [
-                _time(c["checkSuite"]["createdAt"])
+                _time(suite["createdAt"])
                 for c in contexts
-                if c.get("name") == PR_GATE and (c.get("checkSuite") or {}).get("createdAt")
+                if ((suite := c.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow", {}).get("name") == CI_WORKFLOW
             ]
             pulls.append(
                 PullRequest(

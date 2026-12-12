@@ -556,6 +556,9 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     controller = yaml.safe_load((ROOT / ".github/workflows/merge-queue.yml").read_text())
 
     assert workflow["jobs"]["gate"]["name"] == queue.PR_GATE
+    # The queue dates a head by this workflow's newest check suite, so it must run only when a head enters.
+    assert workflow["name"] == queue.CI_WORKFLOW
+    assert workflow[True]["pull_request"]["types"] == ["opened", "synchronize", "reopened"]
     assert [job["name"] for job in title["jobs"].values()] == [queue.TITLE_CHECK]
     # PyYAML reads the bare `on` key as True. The controller wakes when either required check finishes.
     assert controller[True]["workflow_run"]["workflows"] == [workflow["name"], title["name"]]
@@ -604,8 +607,14 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
     second = {
         "pageInfo": {"hasNextPage": False, "endCursor": None},
         "nodes": [
-            {"__typename": "CheckRun", "name": queue.PR_GATE, "conclusion": "SUCCESS", "checkSuite": {"createdAt": "2026-11-23T10:40:00Z"}},
-            {"__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS", "checkSuite": {"createdAt": "2026-11-23T10:30:00Z"}},
+            {
+                "__typename": "CheckRun", "name": queue.PR_GATE, "conclusion": "SUCCESS",
+                "checkSuite": {"createdAt": "2026-11-23T10:40:00Z", "workflowRun": {"workflow": {"name": queue.CI_WORKFLOW}}},
+            },
+            {
+                "__typename": "CheckRun", "name": queue.TITLE_CHECK, "conclusion": "SUCCESS",
+                "checkSuite": {"createdAt": "2026-11-23T10:50:00Z", "workflowRun": {"workflow": {"name": "PR title"}}},
+            },
             {
                 "__typename": "StatusContext",
                 "context": queue.CONTEXT,
@@ -641,7 +650,7 @@ def test_open_pulls_reads_the_queue_status_past_the_first_page_of_a_heads_checks
     assert pulls[0].checks_passed
     assert pulls[0].queue.state == "pending" and pulls[0].queue.description.startswith(queue.TESTING)
     assert queue.busy(pulls, NOW) == "#7 is in a queue run"
-    # The gate's check suite dates the head's push.
+    # The CI workflow's check suite dates the head's push; a title edit reruns only the title workflow.
     assert pulls[0].head_since == datetime(2026, 11, 23, 10, 40, tzinfo=timezone.utc)
 
 
@@ -677,16 +686,20 @@ def test_a_branch_moved_back_to_an_older_commit_is_dated_by_its_latest_push(monk
     # newest suite shows that it entered the pull request after the review's check.
     head = "c" * 40
 
-    def run_at(name, created):
-        return {"__typename": "CheckRun", "name": name, "conclusion": "SUCCESS", "checkSuite": {"createdAt": created}}
+    def run_at(name, conclusion, created, workflow):
+        suite = {"createdAt": created, "workflowRun": {"workflow": {"name": workflow}} if workflow else None}
+        return {"__typename": "CheckRun", "name": name, "conclusion": conclusion, "checkSuite": suite}
 
+    # Pushed again at 11:00: the new CI run has started but has not reached its gate,
+    # so the only gate run on the head is still the passed one from the first push.
     contexts = {
         "pageInfo": {"hasNextPage": False, "endCursor": None},
         "nodes": [
-            run_at("secret scan", "2026-11-23T08:00:00Z"),
-            run_at(queue.TITLE_CHECK, "2026-11-23T08:00:00Z"),
-            run_at(queue.PR_GATE, "2026-11-23T08:00:00Z"),
-            run_at(queue.PR_GATE, "2026-11-23T11:00:00Z"),
+            run_at("secret scan", "SUCCESS", "2026-11-23T08:00:00Z", None),
+            run_at(queue.PR_GATE, "SUCCESS", "2026-11-23T08:00:00Z", queue.CI_WORKFLOW),
+            run_at(queue.TITLE_CHECK, "SUCCESS", "2026-11-23T11:00:00Z", "PR title"),
+            run_at("scope", "SUCCESS", "2026-11-23T11:00:00Z", queue.CI_WORKFLOW),
+            run_at("core tests", None, "2026-11-23T11:00:00Z", queue.CI_WORKFLOW),
         ],
     }
     pull = {
