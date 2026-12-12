@@ -929,9 +929,10 @@ BUYER_TURN = "Should I call the prospective buyer of my marnok?"
 
 def _single_rare_word_vault(vault: Path) -> None:
     """A vault large enough to measure rarity, where `buyer`, `prospective` and `call` are everyday words and
-    `marnok` is the only distinctive word of `BUYER_TURN`. Three notes hold it: the listing beside `buyer`, a
-    tools note that holds it alone, and a checklist that holds it on one line and `buyer` and `call` on others.
-    A fourth note holds the number 450 beside `buyer`, and no other note holds a number."""
+    `marnok` is the only distinctive word of `BUYER_TURN`. Three notes hold it: the listing, which says it in one
+    sentence with `buyer` eight tokens later, a tools note that holds it alone, and a checklist that holds it on one
+    line and `buyer` and `call` on others. A fourth note holds the number 450 beside `buyer`, and no other note
+    holds a number."""
     seed_ordinary_notes(vault)
     for index in range(6):
         _write(
@@ -942,7 +943,7 @@ def _single_rare_word_vault(vault: Path) -> None:
     pages = {
         TRAILER_LISTING: (
             "research-note", "2031-04-20", "A garden trailer that may be sold.",
-            "- [contact] The prospective buyer asked about the marnok. ^l-1\n",
+            "- [contact] Prospective buyer: the retired neighbour who asked about the marnok, number on request. ^l-1\n",
         ),
         GARDEN_TOOLS: (
             "note", "2031-03-02", "What the garden needs.",
@@ -973,9 +974,9 @@ def _slice_refs(vault: Path, turn: str) -> list[str]:
 
 
 def test_one_distinctive_word_beside_an_ordinary_turn_word_leads_to_the_page_saying_both_together(vault: Path) -> None:
-    """The turn names no title and only `marnok` is rare, so no word pair names a page. The listing says it within
-    a few words of `buyer`; the tools note holds only `marnok`, and the checklist holds `marnok` and `buyer` on lines
-    that are far apart, so neither is a lead."""
+    """The turn names no title and only `marnok` is rare, so no word pair names a page. The listing says it in one
+    sentence with `buyer`, eight tokens apart, as notes write; the tools note holds only `marnok`, and the checklist
+    holds `marnok` and `buyer` on different lines, so neither is a lead."""
     _single_rare_word_vault(vault)
     block = _activate(vault, turn=BUYER_TURN)["turn_slice"]
     assert [(item["ref"], item["match"]) for item in block["items"]] == [(TRAILER_LISTING, "carried")], block
@@ -1004,3 +1005,9 @@ def test_a_lone_number_beside_an_ordinary_word_names_no_page(vault: Path) -> Non
     """A number in a body is a coincidence unless a complete title states it: the ladder listing says `450` right beside `buyer`."""
     _single_rare_word_vault(vault)
     assert _slice_refs(vault, "Did the buyer call about the 450?") == []
+
+
+def test_a_number_some_page_holds_does_not_cancel_the_lone_distinctive_word(vault: Path) -> None:
+    """The ladder listing holds `450`, so by frequency it is as rare as `marnok`; a number names no page, so it is not a second distinctive word."""
+    _single_rare_word_vault(vault)
+    assert _slice_refs(vault, "Should I call the prospective buyer of my marnok? It was 450.") == [TRAILER_LISTING]

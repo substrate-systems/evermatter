@@ -2319,12 +2319,13 @@ def _carry_title_groups(
     own occurrence; equal namesakes and titles containing that whole phrase
     still compete. Runs only when the strict phrase rule found no page.
 
-    The one other way into this rung is the turn's only distinctive word that
-    some page holds (`held`; a word no page holds, such as a typo or a slang
-    abbreviation, does not count) said beside another turn word: it names the
-    pages that say the two within the pair window in their own text
-    (`_loose_body_group`). That group exists only when nothing else in the
-    turn found a page: no phrase of two distinctive words and no stated title.
+    The one other way into this rung is the only distinctive word that some
+    page holds (`held`; a word no page holds, such as a typo or a slang
+    abbreviation, does not count, and neither does a number) said beside
+    another turn word: it names the pages that say the two in one sentence of
+    their own text (`_loose_body_group`). That group exists only when nothing
+    else in the turn found a page: no phrase of two distinctive words and no
+    stated title.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
 
@@ -2376,8 +2377,9 @@ def _carry_title_groups(
     )
     # One distinctive word alone floods with every page that mentions it; beside a turn word the page says too,
     # it names that page. Last in the chain (a title, or two distinctive words, is better evidence). The gate
-    # counts the words a page holds: an unseen word (a typo, "tmrw") is "rare" by frequency and must not cancel it.
-    lone = [stem for stem in rare if stem in held]
+    # counts the words a page holds: an unseen word (a typo, "tmrw") is "rare" by frequency and must not cancel it,
+    # and a number never names a page, so it must not cancel it either.
+    lone = [stem for stem in rare if stem in held and _stem_has_letter(stem)]
     if not groups and len(lone) == 1:
         groups = _loose_body_group(vault_root, turn, lone[0], current, occurrences, contacts)
     return groups
@@ -2391,19 +2393,24 @@ def _loose_body_group(
     occurrences: Sequence[tuple[int, int, int, tuple[str, str]]],
     contacts: dict[str, set[tuple[int, int]]] | None,
 ) -> list[tuple[tuple[str, float], ...]]:
-    """The one group of current pages whose own text says the turn's only distinctive
-    word (`lone`) within the pair window of another word the turn said beside it.
+    """The one group of current pages whose own text says the only distinctive word
+    that a page holds (`lone`) in one sentence with another word the turn said
+    close beside it.
 
     `current` is the ranked window of `_carry_title_groups`, which the catalogue
     already cut to pages holding both stems of some loose pair, anywhere on the
     page. That is not yet a name: each page's title and body are read with the
-    turn's own window rule (`_pair_occurrences`), one sentence and at most
-    `RETRIEVAL_CARRY_RARE_WINDOW` tokens apart, so a page that holds the two
-    words on unrelated lines is dropped. A pair with a numeric stem never counts:
-    a number in a body is a coincidence unless a complete title states it, which
-    is the numeric rule of `carry_named_groups`. The pairs share the distinctive
-    stem, so they are one phrase and one group: one page is a domain, several
-    are a question, as for every other group.
+    turn's own pairing (`_pair_occurrences`), but over the whole sentence
+    (`_SENTENCE_BREAK`, which also splits lines), so a page that holds the two
+    words on unrelated lines is dropped. The turn keeps its tight window: a
+    speaker says a name as a phrase, while a note writes the same two words
+    anywhere in one sentence ("Prospective buyer: the neighbour who asked about
+    the marnok"). A phrase that a note hard-wraps across two lines is two
+    sentences, so that page does not lead; that is the known limit. A pair with
+    a numeric stem never counts: a number in a body is a coincidence unless a
+    complete title states it, which is the numeric rule of `carry_named_groups`.
+    The pairs share the distinctive stem, so they are one phrase and one group:
+    one page is a domain, several are a question, as for every other group.
     """
     from . import find
 
@@ -2411,6 +2418,8 @@ def _loose_body_group(
         occurrence for occurrence in occurrences
         if lone in occurrence[3] and all(_stem_has_letter(stem) for stem in occurrence[3])
     )
+    if not words:
+        return []
     partners = {stem for _sentence, _left, _right, pair in words for stem in pair} - {lone}
     sentences = _positioned_words(turn)
     kept = []
@@ -2418,9 +2427,12 @@ def _loose_body_group(
         page = find._CACHE.get(Path(vault_root) / path, Path(vault_root))
         if page is None:
             continue
+        text = _positioned_words(page.title + "\n" + page.search_body)
+        # The window is the whole sentence: no two words of one sit further apart than the longest sentence's last token.
+        reach = max((index for sentence in text for index, _stems in sentence), default=0)
         beside = {
             pair for _sentence, _left, _right, pair in _pair_occurrences(
-                _positioned_words(page.title + "\n" + page.search_body), (lone,), partners=sorted(partners)
+                text, (lone,), window=reach, partners=sorted(partners)
             )
         }
         supported = tuple(occurrence for occurrence in words if occurrence[3] in beside)

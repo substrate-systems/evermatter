@@ -281,9 +281,9 @@ RETRIEVAL_CARRY_RARE_MIN_DOCS = 3
 #: How many distinctive stems a hit must share with the turn before the phrase
 #: rung makes it a candidate. One is a coincidence at corpus scale; the same
 #: two-fact standard the resolver's own `rare_term` clause applies to an anchor.
-#: The one exception is a turn's only distinctive word, which the carry's last
-#: rung accepts when a page's own text says it within `RETRIEVAL_CARRY_RARE_WINDOW`
-#: tokens of another turn word (`working_set_runtime._loose_body_group`).
+#: The one exception is the only distinctive word that a page holds, which the
+#: carry's last rung accepts when a page's own text says it in one sentence with
+#: another turn word (`working_set_runtime._loose_body_group`).
 RETRIEVAL_CARRY_MIN_RARE_TERMS = 2
 #: How close two of a page's distinctive words must sit in the turn before
 #: they read as a NAME rather than as two things the speaker mentioned.
@@ -313,9 +313,10 @@ RETRIEVAL_CARRY_MAX_DOMAINS = 3
 #: 26.19 and alone. A page that enumerates many things contains any few of
 #: them, and scattering is exactly what tells a list from a name. A page is
 #: admitted by a phrase (two distinctive words close together in the turn), by a
-#: title the turn states, or by the turn's only distinctive word close beside
-#: another turn word in the page's own text; a third rare stem may raise the
-#: score but never admits.
+#: title the turn states, or by the only distinctive word that a page holds,
+#: said in one sentence of the page's own text with another word of the turn
+#: that is close to it in the turn; a third rare stem may raise the score but
+#: never admits.
 #: The smallest corpus the rarity gate may be believed on. Below it the
 #: carry does not run and the turn abstains as it did before.
 #:
