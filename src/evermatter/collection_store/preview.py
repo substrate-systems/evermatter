@@ -273,7 +273,7 @@ def import_finishing(vault_root, path):
     from ..cli_ops import OpError
     from . import authority, ownership, served_import
 
-    if not store_notice(vault_root, lambda _path: False)(None):
+    if not store_notice(vault_root, lambda _path: False)(path):
         return None
     writer = bound_writer(vault_root)
     try:
@@ -302,25 +302,32 @@ MARKER_UNREADABLE = ("the collection store's authority marker is unreadable, so 
 def store_notice(vault_root, authorize_path):
     """Who may learn that the store owns a collection this call cannot reach: a test over manifest paths.
 
-    The vault's owner with unrestricted content access may (`_owner_hears_unserved`), so an
-    unavailable C stays in its inventory, and so may a caller whose release covers the path. Anyone else hears that the collection is absent, so a
-    withheld collection's existence never leaks. A None path (a selector by identity
-    under an unreadable marker) is visible to the owner alone.
+    The vault's owner may learn it of each path that its connector boundary admits (`_owner_hears`), so an
+    unavailable C stays in its inventory, and so may a caller whose release covers the path. Anyone else hears
+    that the collection is absent, so a withheld collection's existence never leaks. A None path (a selector by
+    identity under an unreadable marker) is visible only to an owner whom no connector boundary restricts.
     """
     # An unavailable C must remain visible in its owner's inventory; this grants a notice, never view bytes.
-    owner = _owner_hears_unserved(vault_root)
-    return lambda path: owner or (path is not None and authorize_path(path))
+    owner = _owner_hears(vault_root)
+    return lambda path: owner(path) or (path is not None and authorize_path(path))
 
 
-def _owner_hears_unserved(vault_root) -> bool:
-    """Whether this caller is the owner with unrestricted content access, the release's own test (`egress._unplaced`).
+def _owner_hears(vault_root) -> Callable[[str | None], bool]:
+    """The paths of which this caller hears as the vault's owner, by the release's own test (`egress._unplaced`).
 
-    An owner whose connector boundary is restricted learns of no collection outside that boundary.
+    An owner with unrestricted content access hears of every path. An owner whose connector boundary is restricted
+    hears of each path inside that boundary, and of no path outside it or unnamed. Anyone else hears of none.
     """
-    from ..governance.egress import unrestricted_content_access
+    from ..governance import connector_boundary, raw_protection
     from ..governance.principal import effective_principal
 
-    return unrestricted_content_access(Path(vault_root), effective_principal())
+    root, who = Path(vault_root), effective_principal()
+    if not raw_protection.has_unrestricted_access(root, who):
+        return lambda _path: False
+    if connector_boundary.unrestricted(root, who):
+        return lambda _path: True
+    # The path alone decides: a notice names a manifest or page that this process cannot read.
+    return lambda path: path is not None and connector_boundary.permits(root, path, who, resolve_bytes=False)
 
 
 def keep_unserved_notices(sent, released, vault_root):
@@ -328,8 +335,8 @@ def keep_unserved_notices(sent, released, vault_root):
 
     A release pass withholds every path that the store owns while the store cannot decide it, a store
     collection's manifest included. Without this, the row that `store_notice` grants the owner is lost, and
-    the collection reads as absent. The row names the manifest path with fixed texts. Only the owner that
-    `store_notice` names keeps it (`_owner_hears_unserved`); anyone else hears nothing.
+    the collection reads as absent. The row names the manifest path with fixed texts. Only an owner that
+    `store_notice` lets hear of that path keeps it (`_owner_hears`); anyone else hears nothing.
     """
     if not isinstance(sent, Mapping) or not isinstance(released, Mapping):
         return released
@@ -338,10 +345,13 @@ def keep_unserved_notices(sent, released, vault_root):
         return released
     named = {row.get("path") for row in kept if isinstance(row, Mapping)}
     withheld = [row for row in rows if isinstance(row, Mapping) and row.get("path") not in named
-                and row.get("error_code") == collections.STORE_UNAVAILABLE and row.get("message") == UNSERVED]
-    if not withheld or not _owner_hears_unserved(vault_root):
+                and row.get("error_code") == collections.STORE_UNAVAILABLE]
+    if not withheld:
         return released
-    restored = {row.get("path") for row in withheld}
+    hears = _owner_hears(vault_root)
+    restored = {row.get("path") for row in withheld if isinstance(row.get("path"), str) and hears(row["path"])}
+    if not restored:
+        return released
     return {**released, "unreadable_manifests": [
         row for row in rows if isinstance(row, Mapping) and row.get("path") in named | restored]}
 
@@ -350,10 +360,14 @@ def pages_unavailable(vault_root):
     """Whether the store refused a request of this command and this caller may be told its pages were withheld.
 
     The refusal withholds the store's pages together; the owner is told rather than left to find them
-    missing. Anyone else hears nothing, so a withheld store's existence never leaks (`store_notice`).
+    missing, and an owner whose connector boundary is restricted only when the command named a page inside it.
+    Anyone else hears nothing, so a withheld store's existence never leaks (`store_notice`).
     """
     decisions = published_admission.request_decisions()
-    return decisions is not None and decisions.refused() and store_notice(vault_root, lambda _path: False)(None)
+    if decisions is None or not decisions.refused():
+        return False
+    hears = _owner_hears(vault_root)
+    return hears(None) or any(hears(path) for path in decisions.pending())
 
 
 def note_withheld_pages(command_name, result, vault_root, *, empty_turn=False):

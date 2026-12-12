@@ -51,7 +51,7 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
-from evermatter.governance.principal import local_owner_principal
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 def _rows(vault: Path) -> list[tuple]:
@@ -424,6 +424,25 @@ def test_a_refused_redeem_offers_itself_again_with_the_overrides_it_sent(vault: 
     error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
 
     assert error["kept"]["redeem"]["arguments"] == _redeem(ref, overrides)
+
+
+def test_a_kept_save_that_a_redeem_returned_offers_that_redeems_overrides_wherever_it_is_listed(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: only the refusal reply carried a refused redeem's overrides, so the kept save's receipt and the later
+    replies that list it offered a redeem of its ref alone, and an agent that sent one lost every correction."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    overrides = {"options": {"shade": "blue"}, "why": "record the corrected entry"}
+    _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET told_at = ?", (0,))
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        receipt = write_intake.read(vault, ref=ref)["queued_write"]
+        listed = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})["unsettled_writes"]
+
+    assert receipt["redeem"]["arguments"] == _redeem(ref, overrides)
+    assert [save["redeem"]["arguments"] for save in listed["saves"]] == [_redeem(ref, overrides)]
 
 
 def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(

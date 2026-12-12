@@ -104,9 +104,12 @@ _COLUMNS = (
     ("read_first_at", "REAL"),
     # When a claim of a queued unknown save was found final, so the claim step reads it no more (decision 5).
     ("claim_read_at", "REAL"),
+    # The overrides of the redeem that a refusal returned the row from, as JSON, so every later reply that offers
+    # the row's redeem offers them too (`offered_overrides`). A redeem that the row returns from writes it.
+    ("redeem_overrides", "TEXT"),
 )
 #: The columns that a kept write may name and a store from an older release lacks; each kept write adds them.
-_LATE_COLUMNS = ("resend_digest", "read_first", "read_first_at", "claim_read_at")
+_LATE_COLUMNS = ("resend_digest", "read_first", "read_first_at", "claim_read_at", "redeem_overrides")
 #: The unknown saves that no pass has classified yet (decision 5): an earlier release left them.
 UNCLASSIFIED_INDEX = "intake_unclassified"
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
@@ -876,12 +879,34 @@ ROW_ID_SLOT = "<the row's current id>"
 
 
 def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The redeem that sends a kept save again; a refused redeem's own `overrides` stay in it, as its row keeps none."""
+    """The redeem that sends a kept save again, with the `overrides` of the refused redeem that returned it to kept."""
     arguments: dict[str, Any] = {"ref": ref}
     sent = {**(overrides or {}), **({fill: ROW_ID_SLOT} if fill is not None else {})}
     if sent:
         arguments["overrides"] = sent
     return {"tool": REDEEM_TOOL, "arguments": {"operation": REDEEM_OPERATION, "arguments": arguments}}
+
+
+#: The most bytes of a refused redeem's overrides that its row keeps. The unsettled saves that later replies list
+#: carry them, so a larger set is offered in the refusal alone, and later its row offers a redeem of its ref alone.
+OFFERED_OVERRIDES_LIMIT_BYTES = 4 * 1024
+
+
+def offered_overrides(overrides: Mapping[str, Any] | None) -> str | None:
+    """What a kept row stores of the refused redeem's `overrides` to offer again: their JSON, or None."""
+    if not overrides:
+        return None
+    try:
+        text = json.dumps(overrides, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):  # a value that JSON cannot carry is offered in the refusal alone
+        return None
+    return text if len(text.encode()) <= OFFERED_OVERRIDES_LIMIT_BYTES else None
+
+
+def offered_column(conn: sqlite3.Connection) -> str:
+    """The SQL that reads an intake row's offered overrides: NULL in a store that no kept write has upgraded yet."""
+    present = {column[1] for column in conn.execute("PRAGMA table_info(intake)")}
+    return "intake.redeem_overrides" if "redeem_overrides" in present else "NULL"
 
 
 def fill_sentence(fill: str) -> str:

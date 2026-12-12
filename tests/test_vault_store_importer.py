@@ -53,6 +53,7 @@ from evermatter.vault_store import (
     read,
     relationship_files,
     relationships,
+    rollback,
     verify,
     write,
 )
@@ -179,6 +180,34 @@ def test_an_import_between_a_projection_and_its_record_leaves_the_projection_unh
     projected = (stored / ALPHA).read_bytes()
     assert projected != watch and relationship_files.strip_block(projected) == watch
     assert not rows(stored, "SELECT path FROM store_held")
+
+
+@pytest.mark.parametrize("block", ["an earlier block", "another page's block"])
+def test_a_page_file_with_a_block_that_is_not_its_current_one_takes_the_current_block(
+    stored, writer, projecting, importing, related_pages, monkeypatch, block,
+):
+    """An importer that counts any verifying relations block on the stored page as Evermatter's, also with nothing
+    queued for the path: a restored earlier file, or a block pasted from another page, then stays on disk for good,
+    and the store-mode rollback names it as a person's edit."""
+    source, _target = related_pages
+    earlier = (stored / ALPHA).read_bytes()
+    commit(writer, relationship_change=relationships.Change(
+        actor="owner", added=(relationships.Relationship("lamp-link", "lamp-id", "supports", "tide-id"),),
+    ))
+    assert not projecting.run_pass().deferred
+    current, beta = (stored / ALPHA).read_bytes(), (stored / BETA).read_bytes()
+    betas_block = beta[len(relationship_files.strip_block(beta)):]
+    assert current != earlier and relationship_files.strip_block(source + betas_block) == source
+    (stored / ALPHA).write_bytes(earlier if block == "an earlier block" else source + betas_block)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+
+    importing.import_paths([ALPHA])
+    projecting.run_pass()
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+        found = rollback.inspect(stored, reader)
+
+    assert (stored / ALPHA).read_bytes() == current
+    assert (found.edited, rows(stored, "SELECT path FROM store_held")) == ([], [])
 
 
 def test_an_outside_edit_in_a_variant_folder_gets_one_name_advice_item(

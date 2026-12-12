@@ -5,13 +5,15 @@ one intent for each path it changed, and the projector makes the file on disk sa
 says: it writes a page, removes a deleted file, or renames a moved one. A file is durable before the
 projection manifest records it, so a kill at any point leaves an intent for the next start.
 
-The projector never overwrites a person's work. Before it replaces or removes a file it compares
-the file's hash with the manifest. A file that matches is Evermatter's own projection. A file with the
-hash of bytes that the audit trail shows Evermatter wrote for this path in its current life, which a
-kill left unrecorded, is Evermatter's own projection too. Any other file is held in ``store_held`` and
-left alone, and so is a projected file that has gone missing, unless the audit trail shows that
-Evermatter removed it. A held path stays unprojected until something resolves the hold. This module
-does not resolve holds.
+The projector never overwrites a person's work. Before it replaces or removes a file it asks whether
+the file is Evermatter's own (``own_file``). A file whose hash is the manifest's is. So is a file with
+the hash of bytes that the audit trail shows Evermatter wrote for this path in its current life, which
+a kill left unrecorded. A page file with a managed relations block is judged by its bytes once its hash
+cannot tell: its block must verify against its own digest, and the page without the block must be the
+stored page or one that the audit trail shows Evermatter wrote here. Any other file is held in
+``store_held`` and left alone, and so is a projected file that has gone missing, unless the audit trail
+shows that Evermatter removed it. A held path stays unprojected until something resolves the hold.
+This module does not resolve holds.
 
 Every manifest, queue and hold write runs as store-thread work, one short transaction each, inside
 the vault mutation guard that the store thread takes for it (``store_thread_runner``). The
@@ -1268,14 +1270,17 @@ def own_file(facts: Facts, sha256: str, body: Callable[[], bytes | None]) -> boo
     """Whether the file with ``sha256`` at ``facts.path`` is one that Evermatter put there and a person did not change.
 
     Its hash decides when it is one of ``Facts.own_hashes``. Otherwise only a page file with a managed
-    relations block can be Evermatter's, and its bytes decide, so ``body`` reads them only then, on the
-    way to a hold. The block must verify against its own digest, and the page without it must be one of
-    ``Facts.own_pages``. A block that does not verify is a person's edit, and so are bytes that no longer
-    hash to ``sha256``. A pass, the importer and the hold preview all ask this, so they agree.
+    relations block can be Evermatter's, while a queued intent or move will still rewrite or remove it,
+    and its bytes decide, so ``body`` reads them only then. The block must verify against its own digest,
+    and the page without it must be one of ``Facts.own_pages``. A block that does not verify is a person's
+    edit, and so are bytes that no longer hash to ``sha256``. A pass, the importer and the hold preview
+    all ask this, so they agree.
     """
     if sha256 in facts.own_hashes:
         return True
-    if not facts.own_pages or not ownership.is_markdown(facts.path):
+    # With nothing queued here, no pass rewrites the file: a restored earlier block or one pasted from
+    # another page verifies too, and only an import that takes the file puts the page's current block back.
+    if (facts.intent is None and not facts.moves_away) or not facts.own_pages or not ownership.is_markdown(facts.path):
         return False
     whole = body()
     if whole is None or hashlib.sha256(whole).hexdigest() != sha256:

@@ -57,6 +57,7 @@ from evermatter import (
     commands,
     find,
     memory_refs,
+    published_admission,
     record_governance,
     records,
     reserved_paths,
@@ -75,6 +76,7 @@ from evermatter.collection_store import (
     custody,
     importer,
     index_migrations,
+    preview,
     replica,
     runtime,
     schema,
@@ -197,19 +199,46 @@ def test_the_owners_inventory_names_a_store_collection_that_no_service_serves(tm
             again = egress.postfilter("record_memory", inventory, root)  # the MCP layer's second pass
         with request_scope(RequestPrincipal(audience_id="external-agent", surface="mcp")):
             other = egress.postfilter("record_memory", leaf, root)
-        # The owner reaches the vault through a connector that may not read the scope holding the collection.
-        write_scope(root, paths="Records/**")
-        with request_scope(local_owner_principal(surface="mcp")), monkeypatch.context() as boundary:
-            boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
-                revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
-            ))
-            restricted = record_governance.inventory_collections(root)
+        # The owner reaches the vault through a connector whose boundary denies one scope: first a scope that holds
+        # the collection, then one that does not.
+        limited = {}
+        for denied in (manifest_path().rsplit("/", 1)[0] + "/**", "Elsewhere/**"):
+            write_scope(root, paths=denied)
+            with request_scope(local_owner_principal(surface="mcp")), monkeypatch.context() as boundary:
+                boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+                    revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
+                ))
+                found = record_governance.inventory_collections(root)
+                limited[denied] = egress.postfilter("record_memory", found, root)["unreadable_manifests"]
 
     assert [(row["path"], row["error_code"]) for row in inventory["unreadable_manifests"]] == [
         (manifest_path(), "COLLECTION_STORE_UNAVAILABLE")]
     assert again == inventory
-    # Anyone else hears that the collection is absent, an owner whose connector boundary is restricted too.
-    assert other["unreadable_manifests"] == restricted["unreadable_manifests"] == []
+    # Anyone else hears that the collection is absent, and so does the owner whose boundary leaves it out; the owner
+    # whose boundary holds it still hears that no service serves it.
+    assert other["unreadable_manifests"] == []
+    assert list(limited.values()) == [[], inventory["unreadable_manifests"]]
+
+
+@pytest.mark.parametrize(("boundary_holds_the_page", "told"), [(False, False), (True, True)])
+def test_the_owner_hears_that_the_store_withheld_a_page_inside_its_connector_boundary(
+    tmp_path, monkeypatch, boundary_holds_the_page, told,
+):
+    """Defect: an owner whose connector boundary denied any scope never heard that the store refused a command and
+    withheld its pages, also when the command named a page inside the boundary, so the page read as missing."""
+    from test_governance_egress import SCOPE_ID, write_scope
+
+    root = _served_vault(tmp_path, monkeypatch)
+    page = manifest_path().rsplit("/", 1)[0] + "/Entries/entry.md"
+    write_scope(root, paths="Elsewhere/**" if boundary_holds_the_page else manifest_path().rsplit("/", 1)[0] + "/**")
+    with (request_scope(local_owner_principal(surface="mcp")), published_admission.deciding([page]) as decisions,
+          monkeypatch.context() as boundary):
+        boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
+        ))
+        decisions.refusals["store"] = CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", "the store refused")
+
+        assert preview.pages_unavailable(root) is told
 
 
 def test_public_progress_review_compares_file_intent_with_canonical_outcomes(service):

@@ -6,9 +6,10 @@ The importer reads those changes from the disk and settles each one for its path
 
 * A file that holds bytes Evermatter put there is not a change. Whose bytes a file holds is judged by
   hash: the projection manifest, the stored page, and the bytes that the audit trail shows
-  Evermatter wrote after the manifest. A file with a managed relations block is judged by its page
-  without the block once its bytes are read. This is the projector's own judgement
-  (``projector.own_file``), so Evermatter's projections cause no import and no hold.
+  Evermatter wrote after the manifest. While a projection of the path is queued, a file with a managed
+  relations block is judged by its page without the block once its bytes are read. This is the
+  projector's own judgement (``projector.own_file``), so Evermatter's projections cause no import and
+  no hold. With nothing queued, a block that is not the page's current one is a change to import.
 * Removing the whole managed relationships block queues a projection of the page. The importer
   keeps any authored body edit and reprojects a block-only change without an import.
 * A change that the store has not moved past is an audited import. "Not moved past" is one test,

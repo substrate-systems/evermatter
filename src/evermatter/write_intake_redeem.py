@@ -200,7 +200,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
-        _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
+        _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False,
+                offered=overrides)
         raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
@@ -242,7 +243,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
+            _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False,
+                    offered=overrides)
             raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
@@ -617,15 +619,19 @@ def _finish(
     committed: bool | None = None,
     request_claim: str | None = None,
     origin: ReplayOrigin | None = None,
+    offered: Mapping[str, Any] | None = None,
 ) -> None:
-    """Retry a failed final transition with the same claim and no prior reply content."""
+    """Retry a failed final transition with the same claim and no prior reply content.
+
+    `offered`: the overrides of a refused redeem, which the row it returns to `kept` offers again (`_end`).
+    """
     from . import write_intake
 
     try:
         if ending is None:
             _release(vault_root, intake_id, claim, restore)
         else:
-            _end(vault_root, intake_id, claim, ending, origin=origin)
+            _end(vault_root, intake_id, claim, ending, origin=origin, offered=offered)
     except (OSError, sqlite3.Error, OpError) as error:
         if claim is not None:
             identity = (Path(vault_root).resolve(), intake_id, claim)
@@ -692,12 +698,14 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
 
 
 def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *, unknown_row: bool = False,
-         origin: ReplayOrigin | None = None) -> None:
+         origin: ReplayOrigin | None = None, offered: Mapping[str, Any] | None = None) -> None:
     """Write the redeem's outcome onto its own row, only while this redeem still holds it.
 
     `unknown_row`: the row is one this redeem's claim left failed with an unknown outcome, which the sweep settles.
     `origin`: an applied row is filed under the identity of the caller's fresh call of the merged save, as a queued
     row is filed under its call's, so that call is answered with this save.
+    `offered`: a row that returns to `kept` keeps these overrides of its redeem in place of any earlier redeem's, so
+    each reply that lists the row offers the redeem that the refusal offered (`write_intake_kept.offered_overrides`).
     """
     from . import write_intake, write_intake_kept
 
@@ -709,13 +717,16 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
     resend = origin if applied else None
     pins: tuple[str, ...] = ()
     with write_intake._write(vault_root) as conn:  # noqa: SLF001
+        if returned:
+            write_intake_kept._add_late_columns(conn)  # noqa: SLF001 - as every kept write adds them
         ended = conn.execute(
             "UPDATE intake SET state = ?, error_code = ?, error = COALESCE(?, error), "
             "outcome = COALESCE(?, outcome), updated_at = ?, finished_at = ?, "
             "owner_attempt = NULL, owner_phase = NULL, attempt_count = attempt_count + ?, "
             "arguments = CASE WHEN ? THEN NULL ELSE arguments END, "
             "redeem_key = CASE WHEN ? THEN NULL ELSE redeem_key END, "
-            "origin = COALESCE(?, origin), origin_ttl = COALESCE(?, origin_ttl) "
+            "origin = COALESCE(?, origin), origin_ttl = COALESCE(?, origin_ttl)"
+            f"{', redeem_overrides = ?' if returned else ''} "
             f"WHERE id = ? AND {held} AND redeem_key IS ?",
             (
                 state,
@@ -729,6 +740,7 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
                 returned,
                 resend.intake_key if resend is not None else None,
                 resend.expires_after if resend is not None else None,
+                *((write_intake_kept.offered_overrides(offered),) if returned else ()),
                 intake_id,
                 *(() if unknown_row else (write_intake_kept.REDEEMING,)),
                 claim,
