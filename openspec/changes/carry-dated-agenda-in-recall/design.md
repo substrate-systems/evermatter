@@ -30,11 +30,16 @@ The collection store keeps `item_dates`. A state row per collection records `rea
 - **Declaration change.** `revise` resets the collection to warming.
 - **Backfill.** Batches advance it, and `ready=0` reads as warming, never as empty.
 
-Each entry holds collection, row id, family (Planning or Records), starts, ends and due, each with its kind
-(`date` or `datetime`), and the raw status or state value. Composite indexes lead with family and collection, then
-kind and the date, plus one on status. The Planning read evaluates its list rule over the open entries of the plan
-collections, a set bounded by open items; the Records read is a date range per declaring collection. The table
-stores no titles; the served rows are decoded for their titles.
+Each entry holds the collection, row id, family (Planning or Records), start, end, due and state.
+The date fields record their kind (`date` or `datetime`). Planning uses the status index to find open entries.
+Records uses indexed start and due ranges for today through the next seven days.
+For each Records window with both endpoints, the index stores the split of the smallest binary day range containing both.
+Endpoints on the same day use that day as the split.
+Ongoing windows can contain the local date or the UTC date of local midnight, so the reader checks both split paths.
+At each split, the reader seeks by collection, split, kind and one exact endpoint bound.
+It seeks by finish for splits on or before the finish boundary's date and by start for later splits.
+It checks the other exact bound on the rows it finds. Counts include all qualifying rows.
+The table stores no titles. The reader decodes titles only for the bounded list selected before final trimming.
 
 Rejected options:
 - **A due-state family.** Its entries are review items that can be dismissed, and its serve path skips future

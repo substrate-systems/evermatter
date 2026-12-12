@@ -2,7 +2,7 @@
 
 An untopical turn such as "what do I have on today?" resolves no anchor, so recall served recently active
 work and said nothing of the day. This block reads the dated-row index (`collection_store/date_index.py`)
-with one indexed statement per list and serves what the owner has today, what waits on someone, what is
+with indexed statements and serves what the owner has today, what waits on someone, what is
 overdue, what comes in the next seven days and what ended but is still open.
 
 Each row sits in the first part, in that order, whose rule it meets, so the counts add up. A count is exact; the
@@ -152,15 +152,38 @@ _PLAN_PART = (f"CASE WHEN {_ON_TODAY} OR {_DEADLINE_TODAY} THEN 1 "
 _RECORDS_PART = f"CASE WHEN {_ON_TODAY} THEN 1 WHEN {_IN_NEXT_DAYS} THEN 4 END"
 # Point dates can qualify only within the agenda horizon. A window that began earlier can still cover today,
 # even when its finish is beyond the horizon. Keep separate index seeks so neither case scans unrelated points.
-_RECORDS_UPCOMING = "row_id IN (" + " UNION ALL ".join(
+_DATE_KINDS = (("date", "d"), ("datetime", "t"))
+_POINT_SEEKS = [
     f"SELECT row_id FROM json_each(:closed) AS eligible CROSS JOIN item_dates "
     f"WHERE family='records' AND collection_id=eligible.key AND {role}_kind='{kind}' "
-    f"AND {role}>=:{bound}0 AND {condition.format(bound=bound)}"
-    for role, condition in (
-        ("starts", "starts<:{bound}8"),
-        ("due", "due<:{bound}8"),
-        ("finishes", _before("starts", "starts_kind", "0")),
-    ) for kind, bound in (("date", "d"), ("datetime", "t"))) + ")"
+    f"AND {role}>=:{bound}0 AND {role}<:{bound}8"
+    for role in ("starts", "due") for kind, bound in _DATE_KINDS
+]
+
+# The start and finish bounds can fall on consecutive dates when one is local and one UTC.
+# A window that covers today must touch one of those dates, so its pivot is on one of their two paths.
+# On the earlier side of the finish bound, seek by finish; on the later side, seek by start.
+_WINDOW_SEEKS = [
+    "SELECT row_id FROM json_each(:closed) AS eligible "
+    f"CROSS JOIN json_each(:{role}_{finish_bound}_pivots) AS pivot "
+    f"CROSS JOIN item_dates INDEXED BY item_dates_window_by_{index} "
+    "WHERE family='records' AND collection_id=eligible.key AND window_pivot IS NOT NULL "
+    f"AND window_pivot=pivot.value AND finishes_kind='{finish_kind}' AND finishes>=:{finish_bound}0 "
+    f"AND starts_kind='{start_kind}' AND starts<:{start_bound}0"
+    for role, index in (("starts", "start"), ("finishes", "finish"))
+    for finish_kind, finish_bound in _DATE_KINDS for start_kind, start_bound in _DATE_KINDS
+]
+_RECORDS_UPCOMING = "row_id IN (" + " UNION ALL ".join((*_POINT_SEEKS, *_WINDOW_SEEKS)) + ")"
+
+
+def _record_pivots(params: dict[str, Any]) -> dict[str, str]:
+    days = {bound: date_index.day_number(params[f"{bound}0"]) for _, bound in _DATE_KINDS}
+    pivots = sorted(set().union(*(date_index.window_pivots(day) for day in days.values())))
+    ranges = {}
+    for bound, day in days.items():
+        ranges[f"finishes_{bound}_pivots"] = json.dumps([pivot for pivot in pivots if pivot <= day])
+        ranges[f"starts_{bound}_pivots"] = json.dumps([pivot for pivot in pivots if pivot > day])
+    return ranges
 _PART_NAMES = {1: "today", 2: "waiting", 3: "overdue", 4: "next_days", 5: ENDED}
 # A date and a datetime of one day sort together as text; ties fall to the row.
 _ORDER = "COALESCE(starts,due,finishes),row_id"
@@ -307,6 +330,7 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
 def _read_records(session, records: dict[str, Any], reading: Reading) -> None:
     closed = {cid: declaration.closed_states for cid, (_, declaration) in records.items()}
     shared = _bind(reading.day, closed=json.dumps(closed))
+    shared.update(_record_pivots(shared))
     base = f"FROM item_dates WHERE {_RECORDS_UPCOMING}"
     shut = "COALESCE(status IN (SELECT value FROM json_each(:closed, '$.' || json_quote(collection_id))),0)"
     with closing(session.connection.execute(

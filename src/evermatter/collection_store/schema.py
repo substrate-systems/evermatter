@@ -1519,15 +1519,19 @@ def _add_item_dates(conn: sqlite3.Connection) -> None:
       finishes_kind TEXT CHECK(finishes_kind IN ('date','datetime')),
       due TEXT,
       due_kind TEXT CHECK(due_kind IN ('date','datetime')),
+      window_pivot INTEGER,
       CHECK((starts IS NULL) = (starts_kind IS NULL)),
       CHECK((finishes IS NULL) = (finishes_kind IS NULL)),
       CHECK((due IS NULL) = (due_kind IS NULL))
     ) STRICT""")
-    # Each list the agenda reads is a range on one of these, seeked by family and collection first.
+    # Point dates use two-sided ranges; ongoing windows seek a pivot before applying the endpoint bound.
     conn.execute("CREATE INDEX item_dates_by_start ON item_dates(family, collection_id, starts_kind, starts)")
-    conn.execute("CREATE INDEX item_dates_by_finish ON item_dates(family, collection_id, finishes_kind, finishes)")
     conn.execute("CREATE INDEX item_dates_by_due ON item_dates(family, collection_id, due_kind, due)")
     conn.execute("CREATE INDEX item_dates_by_status ON item_dates(family, collection_id, status)")
+    conn.execute("CREATE INDEX item_dates_window_by_start ON item_dates(collection_id,window_pivot,starts_kind,starts)"
+                 " WHERE family='records' AND window_pivot IS NOT NULL")
+    conn.execute("CREATE INDEX item_dates_window_by_finish ON item_dates("
+                 "collection_id,window_pivot,finishes_kind,finishes) WHERE family='records' AND window_pivot IS NOT NULL")
     conn.execute("""CREATE TABLE item_date_state(
       collection_id TEXT PRIMARY KEY,
       built_through INTEGER NOT NULL,

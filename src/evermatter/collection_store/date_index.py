@@ -91,6 +91,24 @@ def _instant(value: Any, kind: str) -> str | None:
     return parsed.astimezone(dt.UTC).isoformat(timespec="microseconds")
 
 
+def day_number(instant: str) -> int:
+    return dt.date.fromisoformat(instant[:10]).toordinal()
+
+
+def _window_pivot(start: str, finish: str) -> int:
+    """Split the smallest binary range containing both days, or use their single day."""
+    first, last = sorted((day_number(start), day_number(finish)))
+    if first == last:
+        return first
+    split = (first ^ last).bit_length() - 1
+    return (last >> split) << split
+
+
+def window_pivots(day: int) -> set[int]:
+    """All pivots of windows that can contain this day."""
+    return {day, *(((day >> bit) | 1) << bit for bit in range(dt.date.max.toordinal().bit_length()))}
+
+
 def _entry(manifest, declaration, row_id: int, values: Mapping[str, Any]) -> tuple | None:
     """The row's ``item_dates`` values, or None when the row has no entry."""
     fields = manifest.schema.fields
@@ -112,13 +130,15 @@ def _entry(manifest, declaration, row_id: int, values: Mapping[str, Any]) -> tup
     kind = family(manifest)
     if kind == RECORDS and starts is None and finishes is None and due is None:
         return None
-    return (row_id, manifest.collection_id, kind, state, starts, starts_kind, finishes, finishes_kind, due, due_kind)
+    pivot = _window_pivot(starts, finishes) if kind == RECORDS and starts and finishes else None
+    return (row_id, manifest.collection_id, kind, state, starts, starts_kind, finishes, finishes_kind, due, due_kind,
+            pivot)
 
 
 def _write(conn, entry: tuple) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO item_dates(row_id, collection_id, family, status, starts, starts_kind,"
-        " finishes, finishes_kind, due, due_kind) VALUES(?,?,?,?,?,?,?,?,?,?)", entry)
+        " finishes, finishes_kind, due, due_kind, window_pivot) VALUES(?,?,?,?,?,?,?,?,?,?,?)", entry)
 
 
 def maintain(conn, manifest, row_id: int, values: Mapping[str, Any]) -> None:

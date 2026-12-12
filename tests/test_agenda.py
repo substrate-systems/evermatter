@@ -40,11 +40,11 @@ def dated_plan() -> str:
 def visits() -> str:
     return (f"---\ntype: collection\nexomem_id: {VISITS}\ntitle: Visits\nsemantic_profile: records\n"
             "collection_version: 1\nschema_version: 1\nlifecycle: active\n"
-            "dated: {starts: begins, state: phase, closed_states: [cancelled]}\n"
+            "dated: {starts: begins, ends: finishes, state: phase, closed_states: [cancelled]}\n"
             "view_mode: summary\nstorage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n"
             "item_schema:\n  natural_key: [title]\n  fields:\n"
             "    title: {type: string, required: true}\n    begins: {type: datetime}\n"
-            "    phase: {type: string}\n---\n")
+            "    finishes: {type: date}\n    phase: {type: string}\n---\n")
 
 
 @pytest.fixture
@@ -67,8 +67,8 @@ def plan(writer, number: int, title: str, status="candidate", **dates):
                                 why="plan")
 
 
-def visit(writer, number: int, title: str, begins: str, phase="booked"):
-    return writer.append_record(VISITS, item={"title": title, "begins": begins, "phase": phase},
+def visit(writer, number: int, title: str, begins: str, phase="booked", **dates):
+    return writer.append_record(VISITS, item={"title": title, "begins": begins, "phase": phase, **dates},
                                 item_key=key(number), why="book")
 
 
@@ -103,6 +103,20 @@ def test_each_row_lands_in_the_first_part_whose_rule_it_meets(vault):
     assert sorted(titles(block, "next_days")) == ["Call the plumber", "Early meeting", "Order tiles"]
     assert block["ended_open"] == ["Survey the roof"]
     assert block["closed_left_out"] == 1
+
+
+def test_records_include_ongoing_windows_across_the_local_day_boundary(vault):
+    root, writer = vault
+    time_zone_setting.set_zone(root, "Europe/Athens")
+    visit(writer, 1, "Long exhibit", "2024-01-01T10:00:00Z", finishes="2030-01-01")
+    visit(writer, 2, "Overnight visit", "2026-12-10T21:59:00Z", finishes="2026-12-11")
+    visit(writer, 3, "Ended visit", "2026-12-10T10:00:00Z", finishes="2026-12-10")
+    visit(writer, 4, "Future visit", "2027-01-01T10:00:00Z", finishes="2027-01-02")
+
+    block = agenda.prepare(root, 40000)
+
+    assert block["counts"]["today"] == 2, block
+    assert titles(block, "today") == ["Long exhibit", "Overnight visit"]
 
 
 def test_an_end_with_no_start_is_a_due_date_the_week_before_on_its_day_and_after_it(vault):
