@@ -14,6 +14,8 @@ reference to the note, keeps the bytes it had.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,18 @@ from .page_journal import PageJournal
 REWRITE_MODE = "rewrite-identity"
 ROLLBACK_MODE = "rollback-identity"
 RECORD_FILE = "identity-rewrite.jsonl"
+
+_CLOUD_OPERATOR_WRITE: ContextVar[bool] = ContextVar("cloud_operator_identity_rewrite", default=False)
+
+
+@contextmanager
+def cloud_operator_write() -> Iterator[None]:
+    """Admit the leaf of the cell-local operator job for this invocation."""
+    scope = _CLOUD_OPERATOR_WRITE.set(True)
+    try:
+        yield
+    finally:
+        _CLOUD_OPERATOR_WRITE.reset(scope)
 
 #: What the job does to one page: rename its key, or drop the old key beside an equal new one.
 RENAME, DROP = "rename", "drop"
@@ -393,12 +407,8 @@ def _on_cloud() -> bool:
 
 def _require_operator_start() -> None:
     # Design D3 and task 3.4: on Cloud the operator runs the rewrite, one cell at a time after a
-    # notice to its users, so the vault's own tools never start it there. A wrong refusal costs the
-    # operator, who has no way to start inside a cell until task 3.4 adds one, because the cell's
-    # own settings select this refusal too. A missing refusal costs a Cloud user a vault that
-    # renames before the notice, and a computer on an older release then sees each renamed note
-    # as having no identity.
-    if _on_cloud():
+    # notice to its users. Only the serving process's break-glass control wraps the job leaf.
+    if _on_cloud() and not _CLOUD_OPERATOR_WRITE.get():
         raise OpError(
             "IDENTITY_REWRITE_OPERATOR_ONLY",
             "rewrite-identity does not start from a Cloud vault's own tools",
