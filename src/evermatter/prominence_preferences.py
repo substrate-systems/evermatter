@@ -72,9 +72,14 @@ def _valid_contexts(value: object) -> bool:
 
 def _read(path: Path) -> tuple[str | None, dict[str, str], str, str | None]:
     """The stored identity-wide level, per-context levels, revision and change id."""
-    if not os.path.lexists(path):
+    # lexists also reports absence on access errors, which would clear a saved choice on the client.
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
         return None, {}, "missing", None
-    if path.is_symlink() or not path.is_file():
+    except OSError as error:
+        raise _unavailable() from error
+    if not stat.S_ISREG(mode):
         raise _unavailable()
     try:
         with path.open("rb") as stream:

@@ -1919,21 +1919,23 @@ def hook_cadence_path(hook_home: Path) -> Path:
     return hook_home / ".cache" / "exomem-nudge" / "hook_cadence"
 
 
-def stored_hook_cadence(hook_home: Path) -> dict | None:
-    """The saved level and source this hook home last received, or None. Never raises.
+def stored_hook_cadence(hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_SECONDS) -> dict | None:
+    """The last answer within the requested age, including an explicit clearance without a level.
 
-    Read through the private, no-follow reader, and trusted for its source and age as well as its level:
-    a record from any source but a saved preference, or older than `HOOK_CADENCE_MAX_AGE_SECONDS`, is refused.
-    The level is returned as stored; each hook resolves it against its own level table.
+    Each hook checks the level against its own table. Only a saved preference may supply a level.
     """
     try:
         data = json.loads(read_nudge_file(hook_cadence_path(hook_home), HOOK_CADENCE_MAX_BYTES, private=True))
     except Exception:  # noqa: BLE001 - a missing or damaged record is no record
         return None
-    if not isinstance(data, dict) or data.get("source") not in HOOK_CADENCE_SOURCES:
+    if not isinstance(data, dict):
         return None
     received = data.get("received_at")
-    if type(received) is not int or time.time() - received > HOOK_CADENCE_MAX_AGE_SECONDS:
+    if type(received) is not int or time.time() - received > max_age:
+        return None
+    if data.get("source") == HOOK_CADENCE_NONE:
+        return {"source": HOOK_CADENCE_NONE}
+    if data.get("source") not in HOOK_CADENCE_SOURCES:
         return None
     return {"level": data.get("level"), "source": data["source"]}
 

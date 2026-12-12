@@ -39,7 +39,9 @@ Only the request's own preference snapshot can establish clearance.
 
 The prompt thread accepts a reply only before the deadline. The worker never writes.
 For the smaller reply, the hook records only a valid level or an explicit clearance.
-It logs the marked answer as `session=cadence`, preserves all delivery state and keeps the ordinary activation reminder.
+The hook keeps the delivery state and logs `session=cadence` when it emits the activation reminder.
+A prompt silenced by Off emits no reminder and logs no nudge.
+Only the time of a valid answer controls recovery. The file time also counts failed attempts to limit requests under Off.
 As with other on-time replies, it ends the timeout run. The next eligible prompt asks for full context.
 
 ## Risks / Trade-offs

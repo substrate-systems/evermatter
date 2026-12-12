@@ -57,7 +57,7 @@ does not hold render, under the working set's data header. A timeout, a transpor
 leaves the activation text alone. After two timeouts in a row the fetch pauses (`session=skipped` in the log)
 for one minute, then tries once; each further timeout doubles the pause, up to ten minutes, and any answer
 inside the budget ends the run. When the saved level needs refreshing after a timeout, the next eligible
-request asks for just that level (`session=cadence` on a small reply). This mode
+request asks for just that level. A nudge with that reply logs `session=cadence`. This mode
 includes short substantive follow-ups and resumes without the default length
 floor or reminder cooldowns; explicit length overrides, disable, prominence and
 task-control silence still apply. Working-set transport failure
@@ -4804,11 +4804,12 @@ class _ContextFetch(NamedTuple):
 
 
 def _cadence_refresh_due() -> bool:
-    """A recent answer, including an explicit clearance, leaves retries available for full context."""
+    """An Off refresh can touch the file without renewing the answer. Only receipt time counts here."""
     try:
-        age = time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime
-        return not 0 <= age < _OFF_REFRESH_SECONDS
-    except (AttributeError, OSError, ValueError):
+        core = _state_core()
+        answer = core.stored_hook_cadence(_hook_home(), max_age=_OFF_REFRESH_SECONDS)
+        return not answer or (answer["source"] != core.HOOK_CADENCE_NONE and not _canonical_level(answer.get("level")))
+    except (AttributeError, OSError, TypeError, ValueError):
         return True
 
 
@@ -4845,7 +4846,8 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
     try:
         if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or _stored_cadence() is None:
             return
-        if not _cadence_refresh_due():
+        # Under Off only, even a failed attempt starts the next quiet window.
+        if time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
             return
         if not _prompt(data).strip() or _is_task_control_event(data) or _inject_mode() != _MCP_MODE:
             return
