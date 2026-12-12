@@ -36,16 +36,17 @@ def classify(root: Path, part: Part, *, skipped: bool = False, confirmed: Collec
     spec = _spec(part)
     snapshot = registry.load(spec, Path(root))
     state = VocabularyState(registry=spec.name, expected_hash=snapshot.content_hash)
+    held: dict[str, Any] = {}
     for key, raw in part.entries.items():
         if confirmed is not None and key not in confirmed:
             continue
-        before = snapshot.entries.get(key)
-        if before is None:
+        if snapshot.entries.get(key) is None:
             state.adds[key] = raw
-        elif _already_holds(spec, snapshot, before, key, raw, part):
-            state.present.append(key)
         else:
-            state.collides.append(key)
+            held[key] = raw
+    same = _already_hold(spec, snapshot, held, part)
+    state.present = [key for key in held if key in same]
+    state.collides = [key for key in held if key not in same]
     if skipped:
         # A skipped part leaves every key to the vault's own entry.
         state.adds = {}
@@ -65,18 +66,23 @@ def proposed_view(root: Path, spec: registry.RegistrySpec, adds: dict[str, Any])
     return spec.adapter.parse_document(document)
 
 
-def _already_holds(spec, snapshot, before, key: str, raw: Any, part: Part) -> bool:
-    """True when upserting ``raw`` over the vault's entry changes nothing."""
+def _already_hold(spec, snapshot, held: dict[str, Any], part: Part) -> set[str]:
+    """The keys of ``held`` for which upserting the pack's entry over the vault's changes nothing.
+
+    One delta for every held key, because each apply re-parses the whole overlay: a delta per key costs the square of the key count.
+    """
+    if not held:
+        return set()
     try:
-        document, _touched, _reverted = registry.apply_delta(spec, snapshot, {"upsert": {key: raw}})
+        document, _touched, _reverted = registry.apply_delta(spec, snapshot, {"upsert": held})
     except registry.RegistryError as error:
         # The registry refuses an in-place change by an IMMUTABLE_* code. It also refuses a list written in another order
         # than the loaded entry keeps, so the refusal alone cannot tell a collision from the same entry; compare instead.
         if not str(error).startswith("IMMUTABLE_"):
             raise _invalid(part, str(error)) from error
-        return _same_entry(before, raw)
+        return {key for key, raw in held.items() if _same_entry(snapshot.entries[key], raw)}
     after = spec.adapter.entries(spec.adapter.parse_document(document))
-    return canonical.vocabulary_entry(after[key]) == canonical.vocabulary_entry(before)
+    return {key for key in held if canonical.vocabulary_entry(after[key]) == canonical.vocabulary_entry(snapshot.entries[key])}
 
 
 def _same_entry(before, raw: Any) -> bool:
