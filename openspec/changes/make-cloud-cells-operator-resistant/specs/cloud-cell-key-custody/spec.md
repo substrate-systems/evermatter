@@ -434,7 +434,7 @@ The sign-in capability SHALL give an owner session for an emailed code alone onl
 
 ### Requirement: Custody ceremonies notify the owner
 
-Each operation that an unwrap ceremony authorises SHALL take effect at once. Each one except a deletion SHALL notify the owner by email, in Home and in the cell's replies to assistants. This covers leaving the lock, wrap and code changes, an owner export and re-keying. The deletion email SHALL announce a deletion.
+Each operation that an unwrap ceremony authorises SHALL take effect at once. Leaving the lock, wrap and code changes, an owner export and re-keying by ceremony SHALL notify the owner by email, in Home and in the cell's replies to assistants. The deletion email SHALL announce a deletion. A sign-in factor change in Home SHALL send the sign-in notice for the factor added or removed.
 
 #### Scenario: A ceremony with a stolen passkey
 
@@ -547,7 +547,7 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: Sign-in factor changes under the lock need an unwrap ceremony
 
-While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check, except the app's removal through its notified wait. A removal SHALL also need the app check after the proof when an app is confirmed. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply and no proof SHALL replace it.
+While the tenant lock is on, an owner session's sign-in factor changes in Home (removing a passkey or the app, confirming an app) SHALL need the unwrap ceremony's proof in place of the recent factor check, except the app's removal through its notified wait. If an app is confirmed, immediate removal SHALL need the app check after the proof. A passkey revoke SHALL NOT remove the last working unlock method. With the lock off, the recent factor check SHALL apply and no proof SHALL replace it.
 
 #### Scenario: A stolen passkey under the lock
 
@@ -570,7 +570,6 @@ While the tenant lock is on, an owner session's sign-in factor changes in Home (
 
 - **WHEN** a recovery session under the tenant lock confirms an authenticator app
 - **THEN** the platform asks for the recovery checks, not a ceremony proof
-
 
 #### Scenario: A proof with the lock off
 
