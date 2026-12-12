@@ -5,6 +5,8 @@ Most cases use a temporary file vault. A mapped store collection reads its curre
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -233,6 +235,37 @@ def test_enable_leaves_a_skill_off_when_another_live_skill_took_its_name(vault, 
         pack_disable.enable(vault, "note-pack")
     assert refused.value.details["conflict"] == other
     assert status_of(vault) == switch.off_status() and record_of(vault).state == "disabled"
+
+
+def test_previous_catalogue_index_cannot_hide_a_live_skill_on_enable(vault, tmp_path):
+    from test_context_catalogue import _built
+
+    install(vault, tmp_path)
+    pack_disable.disable(vault, "note-pack")
+    for number in range(10):
+        page = vault / f"Knowledge Base/Skills/older-{number}/SKILL.md"
+        page.parent.mkdir()
+        page.write_text(f"---\nname: note-keeper\ndescription: Older skill.\nstatus: {switch.off_status()}\n---\n")
+    other = "Knowledge Base/Skills/other/SKILL.md"
+    (vault / other).parent.mkdir()
+    (vault / other).write_text("---\nname: note-keeper\ndescription: A different note keeper.\n---\n")
+    with closing(_built(vault)) as catalogue:
+        path = catalogue.path
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP INDEX entries_skill")
+        conn.execute("CREATE INDEX entries_skill ON entries(skill) WHERE skill != ''")
+
+    # The previous index can answer a small request. A larger one waits for the normal catalogue upgrade.
+    assert catalogue.skills_named(["note-keeper"], limit=12) == ({"note-keeper": [other]}, True)
+    with pytest.raises(PackError) as refused:
+        pack_disable.enable(vault, "note-pack")
+    assert refused.value.code == "PACK_SKILL_INDEX_UPGRADE"
+    assert status_of(vault) == switch.off_status()
+    with closing(catalogue):
+        assert catalogue.built()
+    with pytest.raises(PackError) as verified:
+        pack_disable.enable(vault, "note-pack")
+    assert verified.value.details["conflict"] == other
 
 
 def test_enable_leaves_no_status_key_on_a_skill_whose_pack_file_declares_none(vault, tmp_path):

@@ -489,17 +489,31 @@ class ContextCatalogue:
             )
         ]
 
-    def skills_named(self, names: Iterable[str], *, limit: int) -> tuple[dict[str, list[str]], bool]:
-        """Read bounded live candidates by name from an existing catalogue, without migrating it."""
-        found: dict[str, list[str]] = {}
+    def skills_named(self, names: Iterable[str], *, limit: int) -> tuple[dict[str, list[str] | None], bool]:
+        """Read live candidates without migrating the catalogue. None marks a name beyond the previous index's limit."""
+        found: dict[str, list[str] | None] = {}
         if disabled() or not self.path.is_file():
             return found, False
         try:
             with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
                 conn.execute("BEGIN")
-                if not _skill_index_current(conn) or conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != ("1",):
+                if conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != ("1",):
                     return found, False
-                complete = conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is None
+                wanted = set(names)
+                # The previous index can seek a name. Bound its whole range before filtering by status.
+                if not _skill_index_current(conn):
+                    for (name,) in conn.execute(
+                        """
+                        SELECT wanted.value FROM json_each(?) AS wanted
+                        WHERE EXISTS (
+                            SELECT 1 FROM entries INDEXED BY entries_skill
+                            WHERE skill != '' AND skill = wanted.value LIMIT 1 OFFSET ?
+                        )
+                        """,
+                        (json.dumps(sorted(wanted)), limit),
+                    ):
+                        found[name] = None
+                complete = not found and conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is None
                 eligible = [key for key in (None, *sorted(lifecycle_statuses.CLASSES)) if not vault_skills.switched_off(key)]
                 # IS also seeks the NULL class when the registry could not classify a skill.
                 for name, encoded in conn.execute(
@@ -515,13 +529,13 @@ class ContextCatalogue:
                     )
                     FROM json_each(?) AS wanted
                     """,
-                    (json.dumps(eligible), limit + 1, json.dumps(sorted(set(names)))),
+                    (json.dumps(eligible), limit + 1, json.dumps(sorted(wanted.difference(found)))),
                 ):
                     rows = json.loads(encoded)
                     complete = complete and len(rows) <= limit
                     found[name] = [path for path in rows[:limit] if vault_skills.is_skill_file(path)]
         except sqlite3.Error:
-            return {}, False
+            return found, False
         return found, complete
 
     def current_skill_rows(self, paths: Iterable[str]) -> dict[str, tuple[str, str | None, str | None]]:

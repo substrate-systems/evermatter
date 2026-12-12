@@ -13,6 +13,7 @@ from .. import context_catalogue, find, memory_refs, record_memory, vault
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..collection_store import ownership, preview
+from .errors import PackError
 
 # These are hints for preview. An explicit path or identity still resolves a named collection directly.
 _MAX_MATCHES = 8
@@ -127,12 +128,19 @@ class Inventory:
 
 @dataclass(frozen=True, slots=True)
 class SkillNames:
-    names: dict[str, list[str]]
+    names: dict[str, list[str] | None]
     checked: bool
+
+    def paths(self, name: str) -> list[str]:
+        # A skipped or mapped skill needs no new name, even if the previous index cannot check it.
+        matches = self.names.get(name, [])
+        if matches is None:
+            raise PackError("PACK_SKILL_INDEX_UPGRADE", f"The previous catalogue cannot check all skills named {name!r}.",
+                            "Open the vault with the updated service to refresh the catalogue, then retry the pack operation.")
+        return matches
 
 
 def live_skill_names(root: Path, names: list[str]) -> SkillNames:
     if not names:
         return SkillNames({}, True)
-    found, checked = context_catalogue.ContextCatalogue(root).skills_named(names, limit=_MAX_MATCHES)
-    return SkillNames(found, checked)
+    return SkillNames(*context_catalogue.ContextCatalogue(root).skills_named(names, limit=_MAX_MATCHES))

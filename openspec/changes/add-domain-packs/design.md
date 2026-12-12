@@ -154,6 +154,8 @@ The machinery lives in `src/evermatter/domain_packs/`, beside the `packs/` data 
 
 Preview checks target paths and skill names. Index gaps can hide name collisions, so preview reports incomplete checks before the owner confirms the plan. Known collisions still need explicit resolutions. Collection titles are advisory matches. An incomplete title check still permits an exact path or identity mapping. Preview lists a part that the pack has already landed as present.
 
+The previous catalogue index can find a skill name, but it cannot select live matches by status. Preview and activation check the whole name range when it fits the lookup limit. Beyond that limit, they ask the owner to retry after the service updates the index. This can delay a valid activation when all matches are retired. It prevents a hidden live duplicate without a vault scan or an index rebuild during preview. Skipping the skill or mapping it to an existing page needs no new name.
+
 The caller resolves each collision in the request: `map` onto an existing collection identity or skill path, or `skip`. A skipped part that another part's symbol needs leaves the plan incomplete, and preview names the dependent part. Field renames between a pack and a mapped collection are not mapped.
 
 A complete plan carries a `plan_id` that fingerprints the source, resolutions, saved actions and destinations, and a digest of the observed target state. Install recomputes the plan and asks for a new preview when the fingerprint differs. Resume checks the fingerprint against the saved plan before using its decisions (D7). No plan is stored on the server before install, so any instance can answer.

@@ -353,7 +353,7 @@ def _plan_skill(root: Path, plan: Plan, part: Part, resolution: tuple[str, Any] 
     if existing is not None or (root / page).exists():
         plan.observed[part.id] = {"page": page, "sha256": vault.content_hash(existing) if existing is not None else None}
         return _collision(plan, part, page, f"a page already exists at {page}", {"path": page}, COLLISION_VERBS)
-    clash = skills.names.get(skill_name(part))
+    clash = skills.paths(skill_name(part))
     if clash:
         plan.observed[part.id] = {"page": page, "clash": sorted(clash)}
         return _collision(plan, part, page, f"a live skill named {skill_name(part)!r} exists at {clash[0]}", {"path": clash[0]}, COLLISION_VERBS)
@@ -493,7 +493,7 @@ def validate_skills(root: Path, plan: Plan, live: collisions.SkillNames | None =
         if item.action != CREATE:
             if live is None:
                 live = collisions.live_skill_names(root, [skill_name(part) for part in plan.pack.parts if part.kind == KIND_SKILL])
-            conflict = next((path for path in live.names.get(name, ()) if path != item.target), None)
+            conflict = next((path for path in live.paths(name) if path != item.target), None)
             if conflict:
                 plan.needs.append({"part": item.id, "problem": f"a live skill named {name!r} exists at {conflict}",
                                    "fix": "Give the skills different names, then preview again."})

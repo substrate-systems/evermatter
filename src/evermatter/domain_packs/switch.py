@@ -134,7 +134,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
     # Check the whole set before restoring any status. A different skill can take a name while this pack is off.
     live = collisions.live_skill_names(root, list(restoring))
     for name, paths in restoring.items():
-        others = [path for path in live.names.get(name, ()) if path != paths[0]]
+        others = [path for path in live.paths(name) if path != paths[0]]
         if len(paths) > 1 or others:
             conflict = paths[1] if len(paths) > 1 else others[0]
             raise PackError("PACK_SKILL_CONFLICT", f"Restoring {paths[0]} would duplicate the skill name {name!r} at {conflict}.",
