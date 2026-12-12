@@ -579,6 +579,8 @@ jobs:
           tests/test_collection_store_replica.py::test_hard_death_before_ready_retires_the_intent_and_its_proven_stage
           tests/test_collection_store_replica.py::test_recovery_leaves_an_unproved_directory_and_its_contents_untouched
           tests/test_collection_store_replica.py::test_abandoned_predecessor_aside_releases_owners_before_workspace_removal
+          tests/test_collection_store_replica.py::test_folders_whose_only_entry_is_an_empty_stage_do_not_hold_publication
+          tests/test_collection_store_replica.py::test_a_hold_that_an_earlier_release_recorded_for_empty_stages_lifts_at_the_next_attempt
           tests/test_collection_store_runtime.py::test_coalesced_publication_keeps_warm_release_work_bounded
           tests/test_collection_store_runtime.py::test_external_sql_during_publication_invalidates_warm_data_without_a_head_change
           tests/test_collection_store_runtime.py::test_failed_publication_transaction_returns_foreground_ownership_and_keeps_rows
@@ -639,8 +641,8 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
       - name: Save a link end to end against a local site
-        # The lean matrix has no `link` extra, so tests/test_link_save.py skips there; this job opts in.
-        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py -q
+        # The lean matrix has no `link` extra, so the link modules skip there; this job opts in.
+        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py -q
 
   product-e2e:
     needs: scope

@@ -6,8 +6,8 @@ tests and the guard modules, and a change can still break a test it never
 touched. The queue runs every shard on the exact tree main will have, before
 main has it.
 
-A pull request joins the queue when auto-merge is enabled on it and its own
-required checks passed. The `merge queue` commit status on its head is the
+A pull request joins the queue when auto-merge was enabled on its current head
+and its own required checks passed. The `merge queue` commit status on its head is the
 queue's whole state, and main's branch protection requires it:
 
 1. `advance` (merge-queue.yml) squashes the queued pull requests onto main in
@@ -60,6 +60,8 @@ from release_evidence import RECONCILE_PREFIX
 #: The pull request's own required checks (ci.yml's gate and pr-title.yml's title check).
 #: The queue tests only a pull request that can land once the queue passes it.
 PR_GATE = "required CI gate"
+# ci.yml's workflow name. It runs on a pull request only when a head enters it, so its newest check suite dates the head.
+CI_WORKFLOW = "CI"
 TITLE_CHECK = "Conventional Commit title"
 #: GitHub refuses the workflow token a push that changes workflow files, and tests
 #: read those files, so such a pull request passes without a queue run and main's
@@ -184,6 +186,8 @@ class PullRequest:
     queue: Status | None
     files: tuple[str, ...] = ()  # filled from git, and only while main is red (with_changed_files)
     labels: tuple[str, ...] = ()
+    # When this head last entered the pull request, by GitHub's clock. None before its CI starts.
+    head_since: datetime | None = None
 
 
 def _time(value: str) -> datetime:
@@ -196,7 +200,7 @@ _CONTEXTS = """contexts(first: 100, after: $contexts) {
   pageInfo { hasNextPage endCursor }
   nodes {
     __typename
-    ... on CheckRun { name conclusion }
+    ... on CheckRun { name conclusion checkSuite { createdAt workflowRun { workflow { name } } } }
     ... on StatusContext { context state description createdAt targetUrl }
   }
 }"""
@@ -263,6 +267,14 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
                 c = statuses[0]
                 queue = Status(c["state"].lower(), c.get("description") or "", _time(c["createdAt"]), c.get("targetUrl") or "")
             auto = node["autoMergeRequest"]
+            # ci.yml starts a new check suite each time a head enters the pull request, and a rerun keeps
+            # its suite, so its newest suite dates the latest push, even of a commit pushed before. Any of
+            # its check runs names the suite: the gate's own run appears only when every other job is done.
+            suites = [
+                _time(suite["createdAt"])
+                for c in contexts
+                if ((suite := c.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow", {}).get("name") == CI_WORKFLOW
+            ]
             pulls.append(
                 PullRequest(
                     number=node["number"],
@@ -275,6 +287,7 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
                     checks_passed={PR_GATE, TITLE_CHECK} <= passed,
                     queue=queue,
                     labels=tuple(label["name"] for label in node["labels"]["nodes"]),
+                    head_since=max(suites) if suites else None,
                 )
             )
         if not page["pageInfo"]["hasNextPage"]:
@@ -298,6 +311,30 @@ def stale_passes(pulls: list[PullRequest], now: datetime) -> list[PullRequest]:
         if not pull.branch.startswith(RECONCILE_PREFIX)
         and _is(pull.queue, "success", PASSED)
         and now - pull.queue.created >= MERGE_WAIT
+    ]
+
+
+def armed_on_head(pull: PullRequest) -> bool:
+    """True when auto-merge was enabled after the current head appeared.
+
+    The merge guard checks a pull request's review when auto-merge is enabled.
+    GitHub keeps auto-merge enabled when a writer pushes a new head, so a head
+    pushed after that check has no review behind it until auto-merge is enabled again.
+    """
+    return pull.auto_merge is not None and (pull.head_since is None or pull.auto_merge > pull.head_since)
+
+
+def stale_arms(pulls: list[PullRequest]) -> list[PullRequest]:
+    """Pull requests whose auto-merge predates their head and that have not been told so."""
+    return [
+        pull
+        for pull in pulls
+        if pull.auto_merge
+        and not armed_on_head(pull)
+        and not pull.fork
+        and not pull.draft
+        and not pull.branch.startswith(RECONCILE_PREFIX)
+        and not _is(pull.queue, "failure", FAILED)
     ]
 
 
@@ -369,7 +406,7 @@ def plan(pulls: list[PullRequest], now: datetime, red: frozenset[tuple[str, str]
         return Plan(wait=reason)
 
     def waiting(pull: PullRequest) -> bool:
-        if pull.draft or pull.auto_merge is None or not pull.checks_passed:
+        if pull.draft or not armed_on_head(pull) or not pull.checks_passed:
             return False
         # A fork's code would run with this repository's write token before it lands.
         if pull.fork or pull.branch.startswith(RECONCILE_PREFIX):
@@ -668,6 +705,9 @@ def advance() -> int:
     for pull in stale_passes(pulls, now):
         set_status(pull.head, "pending", f"{QUEUED}: it passed but did not land in time")
         print(f"#{pull.number} is queued again: it passed but did not land in time.")
+    for pull in stale_arms(pulls):
+        set_status(pull.head, "failure", f"{FAILED}: auto-merge was enabled before this head; get this head reviewed, then disable and enable auto-merge again")
+        print(f"#{pull.number}: auto-merge predates its head and needs enabling again after review.")
     for pull in forks(pulls):
         set_status(pull.head, "failure", f"{FAILED}: a fork cannot join the queue; push the branch to this repository")
         print(f"#{pull.number} is a fork and cannot join the queue.")

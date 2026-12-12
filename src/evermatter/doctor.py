@@ -1258,10 +1258,11 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     except (OSError, sqlite3.Error, CollectionStoreError, CollectionStoreUnavailable) as error:
         hold, unknown = None, type(error).__name__
     if hold is not None:
-        held = [parent / name for name in hold["names"]]
-        if all(path.exists() or path.is_symlink() for path in held):
-            entries = [{"path": path.relative_to(vault_root).as_posix(), "bytes": _entry_bytes(path)}
-                       for path in held]
+        # The same test as the create's refusal (`replica.standing_hold`): a folder whose entries the next
+        # attempt removes, such as a lone stage that holds no bytes, no longer holds publication.
+        if (names := replica.still_kept(vault_root, hold)) is not None:
+            entries = [{"path": (parent / name).relative_to(vault_root).as_posix(),
+                        "bytes": _entry_bytes(parent / name)} for name in names]
             return _check(
                 "collection_replica_workspaces", "warn",
                 f"Collection replica publication is held: since {hold['since']}, its attempts find "
@@ -1292,8 +1293,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
         )
     now, kept, running = time.time(), [], 0
     for workspace in workspaces:
-        if not _has_entries(workspace):
-            continue  # Publication removes an empty folder at its next attempt (replica.kept_workspaces).
+        if not replica.keeps_entry(workspace.parent, workspace.name):
+            continue  # Publication removes a folder that holds no bytes at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
         if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
             running += 1
@@ -1303,7 +1304,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     notes = []
     if hold is not None:
         details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
-        notes.append("Publication was held by leftover staging entries, and some are gone now, so it "
+        notes.append("Publication was held by leftover staging entries, and too few of them still hold it, so it "
                      "resumes at its next attempt.")
     if unknown is not None:
         details["hold"] = "unknown"
@@ -1325,23 +1326,12 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     return _check(
         "collection_replica_workspaces", "warn",
         " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-                  f"{_bytes_text(kept)}. Publication removes only empty folders, and it holds while "
+                  f"{_bytes_text(kept)}. Publication removes only folders that hold no bytes, and it holds while "
                   f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
     )
-
-
-def _has_entries(folder: Path) -> bool:
-    """Whether ``folder`` still holds a name; an unreadable folder counts as holding, so doctor lists it."""
-    try:
-        with os.scandir(folder) as found:
-            return next(found, None) is not None
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
 
 
 def _entry_bytes(path: Path) -> int | None:
