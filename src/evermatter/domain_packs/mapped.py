@@ -8,6 +8,7 @@ accepted across pack versions while its key matches.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,13 +87,22 @@ def proposal(
     # Each validate revalidates every row, so the whole optional set goes first and fields go one by one only after a refusal.
     whole = _with_fields(current_text, wanted) if len(wanted) > 1 else None
     if whole is not None and _validates(root, collection_id, whole):
-        return dict(wanted), whole
-    for name, spec in wanted.items():
+        return _plain(wanted), whole
+    # Each try revalidates every row, so only the first few fields are tried one by one; the rest stay differences that the owner sees.
+    for name, spec in list(wanted.items())[:MAX_FIELD_TRIES]:
         try_text = _with_fields(current_text, {**accepted, name: spec})
         if try_text is not None and _validates(root, collection_id, try_text):
             accepted[name] = spec
     text = _with_fields(current_text, accepted) if accepted else None
-    return accepted, text
+    return _plain(accepted), text
+
+
+MAX_FIELD_TRIES = 16
+
+
+def _plain(specs: Mapping[str, Any]) -> dict[str, Any]:
+    """The field specs as JSON holds them: YAML reads an unquoted date as a date, which the pack record cannot store."""
+    return json.loads(json.dumps(dict(specs), default=str))
 
 
 def _with_fields(text: str, specs: Mapping[str, Any]) -> str | None:

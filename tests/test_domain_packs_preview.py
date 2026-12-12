@@ -8,7 +8,7 @@ import pytest
 from domain_pack_support import edited, files_of, in_store, settled, write_folder  # noqa: F401
 from test_collection_store_service import service as service  # noqa: F401
 
-from evermatter import record_memory, writer_lease
+from evermatter import kbdir, record_memory, writer_lease
 from evermatter.domain_packs import plan as pack_plan
 from evermatter.domain_packs.errors import PackError
 
@@ -260,4 +260,19 @@ def test_a_skill_that_only_the_commit_refuses_fails_at_preview_too(service, tmp_
         preview_in_store(service, source)
 
     assert refused.value.code == "PACK_SKILL_REFUSED" and "reading" in str(refused.value)
+    assert tree(service.root) == before
+
+
+def test_a_manifest_path_that_create_refuses_as_a_case_variant_fails_at_preview(service, tmp_path):  # noqa: F811
+    # Create refuses a collection whose manifest differs from an existing one only by case; preview must too, or install stops half way.
+    source = write_folder(tmp_path, files_of("v1"))
+    variant = service.root / kbdir.managed_join("Records/Reading/BOOKS/_collection.md")
+    variant.parent.mkdir(parents=True)
+    variant.write_text("---\ntitle: Other\n---\n")
+    before = tree(service.root)
+
+    with pytest.raises(PackError) as refused:
+        preview_in_store(service, source)
+
+    assert refused.value.code == "CREATE_ONLY_CONFLICT"
     assert tree(service.root) == before

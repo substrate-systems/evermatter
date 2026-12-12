@@ -435,6 +435,10 @@ def _read_part(header: _Header, files: Mapping[str, bytes]) -> Part:
     return Part(header.id, header.kind, header.file, text, path=header.path, frontmatter=frontmatter, body=body)
 
 
+#: A vocabulary registry holds at most this many vault entries (the registries' own cap, 512); a longer part is refused before any key is proposed.
+MAX_VOCABULARY_ENTRIES = 512
+
+
 def _check_manifest(header: _Header, frontmatter: Mapping[str, Any]) -> None:
     if STORAGE_KEY in frontmatter:
         raise PackError("PACK_PART_INVALID", f"collection part {header.id!r} declares storage.",
@@ -443,6 +447,10 @@ def _check_manifest(header: _Header, frontmatter: Mapping[str, Any]) -> None:
     if rows or not isinstance(frontmatter.get("item_schema"), Mapping):
         raise PackError("PACK_PART_INVALID", f"{header.file} is not a collection manifest: a pack carries manifests without rows.",
                         "Give the part the collection's manifest with its item_schema and leave every row out.", part=header.id)
+    fields = frontmatter["item_schema"].get("fields")
+    if isinstance(fields, Mapping) and len(fields) > collections.MAX_SCHEMA_FIELDS:
+        raise PackError("PACK_PART_INVALID", f"{header.file} declares more than {collections.MAX_SCHEMA_FIELDS} fields, which no collection holds.",
+                        "Keep the part's fields within the limit.", part=header.id)
 
 
 def _vocabulary_entries(header: _Header, text: str) -> Mapping[str, Any]:
@@ -455,6 +463,9 @@ def _vocabulary_entries(header: _Header, text: str) -> Mapping[str, Any]:
     if not isinstance(entries, dict) or not entries or not all(isinstance(key, str) and isinstance(value, dict) for key, value in entries.items()):
         raise PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {header.id!r} has no upsert entries.",
                         "Write upsert: as a mapping of key to entry.", part=header.id)
+    if len(entries) > MAX_VOCABULARY_ENTRIES:
+        raise PackError("PACK_VOCABULARY_INVALID", f"vocabulary part {header.id!r} holds more than {MAX_VOCABULARY_ENTRIES} keys, which no registry holds.",
+                        f"Split the vocabulary into parts of at most {MAX_VOCABULARY_ENTRIES} keys, or add fewer.", part=header.id)
     return entries
 
 

@@ -87,6 +87,8 @@ _NON_LINK_SCALAR_TYPES = _PRESENTATION_SCALAR_TYPES - {"link"}
 NON_LINK_SCALAR_TYPES = _NON_LINK_SCALAR_TYPES
 _MAX_DISCOVERY_CANDIDATES = 512
 _MAX_SCHEMA_FIELDS = 128
+#: The most fields one collection holds; a pack is refused above it at preview, and not after a loop that tries each field.
+MAX_SCHEMA_FIELDS = _MAX_SCHEMA_FIELDS
 _MAX_SCHEMA_DEPTH = 8
 _MAX_FROZEN_VALUES = 256
 _MAX_INFERENCE_PROVENANCE = 32

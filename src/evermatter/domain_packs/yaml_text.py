@@ -98,7 +98,7 @@ def refuse_expanding_strings(value: object, *, where: str, code: str, **detail: 
                 raise PackError(code, f"{where} holds a text that uses {refused}, which a pack does not allow.",
                                 f"Write each value out in {where} without reusing a value, and keep it flat and short.", **detail)
         elif isinstance(node, dict):
-            stack.extend(node.values())
+            stack.extend((*node.keys(), *node.values()))  # a key is rendered and re-read like a value
         elif isinstance(node, (list, tuple)):
             stack.extend(node)
 
@@ -147,6 +147,11 @@ def require_plain_text(text: str, *, where: str, code: str, **detail: Any) -> No
     _require_few_links(_shape(text, where=where, code=code, **detail), where=where, code=code, **detail)
 
 
+def require_rendered_shape(text: str, *, where: str, code: str, **detail: Any) -> None:
+    """The same shapes in a page as a writer renders it: the writer puts a short list on one line, so the pieces pass and the line does not."""
+    _require_few_links(_shape(text, where=where, code=code, **detail), where=where, code=code, **detail)
+
+
 def require_decoded_shape(value: object, *, where: str, code: str, **detail: Any) -> None:
     """The same shapes in each decoded string of loaded YAML: an escape such as ``"\\x5b"`` hides them from a check of the raw text.
 
@@ -159,7 +164,7 @@ def require_decoded_shape(value: object, *, where: str, code: str, **detail: Any
         if isinstance(node, str):
             openings += _shape(node, where=where, code=code, **detail)
         elif isinstance(node, dict):
-            stack.extend(node.values())
+            stack.extend((*node.keys(), *node.values()))  # a key is rendered and re-read like a value
         elif isinstance(node, (list, tuple)):
             stack.extend(node)
     _require_few_links(openings, where=where, code=code, **detail)

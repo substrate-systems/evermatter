@@ -442,6 +442,7 @@ def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str, relations: Any
     text = build.collection_text(root, part, identity=build.placeholder_identity(plan.pack.id, part.id),
                                  identities=plan.identities, methods=plan.methods, links=plan.links,
                                  leave_out=leave_out, strategy=strategy)
+    yaml_text.require_rendered_shape(text, where=part.file, code="PACK_PART_INVALID", part=part.id)
     return parse_manifest_bytes(root, build.manifest_page(part), text.encode("utf-8"))
 
 
@@ -451,6 +452,8 @@ def validate_skills(root: Path, plan: Plan) -> None:
         if item.kind != KIND_SKILL or item.action != CREATE:
             continue
         front, body = build.skill_content(plan.pack.part(item.id), plan.links, status=None)
+        yaml_text.require_rendered_shape(f"{vault.serialize_frontmatter(front)}\n{body}", where=plan.pack.part(item.id).file,
+                                         code="PACK_PART_INVALID", part=item.id)
         try:
             preflight = create_file.create_file(root, path=str(item.page), content=body, frontmatter=front, validate_only=True,
                                                 _assign_identity=True)
@@ -486,6 +489,9 @@ def validate_collections(root: Path, plan: Plan) -> None:
                 _store_precondition(plan, part, refusal)
                 manifest = _parsed(root, plan, part, strategy="sqlite", relations=relations)
             records.require_valid_manifest(root, manifest, relations=relations)
+            if item.action == CREATE:
+                # Create's own path checks (a path a moved page still claims, a case variant, an existing source), so install refuses nothing more.
+                records.require_creatable_collection(root, root / build.manifest_page(part), manifest)
         except CollectionError as error:
             raise PackError(error.code, f"the part {part.id!r} is refused as a collection: {error.reason}.",
                             "Correct the part's manifest so that it passes, then preview again.", part=part.id,

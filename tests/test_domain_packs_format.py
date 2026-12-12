@@ -500,3 +500,33 @@ def test_many_links_in_one_part_are_refused():
     files["skills/reading/SKILL.md"] += ("\n" + "\n".join("[[@books]] " * 8 for _ in range(40))).encode()
 
     assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_a_key_that_hides_a_run_of_links_behind_escapes_is_refused():
+    files = edited(files_of(), "collections/books.md", "lifecycle: active", 'lifecycle: active\nextra:\n  ? "' + "\\x5b\\x5ba" * 2000 + '"\n  : 1')
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_a_vocabulary_part_with_more_keys_than_a_registry_holds_is_refused():
+    keys = "".join(f"  vault.k{number}: {{}}\n" for number in range(600))
+    files = {**files_of(), "vocabulary/relations.yaml": f"upsert:\n{keys}".encode()}
+
+    assert refused(files).code in {"PACK_VOCABULARY_INVALID", "PACK_MANIFEST_INVALID"}
+
+
+def test_a_collection_part_with_more_fields_than_any_collection_holds_is_refused():
+    fields = "\n".join(f"      f{number}: {{type: string}}" for number in range(200))
+    files = edited(files_of(), "collections/books.md", "item_schema:", f"item_schema:\n  fields:\n{fields}\n  ignored:")
+
+    assert refused(files).code == "PACK_PART_INVALID"
+
+
+def test_a_pack_field_spec_that_holds_a_date_is_stored_as_text():
+    import datetime
+
+    from evermatter.domain_packs import mapped
+
+    plain = mapped._plain({"finished": {"type": "date", "example": datetime.date(2024, 1, 1)}})
+
+    assert plain == {"finished": {"type": "date", "example": "2024-01-01"}}

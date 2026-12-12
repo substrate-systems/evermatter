@@ -19,7 +19,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -642,7 +642,7 @@ def _restore_damage(conn: sqlite3.Connection) -> bool:
 
 
 def _iso(value: float | None) -> str | None:
-    return None if value is None else datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
+    return None if value is None else datetime.fromtimestamp(value, UTC).isoformat(timespec="seconds")
 
 
 # --- what a publication records ---------------------------------------------------------------------
@@ -2395,7 +2395,7 @@ _SAMPLE_RESET = ("UPDATE media_replicas SET sample_month = 0 WHERE (binary_rel, 
 
 def _month(moment: float) -> int:
     """The UTC calendar month of `moment` as YYYYMM: the period of a store's sample budget."""
-    stamp = datetime.fromtimestamp(moment, timezone.utc)
+    stamp = datetime.fromtimestamp(moment, UTC)
     return stamp.year * 100 + stamp.month
 
 

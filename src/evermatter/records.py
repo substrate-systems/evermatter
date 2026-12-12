@@ -3629,6 +3629,21 @@ def _require_unclaimed(
             raise collections.CollectionError(code, error.reason) from None
 
 
+def _require_creatable_target(root: Path, path: Path) -> None:
+    record_governance.require_candidate_manifest_visibility(root, path.relative_to(root).as_posix())
+    _assert_portable_absent(root, path)
+    if path.exists() or _casefold_alias(path):
+        raise collections.CollectionError(
+            "CREATE_ONLY_CONFLICT", "collection manifest already exists"
+        )
+
+
+def require_creatable_collection(root: Path, path: Path, manifest: collections.CollectionManifest, *, commit: bool = False) -> None:
+    """The path checks of a collection create for a parsed manifest: visibility, no existing or case-variant manifest or source, no page claiming either."""
+    _require_creatable_target(root, path)
+    _require_creatable_source(root, path, manifest, commit=commit)
+
+
 def _preflight_collection_create(
     root: Path,
     path: Path,
@@ -3637,14 +3652,18 @@ def _preflight_collection_create(
     scaffold: bool,
     commit: bool,
 ) -> collections.CollectionManifest:
-    record_governance.require_candidate_manifest_visibility(root, path.relative_to(root).as_posix())
-    _assert_portable_absent(root, path)
-    if path.exists() or _casefold_alias(path):
-        raise collections.CollectionError(
-            "CREATE_ONLY_CONFLICT", "collection manifest already exists"
-        )
+    _require_creatable_target(root, path)
     manifest = collections.parse_manifest_bytes(root, path, manifest_text.encode("utf-8"))
     require_valid_manifest(root, manifest)
+    _require_creatable_source(root, path, manifest, commit=commit)
+    if scaffold and manifest.storage.strategy == "markdown-log":
+        # Descriptor shape is validated above; this access pins the exact scaffold fields.
+        manifest.storage.descriptor["section"]["title"]
+        manifest.storage.descriptor["section"]["level"]
+    return manifest
+
+
+def _require_creatable_source(root: Path, path: Path, manifest: collections.CollectionManifest, *, commit: bool) -> None:
     source = root / manifest.storage.source
     _assert_portable_absent(root, source)
     if source.exists() or _casefold_alias(source):
@@ -3652,11 +3671,6 @@ def _preflight_collection_create(
     # A markdown-items source is a folder, which no page's name reserves.
     log_page = (manifest.storage.source,) if manifest.storage.strategy == "markdown-log" else ()
     _require_unclaimed(root, (path.relative_to(root).as_posix(), *log_page), newest=commit)
-    if scaffold and manifest.storage.strategy == "markdown-log":
-        # Descriptor shape is validated above; this access pins the exact scaffold fields.
-        manifest.storage.descriptor["section"]["title"]
-        manifest.storage.descriptor["section"]["level"]
-    return manifest
 
 
 def require_valid_manifest(

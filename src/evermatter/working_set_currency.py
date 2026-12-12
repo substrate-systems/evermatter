@@ -21,7 +21,14 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
-from . import context_refs, date_precision, lifecycle_statuses, relation_registry, semantic_units, vault
+from . import (
+    context_refs,
+    date_precision,
+    lifecycle_statuses,
+    relation_registry,
+    semantic_units,
+    vault,
+)
 from .kbdir import managed_split
 
 if TYPE_CHECKING:  # pragma: no cover

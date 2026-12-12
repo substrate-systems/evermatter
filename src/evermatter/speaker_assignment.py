@@ -12,9 +12,8 @@ and for an attached speech result (`speech_attach`).
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Optional, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -32,13 +31,13 @@ def overlap(a0: float, a1: float, b0: float, b1: float) -> float:
     return max(0.0, min(a1, b1) - max(a0, b0))
 
 
-def assign_span(start: float, end: float, turns: Sequence[Turn]) -> Optional[str]:
+def assign_span(start: float, end: float, turns: Sequence[Turn]) -> str | None:
     """Label of the turn with the greatest overlap with [start, end]; None if none overlaps.
 
     Ties (equal overlap) are broken toward the earliest-starting turn for determinism.
     """
-    best_key: Optional[tuple[float, float]] = None
-    best_label: Optional[str] = None
+    best_key: tuple[float, float] | None = None
+    best_label: str | None = None
     for t in turns:
         ov = overlap(start, end, t.start, t.end)
         if ov <= 0.0:
@@ -52,7 +51,7 @@ def assign_span(start: float, end: float, turns: Sequence[Turn]) -> Optional[str
 
 def assign_spans(
     spans: Sequence[tuple[float, float]], turns: Sequence[Turn]
-) -> list[Optional[str]]:
+) -> list[str | None]:
     """Assign a label to each (start, end) span by max overlap."""
     return [assign_span(s, e, turns) for (s, e) in spans]
 
