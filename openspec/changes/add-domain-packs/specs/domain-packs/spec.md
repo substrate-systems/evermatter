@@ -518,6 +518,14 @@ Export SHALL read each string and each YAML key with every character that is not
 - **WHEN** a selected skill's body holds the owner's two-word name with nothing between the words
 - **THEN** export refuses with an `owner_name` finding
 
+### Requirement: Disable settles an unfinished install or upgrade
+
+`pack.disable` SHALL accept a pack whose install or upgrade is unfinished or whose switch is pending. It SHALL drop the unfinished plan, switch the skills that the pack created off from the record alone, mark the pack disabled and keep every part that landed. Its outcome SHALL say that the unfinished operation was dropped and what to do to use the pack again. Every stopped install or upgrade SHALL name `pack.disable` as the way out when a rerun cannot finish it.
+
+#### Scenario: A stopped install that cannot finish is dropped
+- **WHEN** an install stopped after some parts landed, and the same plan is refused again at the same step
+- **THEN** `pack.disable` marks the pack disabled with no unfinished state, the skills that landed are off and the landed parts stay
+
 ### Requirement: Disable does not depend on the kept source
 
 Disable SHALL NOT depend on the kept source, so a missing or unverifiable kept source never leaves a skill on. When a created skill keeps a status that the owner set by hand, the result SHALL say that the skill stays on.

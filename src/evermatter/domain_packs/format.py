@@ -256,6 +256,7 @@ def parse(files: Mapping[str, bytes]) -> Pack:
     headers = [_header(raw, files) for raw in raw_parts]
     _check_files(files, headers)
     parts = tuple(_read_part(header, files) for header in headers)
+    _check_vocabulary_totals(parts)
     entries: dict[tuple[str | None, str], str] = {}
     for part in parts:
         for key in part.entries:
@@ -451,6 +452,26 @@ def _check_manifest(header: _Header, frontmatter: Mapping[str, Any]) -> None:
     if isinstance(fields, Mapping) and len(fields) > collections.MAX_SCHEMA_FIELDS:
         raise PackError("PACK_PART_INVALID", f"{header.file} declares more than {collections.MAX_SCHEMA_FIELDS} fields, which no collection holds.",
                         "Keep the part's fields within the limit.", part=header.id)
+
+
+#: The text of one registry's pack entries; the vault's overlay file has its own size limit, and its rendering is larger than the text.
+MAX_VOCABULARY_TEXT_BYTES = 128 * 1024
+
+
+def _check_vocabulary_totals(parts: tuple[Part, ...]) -> None:
+    """The parts of one registry together stay within what one registry holds: two parts that each pass alone could break the cap together."""
+    keys: dict[str, int] = {}
+    size: dict[str, int] = {}
+    for part in parts:
+        if part.kind != KIND_VOCABULARY:
+            continue
+        keys[part.registry] = keys.get(part.registry, 0) + len(part.entries)
+        size[part.registry] = size.get(part.registry, 0) + len(part.text.encode("utf-8"))
+    for registry in keys:
+        if keys[registry] > MAX_VOCABULARY_ENTRIES or size[registry] > MAX_VOCABULARY_TEXT_BYTES:
+            raise PackError("PACK_VOCABULARY_INVALID", f"the vocabulary parts for the {registry} registry hold more than one registry holds "
+                            f"({MAX_VOCABULARY_ENTRIES} keys or {MAX_VOCABULARY_TEXT_BYTES // 1024} KiB).",
+                            f"Add fewer keys to the {registry} registry.", registry=registry)
 
 
 def _vocabulary_entries(header: _Header, text: str) -> Mapping[str, Any]:

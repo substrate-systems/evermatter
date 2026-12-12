@@ -466,3 +466,18 @@ def test_a_hand_set_status_of_a_class_that_is_off_is_reported_as_off_not_on(vaul
 
     assert "stays on" not in off["outcome"]
     assert status_of(vault) == "draft" and "a skill stays off" in on["outcome"]
+
+
+@pytest.mark.parametrize("state", [pack_record.INSTALLING, pack_record.UPGRADING])
+def test_disable_drops_an_unfinished_install_or_upgrade_that_a_rerun_cannot_finish(vault, tmp_path, state):
+    # A refusal that only the commit makes would otherwise leave a pack that preview, upgrade and disable all refuse.
+    install(vault, tmp_path)
+    record = pack_record.read(vault)
+    record.packs["note-pack"].state = state
+    pack_record.write(vault, record)
+
+    result = pack_disable.disable(vault, "note-pack")
+
+    settled = record_of(vault)
+    assert settled.state == "disabled" and settled.switch_pending is None and status_of(vault) == switch.off_status()
+    assert "unfinished" in result["outcome"]

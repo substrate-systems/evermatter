@@ -53,7 +53,11 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
         found = mapped.differences(part.frontmatter, yaml_text.frontmatter(text, strict=False)[0])
         blocking = mapped.blocking(found, part_record.accepted_differences)
         if blocking:
-            proposed, _revised = mapped.proposal(Path(root), part_record.target, text, part.frontmatter, blocking)
+            previous = part_record.held or {}
+            if previous.get("reason") == BLOCKING and previous.get("blocking") == [item.key for item in blocking]:
+                proposed = previous.get("proposed", {})  # the proposal revalidates every row, so it is recomputed only when the blocking set changes
+            else:
+                proposed, _revised = mapped.proposal(Path(root), part_record.target, text, part.frontmatter, blocking)
             part_record.held = {"reason": BLOCKING, "differences": [item.as_dict() for item in found],
                                 "blocking": [item.key for item in blocking], "proposed": proposed}
             held.append(part_record.id)

@@ -24,6 +24,7 @@ from .. import (
     vault_skills,
 )
 from ..cli_ops import OpError
+from ..collection_profiles import RECORDS_PROFILE
 from ..collection_store import admission, reference_declarations
 from ..structured_collections import CollectionError, parse_manifest_bytes
 from . import apply, build, canonical, collisions, mapped, symbols, vocab, yaml_text
@@ -489,6 +490,8 @@ def validate_collections(root: Path, plan: Plan) -> None:
                 _store_precondition(plan, part, refusal)
                 manifest = _parsed(root, plan, part, strategy="sqlite", relations=relations)
             records.require_valid_manifest(root, manifest, relations=relations)
+            if manifest.semantic_profile != RECORDS_PROFILE.name:
+                raise CollectionError("RECORDS_PROFILE_REQUIRED", f"a pack collection is a {RECORDS_PROFILE.name} collection, and this one is {manifest.semantic_profile}")
             if item.action == CREATE:
                 # Create's own path checks (a path a moved page still claims, a case variant, an existing source), so install refuses nothing more.
                 records.require_creatable_collection(root, root / build.manifest_page(part), manifest)
@@ -510,7 +513,7 @@ def validate_collections(root: Path, plan: Plan) -> None:
                 target = _mapped_target(root, plan, target_id)
             if target is not None:
                 try:
-                    reference_declarations.require_target_shape(target, derived=False, field=location)
+                    reference_declarations.require_target_shape(target, derived=bool(target.derived), field=location)
                 except CollectionError as error:
                     raise PackError(error.code, f"the part {part.id!r} references {target_id!r}, which cannot be a reference target: {error.reason}.",
                                     f"Change the natural key of {target_id!r} to one string, date or datetime field, or remove the reference.",

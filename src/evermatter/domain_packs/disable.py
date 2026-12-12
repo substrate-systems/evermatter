@@ -30,11 +30,14 @@ def enable(root: Path, pack_id: str) -> dict[str, Any]:
 def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     record = record_mod.read(root)
     entry = _installed(record, pack_id, action)
+    # An unfinished install or upgrade is the one state that disable also settles: it drops the unfinished plan, so a refusal that only the commit
+    # makes never leaves a pack that nothing can move. Parts that landed stay; the skills go off.
+    unfinished = action == DISABLE and (entry.state in (record_mod.INSTALLING, record_mod.UPGRADING) or entry.switch_pending in ("install", "upgrade"))
     # Switching off reads no pack text, so a missing kept source cannot keep a skill on; switching on checks the held collections.
     pack = switch.kept_pack(root, entry) if action == ENABLE else None
     target = record_mod.DISABLED if action == DISABLE else record_mod.INSTALLED
     changed = entry.state != target
-    if entry.switch_pending is None:
+    if entry.switch_pending is None or unfinished:
         # Persist intent before touching any skill. The final state is published only after those writes settle.
         entry.switch_pending = action
         record = record_mod.write(root, record)
@@ -43,7 +46,11 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     entry.state = target
     entry.switch_pending = None
     record_mod.write(root, record)
-    return _result(pack.title if pack is not None else _title(root, entry), action, changed, summary)
+    result = _result(pack.title if pack is not None else _title(root, entry), action, changed, summary)
+    if unfinished:
+        result["outcome"] += (" The unfinished install or upgrade was dropped; the parts that landed stay as they are. "
+                              "To use the pack again, fix its source, raise its version and run pack.upgrade.")
+    return result
 
 
 def _title(root: Path, entry: record_mod.PackRecord) -> str:
@@ -60,6 +67,8 @@ def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_m
         installed = ", ".join(sorted(record.packs)) or "none"
         raise PackError("PACK_NOT_INSTALLED", f"no pack named {pack_id!r} is installed (installed: {installed}).",
                         f"Pass the id of an installed pack to pack.{action}.", pack=pack_id)
+    if action == DISABLE:
+        return entry  # disable reads no pack text and writes only the retired status, so no pending step can make it unsafe
     if entry.switch_pending is not None and entry.switch_pending != action:
         pending = entry.switch_pending
         resume = (f"Run pack.{pending} for {entry.id} first." if pending in (DISABLE, ENABLE)

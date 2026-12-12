@@ -131,7 +131,10 @@ def _refusal(error: PackError | OpError) -> OpError:
 
 def _stopped(action: str, error: PackError | OpError) -> dict[str, Any]:
     """A run that stopped after parts landed: lead with the cause and the fix, and say a rerun resumes."""
+    # A refusal that only the commit makes cannot be fixed by a rerun, so every stop names the way out.
+    way_out = f" If it cannot be fixed, pack.disable drops the unfinished {action}."
     if isinstance(error, PackError):
-        return {"operation": OPERATION, **error.as_dict(), "stopped": True}
+        shown = error.as_dict()
+        return {"operation": OPERATION, **shown, "outcome": shown["outcome"] + way_out, "stopped": True}
     fix = error.remediation or f"Fix that, then run pack.{action} again with the same source."
-    return {"operation": OPERATION, "outcome": f"pack.{action} stopped: {error.message} {fix}", "stopped": True, "diagnostics": {"code": error.code, **error.details}}
+    return {"operation": OPERATION, "outcome": f"pack.{action} stopped: {error.message} {fix}{way_out}", "stopped": True, "diagnostics": {"code": error.code, **error.details}}

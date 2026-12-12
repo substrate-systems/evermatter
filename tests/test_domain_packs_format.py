@@ -530,3 +530,13 @@ def test_a_pack_field_spec_that_holds_a_date_is_stored_as_text():
     plain = mapped._plain({"finished": {"type": "date", "example": datetime.date(2024, 1, 1)}})
 
     assert plain == {"finished": {"type": "date", "example": "2024-01-01"}}
+
+
+def test_two_vocabulary_parts_for_one_registry_that_together_exceed_what_a_registry_holds_are_refused():
+    first = "".join(f"  vault.a{number}: {{}}\n" for number in range(300))
+    second = "".join(f"  vault.b{number}: {{}}\n" for number in range(300))
+    declared = "  - {id: relations, kind: vocabulary, registry: relations, file: vocabulary/relations.yaml}"
+    files = edited(files_of(), "pack.yaml", declared, declared + "\n  - {id: second, kind: vocabulary, registry: relations, file: vocabulary/second.yaml}")
+    files = {**files, "vocabulary/second.yaml": f"upsert:\n{second}".encode(), "vocabulary/relations.yaml": f"upsert:\n{first}".encode()}
+
+    assert refused(files).code == "PACK_VOCABULARY_INVALID"
