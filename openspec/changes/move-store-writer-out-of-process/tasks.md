@@ -5,7 +5,7 @@
 - [ ] 1.2 Before the first production task, map each item under "What the production store must settle" to a decision or task. An item that the final verdict removes records the reason.
   - Proof: a table in this change's design maps every production item. Task 4.1's proof requires it.
 
-## 2. Spike 2: Arms A and B (after the bounded derivation slices and the disk code levers ship)
+## 2. Spike 2: Arms A and B (after the bounded derivation slices and the disk code levers ship, as D1 names them)
 
 Spike numbers stay in the owner's private evidence. Each task records its verdict here.
 
@@ -18,8 +18,8 @@ Spike numbers stay in the owner's private evidence. Each task records its verdic
 
 ## 3. Spike 2: Arm C, and the final verdict
 
-- [ ] 3.1 When keep-saves closes S2, record here that Arm C does not run, with D1's reason, and skip 3.2 to 3.4. Task 2.3's outcome is then the final verdict.
-  - Proof: this task names keep-saves' closure of S2 and D1.
+- [ ] 3.1 When keep-saves closes S2, record here that Arm C does not run, with D1's reason, and skip 3.2 to 3.4. Compare task 2.2's measured build with main's store code and shipped levers. When they match, task 2.3's outcome is the final verdict. Otherwise run 2.2 and 2.3 again first.
+  - Proof: this task names keep-saves' closure of S2, D1, and the build that gave the final verdict.
 - [ ] 3.2 Once keep-saves ships S2, run the free-threading check of `move-store-hot-paths-to-rust` D4 again before building Arm C.
   - Proof: this task records the result and the modules that turned the GIL back on.
 - [ ] 3.3 Build Arm C on the spike branch, with the same seams as Arm B.

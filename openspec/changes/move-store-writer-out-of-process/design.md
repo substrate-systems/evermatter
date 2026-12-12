@@ -25,11 +25,15 @@ The store code is large. `collection_store/` and `vault_store/` hold about 81,00
 
 ### D1. Arms A and B run after the in-process levers, and Arm C after S2
 
-**Arms A and B.** They run once the bounded derivation slices and the disk code levers have shipped. Those levers are cheaper, act inside the serving process and cut the same waits. Arm A's baseline must include them. Otherwise spike 2 would credit the store process with their gain. Before S2 ships, every save runs whole, so this early run judges on the whole mix alone (spike item 12).
+**Arms A and B.** They run once two pieces of delivered work have shipped on main. Neither has an OpenSpec change of its own:
+- **The bounded derivation slices:** the records inventory cost fix, with bounded derivation slices and inventory memoisation.
+- **The disk code levers:** two levers that `move-store-hot-paths-to-rust` names. A WAL journal size limit keeps the WAL's blocks across resets, and due state stops rewriting its whole file per change.
+
+Those levers are cheaper, act inside the serving process and cut the same waits. Arm A's baseline must include them. Otherwise spike 2 would credit the store process with their gain. Before S2 ships, every save runs whole, so this early run judges on the whole mix alone (spike item 12).
 
 **Arm C.** It waits until `keep-saves-off-the-store-thread` ships S2. Before then, only the whole mix can run, because the stamp ships with S2. In the whole mix, every save runs today's Python save code, under a lent lock or on Arm A's store thread. So the whole mix can never give Arm C a win, and an earlier run cannot answer the Rust question. When S2 ships, all three arms run, and the stamped mix gives the verdict.
 
-**The final verdict.** The early run's verdict is provisional, and an early Arm B result guides preparation only. The final verdict comes from the last run that the triggers allow. That is task 3.4 once S2 ships. If keep-saves closes S2, task 3.1 records it, and the early run's verdict becomes final. No production task starts and no archive happens before the final verdict.
+**The final verdict.** The early run's verdict is provisional, and an early Arm B result guides preparation only. The final verdict comes from the last run that the triggers allow. That is task 3.4 once S2 ships. If keep-saves closes S2, task 3.1 records it. The early run's verdict then becomes final only when its measured build still matches main's store code and shipped levers. Otherwise tasks 2.2 and 2.3 run again first. No production task starts and no archive happens before the final verdict.
 
 **When keep-saves closes S2.** Every save then runs whole, so the whole mix is the only mix. This change then runs Arms A and B only. Arm C cannot win then. Its saves run the same Python save code under a lend, with the same disk syncs, as Arm B's. A Rust writer would change only the applies and checkpoints that a save waits behind. That is mostly SQLite and disk work, which the writer's language does not move.
 
@@ -107,7 +111,7 @@ Alternatives considered:
 11. **The reader's cost.** The reuse check of an owned decision takes three index seeks: the binding, the collection and the drop-all mark.
 12. **Tests.** The release-cache tests pass unchanged with the in-process clocks and the in-flight count both off, before either goes. A reader that starts between a drop record's write and its `COMMIT` returns what a fresh decision returns.
 13. **Archive.** Every store requirement has a merged production task, not only a spike-branch task.
-14. **Per-statement attribution.** The standard library's `sqlite3` exposes no pre-update hook, which is the reason to reject it. The runtime check of item 7 needs the table map either way.
+14. **Per-statement attribution.** The standard library's `sqlite3` exposes no pre-update hook, so per-statement attribution in Python cannot rely on one. The runtime check of item 7 needs the table map either way.
 15. **Notices and own-write reads.** The notice buffer gets a bound. A full buffer merges notices, and an overflow or a restart counts as a gap. After a gap, each cache catches up from the store's recorded commits. An own-write read waits for its command's commit revision.
 16. **The schema change.** Drop records need one store table and its migration. Store migrations have no downgrade, and an older release refuses a migrated store through its compatibility id.
 17. **Engine parity.** Every engine opens the store with the same durability settings, and a test reads them from each engine's connection. Before a real vault switches engine, every store scenario has a black-box test on both engines. So does every canonical scenario that names the collection store or store mode.
@@ -115,7 +119,7 @@ Alternatives considered:
 
 ## Risks / Trade-offs
 
-- **The store queue keeps its wait until a verdict.** Bounded derivation slices cut that wait first, in a separate change.
+- **The store queue keeps its wait until a verdict.** The bounded derivation slices cut that wait first.
 - **A Python store process may be enough.** Arm B reuses today's store code and needs no second engine. The spike exists to show whether Rust adds enough on top of it.
 - **The test suite tests Python internals.** Engine parity (production item 17) needs black-box tests before any real vault switches engine.
 

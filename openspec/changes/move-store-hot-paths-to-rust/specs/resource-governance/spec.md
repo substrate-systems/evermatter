@@ -18,7 +18,7 @@ A whole-vault background pass SHALL run its read-heavy walk or its build in a su
 
 ### Requirement: The background child never writes the store
 
-The child SHALL hold no store writer and SHALL NOT write a store database. It SHALL talk to the serving process only over an inherited pipe whose other end only the serving process holds. The serving process SHALL import the paths that the child reports through its own store path, as it imports outside edits today.
+The child SHALL hold no store writer and SHALL NOT write a store database. It SHALL open every store connection read-only, with `mode=ro` or `query_only`. It SHALL talk to the serving process only over an inherited pipe whose other end only the serving process holds. The serving process SHALL import the paths that the child reports through its own store path, as it imports outside edits today.
 
 #### Scenario: The serving process imports an edit that the child found
 
@@ -29,8 +29,18 @@ The child SHALL hold no store writer and SHALL NOT write a store database. It SH
 #### Scenario: A store write from the child fails
 
 - **WHEN** code in the child tries to write the store
-- **THEN** the write fails, because the child holds no store writer
+- **THEN** the write fails at the child's read-only store connection
 - **AND** the store's rows do not change
+
+### Requirement: The background child has a memory bound
+
+The contention drill SHALL report the child's peak resident memory. Its baseline is the serving process alone, with every moved pass returned to it by its setting. Over the median of five repeats, the serving process and the child together SHALL peak at most 1.25 times the baseline.
+
+#### Scenario: The drill bounds the child's memory
+
+- **WHEN** the contention drill runs the request mix beside every inventoried thread at work, five times
+- **THEN** it reports the child's peak resident memory
+- **AND** the serving process and the child together peak at most 1.25 times the serving process's peak with every pass returned to it
 
 ### Requirement: A product built in the child reaches requests in bounded steps
 

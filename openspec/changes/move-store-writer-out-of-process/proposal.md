@@ -24,4 +24,4 @@ None yet, for the same reason.
 ## Impact
 
 - **Code.** Nothing on main changes before spike 2's verdict. The spike runs on a branch that never merges, on scratch vaults with no other reader.
-- **Related changes.** `move-store-hot-paths-to-rust` moved this work here (its D1 and D6). `keep-saves-off-the-store-thread` owns the S2 split, and Arm C waits until it ships S2. `make-vault-store-canonical` owns the store schema and store mode, and its D14 drop rule binds kept view decisions. A separate change ships the bounded derivation slices.
+- **Related changes.** `move-store-hot-paths-to-rust` moved this work here (its D1 and D6). `keep-saves-off-the-store-thread` owns the S2 split, and Arm C waits until it ships S2. `make-vault-store-canonical` owns the store schema and store mode, and its D14 drop rule binds kept view decisions. Arms A and B wait for two pieces of delivered work, the records inventory cost fix and the disk code levers. Neither has a change of its own.

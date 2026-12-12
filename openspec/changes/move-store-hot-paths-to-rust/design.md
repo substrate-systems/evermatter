@@ -16,7 +16,7 @@ The store thread is one thread among many in the serving process. Moving the sto
 - Requests keep priority over warm and maintenance work in the serving process, as the interim's contention drill measures it.
 - A read stage keeps its time beside busy Python threads, within its share of the activation bar.
 - Each step has a before and after measurement on the same workload and build, with repeats. A failed measurement stops the step.
-- The simplest shape that meets the bars ships. Rust ships only where it beats the same shape in Python by a stated margin.
+- The simplest shape that meets the bars ships. Rust ships only where it beats the same shape in Python, spike 1's numpy arm, by a stated margin.
 
 **Non-Goals**
 - No rewrite of model-facing work: embeddings, reranking, OCR, ASR and media stay in Python.
@@ -55,6 +55,8 @@ The native call covers only the sub-spans that hold the time. Admission is gover
 
 **Native scope.** When statistics, postings or scoring hold the time, one PyO3 call takes their work. It takes the query's stems, the term budget, the filters, the candidates' page ids and an admitted-set handle. It returns ranked paths and scores, and it releases the GIL for its whole length. The native engine serves the admitted ranking only. Activation's restricted callers and find's restricted lexical lane share that ranking in `LexicalStore._bm25_query`. Catalogue ranking for unrestricted callers stays on its current rung. Candidate selection by the FTS5 match and the row exclusions stay in Python's SQLite.
 
+**The numpy arm.** The spike also builds the same shape in Python. The numpy arm keeps in-memory postings for the admitted ranking as numeric arrays. It scores them in a few long numpy calls, which release the GIL while they run. It takes the same inputs as the native call. It keeps the rules below on stems, filters, admitted pages, scores, fallback and index builds. The native stage and the numpy arm are the spike's two candidates.
+
 **The Python admitted ranking.** This change gives one name to today's ranking for restricted callers: the Python admitted ranking. It serves with `EVERMATTER_LEXICAL_BACKEND=auto` and `EVERMATTER_NATIVE_LEXICAL=off`. It runs the FTS5 candidate match, then Python Okapi over the kept postings. It is not `EVERMATTER_LEXICAL_BACKEND=python`, which turns the lexical store off.
 
 The design keeps these rules:
@@ -69,25 +71,33 @@ The design keeps these rules:
 - **No SQLite in the module.** The index lives in memory or in a tantivy directory, never in a SQLite file.
 - **A setting of its own.** `EVERMATTER_NATIVE_LEXICAL` takes `off` or `auto`. Find's `EVERMATTER_LEXICAL_BACKEND` keeps its values.
 
-The spike builds the postings store first as an in-memory index: term to sorted page ids with term frequencies, and per-page lengths. The alternative is tantivy's postings, when memory or build time fails the gate. The spike code lives on a diagnostic branch and is never merged as it is. A passing spike becomes the production tasks of group 2.
+The spike builds the native postings store first as an in-memory index: term to sorted page ids with term frequencies, and per-page lengths. The alternative is tantivy's postings, when the native index fails criterion 6. The spike code lives on a diagnostic branch and is never merged as it is. A passing spike becomes the production tasks of group 2.
 
 **Workload.** The corpora come from the harness only: the Zipf corpus at 4,000 and 20,000 pages, and the unspaced-script variant (`--script japanese`). Each corpus runs in the file-mode unrestricted arm and in the store-mode restricted arm. Each arm runs alone, beside 1, 2 and 4 busy pure-Python threads at the service's switch interval, and beside two upload threads. The upload threads send generated files through the same process's upload door. Each comparison runs as five repeated A/B pairs in the order A1, B1, B2, A2, on a runner with no other declared load. The run builds its vaults in scratch and reads no real vault. The numbers stay in the owner's private evidence, and each task records its verdict per criterion.
 
 **Metrics, before and after.** Each metric reports its spread across the repeats.
 - The p50 and p95 of the stage and of each sub-span.
 - The stage thread's CPU time and voluntary context switches.
-- The share of queries that the native engine served.
+- The share of queries that each candidate served.
 - How often the named page ranks first.
-- The index update cost per page write, the index build time and resident memory.
+- Each candidate's index update cost per page write, its first build time and its resident memory per vault.
 
-**Continue only if all of these hold on the store-mode restricted arm:**
-1. Beside two busy threads, the native stage's p95 is at most 0.7 times today's p95 on the same arm, over the median of five repeats. It is also at most a quarter of the `activation-live-warm` threshold in `src/evermatter/request_latency_contract.json`.
-2. The native stage's unloaded p50 is no worse than today's on the same arm, within the spread of the repeats.
-3. The exact-ranking and withheld-page assertions of `tests/test_admitted_ranking_equivalence.py` pass against the native engine. A native control replaces the two assertions that Python postings ran. The named-page-first rate is no worse than today's, within the spread.
-4. The index update per page write is no slower than today's write of the same page's lexical rows.
-5. Beside two upload threads, the native engine serves at least 95% of the queries.
+**The bar.** Beside two busy threads, a candidate's p95 is at most a quarter of the `activation-live-warm` threshold in `src/evermatter/request_latency_contract.json`. Each figure is the median of five repeats.
 
-**Stop rule.** When attribution stops the spike or any criterion fails, group 2 does not start. The native lexical requirements then leave this change's delta before archive. When criterion 1's ratio is above 0.7, other in-process native stages stop too. Spike 1's verdict does not gate `move-store-writer-out-of-process` (D6).
+**Criteria.** These hold for each candidate on the store-mode restricted arm:
+1. **Contended time.** The candidate meets the bar. The native stage's contended p95 is also at most 0.7 times the lower p95 of today's Python admitted ranking and the numpy arm.
+2. The candidate's unloaded p50 is no worse than today's on the same arm, within the spread of the repeats.
+3. The exact-ranking and withheld-page assertions of `tests/test_admitted_ranking_equivalence.py` pass against the candidate. A control that the candidate served replaces the two assertions that Python postings ran. The named-page-first rate is no worse than today's, within the spread.
+4. The candidate's index update per page write is no slower than today's write of the same page's lexical rows.
+5. Beside two upload threads, the candidate serves at least 95% of the queries.
+6. **Memory and build time.** For each corpus, the candidate's index holds no more resident memory per vault than the Python kept postings at their slot bound, `bm25.POSTINGS_SLOTS_MAX`. A Cloud deployment serves many owners, so this cost repeats for every vault. The first build runs as a `foreground_priority.bulk()` pass and finishes within its progress floor. The Python admitted ranking serves every query until the build completes.
+
+**Outcome.**
+- When the numpy arm meets all six criteria, it ships as the Python fix (task 1.8), and group 2 stops.
+- Otherwise the native stage goes on to group 2 only when it meets all six criteria.
+- Otherwise neither candidate ships.
+
+**Stop rule.** Group 2 does not start when attribution stops the spike, when the numpy arm ships, or when the native stage fails any criterion. The native lexical requirements then leave the `context-activation` delta before archive. Every requirement of the `software-release` delta leaves too: the companion wheels, the optional extra, the images' companion and the SQLite-link build check. When criterion 1's native ratio is above 0.7, other in-process native stages stop too. Spike 1's verdict does not gate `move-store-writer-out-of-process` (D6).
 
 Alternatives considered:
 - **Write acknowledgement first.** Rejected as the first spike. A save waits mostly in the store queue and then on disk. Neither changes with the language, and bounded derivation slices target the queue wait directly.
@@ -112,19 +122,22 @@ Alternatives considered:
 
 Each treatment has a setting that returns its thread to today's behaviour.
 
-**The child.** The child is a supervised low-priority Python process, on the pattern of `sensor_worker` and `runtime_resources.lower_background_priority`. The serving process starts it and talks to it over an inherited pipe. Only the parent holds the pipe's other end, so the pipe needs no further authentication. The child never writes the store and holds no store writer.
+**The child.** The child is a supervised low-priority Python process, on the pattern of `sensor_worker` and `runtime_resources.lower_background_priority`. The serving process starts it and talks to it over an inherited pipe. Only the parent holds the pipe's other end, so the pipe needs no further authentication. The child never writes the store and holds no store writer. It opens every store connection read-only, with `mode=ro` or `query_only`, so a write fails at the connection.
 - **Detection moves, import stays.** In store mode the freshness reconcile runs `_sweep_store`, whose walk and manifest comparison are the read-heavy part. The child runs that walk and its hashing, reading beside the store. It sends the changed and deleted paths over the pipe, and the serving process imports them as it does today. So `importer.sweep()` splits into its hashing walk and its import. The first pass after start keeps its current path until the inventory moves it.
 - **A build moves, and its product lands in the child's own file.** A pass whose product lives in the serving process's memory, such as the corpus warm-up, builds that product in the child. The child writes it to a derived file of its own in the state root. That file holds no canonical data, and the child can rebuild it from the store. The serving process reads it read-only in bounded steps. `keep-saves-off-the-store-thread` owns the corpus context itself, so this change moves only where its build runs.
 
 A child gets a progress floor, so a busy service slows background work but never stops it.
 
-**Gate.** A contention drill on a scratch vault measures the interim. It runs a fixed request mix alone, and then beside every inventoried thread at work. The mix holds an activation on the harness's store-mode restricted arm, a find and a save acknowledgement. The interim passes when the drill shows two results over the median of five repeats:
+**Gate.** A contention drill on a scratch vault measures the interim. It runs a fixed request mix alone, and then beside every inventoried thread at work. The mix holds an activation on the harness's store-mode restricted arm, a find and a save acknowledgement. The interim passes when the drill shows three results over the median of five repeats:
 1. Each request's p95 beside the background work is at most 1.5 times its p95 alone.
 2. Every background job still finishes within its progress floor.
+3. The serving process and the child together peak at most 1.25 times the baseline: the serving process alone, with every moved pass returned. The drill reports the child's own peak too.
+
+The child adds one Python process to each service, Cloud cells included, so its memory is part of the gate.
 
 The nightly latency measurements run one repeat of the drill as a trend. Five-repeat runs happen only for a verdict (tasks 1.5 and 3.6), on manual dispatch, to spare the shared runner pool. After release, the owner's private evidence checks the live service's slow calls against the background threads that overlapped them.
 
-Bounded derivation slices and inventory memoisation are separate work in a separate change, and they ship first. Today the slice checks its deadline between batches, so one slow batch can overrun its slice.
+Bounded derivation slices and inventory memoisation ship first, as separate work: the records inventory cost fix. Today the slice checks its deadline between batches, so one slow batch can overrun its slice.
 
 Alternatives considered:
 - **Wait for Rust.** Rejected: the store thread is one thread among many, and this is the only lever that reaches the others within weeks. Spike 1's contended run then shows what a native stage adds on top.
@@ -142,7 +155,7 @@ The check that reopens this decision: the service profile installs on a free-thr
 
 The native lexical module ships in a companion distribution, built with maturin. The main distribution names it as an extra, `evermatter[native]`. Its wheels cover manylinux and musllinux on x86_64 and aarch64, win_amd64 and macOS arm64. The PyO3 `abi3-py311` feature gives one wheel per platform for every supported Python. The main distribution's wheel stays pure on every platform, and its sdist needs no Rust toolchain.
 
-PEP 508 markers cannot tell glibc from musl, so the main distribution never requires the companion through markers. The managed install adds the extra only when the platform's tags match a published companion wheel. It refuses to build the companion from source. A runtime probe reports a missing companion, and the Python admitted ranking serves. Platforms without a companion wheel keep the pure install: Linux armv7, Windows arm64, macOS x86_64, and glibc older than the manylinux baseline.
+PEP 508 markers cannot tell glibc from musl, so the main distribution never requires the companion through markers. The managed install adds the extra only when the platform's tags match a published companion wheel. It refuses to build the companion from source. A runtime probe reports a missing companion, and the Python admitted ranking serves. Where no companion wheel exists for the platform, status says so instead. Platforms without a companion wheel keep the pure install: Linux armv7, Windows arm64, macOS x86_64, and glibc older than the manylinux baseline.
 
 Every install path gets the companion the same way:
 - **Images.** Every image target (lean, ml, cuda and cloud, for each architecture that it builds) installs the companion from the release's `build-artifacts` wheels through `--find-links`. Each image build refuses a source build of the companion. A contributor's `docker build .` without those wheels builds an image without the extra, which serves the Python admitted ranking.
@@ -181,11 +194,12 @@ Where other heavy writers share the filesystem, the store thread's disk waits ca
 The completed single store therefore removes the replica's whole-copy writes and the file-mode sync machinery. It leaves the store's commits and checkpoints, the projection, most derived files and every other writer on the filesystem. A store process in either language writes through the same journal, with the same syncs, WAL bytes and checkpoints. Neither the single store nor this change removes journal waits on a filesystem that other work keeps busy.
 
 These levers act on disk waits. They are separate work outside this change and cheaper than either spike:
-- Give the state root a filesystem with its own journal, or reduce the other writers on the shared one.
-- Stop cutting the WAL back at every reset, so that a reset no longer frees and reallocates blocks.
-- Open a per-call sidecar database once, and stop rewriting whole state files for each change.
+- **A filesystem of its own.** Give the state root a filesystem with its own journal, or reduce the other writers on the shared one.
+- **The WAL journal size limit.** Set it so that a reset no longer cuts the WAL back and frees blocks that the next growth allocates again.
+- **Due state.** Stop rewriting the whole due-state file for each change.
+- **Other state files.** Open a per-call sidecar database once, and stop rewriting other whole state files for each change.
 
-The code levers are cheaper than spike 2 and move its baseline. Spike item 10 of `move-store-writer-out-of-process` therefore runs every arm after they ship.
+The WAL journal size limit and the due-state lever are the disk code levers. They are cheaper than spike 2 and move its baseline. Spike item 10 of `move-store-writer-out-of-process` therefore runs every arm after they ship.
 
 ## Free-threaded CPython path
 
@@ -218,16 +232,16 @@ Two parts lose their case:
 
 - **Admission may hold the lexical stage's time.** Then no native call helps, and spike 1 stops after attribution. The cost is the sub-spans and the store-mode arm, which stay useful.
 - **The native stage may show no contention gain.** The stage's readiness proof and admission still run Python before the native call. The spike measures the whole stage and each sub-span, so this shows as a failed criterion, not as a hidden cost.
-- **Score parity may fail on the last bit.** The idf floor depends on summation order and the platform's `log`. The spike reports whether scores match exactly. A mismatch fails criterion 3 until a fix lands. Relaxing `tests/test_admitted_ranking_equivalence.py` would be a contract change for the owner.
-- **Memory.** An in-memory index adds resident memory per vault. The spike reports it, and tantivy's on-disk postings are the fallback.
-- **The store queue keeps its wait for now.** A save still waits behind derivation, view and anchor turns until `move-store-writer-out-of-process` acts. Bounded derivation slices, a separate change, cut that wait first.
+- **Score parity may fail on the last bit.** The idf floor depends on summation order and the platform's `log`, for both candidates. The spike reports whether scores match exactly. A mismatch fails criterion 3 until a fix lands. Relaxing `tests/test_admitted_ranking_equivalence.py` would be a contract change for the owner.
+- **Memory.** An in-memory index adds resident memory per vault, and a Cloud deployment pays it for every owner. Criterion 6 bounds it, and tantivy's on-disk postings are the native fallback.
+- **The store queue keeps its wait for now.** A save still waits behind derivation, view and anchor turns until `move-store-writer-out-of-process` acts. Bounded derivation slices, in the records inventory cost fix, cut that wait first.
 - **Build cost.** Every pull request that touches Rust pays a mostly cold build on six platforms. Pull requests that change no Rust reuse main's build. Rust review goes through the same blind review, and its compile and test loop is slower.
 - **Windows toolchains.** The MSVC target builds on the hosted Windows runners. GNU-target toolchains need extra linker tools, so the build uses MSVC only.
 - **Background work finishes later under load.** A moved, yielding or waiting thread delivers its product later while requests run. The progress floor bounds the delay, and status shows each pass's age.
 
 ## Migration Plan
 
-1. Ship the interim (D3) once its contention drill passes, and the separate slice and memoisation change. Each treatment has a setting that returns its thread to today's behaviour.
+1. Ship the interim (D3) once its contention drill passes, and the records inventory cost fix. Each treatment has a setting that returns its thread to today's behaviour.
 2. Ship the disk code levers as separate work.
 3. Run spike 1's attribution. If statistics, postings or scoring hold the time, build the native call and judge it. On a pass, ship group 2 behind `EVERMATTER_NATIVE_LEXICAL`.
 4. Run spike 2 in `move-store-writer-out-of-process`, on that change's own triggers (D6).

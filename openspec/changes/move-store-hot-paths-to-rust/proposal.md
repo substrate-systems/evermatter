@@ -6,17 +6,17 @@ Warm and maintenance threads in the serving process compete with requests in the
 
 Saves have two more waits. A save waits in the store queue behind derivation, view and anchor turns, because the store thread serves one turn at a time. It then waits on disk, and a change of language does not move that wait.
 
-The owner has decided to use Rust where the evidence supports it, spike first. Python stays the right tool for model-facing work, governance, the registries, parsing and the MCP and HTTP surface. Rust is a candidate for the parts that hold the lock in many short steps or that only store and index bytes. It ships only where it beats the same shape in Python.
+The owner has decided to use Rust where the evidence supports it, spike first. Python stays the right tool for model-facing work, governance, the registries, parsing and the MCP and HTTP surface. Rust is a candidate for the parts that hold the lock in many short steps or that only store and index bytes. It ships only where it beats the same shape in Python, a numpy stage, by a stated margin.
 
 ## What Changes
 
-- **Spike 1: attribute the lexical stage, then build natively only what holds its time.** New sub-spans inside the lexical stage split admission, catalogue rows, the FTS5 match, statistics, postings and scoring. A new store-mode harness arm with a restricted caller runs the ranking that production runs. Only the parts that hold the time move into one GIL-released PyO3 call. The gate compares the stage's contended p95 with today's on the same arm, with a margin and repeats, within the activation bar.
+- **Spike 1: attribute the lexical stage, then build natively only what holds its time.** New sub-spans inside the lexical stage split admission, catalogue rows, the FTS5 match, statistics, postings and scoring. A new store-mode harness arm with a restricted caller runs the ranking that production runs. Only the parts that hold the time move into one GIL-released PyO3 call. A numpy arm of the same shape scores in-memory postings in a few long numpy calls. Rust must beat the better of today's ranking and the numpy arm by a margin, with repeats, within the activation bar. When the numpy arm meets the bar on its own, it ships as the Python fix instead. A criterion bounds each candidate's memory and first build.
 - **Spike 2 and the production store move to `move-store-writer-out-of-process`.** Spike 2 compares today's store thread with a Python and a Rust store process. Its Python arms run once bounded derivation slices and the disk code levers ship. Its Rust arm waits until `keep-saves-off-the-store-thread` ships its S2. That change's design lists what the spike and the production store must settle.
-- **Python interim, starting now.** Every warm, maintenance and background thread in the serving process moves out, yields to requests or waits for a quiet gap. A low-priority child takes the read-heavy walks and builds, and the serving process keeps every store write. A contention drill gates the interim. Bounded derivation slices and inventory memoisation ship first, in a separate change.
+- **Python interim, starting now.** Every warm, maintenance and background thread in the serving process moves out, yields to requests or waits for a quiet gap. A low-priority child takes the read-heavy walks and builds, and opens the store read-only. The serving process keeps every store write. A contention drill gates the interim, including the child's memory. Bounded derivation slices and inventory memoisation ship first, as separate work.
 - **Native code ships in an optional companion distribution.** The `native` extra carries the native lexical module, with musllinux wheels as well as manylinux. The main distribution stays a pure wheel and an sdist that need no Rust toolchain.
 - **Free-threaded CPython is not the lever today.** Several model and media dependencies publish no free-threaded build, and two turn the GIL back on when imported. Design D4 names the check that reopens it, and the interim runs that check now.
 
-Soft-fail: a missing native build or an index that trails the catalogue leaves the work on the Python admitted ranking, which ranks the same way. `EVERMATTER_NATIVE_LEXICAL=off` turns the native stage off. Status reports a missing companion, and spans name the engine that served. The change adds no server-side model.
+Soft-fail: a missing native build or an index that trails the catalogue leaves the work on the Python admitted ranking, which ranks the same way. `EVERMATTER_NATIVE_LEXICAL=off` turns the native stage off. Status reports a missing companion, or no companion wheel for the platform, and spans name the engine that served. The change adds no server-side model.
 
 ## Capabilities
 
@@ -26,9 +26,9 @@ None.
 
 ### Modified Capabilities
 
-- `context-activation`: a native lexical stage for admitted ranking that keeps its time beside busy threads. It ranks as the Python admitted ranking does, falls back to it, and builds its index off the request path.
-- `resource-governance`: warm and maintenance threads give way to requests under a measured bar. A low-priority child runs the walks and builds of whole-vault passes, and the serving process keeps every store write.
-- `software-release`: a release with native code qualifies every companion wheel, and every image installs the qualified wheels. No native module in the serving process links SQLite.
+- `context-activation`: a native lexical stage for admitted ranking that keeps its time beside busy threads, kept only when group 2 runs. It ranks as the Python admitted ranking does, falls back to it, and builds its index off the request path.
+- `resource-governance`: warm and maintenance threads give way to requests under a measured bar. A low-priority child runs the walks and builds of whole-vault passes with a read-only store connection and a memory bound. The serving process keeps every store write.
+- `software-release`: a release with native code qualifies every companion wheel, and every image installs the qualified wheels. No native module in the serving process links SQLite. These requirements leave the delta when group 2 stops.
 
 ## Impact
 
