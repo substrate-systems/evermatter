@@ -2383,8 +2383,9 @@ class LeaseConfig:
                     "or >= EVERMATTER_WRITER_LEASE_TTL"
                 )
         else:
-            # No other replica can reach a literal loopback coordinator, so an idle
-            # release hands authority to nobody and the next read pays a takeover.
+            # Another service that shares the loopback coordinator, such as one on a second state
+            # root, takes the lease when this one stops, so an idle release only makes the next
+            # read pay a takeover.
             idle_release_seconds = 0.0
         config = cls(
             url=url,
@@ -2455,13 +2456,17 @@ def _single_host_origin(url: str | None, topology: str) -> str | None:
         return origin
     if topology and topology != "multi-host":
         raise ValueError("WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_TOPOLOGY must be single-host")
+    # The steps keep their order: a machine on an older release keeps writing under the old shared
+    # coordinator while the owning machine writes under its new one, which forks a synced vault.
     raise LeaseSettingsRefused(
         MULTI_HOST_UNSUPPORTED,
         "this environment configures writer-lease coordination across machines "
         "(EVERMATTER_WRITER_LEASE_TOPOLOGY is unset or multi-host), and Evermatter no longer supports it. "
-        "On the one machine that owns this vault, set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host with a "
-        "loopback EVERMATTER_WRITER_LEASE_URL. On every other machine, stop the Evermatter service and reach "
-        "the vault through the owning machine's connector."
+        "First stop the Evermatter service on every machine that does not own this vault, and if file sync "
+        "copies the vault, wait until it has copied their changes to the owning machine. Then, on the owning "
+        "machine, set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host with a loopback EVERMATTER_WRITER_LEASE_URL. "
+        "If the service then refuses with COLLECTION_STORE_ADOPTION_REQUIRED, run the adopt-local command that "
+        "the refusal names. The other machines reach the vault through the owning machine's connector."
     )
 
 
@@ -12068,8 +12073,13 @@ def hand_back_after_command() -> None:
     It assumes one command at a time in the process, as the CLI runs them: the close stops the
     manager's renewer, so a command that another thread runs on it keeps its lease only to its TTL.
     """
+    try:
+        config = LeaseConfig.from_env()
+    except ValueError:
+        # Settings that refuse build no manager, so no lease is held; the command already reported the refusal.
+        return
     with _MANAGERS_LOCK:
-        manager = _MANAGERS.get(LeaseConfig.from_env())
+        manager = _MANAGERS.get(config)
     if manager is None or not manager.config.enabled or manager._serves_collection_store:
         return
     with manager._lock:

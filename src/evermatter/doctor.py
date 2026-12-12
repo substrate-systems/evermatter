@@ -51,7 +51,8 @@ VALID_PROFILES: tuple[Profile, ...] = (
     "ha",
 )
 PROFILE_ENV = "EVERMATTER_PROFILE"
-# Any one of these opts the install into sign-in state shared through the local coordinator.
+# Setup refuses an environment that sets one of these without the rest. Only the URL selects shared
+# sign-in state for the service and doctor (`remote_oauth_storage.configured_storage_url`).
 SHARED_AUTH_ENV_KEYS = (
     "EVERMATTER_OAUTH_STORAGE_URL",
     "EVERMATTER_OAUTH_STORAGE_NAMESPACE",
@@ -3722,8 +3723,10 @@ def _check_ha_auth_probes(*, prefix: str = "ha.auth") -> list[DoctorCheck]:
 
 
 def _ha_auth_configured() -> bool:
-    """Whether this environment opts into sign-in state shared through the coordinator."""
-    return any(os.environ.get(key, "").strip() for key in SHARED_AUTH_ENV_KEYS)
+    """Whether the service shares sign-in state through the coordinator, by the rule the service applies."""
+    from .remote_oauth_storage import configured_storage_url
+
+    return bool(configured_storage_url())
 
 
 def _check_probe_local(port: int = 8765) -> DoctorCheck:

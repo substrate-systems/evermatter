@@ -1,4 +1,4 @@
 ---
-title: One computer now holds each vault
+title: Self-hosted vaults now live on one computer
 ---
-Each vault now lives on one computer, and your other computers reach it through its connector; a setup that shares one vault between computers stops with steps to fix it.
+If you run Evermatter on your own computers, each vault now lives on one of them and the others reach it through its connector; a vault set up across computers stops with steps to fix it.

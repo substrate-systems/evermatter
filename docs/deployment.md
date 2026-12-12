@@ -790,9 +790,10 @@ EVERMATTER_WRITER_LEASE_REPLICA_ID=local
 EVERMATTER_WRITER_LEASE_TOKEN=<coordinator-writer-secret>
 ```
 
-Under this topology the service keeps the writer lease while it is idle: no other
-replica can reach a loopback coordinator, so an idle release would hand authority
-to nobody. Set `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` to a value of at least the TTL
+Under this topology the service keeps the writer lease while it is idle. Another
+service that shares the coordinator, such as one on a second state root, takes the
+lease when this one stops, so an idle release would only make the next request pay
+a takeover. Set `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` to a value of at least the TTL
 to release an idle lease anyway. Owner offline steps still need the service
 stopped first.
 
@@ -829,11 +830,18 @@ The service keeps its existing durable sessions and FastMCP OAuth storage when
 `EVERMATTER_OAUTH_STORAGE_URL` is absent. Supplying that URL still selects shared
 storage and requires its existing credentials and namespace. A coordinator URL
 without the single-host topology, or the topology `multi-host`, stops the service
-at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. To move such a service, set
-the settings above on the owning machine and stop the service on every other
-machine. If the service then refuses with `COLLECTION_STORE_ADOPTION_REQUIRED`,
-the store already holds the vault's collections: run
-`evermatter collections adopt-local` as that refusal names.
+at start with `WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. To move such a setup to one
+owning machine, keep this order: a machine that still runs an older release keeps
+writing under the old shared coordinator, and its writes fork a synced vault.
+
+1. Stop the Evermatter service on every machine that does not own the vault.
+2. If file sync copies the vault, wait until it has copied the other machines' changes to the owning machine.
+3. On the owning machine, set the settings above and start the service.
+4. If the service refuses with `COLLECTION_STORE_ADOPTION_REQUIRED`, run `evermatter collections adopt-local` as that refusal names.
+
+The service then serves the vault, and the other machines reach it through its
+connector.
+
 `evermatter doctor --profile ha --probe` checks the local coordinator and lease
 configuration. It checks
 authenticated lease status and requires HTTP 401 for a credential-free status

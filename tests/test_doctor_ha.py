@@ -133,6 +133,24 @@ def test_ha_profile_reports_missing_coordination_configuration(
     assert checks["ha.env.EVERMATTER_JWT_SIGNING_KEY"].status == "fail"
 
 
+@pytest.mark.parametrize("setting", ["EVERMATTER_OAUTH_STORAGE_TOKEN", "EVERMATTER_OAUTH_STORAGE_NAMESPACE"])
+def test_ha_profile_needs_no_shared_storage_that_the_service_would_not_use(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
+) -> None:
+    """Without the storage URL the service keeps local sign-in storage, so doctor must not fail shared-storage checks."""
+    _set_ha_env(monkeypatch)
+    for key in ("EVERMATTER_OAUTH_STORAGE_URL", "EVERMATTER_OAUTH_STORAGE_TOKEN",
+                "EVERMATTER_OAUTH_STORAGE_NAMESPACE", "EVERMATTER_LEASE_COORDINATOR_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(setting, "set-without-url")
+
+    checks = {check.id: check for check in doctor_module.doctor(vault=str(vault), profile="ha").checks}
+
+    failed = sorted(check_id for check_id, check in checks.items() if check.status == "fail")
+    assert not [check_id for check_id in failed if "OAUTH_STORAGE" in check_id or check_id.startswith("ha.auth.")
+                or check_id == "ha.env.EVERMATTER_LEASE_COORDINATOR_TOKEN"], failed
+
+
 def test_ha_profile_rejects_mismatched_storage_credentials(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

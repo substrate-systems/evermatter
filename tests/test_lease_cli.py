@@ -178,3 +178,16 @@ def test_lease_schema_admission_is_an_exit_code_gate_for_deployment(
     assert main(["lease", "schema-admission", "--schema-version", "4", "--json"]) == 0
     admitted = json.loads(capsys.readouterr().out)
     assert admitted["admitted"] is True
+
+
+def test_a_command_refused_for_its_lease_settings_prints_only_its_refusal(
+    vault, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The lease handback after a command read the refused settings again and raised after the JSON."""
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_TOPOLOGY")
+
+    code = main(["coordination_status", "--json"])
+
+    assert code == 1
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["error"]["code"] == "WRITER_LEASE_MULTI_HOST_UNSUPPORTED"

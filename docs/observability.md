@@ -635,9 +635,9 @@ disables the snapshotter thread) so counts survive a restart. Key metrics:
   writer-lease coordination. An `acquire` with outcome `reused` is a collection-store
   write nested in an operation that kept the operation's grant instead of
   asking the coordinator again. A non-preferred holder releases an idle lease
-  after `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` (default `0`, off: the single-host
-  coordinator has no other replica to hand it to; preferred holders never
-  idle-release).
+  after `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` (default `0`, off: another service
+  that shares the coordinator, such as one on a second state root, takes the
+  lease when this one stops; preferred holders never idle-release).
 - `evermatter_idempotency_replays_total` — identical retries served from the
   receipt store instead of re-executing.
 - `evermatter_http_requests_total{status}`, `evermatter_stale_session_serves_total` —

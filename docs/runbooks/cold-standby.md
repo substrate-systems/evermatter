@@ -261,8 +261,9 @@ single-active-service invariant and recover manually from the exact journal stat
 
 This is a deployment migration, not an in-place toggle. Current releases refuse
 to start a service whose environment configures automatic writer-lease HA, with
-`WRITER_LEASE_MULTI_HOST_UNSUPPORTED`, so run these steps on the last release that
-supports HA, then upgrade. A rollback to HA also needs that release.
+`WRITER_LEASE_MULTI_HOST_UNSUPPORTED`. Run these steps before you upgrade to the
+release whose `CHANGELOG.md` entry first names that code. A rollback to HA also
+needs a release from before it.
 
 1. Ship and test the tooling first. It is default-off: do not change service
    startup, public routing, OAuth, or HA environment yet.
