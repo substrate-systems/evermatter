@@ -93,9 +93,15 @@ A pack capability SHALL declare `id`, `description`, `optional`, `used_by` and `
 
 ### Requirement: Preview finds collisions by target, never by search
 
-Preview SHALL check target paths and live skill names by keyed lookup. It SHALL report incomplete name and title checks, which may accompany a plan ID. A collection with an equal title SHALL be listed as a possible match when the title lookup can answer. Mapping requires an explicit resolution. Preview SHALL list a part that this pack has landed as already present.
+Preview SHALL use keyed lookups for target paths and live skill names. It SHALL show skill source and decoded frontmatter and check planned writes for duplicate names. It SHALL report incomplete name and title checks, which may accompany a plan ID. It SHALL list equal titles as possible matches when available. Mapping SHALL require an explicit resolution. Preview SHALL identify parts already installed by this pack.
 
-If preview cannot verify a collection identity by keyed lookup, it SHALL ask for the manifest path.
+#### Scenario: An identity needs a path
+- **WHEN** preview cannot verify a collection identity by keyed lookup
+- **THEN** it asks for the manifest path
+
+#### Scenario: Two new skills use the same name
+- **WHEN** a pack would write two skill pages with the same skill name
+- **THEN** preview names both parts and requires the owner to skip or rename one before confirmation
 
 #### Scenario: A skill written on disk is found by its path
 - **WHEN** a `Skills/reading-list/SKILL.md` page exists that search does not return
@@ -298,7 +304,7 @@ Install and upgrade SHALL NOT revise a mapped collection without a review decisi
 
 ### Requirement: A blocking mapped difference holds the part
 
-When a mapped collection has a blocking difference, install SHALL complete and hold the mapped part for review. The item SHALL propose the optional fields that `records.validate` accepts as a revision and list every other difference. The part SHALL stay held until the check passes against the collection's current manifest or the user accepts the remaining differences. Each application of the skill switch rule SHALL run the check again first.
+When a mapped collection has a blocking difference, install SHALL complete and hold the mapped part for review. The item SHALL propose missing optional fields without references and list the remaining differences. Preview SHALL show the candidate field definitions without reading rows. The part SHALL stay held until the check passes against the collection's current manifest or the user accepts the remaining differences. Each application of the skill switch rule SHALL run the check again first.
 
 #### Scenario: The skills wait for the user's decision
 - **WHEN** install maps Book opinions onto a collection that lacks a field the pack declares
@@ -310,11 +316,15 @@ When a mapped collection has a blocking difference, install SHALL complete and h
 
 ### Requirement: The user can accept a mapped part's blocking differences
 
-`accept_differences` SHALL be valid only for a mapped collection held for blocking differences, and SHALL accept exactly those preview listed, which the confirmed plan carries, each keyed by field and kind. It SHALL record those differences in the record and release the part. Its result SHALL say plainly that the pack's skill may fail to write until the user adapts the skill or the collection. A blocking difference outside the accepted list SHALL hold the part again.
+`accept_differences` SHALL be valid only for a mapped collection held for blocking differences, and SHALL accept exactly those preview listed, which the confirmed plan carries, each bound to the field, kind and both field definitions. It SHALL record those differences in the record and release the part. Its result SHALL say plainly that the pack's skill may fail to write until the user adapts the skill or the collection. A blocking difference outside the accepted list SHALL hold the part again.
 
 #### Scenario: Accepting the differences switches the skill on
 - **WHEN** the mapped Book opinions collection keeps a renamed field, and the owner previews and installs with `accept_differences` for that part
 - **THEN** the record lists the accepted difference, the part is released, the skill switches on, and the result says that the skill may fail to write until the skill or the collection is adapted
+
+#### Scenario: The owner accepted a difference for a previous field type
+- **WHEN** the field stays missing but the pack changes its type
+- **THEN** the previous acceptance no longer releases the part
 
 #### Scenario: A new difference holds the part again
 - **WHEN** the user later makes the collection require a field that the pack does not declare, and the owner next runs a pack operation on the pack
@@ -322,7 +332,7 @@ When a mapped collection has a blocking difference, install SHALL complete and h
 
 ### Requirement: One rule decides when a pack's skills are on
 
-A skill that a pack created SHALL be on, with the status its pack file declares or none, exactly when the pack is not disabled and no mapped part is held for a blocking difference that the user has not accepted. Otherwise it SHALL carry the shipped status for the `retired` class. Install's last step, upgrade's closing step, enable, disable and every held-part resolution SHALL apply this rule. The rule SHALL write a status only where the page carries the status that a pack operation last wrote.
+Install, upgrade, enable, disable and resolution SHALL restore each managed skill's declared status or absence of status only for an enabled pack without blocking collections. Otherwise they SHALL use the shipped status for the `retired` class. A held revision of a created collection or an unaccepted mapping difference SHALL block activation. The rule SHALL change a status only when it matches the last pack write.
 
 #### Scenario: Enable with a held blocking part keeps the skills off
 - **WHEN** the owner enables a pack whose mapped Book opinions part is still held for a blocking difference
@@ -422,9 +432,13 @@ Upgrade SHALL bind the revision to the assessed manifest and validated row set. 
 - **WHEN** v2 changes the natural key of Reading sessions
 - **THEN** upgrade holds the part, and the item says that the new version needs a new collection
 
-### Requirement: Upgrade's edits never touch a skill's status
+### Requirement: Only the switch rule changes a skill's status during upgrade
 
-Upgrade's edits SHALL leave a skill's status as it is. A new skill part SHALL arrive with the shipped status for the `retired` class. The closing step SHALL return the pack to `installed`, or to `disabled` when it was disabled, and SHALL apply the skill switch rule.
+Before changing collections, upgrade SHALL switch off retained pack-managed skills. A skill edit SHALL preserve its status. The result SHALL identify mapped skills and hand-set statuses that stay under the owner's control. A new skill part SHALL arrive with the shipped status for the `retired` class. The closing step SHALL return the pack to `installed`, or to `disabled` when it was disabled, and SHALL apply the skill switch rule.
+
+#### Scenario: Existing rows prevent the new collection revision
+- **WHEN** a new version requires a field missing from existing rows
+- **THEN** the collection stays held and managed skills stay off through interruption, resume and enable until resolution
 
 #### Scenario: Upgrading a disabled pack keeps it disabled
 - **WHEN** the owner upgrades a disabled pack whose v2 adds a second skill
@@ -456,7 +470,11 @@ Held summaries SHALL use the pack record without opening archives. Lists SHALL s
 
 ### Requirement: A held part resolves through a confirmed install or upgrade
 
-The user SHALL resolve a held part in a confirmed install or upgrade as `take_pack`, `keep_mine` or, if mapped, `accept_differences`. `take_pack` SHALL apply the pack's version, and for a mapped collection only the proposed optional fields. `keep_mine` SHALL record the pack's version as the new base and keep the user's part. A mapped part with an unaccepted blocking difference SHALL stay held. The item SHALL clear when the record no longer holds the part; a dismissal SHALL NOT.
+The owner SHALL resolve a held part through a confirmed install or upgrade. Options SHALL include `take_pack`, `keep_mine` and, for mapped differences, `accept_differences`. Taking the pack SHALL apply its version to a created part. For a mapped collection, the plan SHALL bind the source, collection identity, current manifest and optional field names. Only clearing the hold in the pack record SHALL clear the review item.
+
+#### Scenario: Records refuses the confirmed set
+- **WHEN** Records checks the optional fields against current rows and refuses the revision
+- **THEN** the part remains held and the operation adds no fields or retries with a subset
 
 #### Scenario: Keeping the user's version
 - **WHEN** the owner resolves a held skill part as `keep_mine`
@@ -469,6 +487,10 @@ The user SHALL resolve a held part in a confirmed install or upgrade as `take_pa
 #### Scenario: Taking the pack's version of a mapped collection
 - **WHEN** the owner resolves a held mapped part as `take_pack`
 - **THEN** only the proposed optional fields are added to the collection, and every other field and setting stays as the user had it
+
+#### Scenario: One optional field prevents the revision
+- **WHEN** Records refuses the confirmed set of optional fields
+- **THEN** the whole set remains unapplied and the result explains how to resolve the hold
 
 #### Scenario: Dismissing does not resolve
 - **WHEN** the owner dismisses a `pack_part_held` item
@@ -548,7 +570,7 @@ Every refusal that reports an unfinished install or upgrade SHALL name `pack.dis
 
 ### Requirement: Disable does not depend on the kept source
 
-Disable SHALL NOT depend on the kept source, so a missing or unverifiable kept source never leaves a skill on. When a created skill keeps a status that the owner set by hand, the result SHALL say that the skill stays on.
+Disable SHALL NOT depend on the kept source, so a missing or unverifiable kept source never leaves a skill on. When a created skill keeps a status that the owner set by hand, the result SHALL state whether that status leaves it on or off.
 
 #### Scenario: Disable with the kept source gone
 - **WHEN** the kept source of an installed pack is missing and the owner disables the pack
@@ -673,7 +695,11 @@ Each pack result SHALL lead with a short outcome that an agent can repeat to the
 
 ### Requirement: Pack operations stay bounded on a large vault
 
-Preview SHALL read the pack, provenance, and enrolled store ownership proof. It SHALL use keyed lookups and SHALL NOT walk pages or read rows. Export SHALL read selected parts, the identified owner page, and a bounded set of candidates from published name indexes. Install and upgrade SHALL add no row work beyond a guarded revise. Pack operations SHALL run only on request.
+Pack operations SHALL run on request. Preview SHALL read the pack, provenance and enrolled store ownership proof by keyed lookup without page walks or row reads. Export SHALL read selected parts, the identified owner page and bounded candidates from published name indexes. Only guarded revisions SHALL check rows. Install, upgrade and status switches SHALL check the request budget between durable writes.
+
+#### Scenario: A switch pauses near the request deadline
+- **WHEN** a status change lands and the request has no time for another write
+- **THEN** the result names the pending operation and tells the caller how to retry the same call to complete the remaining changes
 
 #### Scenario: Preview on a large vault
 - **WHEN** an owner previews a pack in a vault whose collections hold 100,000 rows

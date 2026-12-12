@@ -17,7 +17,7 @@ from ..structured_collections import CollectionError
 from . import apply, build, canonical, collisions, compare, held, install, switch, vocab
 from . import plan as plan_mod
 from . import record as record_mod
-from .errors import WAY_OUT, PackError
+from .errors import WAY_OUT, PackError, checkpoint
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part, is_higher
 from .plan import CREATE, GONE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, PartPlan, Plan
 from .source import REMOTE, OpenedSource, open_source, read_kept_version
@@ -204,7 +204,7 @@ def build_plan(root: Path, opened: OpenedSource, resolved: dict[str, tuple[str, 
     plan_mod.validate_collections(root, plan)
     plan_mod.validate_skills(root, plan)
     plan.notes.append("A collection change applies only where the collection accepts it with the rows it holds now; any other change is held for your review.")
-    plan.notes.append("New skills of this pack arrive switched off, and the closing step applies the one switch rule.")
+    plan.notes.append("New skills start off. Collection changes pause managed skills until the upgrade finishes and collection holds clear.")
     plan_mod.digest(root, plan)
     return plan
 
@@ -321,11 +321,13 @@ class _UpgradeRun(install._Run):
 
     def __init__(self, root: Path, plan: Plan, opened: OpenedSource) -> None:
         super().__init__(root, plan, opened)
-        self.did: list[dict[str, str]] = []
         self.kept: dict[str, Pack | None] = {}
 
     def begin(self, record: record_mod.Record) -> None:
         super().begin(record)
+        if any(item.kind == KIND_COLLECTION and item.action not in (compare.KEEP, SKIP_ACTION, GONE) for item in self.plan.parts):
+            switch.apply(self.root, self.record, None, enabled=False, pack_id=self.pack.id,
+                         retained={part.id for part in self.pack.parts}, why=install.why_of(self.plan, "pause skills during collection changes"))
         # A plan read back from the record knows only its new parts' symbols; the parts that landed before bind through the record.
         bound = apply.bindings_from_record(self.root, self.pack, self.entry)
         self.plan.identities.update(bound.identities)
@@ -342,42 +344,40 @@ class _UpgradeRun(install._Run):
         super().vocabulary()
         for item in self.plan.parts:
             landed = self.entry.parts.get(item.id)
-            if item.kind != KIND_VOCABULARY or landed is None or landed.disposition != record_mod.CREATED or item.action != compare.APPLY:
+            if item.id in self.entry.completed or item.kind != KIND_VOCABULARY or landed is None or landed.disposition != record_mod.CREATED or item.action != compare.APPLY:
                 continue
             part = self.pack.part(item.id)
             state, keys = self.apply_vocabulary(part, item, install.why_of(self.plan, f"upgrade {part.id}"))
             landed.keys.update(keys)
             landed.base_hash, landed.base_version = canonical.vocabulary(landed.keys), self.pack.version
+            self.entry.completed[part.id] = f"added {len(state.adds)} key(s)"
             self.land(landed)
-            self.did.append({"part": part.id, "did": f"added {len(state.adds)} key(s)"})
 
     # -- the parts that landed before (step 6): each decided again against the vault as it is now --
 
     def existing(self) -> None:
         pack = self.pack
         for item in self.plan.parts:
+            if item.id in self.entry.completed or item.action in (CREATE, MAP_ACTION, SKIP_ACTION):
+                continue
             landed = self.entry.parts.get(item.id)
-            part = pack.find(item.id)
-            if item.action == GONE and landed is not None:
+            if landed is None or not landed.in_pack:
+                continue
+            checkpoint()
+            if item.action == GONE:
                 landed.in_pack, landed.held = False, None
-                self.land(landed)
-                self.did.append({"part": landed.id, "did": "left in place as your own"})
+                said = "left in place as your own"
+            elif landed.kind == KIND_VOCABULARY:
                 continue
-            if (landed is None or part is None or part.kind == KIND_VOCABULARY or landed.disposition == record_mod.SKIPPED
-                    or not landed.in_pack):
-                continue
-            if item.action == RESOLVE:
-                if landed.held is None:
-                    continue
-                said = held.resolve_part(self.root, pack, self.entry, landed, self.plan.resolutions[item.id][0], item.detail.get("accepted"),
-                                         before_hash=item.detail.get("before_hash"), page=item.page,
-                                         why=install.why_of(self.plan, "upgrade"))
-                self.did.append({"part": landed.id, "did": said})
+            elif item.action == RESOLVE:
+                said = held.resolve_part(self.root, pack, self.entry, landed, self.plan.resolutions[item.id][0], item.detail,
+                                         page=item.page, why=install.why_of(self.plan, "upgrade"))
             else:
-                self._reconcile(landed, part)
+                said = self._reconcile(landed, pack.part(item.id))
+            self.entry.completed[item.id] = said
             self.land(landed)
 
-    def _reconcile(self, landed: record_mod.PartRecord, part: Part) -> None:
+    def _reconcile(self, landed: record_mod.PartRecord, part: Part) -> str:
         bindings = apply.bindings_from_record(self.root, self.pack, self.entry)
         found = assess(self.root, self.entry, landed, part, bindings, self.kept,
                        collisions.Inventory(self.root), self.plan.part(landed.id).page)
@@ -386,8 +386,7 @@ class _UpgradeRun(install._Run):
             # Only a part that the owner saw as an apply is written. One that decides apply now changed after the preview.
             landed.held = {"reason": compare.REVISE_REFUSED, "differences": [], "blocking": [], "proposed": {},
                            "note": "the part changed after the preview, so its new text was not written; preview the upgrade again to review it"}
-            self.did.append({"part": landed.id, "did": f"held: {landed.held['note']}"})
-            return
+            return f"held: {landed.held['note']}"
         if what == compare.APPLY:
             try:
                 refused = self._apply(landed, part, bindings, why, found.current)
@@ -395,21 +394,18 @@ class _UpgradeRun(install._Run):
                 # The page writer refuses a skill edit that a create accepts, so a refusal holds the part; it must not strand the upgrade.
                 landed.held = {"reason": compare.REVISE_REFUSED, "differences": [], "blocking": [], "proposed": {},
                                "note": f"the page writer refused the new text of {part.id}: {error.reason}"}
-                self.did.append({"part": landed.id, "did": f"held: {landed.held['note']}"})
-                return
+                return f"held: {landed.held['note']}"
             if refused is not None:
                 reason = compare.NEEDS_NEW_COLLECTION if refused.needs_new_collection else compare.REVISE_REFUSED
                 landed.held = {"reason": reason, "note": held.refused_note(landed.id, refused), "differences": [], "blocking": [], "proposed": {}}
-                self.did.append({"part": landed.id, "did": f"held: {landed.held['note']}"})
-                return
+                return f"held: {landed.held['note']}"
             what = "updated"
         elif what == compare.REBASE:
             landed.base_hash, landed.base_version = found.current, self.pack.version
         elif what == compare.HOLD:
             reason, note = hold_reason(landed, found.current)
             landed.held = {"reason": reason, "note": note, "differences": [], "blocking": [], "proposed": {}}
-            self.did.append({"part": landed.id, "did": f"held: {note}"})
-            return
+            return f"held: {note}"
         elif what == compare.KEEP:
             landed.base_version = self.pack.version
         if what != compare.LEAVE_DELETED:
@@ -420,8 +416,7 @@ class _UpgradeRun(install._Run):
             landed.skill_base_fields = build.skill_fields(part)
         if landed.held is not None and landed.held.get("reason") != switch.BLOCKING:
             landed.held = None
-        if what != compare.KEEP:
-            self.did.append({"part": landed.id, "did": what})
+        return what
 
     def _apply(self, landed: record_mod.PartRecord, part: Part, bindings: apply.Bindings, why: str,
                expected_content: str | None) -> apply.Refused | None:
@@ -451,16 +446,14 @@ class _UpgradeRun(install._Run):
         pack, summary = self.pack, self.summary
         before = self.plan.record_extra.get("from_version")
         held_ids = sorted(landed.id for landed in self.entry.parts.values() if landed.held is not None and landed.in_pack)
-        created = sum(1 for item in self.plan.parts if item.action == CREATE)
-        outcome = f"Upgraded {pack.title} from {before} to {pack.version}: {len([d for d in self.did if not d['did'].startswith('held')]) + created} part(s) changed"
+        outcome = f"Upgraded {pack.title} from {before} to {pack.version}."
         if held_ids:
-            outcome += f", and {', '.join(held_ids)} held for your review"
+            outcome += f" Held for your review: {', '.join(held_ids)}."
         if summary.get("held"):
-            outcome += f"; the pack's skills stay off until {', '.join(summary['held'])} is resolved."
+            outcome += f" Managed skills stay off until you resolve {', '.join(summary['held'])}."
         elif self.entry.state == record_mod.DISABLED:
-            outcome += "; the pack is still disabled, so its skills stay off."
-        else:
-            outcome += "; the pack's skills are on."
+            outcome += " The pack is still disabled."
+        outcome += switch.exceptions(summary)
         return {"outcome": outcome, "held": held_ids,
                 "parts": [{"part": item.id, "kind": item.kind, "disposition": item.disposition, "target": item.target}
                           for item in self.entry.parts.values()],

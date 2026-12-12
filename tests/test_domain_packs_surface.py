@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from domain_pack_support import (  # noqa: F401
@@ -27,7 +28,7 @@ from test_domain_packs_install import (
 )
 
 from evermatter import __main__ as cli
-from evermatter import commands, record_memory, writer_lease
+from evermatter import commands, record_memory, request_budget, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import runtime
 from evermatter.domain_packs import record as pack_record
@@ -101,7 +102,8 @@ def test_enrolled_vault_refuses_cli_install_before_writes_when_no_service_serves
     assert not (service.root / SKILL_PAGE).exists()
 
 
-def test_activation_retry_switches_off_a_skill_it_landed_before_a_mapped_collection_changed(service, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("stop", ["refusal", "deadline"])
+def test_activation_retry_switches_off_a_skill_it_landed_before_a_mapped_collection_changed(service, monkeypatch, stop):  # noqa: F811
     from test_domain_packs_upgrade import SHELF_PAGE, with_shelf_skill
 
     mine = create_collection(service, BOOKS_PAGE, "My books", MY_BOOKS_FIELDS + "    author: {type: string}\n", "book_key")
@@ -115,15 +117,21 @@ def test_activation_retry_switches_off_a_skill_it_landed_before_a_mapped_collect
     set_field = switch.set_frontmatter_field
 
     def interrupt_second(root, *, path, **arguments):
-        if path == SHELF_PAGE:
+        if stop == "refusal" and path == SHELF_PAGE:
             raise OpError("TEST_SWITCH_STOP", "test interrupted the second activation")
-        return set_field(root, path=path, **arguments)
+        result = set_field(root, path=path, **arguments)
+        if stop == "deadline" and path == SKILL_PAGE:
+            request_budget.current().deadline = time.monotonic() + request_budget.DELIVERY_RESERVE_SECONDS / 2
+        return result
 
-    with monkeypatch.context() as interrupted:
+    with monkeypatch.context() as interrupted, request_budget.bound_to(240):
         interrupted.setattr(switch, "set_frontmatter_field", interrupt_second)
         stopped = leaf(call(service, action="install", source=source, plan_id=plan_id, resolutions=resolutions))
 
-    assert stopped["stopped"] is True
+    if stop == "deadline":
+        assert stopped["paused"] and "pack.install" in stopped["outcome"]
+    else:
+        assert stopped["stopped"] is True
     entry = pack_record.read(service.root).pack("reading-list")
     assert entry.state == "installed" and entry.switch_pending
     assert not front_of(service.root, SKILL_PAGE).get("status")

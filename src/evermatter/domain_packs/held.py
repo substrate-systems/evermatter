@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .. import context_refs, record_memory, review_state, vault
+from .. import context_refs, review_state, vault
 from ..audit import AuditFinding
 from ..cli_ops import OpError
 from ..governance import egress
@@ -22,9 +22,9 @@ from ..governance.principal import effective_principal
 from ..structured_collections import CollectionError
 from . import HOLD_REVIEW_CATEGORY as CATEGORY
 from . import HOLD_REVIEW_NAMESPACE as NAMESPACE
-from . import apply, build, canonical, compare, mapped, switch, symbols
+from . import apply, build, canonical, compare, switch, symbols
 from . import record as record_mod
-from .errors import PackError
+from .errors import PackError, checkpoint
 from .format import KIND_SKILL, MAX_PART_BYTES, Pack
 from .plan import ACCEPT, RESOLVE, TAKE_PACK, Plan
 from .source import read_kept_version
@@ -38,32 +38,56 @@ def resolve(root: Path, plan: Plan, record: record_mod.Record, entry: record_mod
     """Apply each resolution of the plan to its held part, apply the switch rule, and record the outcome."""
     pack = plan.pack
     root = Path(root)
-    said: list[str] = []
+    if entry.switch_pending is None:
+        entry.plan, entry.plan_id = plan.record_form(), str(plan.plan_id)
+        entry.switch_pending = "install"
+        record = record_mod.write(root, record)
+        entry = record.packs[pack.id]
     for item in plan.parts:
-        if item.action != RESOLVE:
+        if item.action != RESOLVE or item.id in entry.completed:
             continue
-        said.append(resolve_part(root, pack, entry, entry.parts[item.id], item.detail["resolution"], item.detail.get("accepted"),
-                                 before_hash=item.detail.get("before_hash"), page=item.page, why=f"pack {pack.id} {pack.version}"))
+        checkpoint()
+        entry.completed[item.id] = resolve_part(root, pack, entry, entry.parts[item.id], plan.resolutions[item.id][0],
+                                                item.detail, page=item.page, why=f"pack {pack.id} {pack.version}")
+        record = record_mod.write(root, record)
+        entry = record.packs[pack.id]
     summary = switch.apply(root, record, pack, why=f"pack {pack.id} {pack.version}: resolve held parts")
+    outcome = " ".join(entry.completed.values())
+    entry.completed.clear()
+    entry.switch_pending = None
     record_mod.write(root, record)
-    held = summary["held"]
-    outcome = " ".join(said) + (f" Skills stay off until {', '.join(held)} is resolved." if held else " The pack's skills are on." if summary["on"] else "")
+    held = [item.id for item in entry.parts.values() if item.in_pack and item.held]
+    if summary["held"]:
+        outcome += f" Managed skills stay off until you resolve {', '.join(summary['held'])}."
+    outcome += switch.exceptions(summary)
     return {"outcome": outcome, "held": held, "diagnostics": {"plan_id": plan.plan_id, "switch": summary}}
 
 
 def resolve_part(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord, verb: str,
-                 accepted: list[str] | None, *, before_hash: str | None, page: str | None, why: str) -> str:
+                 detail: dict[str, Any], *, page: str | None, why: str) -> str:
     """Apply one resolution to a held part and say what it did. A change that the part's own rules refuse leaves the part held."""
     part = pack.part(landed.id)
+    before_hash = detail.get("before_hash")
+    accepted = detail.get("accepted", [])
     mapped_part = landed.disposition == record_mod.MAPPED
     if verb in (TAKE_PACK, ACCEPT) and (before_hash is None or apply.part_content_hash(root, landed, page=page) != before_hash):
         return f"Your {landed.id} part changed after preview and stays held. Preview the resolution again."
     if verb == ACCEPT:
-        landed.accepted_differences = sorted({*landed.accepted_differences, *(accepted or [])})
-        said = (f"Accepted {len(accepted or [])} difference(s) for {landed.id}: the pack's skill may fail to write rows "
+        landed.accepted_differences = sorted({*landed.accepted_differences, *accepted})
+        said = (f"Accepted {len(accepted)} difference(s) for {landed.id}: the pack's skill may fail to write rows "
                 "until you adapt the skill or the collection.")
     elif verb == TAKE_PACK and mapped_part:
-        said = _take_pack(root, pack, landed, part, expected_hash=before_hash)
+        names = detail.get("optional_fields", [])
+        if names:
+            refused = apply.revise_collection(root, str(landed.target), part, apply.bindings_from_record(root, pack, entry),
+                                              step=f"pack:{pack.id}:{landed.id}", why=f"{why}: add {', '.join(names)}",
+                                              expected_hash=before_hash, optional_fields=names)
+            if refused is not None:
+                return (f"Your {landed.id} collection stays held. No fields were added. {refused.reason} "
+                        "Revise the collection yourself or review and accept the differences.")
+            said = f"Added {', '.join(names)} to your {landed.id} collection."
+        else:
+            said = f"The pack has no optional field to add to your {landed.id} collection. It was left as it is."
     elif verb == TAKE_PACK:
         refused = _apply_created(root, pack, entry, landed, part, before_hash, why)
         if refused is not None:
@@ -93,12 +117,13 @@ def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed:
     bindings = apply.bindings_from_record(root, pack, entry)
     if landed.kind == KIND_SKILL:
         try:
-            landed.base_hash = apply.edit_skill(root, landed, part, bindings, expected_hash=before_hash,
+            landed.base_hash = apply.edit_skill(root, landed, part, bindings, expected_content=before_hash,
                                                 why=f"{why}: take the pack's version of {landed.id}")
         except PackError as error:
             # The page writer refuses some skill edits that a create accepts. The part is held with the reason; it never strands the call.
             return apply.Refused(error.code, error.reason)
         landed.skill_base_fields = build.skill_fields(part)
+        landed.declared_status = build.declared_status(part)
     else:
         refused = apply.revise_collection(root, str(landed.target), part, bindings, step=f"pack:{pack.id}:{landed.id}",
                                           why=f"{why}: take the pack's version of {landed.id}", expected_hash=before_hash)
@@ -108,27 +133,6 @@ def _apply_created(root: Path, pack: Pack, entry: record_mod.PackRecord, landed:
     landed.base_version = pack.version
     landed.base_skill_paths = apply.base_skill_paths(part, entry)
     return None
-
-
-def _take_pack(root: Path, pack: Pack, landed: record_mod.PartRecord, part: Any, *, expected_hash: str | None) -> str:
-    """Add the optional pack fields that ``validate`` accepts to the mapped collection; never the pack's whole manifest."""
-    manifest, text = record_memory.collection_manifest(root, landed.target)
-    if vault.content_hash(text) != expected_hash:
-        raise PackError("PACK_PART_CHANGED", f"Your {landed.id} collection changed after preview.", "Preview the resolution again.")
-    found = mapped.differences(part.frontmatter, _front(text))
-    proposed, revised = mapped.proposal(root, landed.target, text, part.frontmatter, found)
-    if revised is None:
-        return f"The pack has no optional field to add to your {landed.id} collection; it was left as it is."
-    guards = record_memory.record_memory(root, action="inspect", collection=landed.target)["lifecycle_guards"]
-    record_memory.record_memory(root, action="revise", collection=landed.target, manifest_text=revised,
-                                why=f"pack {pack.id} {pack.version}: add the pack's optional fields {', '.join(sorted(proposed))}",
-                                expected_manifest_hash=manifest.manifest_version.hash,
-                                expected_container_hash=guards["expected_container_hash"])
-    return f"Added {', '.join(sorted(proposed))} to your {landed.id} collection."
-
-
-def _front(text: str) -> dict[str, Any]:
-    return build.page_parts(text)[0]
 
 
 def _rebase(root: Path, pack: Pack, entry: record_mod.PackRecord, landed: record_mod.PartRecord) -> None:
@@ -238,11 +242,11 @@ def _finding(entry: record_mod.PackRecord, part_record: record_mod.PartRecord) -
     held = part_record.held or {}
     page = _page_of(entry, part_record)
     reason = held.get("reason")
-    skills_off = reason == switch.BLOCKING
+    skills_off = reason == switch.BLOCKING or (part_record.kind != KIND_SKILL and part_record.disposition == record_mod.CREATED)
     return AuditFinding(
         category=CATEGORY, severity="warn", path=page,
         detail=(f"Pack {entry.id} {entry.version} holds part {part_record.id}: {held.get('note') or reason or 'it differs from the pack'}"
-                + (", so the pack's skills stay off." if skills_off else ".")),
+                + (", so managed skills stay off." if skills_off else ".")),
         proposed_fix=_how_to_resolve(part_record, held),
         meta={**_signal(entry.id, entry.version, part_record.id, part_record.base_version, held),
               "reason": reason, "blocking": held.get("blocking", []), "proposed": held.get("proposed", {})},

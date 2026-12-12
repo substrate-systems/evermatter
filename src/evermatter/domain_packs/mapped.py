@@ -2,8 +2,7 @@
 
 Install never revises a mapped collection. A difference blocks when the pack's skill would write rows the collection
 refuses: a field the pack declares that the collection lacks or types differently, or a field the collection
-requires that the pack does not declare. Each difference is keyed by field and kind, so an accepted one stays
-accepted across pack versions while its key matches.
+requires that the pack does not declare. Consent covers the field, kind and both definitions.
 """
 
 from __future__ import annotations
@@ -11,12 +10,12 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-from .. import automatic_collection, record_memory
-from ..cli_ops import OpError
-from ..structured_collections import CollectionError
+from . import canonical, symbols
+
+BLOCKING = "blocking_differences"
+
 
 #: The difference kinds: the pack declares a field the collection lacks, declares it with another type, or the
 #: collection requires a field the pack does not declare. A fourth, ``natural_key``, is listed and never blocks.
@@ -68,53 +67,37 @@ def differences(pack_front: Mapping[str, Any], current_front: Mapping[str, Any])
     return found
 
 
-def blocking(found: list[Difference], accepted: list[str]) -> list[Difference]:
-    """The blocking differences that the user has not accepted."""
-    return [item for item in found if item.blocking and item.key not in accepted]
+def assessment(pack: Mapping[str, Any], current: Mapping[str, Any], accepted: list[str]) -> tuple[dict[str, Any] | None, list[str]]:
+    """Compare manifests only. A change on either side invalidates consent to that difference."""
+    found = differences(pack, current)
+    declared, existing = _fields(pack), _fields(current)
+    blocked, consent = [], []
+    proposed = {}
+    for item in found:
+        if not item.blocking:
+            continue
+        spec = declared.get(item.field)
+        token = f"{item.key}:{canonical.field_pair(spec, existing.get(item.field))}"
+        if token in accepted:
+            continue
+        blocked.append(item.key)
+        consent.append(token)
+        # A reference needs a collection binding. Never copy a pack symbol into an owner's manifest.
+        if (item.kind == MISSING and spec and spec.get("required") is not True
+                and not symbols.reference_values({"item_schema": {"fields": {item.field: spec}}})):
+            proposed[item.field] = spec
+    if not blocked:
+        return None, []
+    return {"reason": BLOCKING, "differences": [item.as_dict() for item in found],
+            "blocking": blocked, "proposed": _plain(proposed)}, consent
 
 
-def proposal(
-    root: Path, collection_id: str, current_text: str, pack_front: Mapping[str, Any], found: list[Difference],
-) -> tuple[dict[str, Any], str | None]:
-    """The optional pack fields that ``records.validate`` accepts as a revision, and the revised text, or none.
-
-    A field the pack requires is never proposed: adding a required field would make the collection refuse its own rows.
-    """
-    declared = _fields(pack_front)
-    wanted = {item.field: declared[item.field] for item in found
-              if item.kind == MISSING and declared[item.field].get("required") is not True}
-    accepted: dict[str, Any] = {}
-    # Each validate revalidates every row, so the whole optional set goes first and fields go one by one only after a refusal.
-    whole = _with_fields(current_text, wanted) if len(wanted) > 1 else None
-    if whole is not None and _validates(root, collection_id, whole):
-        return _plain(wanted), whole
-    # Each try revalidates every row, so only the first few fields are tried one by one; the rest stay differences that the owner sees.
-    for name, spec in list(wanted.items())[:MAX_FIELD_TRIES]:
-        try_text = _with_fields(current_text, {**accepted, name: spec})
-        if try_text is not None and _validates(root, collection_id, try_text):
-            accepted[name] = spec
-    text = _with_fields(current_text, accepted) if accepted else None
-    return _plain(accepted), text
-
-
-MAX_FIELD_TRIES = 16
+def confirmed_fields(pack: Mapping[str, Any], names: list[str]) -> dict[str, Any]:
+    """Use the original typed declarations for exactly the names bound to the confirmed plan."""
+    fields = _fields(pack)
+    return {name: fields[name] for name in names}
 
 
 def _plain(specs: Mapping[str, Any]) -> dict[str, Any]:
     """The field specs as JSON holds them: YAML reads an unquoted date as a date, which the pack record cannot store."""
     return json.loads(json.dumps(dict(specs), default=str))
-
-
-def _with_fields(text: str, specs: Mapping[str, Any]) -> str | None:
-    try:
-        return automatic_collection.with_added_fields(text, dict(specs))
-    except (CollectionError, OpError):
-        return None
-
-
-def _validates(root: Path, collection_id: str, text: str) -> bool:
-    try:
-        record_memory.record_memory(root, action="validate", collection=collection_id, manifest_text=text)
-    except (CollectionError, OpError):
-        return False
-    return True

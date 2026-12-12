@@ -66,7 +66,7 @@ class PartRecord:
     keys: dict[str, str] = field(default_factory=dict)
     #: Why the part awaits review, or None. ``{"reason": ..., "differences": [...], "proposed": {...}}``.
     held: dict[str, Any] | None = None
-    #: Differences the user accepted for a mapped collection, each ``<field>:<kind>``.
+    #: Differences the user accepted for a mapped collection, bound to both field definitions.
     accepted_differences: list[str] = field(default_factory=list)
     in_pack: bool = True
 
@@ -99,6 +99,10 @@ class PackRecord:
     dropped: str | None = None
     #: The confirmed digests of previous source versions named by part bases.
     earlier_sources: dict[str, str] = field(default_factory=dict)
+
+    title: str | None = None
+    #: A retry must reach the next part even if rechecking earlier decisions would exhaust the request.
+    completed: dict[str, str] = field(default_factory=dict)
 
     def source_digest(self, version: str) -> str | None:
         return self.plan.get("source_digest") if version == self.version else self.earlier_sources.get(version)
@@ -220,6 +224,9 @@ def pack_document(raw: Any) -> dict[str, Any]:
         raise ValueError("a pack record must name its identity, state, plan and source")
     if not isinstance(raw.get("plan"), dict) or not isinstance(raw.get("earlier_sources", {}), dict):
         raise ValueError("pack provenance must hold a plan and keyed source digests")
+    completed = raw.get("completed", {})
+    if not isinstance(completed, dict) or not all(isinstance(value, str) for value in completed.values()):
+        raise ValueError("pack progress must contain the outcome of each completed part")
     plan = raw["plan"]
     parts = plan.get("parts", [])
     if not isinstance(parts, list) or any(not _valid_plan_part(part) for part in parts):
@@ -247,7 +254,7 @@ def _valid_plan_part(part: Any) -> bool:
         and part["action"] in UPGRADE_PART_ACTIONS
         and all(key in part and (part[key] is None or isinstance(part[key], str)) for key in ("target", "page"))
         and all(isinstance(part.get(key, []), list) and all(isinstance(item, str) for item in part.get(key, []))
-                for key in ("adds", "accepted"))
+                for key in ("adds", "accepted", "optional_fields"))
         and (part.get("before_hash") is None or isinstance(part["before_hash"], str))
     )
 

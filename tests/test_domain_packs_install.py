@@ -311,7 +311,7 @@ def test_a_mapped_collection_that_drifts_is_held_and_never_revised_and_the_skill
     result = confirmed_install(service, source, {"books": {"map": mine}})
 
     assert result["held"] == ["books"]
-    assert result["outcome"].startswith("Installed Reading list 1.0.0, and its skills stay off")
+    assert "skills stay off" in result["outcome"] and "books" in result["outcome"]
     assert manifest_of(service, mine)[1] == before
     entry = pack_record.read(service.root).pack("reading-list")
     assert entry.parts["books"].disposition == "mapped" and entry.parts["books"].held["proposed"]

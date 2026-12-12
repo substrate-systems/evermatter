@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import request_budget
+
 
 class PackError(ValueError):
     """A pack operation refused. ``fix`` names exactly what the caller changes; ``details`` is diagnostics only."""
@@ -25,3 +27,18 @@ class PackError(ValueError):
 
 #: Said by every refusal of an unfinished install or upgrade: a rerun cannot finish what only the commit refuses.
 WAY_OUT = " If a rerun cannot finish it, call pack.disable to settle the unfinished operation."
+
+
+class Pause(Exception):
+    """The confirmed operation has a durable point from which the same call resumes."""
+
+    def result(self, action: str, entry: Any) -> dict[str, Any]:
+        args = f"for {entry.id}" if action in ("enable", "disable") else "with the same source and plan_id"
+        return {"paused": True, "outcome": f"pack.{action} paused to return before the request deadline. "
+                f"Run pack.{action} again {args} to finish. Skill changes may be incomplete.",
+                "diagnostics": {"pack": entry.id, "plan_id": entry.plan_id, "state": entry.state}}
+
+
+def checkpoint() -> None:
+    if not request_budget.can_afford(request_budget.DELIVERY_RESERVE_SECONDS):
+        raise Pause()

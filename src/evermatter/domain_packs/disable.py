@@ -12,7 +12,7 @@ from typing import Any
 
 from . import record as record_mod
 from . import switch
-from .errors import WAY_OUT, PackError
+from .errors import WAY_OUT, PackError, Pause
 
 DISABLE, ENABLE = record_mod.DISABLE_ACTION, record_mod.ENABLE_ACTION
 
@@ -42,33 +42,29 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     pack = switch.kept_pack(root, entry) if action == ENABLE else None
     target = record_mod.DISABLED if action == DISABLE else record_mod.INSTALLED
     changed = entry.state != target
-    if entry.switch_pending is None or unfinished:
-        # Persist intent before touching any skill. The final state is published only after those writes settle.
+    if entry.switch_pending != action:
+        # Keep the recovery decision with the intent, including when disable supersedes an interrupted enable.
         entry.switch_pending = action
+        entry.dropped = incomplete
+        entry.completed.clear()
         record = record_mod.write(root, record)
         entry = record.packs[pack_id]
-    if unfinished and incomplete is not None:
-        entry.dropped = incomplete
-    summary = switch.apply(root, record, pack, pack_id=pack_id, why=f"pack {pack_id} {entry.version}: {action}", enabled=action == ENABLE)
+    try:
+        summary = switch.apply(root, record, pack, pack_id=pack_id, why=f"pack {pack_id} {entry.version}: {action}", enabled=action == ENABLE)
+    except Pause as pause:
+        return pause.result(action, entry)
     entry.state = target
     entry.switch_pending = None
     record_mod.write(root, record)
-    title = pack.title if pack is not None else _title(root, entry)
+    title = pack.title if pack else entry.title or entry.id
+    if incomplete:
+        outcome = (f"{title} is marked disabled. The unfinished {incomplete} was dropped. The parts that landed stay as they are. "
+                   "To complete the pack, fix its source, raise its version, run pack.upgrade, then pack.enable.")
+        return {"outcome": outcome + switch.exceptions(summary), "held": summary["held"], "diagnostics": {"switch": summary}}
     result = _result(title, action, changed, summary)
-    if unfinished and incomplete is not None:
-        result["outcome"] = (f"Switched off {title}. The unfinished {incomplete} was dropped and the parts that landed stay as they are, "
-                             "so the pack is not complete and stays off. To use it, fix its source, raise its version, run pack.upgrade, then pack.enable.")
-    elif unfinished:
-        result["outcome"] += " The unfinished switch was completed: every part had landed, so pack.enable switches the pack back on."
+    if unfinished:
+        result["outcome"] += " The unfinished switch was settled. You can run pack.enable again."
     return result
-
-
-def _title(root: Path, entry: record_mod.PackRecord) -> str:
-    """The pack's title for the result when its kept source is readable, else its id; the switch itself never waits on it."""
-    try:
-        return switch.kept_pack(root, entry).title
-    except PackError:
-        return entry.id
 
 
 def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_mod.PackRecord:
@@ -100,6 +96,8 @@ def _result(title: str, action: str, changed: bool, summary: dict[str, Any]) -> 
     if action == DISABLE and on_by_hand:
         outcome = (f"{title} is marked disabled, but a skill stays on because its status was set by hand. "
                    "Every collection, row, view and vocabulary entry stays and reads as before; pack.enable clears the mark.")
+    elif action == DISABLE and kept:
+        outcome = f"{title} is marked disabled. Your data stays in place. Run pack.enable to clear the mark."
     elif action == DISABLE:
         outcome = (f"Switched off {title}. "
                    "Every collection, row, view and vocabulary entry stays and reads as before; pack.enable switches it back on."
@@ -108,11 +106,11 @@ def _result(title: str, action: str, changed: bool, summary: dict[str, Any]) -> 
         outcome = (f"{title} is enabled, but a skill stays off because its status was set by hand. "
                    "Change that status yourself to switch it on.")
     elif held:
-        outcome = (f"{title} is enabled, but its skills stay off: {', '.join(held)} differs from the collection it was mapped onto. "
-                   "Review the held part to switch them on.")
+        outcome = f"{title} is enabled. Managed skills stay off until you resolve {', '.join(held)}."
+    elif kept:
+        outcome = f"{title} is marked enabled."
     else:
         outcome = (f"Switched on {title}."
                    if changed or written else f"{title} is already switched on; nothing changed.")
-    if kept:
-        outcome += " " + " ".join(f"{item['path']}: {item['note']}." for item in kept)
+    outcome += switch.exceptions(summary)
     return {"outcome": outcome, "held": held, "diagnostics": {"switch": summary}}

@@ -18,7 +18,7 @@ from ..save_answer import BUSY_CODE
 from . import apply, build, canonical, collisions, switch, symbols, vocab
 from . import plan as plan_mod
 from . import record as record_mod
-from .errors import WAY_OUT, PackError
+from .errors import WAY_OUT, PackError, Pause, checkpoint
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Part
 from .plan import CREATE, MAP_ACTION, PRESENT, RESOLVE, SKIP_ACTION, Plan
 from .source import REMOTE, OpenedSource, open_source, read_kept
@@ -44,7 +44,10 @@ def install(root: Path, source: object, resolutions: object = None, plan_id: str
                 "diagnostics": {"pack": pack.id, "version": pack.version, "state": entry.state if entry else None}}
     require_confirmed(plan, plan_id)
     if plan.mode == "resolve":
-        return _resolve(root, plan, record, entry)
+        try:
+            return _resolve(root, plan, record, entry)
+        except Pause as pause:
+            return pause.result("install", entry)
     return _run(root, opened, plan, record)
 
 
@@ -82,16 +85,18 @@ def _run(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record
 def execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Record, run_class: type[_Run] | None = None) -> dict[str, Any]:
     run = (run_class or _Run)(root, plan, opened)
     existing = record.pack(plan.pack.id)
-    if existing is not None and existing.switch_pending is not None:
-        run.resume(record, existing)
-        run.complete_switch()
-        return run.result()
-    run.begin(record)
     try:
-        run.vocabulary()
-        run.skills()
-        run.collections()
-        run.finish()
+        if existing is not None and existing.switch_pending is not None:
+            run.resume(record, existing)
+            run.complete_switch()
+        else:
+            run.begin(record)
+            run.vocabulary()
+            run.skills()
+            run.collections()
+            run.finish()
+    except Pause as pause:
+        return pause.result(run.CALL.removeprefix("pack."), run.entry)
     except (OpError, CollectionStoreError) as refusal:
         # A store that is still publishing the last create refuses the next one as busy. The record names the landed
         # parts, so the install ends here as a resumable pause and a rerun continues; any other refusal is raised.
@@ -111,6 +116,7 @@ class _Run:
         self.entry: record_mod.PackRecord
         self.identities: dict[str, str] = {}
         self.summary: dict[str, Any] = {}
+        self.did: list[dict[str, str]] = []
 
     # -- the record --
 
@@ -145,7 +151,7 @@ class _Run:
         record.packs[pack.id] = record_mod.PackRecord(
             pack.id, pack.version, self.STATE, plan.plan_id or "", plan.record_form(),
             [capability.as_dict() for capability in pack.capabilities], record_mod.source_rel(pack.id, pack.version), parts,
-            earlier_sources=earlier)
+            earlier_sources=earlier, title=pack.title)
         self.record = record_mod.write(self.root, record, *self._kept_source())
         self._reload()
         self.identities = self._starting_identities()
@@ -185,6 +191,7 @@ class _Run:
 
     def apply_vocabulary(self, part: Part, item: plan_mod.PartPlan, why: str) -> tuple[vocab.VocabularyState, dict[str, str]]:
         # A retry may see old keys disappear. Only the additions in the confirmed plan may land.
+        checkpoint()
         planned = list(item.detail.get("adds", []))
         state = vocab.classify(self.root, part, confirmed=planned)
         if state.collides:
@@ -209,6 +216,7 @@ class _Run:
             if item.kind != KIND_SKILL or item.action != CREATE or item.id in self.entry.parts:
                 continue
             part = self.pack.part(item.id)
+            checkpoint()
             page = str(item.page)
             current = _page_text(self.root, page)
             if current is not None:
@@ -238,6 +246,7 @@ class _Run:
         for part_id in order.collections:
             if part_id in self.entry.parts:
                 continue
+            checkpoint()
             part = self.pack.part(part_id)
             item = self.plan.part(part_id)
             leave_out = order.closing.get(part_id, frozenset())
@@ -287,6 +296,7 @@ class _Run:
                 landed.base_hash, landed.closing_hash = current_hash, None
                 self.land(landed)
             return
+        checkpoint()
         if current_hash != landed.base_hash:
             raise _unexpected(part.id, "the owner edited the collection before the pack could close its references")
         revised = build.revision_text(part, text, identities=self.identities, methods=self.plan.methods, links=self.plan.links)
@@ -330,6 +340,7 @@ class _Run:
         """Settle the parts durably before any of their skills can be served."""
         bases = {part.base_version for part in self.entry.parts.values() if part.in_pack}
         self.entry.earlier_sources = {version: digest for version, digest in self.entry.earlier_sources.items() if version in bases}
+        checkpoint()
         self.entry.state = state
         self.entry.dropped = None
         self.entry.switch_pending = what
@@ -341,13 +352,14 @@ class _Run:
         # Keep the original confirmation until every status write succeeds. A retry recognises statuses already written.
         self.summary = switch.apply(self.root, self.record, self.pack, why=why_of(self.plan, f"{self.entry.switch_pending}: switch skills"))
         self.entry.switch_pending = None
+        self.did = [{"part": part, "did": text} for part, text in self.entry.completed.items()]
+        self.entry.completed.clear()
         self.record = record_mod.write(self.root, self.record)
         self._reload()
 
     def paused(self) -> dict[str, Any]:
-        landed = [part.id for part in self.entry.parts.values() if part.disposition == record_mod.CREATED]
-        outcome = (f"{self.NOUN} of {self.pack.title} {self.pack.version} paused: the collection store is still finishing its last write. "
-                   f"Run {self.CALL} again with the same source in a few seconds; it resumes after {len(landed)} landed part(s).")
+        outcome = (f"{self.NOUN} of {self.pack.title} {self.pack.version} paused while the collection store finishes its last write. "
+                   f"Run {self.CALL} again with the same source and plan_id in a few seconds. Skill changes may be incomplete.")
         return {"outcome": outcome, "paused": True, "held": [],
                 "parts": [{"part": part.id, "kind": part.kind, "disposition": part.disposition, "target": part.target}
                           for part in self.entry.parts.values()],
@@ -358,11 +370,10 @@ class _Run:
         landed = [part for part in self.entry.parts.values() if part.disposition == record_mod.CREATED]
         held = summary.get("held", [])
         if held:
-            outcome = (f"Installed {pack.title} {pack.version}, and its skills stay off: {', '.join(held)} "
-                       "differs from the collection it was mapped onto. Review the held part to switch them on.")
+            outcome = f"Installed {pack.title} {pack.version}. Managed skills stay off until you resolve {', '.join(held)}."
         else:
             outcome = f"Installed {pack.title} {pack.version}: {len(landed)} part(s) created."
-        return {"outcome": outcome, "held": held,
+        return {"outcome": outcome + switch.exceptions(summary), "held": held,
                 "parts": [{"part": part.id, "kind": part.kind, "disposition": part.disposition, "target": part.target}
                           for part in self.entry.parts.values()],
                 "diagnostics": {"plan_id": self.entry.plan_id, "state": self.entry.state, "source": self.entry.source, "switch": summary}}

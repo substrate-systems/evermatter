@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import (
+    automatic_collection,
     edit,
     find,
     memory_refs,
@@ -30,7 +31,7 @@ from ..set_frontmatter_field import (
     prepare_field_value,
 )
 from ..structured_collections import CollectionError
-from . import build, canonical, collisions
+from . import build, canonical, collisions, mapped
 from . import record as record_mod
 from .errors import PackError
 from .format import KIND_SKILL, Pack, Part
@@ -81,8 +82,8 @@ def part_content_hash(root: Path, landed: record_mod.PartRecord, *, inventory: c
         return None
     try:
         if landed.kind == KIND_SKILL:
-            text, guard = vault.read_guarded_text(root, root / landed.target)
-            return guard.expected_content_hash if matches_skill_identity(landed, text) else None
+            text, _ = vault.read_guarded_text(root, root / landed.target)
+            return canonical.skill(*build.page_parts(text)) if matches_skill_identity(landed, text) else None
         resolve = (inventory or collisions.Inventory(root)).resolve
         return vault.content_hash(resolve(landed.target, recorded_page=page)[1])
     except (OSError, UnicodeError, vault.VaultPathError, vault.PathGuardError, OpError, CollectionError):
@@ -94,11 +95,11 @@ def matches_skill_identity(landed: record_mod.PartRecord, text: str) -> bool:
 
 
 def edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings: Bindings, *,
-               why: str, expected_hash: str | None = None, expected_content: str | None = None) -> str:
+               why: str, expected_content: str | None = None) -> str:
     """Land the new body and pack-owned fields in one guarded edit of the skill page."""
     page = str(landed.target)
     try:
-        return _edit_skill(root, landed, part, bindings, why, expected_hash, expected_content)
+        return _edit_skill(root, landed, part, bindings, why, expected_content)
     except edit.EditError as error:
         if error.code == "STALE_EDIT":
             raise PackError("PACK_PLAN_CHANGED", f"{page} changed since the pack was checked.", "Preview the pack again.") from error
@@ -108,8 +109,8 @@ def edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings: 
 
 
 def _edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings: Bindings,
-                why: str, expected_hash: str | None, expected_content: str | None) -> str:
-    editable = edit.load_editable(root, str(landed.target), expected_hash=expected_hash)
+                why: str, expected_content: str | None) -> str:
+    editable = edit.load_editable(root, str(landed.target), expected_hash=None)
     if not matches_skill_identity(landed, editable.original_text):
         raise edit.EditError("STALE_EDIT", ["path"], f"{editable.rel_path} no longer holds the installed skill.")
     front, body = build.page_parts(editable.original_text)
@@ -155,23 +156,19 @@ def _trimmed(text: str) -> str:
 
 
 def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bindings, *, step: str, why: str,
-                      expected_content: str | None = None, expected_hash: str | None = None) -> Refused | None:
+                      expected_content: str | None = None, expected_hash: str | None = None,
+                      optional_fields: list[str] | None = None) -> Refused | None:
     """Revise the collection to the pack's manifest when the revise's dry run accepts it, else return the refusal and change nothing."""
     try:
         manifest, text = record_memory.collection_manifest(root, collection_id)
         if ((expected_content is not None and canonical.collection(*build.page_parts(text)) != expected_content)
                 or (expected_hash is not None and vault.content_hash(text) != expected_hash)):
             return Refused("PACK_PART_CHANGED", "the collection changed after the pack checked it")
-        revised = build.revision_text(part, text, identities=bindings.identities, methods=bindings.methods, links=bindings.links)
+        if optional_fields is not None:
+            revised = automatic_collection.with_added_fields(text, mapped.confirmed_fields(part.frontmatter, optional_fields))
+        else:
+            revised = build.revision_text(part, text, identities=bindings.identities, methods=bindings.methods, links=bindings.links)
         checked = record_memory.record_memory(root, action="validate", collection=collection_id, manifest_text=revised)
-    except CollectionError as refusal:
-        return Refused(refusal.code, refusal.reason)
-    except OpError as refusal:
-        # The records facade renders the dry run's refusal as an OpError; a busy store is not a refusal of the manifest.
-        if refusal.code == BUSY_CODE:
-            raise
-        return Refused(refusal.code, refusal.message)
-    try:
         with writer_lease.mutation_step(step):
             record_memory.record_memory(root, action="revise", collection=collection_id, manifest_text=revised, why=why,
                                         expected_manifest_hash=manifest.manifest_version.hash,

@@ -47,6 +47,7 @@ PREVIEW_CALL = "pack.preview"
 #: A plan's mode when the vault holds the pack at a lower version: install writes a fresh pack, upgrade moves one on.
 UPGRADE_MODE = "upgrade"
 RESUME_MODE = "resume"
+_RECORDED_DETAILS = ("adds", "accepted", "before_hash", "optional_fields")
 
 
 @dataclass(slots=True)
@@ -97,10 +98,9 @@ class Plan:
     def record_form(self) -> dict[str, Any]:
         """What install records before it writes a part, enough to resume without a new preview."""
         parts = [{"id": item.id, "kind": item.kind, "action": item.action, "target": item.target, "page": item.page,
-                  **{key: item.detail[key] for key in ("adds", "accepted", "before_hash") if key in item.detail}}
+                  **{key: item.detail[key] for key in _RECORDED_DETAILS if key in item.detail}}
                  for item in self.parts]
-        if self.mode != "resolve":
-            _check_recorded_parts(self.pack, parts, self.mode, self.resolutions)
+        _check_recorded_parts(self.pack, parts, self.mode, self.resolutions)
         return {
             "source_digest": self.pack.digest,
             "mode": self.mode,
@@ -159,7 +159,8 @@ def build_plan(root: Path, opened: OpenedSource, resolutions: object, *, record:
         raise PackError("PACK_DROPPED", f"the {held.dropped} of {held.id} {held.version} was dropped, so the pack is not complete.",
                         f"Fix the source, raise its version above {held.version}, preview and run pack.upgrade, then call pack.enable.", pack=held.id)
     if held is not None and (held.state == record_mod.INSTALLING or held.switch_pending == "install"):
-        return recorded_plan(root, pack, held, resolved, RESUME_MODE)
+        mode = "resolve" if held.plan.get("mode") == "resolve" else RESUME_MODE
+        return recorded_plan(root, pack, held, resolved, mode)
     if held is not None and held.switch_pending == UPGRADE_MODE:
         return recorded_plan(root, pack, held, resolved, UPGRADE_MODE)
     if held is not None and (held.version != pack.version or held.state == record_mod.UPGRADING):
@@ -169,6 +170,7 @@ def build_plan(root: Path, opened: OpenedSource, resolutions: object, *, record:
     plan = Plan(pack, "resolve" if held is not None else "fresh", resolved)
     if held is not None:
         _plan_held(root, plan, held, resolved)
+        validate_skills(root, plan)
     else:
         if any(part.kind == KIND_COLLECTION for part in pack.parts):
             plan.strategy = automatic_collection.create_storage(root)
@@ -194,7 +196,12 @@ def recorded_plan(root: Path, pack: Pack, entry: record_mod.PackRecord, resolved
     plan = Plan(pack, mode, recorded, strategy=entry.plan["strategy"], plan_id=entry.plan_id)
     plan.record_extra = {key: entry.plan[key] for key in ("from_version", "from_state") if key in entry.plan}
     for raw in entry.plan["parts"]:
-        detail = {key: raw[key] for key in ("adds", "accepted", "before_hash") if key in raw}
+        detail = {key: raw[key] for key in _RECORDED_DETAILS if key in raw}
+        if raw["action"] == RESOLVE:
+            detail["resolution"] = recorded[raw["id"]][0]
+            if "optional_fields" in detail:
+                fields = mapped.confirmed_fields(pack.part(raw["id"]).frontmatter, detail["optional_fields"])
+                detail["proposed"] = mapped._plain(fields)
         landed = entry.parts.get(raw["id"])
         already_landed = raw["action"] == CREATE and landed is not None and landed.disposition == record_mod.CREATED
         if already_landed and not entry.switch_pending and landed.kind != KIND_VOCABULARY:
@@ -226,6 +233,10 @@ def _check_recorded_parts(pack: Pack, parts: list[dict[str, Any]], mode: str,
             continue
         if expected is None or part["kind"] != expected.kind:
             raise record_mod.unreadable()
+        if mode == "resolve":
+            if action not in (PRESENT, SKIP_ACTION, RESOLVE) or (action == RESOLVE) != (resolutions.get(expected.id, (None,))[0] in HOLD_VERBS):
+                raise record_mod.unreadable()
+            continue
         if action not in actions or action == GONE or (action == PRESENT and expected.kind != KIND_VOCABULARY):
             raise record_mod.unreadable()
         verb, target = resolutions.get(part["id"], (None, None))
@@ -281,7 +292,7 @@ def _plan_parts(root: Path, plan: Plan, resolved: dict[str, tuple[str, Any]]) ->
     check_needs(plan)
     validate_collections(root, plan)
     validate_skills(root, plan)
-    plan.notes.append("The skills of this pack stay switched off until install finishes and no mapped collection is held.")
+    plan.notes.append("New skills stay off until install finishes and no collection blocks them. You control any mapped skills.")
 
 
 def plan_new_part(root: Path, plan: Plan, part: Part, resolution: tuple[str, Any] | None, inventory: collisions.Inventory,
@@ -451,9 +462,17 @@ def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str, relations: Any
 
 
 def validate_skills(root: Path, plan: Plan) -> None:
-    """Run the page writer's own checks on each skill that the plan creates, so install refuses nothing that preview accepted."""
+    """Check planned skill names together and run the native creation checks on new pages."""
+    names: dict[str, str] = {}
     for item in plan.parts:
-        if item.kind != KIND_SKILL or item.action != CREATE:
+        if item.kind != KIND_SKILL or not (item.action in (CREATE, APPLY) or plan.resolutions.get(item.id, (None,))[0] == TAKE_PACK):
+            continue
+        name = skill_name(plan.pack.part(item.id))
+        if name in names:
+            plan.needs.append({"part": item.id, "problem": f"two skills have the name {name!r}",
+                               "fix": f"Give {names[name]} and {item.id} different skill names, then preview again."})
+        names[name] = item.id
+        if item.action != CREATE:
             continue
         front, body = build.skill_content(plan.pack.part(item.id), plan.links, status=None)
         yaml_text.require_rendered_shape(f"{vault.serialize_frontmatter(front)}\n{body}", where=plan.pack.part(item.id).file,
@@ -595,32 +614,33 @@ def resolution_detail(root: Path, plan: Plan, part: Part, landed: record_mod.Par
         raise PackError("PACK_RESOLUTION_INVALID", f"take_pack never changes a skill that you mapped, which {landed.id!r} is.",
                         "Use keep_mine to record the pack's new text as the base and keep your skill.", part=landed.id)
     detail: dict[str, Any] = {"resolution": verb, "held": landed.held}
+    accepted = []
+    if landed.disposition == record_mod.MAPPED and landed.kind == KIND_COLLECTION and landed.target:
+        try:
+            _manifest, text = inventory.resolve(landed.target, recorded_page=page)
+        except (CollectionError, OpError):
+            before_hash = None
+        else:
+            before_hash = vault.content_hash(text)
+            hold, accepted = mapped.assessment(part.frontmatter, _current_front(text), landed.accepted_differences)
+            detail["held"] = hold
+            if verb == TAKE_PACK:
+                detail["optional_fields"] = list(hold["proposed"]) if hold else []
+    else:
+        before_hash = apply.part_content_hash(root, landed, inventory=inventory, page=page)
     if verb == ACCEPT:
-        accepted = blocking_keys(part, landed, inventory, page)
-        if landed.disposition != record_mod.MAPPED or not accepted:
+        if not accepted:
             raise PackError("PACK_RESOLUTION_INVALID", f"{part.id!r} has no blocking mapped difference to accept.",
                             "Use take_pack or keep_mine for it.", part=part.id)
         detail["accepted"] = accepted
-    before_hash = apply.part_content_hash(root, landed, inventory=inventory, page=page)
     if verb == TAKE_PACK and before_hash is None:
         raise PackError("PACK_RESOLUTION_INVALID", f"the current {part.id!r} part cannot be read.",
                         "Restore the part or use keep_mine, then preview again.", part=part.id)
     if before_hash is not None:
         detail["before_hash"] = before_hash
     plan.observed[part.id] = {"target": landed.target, "before_hash": before_hash,
-                             "held": landed.held, "accepted": detail.get("accepted")}
+                             "held": detail["held"], "accepted": detail.get("accepted")}
     return detail
-
-
-def blocking_keys(part: Part, landed: record_mod.PartRecord, inventory: collisions.Inventory, page: str | None) -> list[str]:
-    """The blocking differences the pack's manifest has with the mapped collection now, each keyed by field and kind."""
-    if landed.kind != KIND_COLLECTION or landed.target is None:
-        return []
-    try:
-        _manifest, text = inventory.resolve(landed.target, recorded_page=page)
-    except (CollectionError, OpError):
-        return []
-    return [item.key for item in mapped.differences(part.frontmatter, _current_front(text)) if item.blocking]
 
 
 # --- the plan id and the preview -------------------------------------------------------------------------------------
@@ -674,17 +694,18 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
     elif plan.needs:
         outcome += f" It needs {len(plan.needs)} resolution(s) before it can be confirmed: " + "; ".join(item["fix"] for item in plan.needs[:3])
     else:
-        outcome += (f" Show the full skill and collection text and the additions, each in a code block so that comments and markup stay visible. Wait for the owner's approval of this plan, "
+        outcome += (f" Show the full skill and collection text, decoded fields and proposed additions in code blocks. Wait for the owner's approval of this plan, "
                     f"then call {call} with plan_id {plan.plan_id}.")
     return {
         "outcome": outcome,
         "pack": {"id": pack.id, "version": pack.version, "title": pack.title, "description": pack.description},
         "plan_id": plan.plan_id,
         "parts": [item.as_dict() for item in plan.parts],
-        "skills": [{"part": part.id, "name": skill_name(part), "text": part.text} for part in pack.parts
+        "skills": [{"part": part.id, "name": skill_name(part), "text": part.text, "frontmatter": mapped._plain(part.frontmatter)} for part in pack.parts
                    if part.kind == KIND_SKILL],
         # The plan_id binds each collection manifest, so the approver reads the text that install or upgrade will write.
-        "collections": [{"part": item.id, "text": pack.part(item.id).text} for item in plan.parts
+        "collections": [{"part": item.id, "text": pack.part(item.id).text,
+                         "frontmatter": mapped._plain(pack.part(item.id).frontmatter)} for item in plan.parts
                         if item.kind == KIND_COLLECTION and item.action in _WRITES_COLLECTION_TEXT],
         "vocabulary": [{"part": item.id, "registry": item.target,
                         "entries": {key: pack.part(item.id).entries[key] for key in item.detail["adds"]}}

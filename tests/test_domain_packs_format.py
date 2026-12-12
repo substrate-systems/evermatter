@@ -406,7 +406,11 @@ def test_what_the_writers_cannot_write_back_as_read_is_refused_at_preview(old, n
 
 
 def test_a_byte_order_mark_that_hides_an_anchor_from_one_parser_is_refused():
-    hidden = "lifecycle: active\nnotes: [a:\n\ufeff &x yyy,\nb:\n\ufeff *x]"
+    hidden = """lifecycle: active
+notes: [a:
+\ufeff &x yyy,
+b:
+\ufeff *x]"""
 
     error = refused(edited(files_of(), "collections/books.md", "lifecycle: active", hidden))
 
@@ -479,7 +483,7 @@ def test_a_block_sequence_of_sequences_is_refused_by_its_depth_not_its_brackets(
     assert refused(files).code == "PACK_PART_INVALID"
 
 
-@pytest.mark.parametrize("escaped", ['"' + "\\x5b\\x5bx\\x7d\\x7d" * 2000 + '"', '"' + "\\x60" * 5000 + '"'])
+@pytest.mark.parametrize("escaped", ['"' + r"\x5b\x5bx\x7d\x7d" * 2000 + '"', '"' + r"\x60" * 5000 + '"'])
 def test_an_escape_cannot_hide_a_link_run_or_a_backtick_run_from_the_bound(escaped):
     # The writers render the decoded string, so the bound reads the decoded string.
     files = edited(files_of(), "collections/books.md", "lifecycle: active", f"lifecycle: active\nnote: {escaped}")

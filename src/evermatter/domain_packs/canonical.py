@@ -31,6 +31,10 @@ def skill(frontmatter: Mapping[str, Any], body: str) -> str:
     return _digest("skill", _without(frontmatter, {*SYSTEM_KEYS, STATUS_KEY}), body)
 
 
+def field_pair(pack: Mapping[str, Any] | None, current: Mapping[str, Any] | None) -> str:
+    return _digest("field-pair", {"pack": pack, "current": current}, "")
+
+
 def vocabulary_entry(entry: registry.Entry) -> str:
     """The registry's own canonical entry, without the origin that says only where it was loaded from."""
     canonical = {key: value for key, value in entry.as_dict().items() if key != "origin"}

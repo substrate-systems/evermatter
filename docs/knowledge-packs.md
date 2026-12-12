@@ -252,7 +252,7 @@ A part that needs your decision appears in the review queue as a `pack_part_held
 
 Resolve it with `pack.preview` and then `pack.install` at the installed version, or `pack.upgrade` at a new one. Put one verb in `resolutions` for the part:
 
-- `take_pack` applies the pack's version. For a mapped collection it applies only the optional fields that `records.validate` accepts.
+- `take_pack` applies the pack's version. For a mapped collection, preview shows the optional fields it can add together. Fields with references need a separate decision. If Records refuses the set, the collection stays unchanged.
 - `keep_mine` keeps your part and records the pack's version as the new base.
 - `accept_differences` accepts the blocking differences that preview listed for a mapped collection. The pack's skill may then fail to write until you adapt the skill or the collection.
 
@@ -284,7 +284,7 @@ A change of natural key or storage needs a new collection, and the review item s
 2. Check that every collection, row, view and vocabulary entry is still there. Disable deletes nothing.
 3. Run `pack.enable` with the pack's id. The skills return to the status that their pack file declares.
 
-One rule sets the status of each skill that a pack created. The skill is on when the pack is not disabled and no mapped part is held for a blocking difference. Install, upgrade, enable, disable and every held-part resolution apply that rule. The rule changes a status only where the page still carries the status that a pack operation last wrote, so a status that you set by hand stays.
+One rule sets the status of each skill that a pack created. An upgrade pauses managed skills before changing collections. A held collection revision or a blocking mapped difference keeps them off until you resolve it. Install, upgrade, enable, disable and every held-part resolution apply that rule. The rule changes a status only where the page still carries the status that a pack operation last wrote, so a status that you set by hand stays.
 
 ## Export a pack
 

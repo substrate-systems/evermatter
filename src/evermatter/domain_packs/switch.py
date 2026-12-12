@@ -1,8 +1,7 @@
 """The one skill switch rule (design D10): a pack's created skills are on or off by one rule that every operation applies.
 
 On means the status that the skill's pack file declares, or none. Off means the shipped status of the ``retired``
-class. A skill is on when its pack is not disabled and no mapped collection is held for a blocking difference that the
-user has not accepted. The rule runs the blocking check again before it decides, and it writes a status only where the
+class. A skill is on when its pack is not disabled and no collection has an unresolved hold. The rule runs the blocking check again before it decides, and it writes a status only where the
 page still carries the status that a pack operation last wrote.
 """
 
@@ -17,12 +16,12 @@ from ..set_frontmatter_field import SetFrontmatterError, set_frontmatter_field
 from ..structured_collections import CollectionError
 from . import canonical, mapped, yaml_text
 from . import record as record_mod
-from .errors import PackError
+from .errors import PackError, checkpoint
 from .format import KIND_COLLECTION, KIND_SKILL, Pack
 from .source import read_kept_version
 
 #: The reason a mapped collection part is held for differences that the pack's skill would trip over.
-BLOCKING = "blocking_differences"
+BLOCKING = mapped.BLOCKING
 RETIRED_CLASS = "retired"
 
 
@@ -37,10 +36,14 @@ def kept_pack(root: Path, entry: record_mod.PackRecord) -> Pack:
 
 
 def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[str]:
-    """Run the blocking check on every mapped collection part against its collection now; return the ids it holds."""
+    """Created collections keep their revision holds. Recheck mapped ones against the current manifest."""
     held: list[str] = []
     for part_record in entry.parts.values():
-        if part_record.kind != KIND_COLLECTION or part_record.disposition != record_mod.MAPPED or part_record.target is None or not part_record.in_pack:
+        if part_record.kind != KIND_COLLECTION or part_record.target is None or not part_record.in_pack:
+            continue
+        if part_record.disposition != record_mod.MAPPED:
+            if part_record.held:
+                held.append(part_record.id)
             continue
         part = pack.part(part_record.id)
         try:
@@ -50,24 +53,16 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
                                 "note": "the mapped collection no longer exists", "proposed": {}}
             held.append(part_record.id)
             continue
-        found = mapped.differences(part.frontmatter, yaml_text.frontmatter(text, strict=False)[0])
-        blocking = mapped.blocking(found, part_record.accepted_differences)
-        if blocking:
-            previous = part_record.held or {}
-            if previous.get("reason") == BLOCKING and previous.get("blocking") == [item.key for item in blocking]:
-                proposed = previous.get("proposed", {})  # the proposal revalidates every row, so it is recomputed only when the blocking set changes
-            else:
-                proposed, _revised = mapped.proposal(Path(root), part_record.target, text, part.frontmatter, blocking)
-            part_record.held = {"reason": BLOCKING, "differences": [item.as_dict() for item in found],
-                                "blocking": [item.key for item in blocking], "proposed": proposed}
+        hold, _ = mapped.assessment(part.frontmatter, yaml_text.frontmatter(text, strict=False)[0], part_record.accepted_differences)
+        if hold or (part_record.held or {}).get("reason") == BLOCKING:
+            part_record.held = hold
+        if hold:
             held.append(part_record.id)
-        elif part_record.held is not None and part_record.held.get("reason") == BLOCKING:
-            part_record.held = None
     return held
 
 
 def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str, enabled: bool | None = None,
-          pack_id: str | None = None) -> dict[str, Any]:
+          pack_id: str | None = None, retained: set[str] | None = None) -> dict[str, Any]:
     """Apply the rule, committing each changed status with its pack provenance.
 
     Switching off needs no pack text: with ``pack`` None every created skill takes the off status and no collection is checked,
@@ -84,7 +79,13 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
     left_alone: list[dict[str, Any]] = []
     for part_record in entry.parts.values():
         # A skill that a later version dropped is the user's own now, so no pack operation writes its status.
-        if part_record.kind != KIND_SKILL or part_record.disposition != record_mod.CREATED or part_record.target is None or not part_record.in_pack:
+        if part_record.kind != KIND_SKILL or part_record.target is None or not part_record.in_pack:
+            continue
+        if retained is not None and part_record.id not in retained:
+            continue
+        if part_record.disposition == record_mod.MAPPED:
+            left_alone.append({"part": part_record.id, "path": part_record.target, "cause": "mapped",
+                               "note": "you manage this mapped skill separately and it may still be on"})
             continue
         page = find_skill(root, part_record)
         if page is None:
@@ -99,9 +100,10 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
         current = _page_status(text)
         interrupted = part_record.switch_before_hash is not None and part_record.switch_before_hash == guard.expected_content_hash
         part_record.switch_before_hash = None
-        if current == wanted:
+        if current == wanted and (current == part_record.written_status or interrupted):
             continue
-        elif current == part_record.written_status or interrupted:
+        if current == part_record.written_status or interrupted:
+            checkpoint()
             # No status to restore: remove the key the placeholder added, unless the pack's own file carries an empty one.
             drop = wanted is None and pack is not None and canonical.STATUS_KEY not in pack.part(part_record.id).frontmatter
             # A retry may decide the opposite status. Record who wrote this status in the same governed batch.
@@ -121,8 +123,13 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
             skill, off = skill_block.identify(root, path, yaml_text.frontmatter(text, strict=False)[0])
             off = off or skill is None  # A page that is no skill serves nothing, so nothing of it is on.
             left_alone.append({"part": part_record.id, "path": part_record.target, "status": current, "off": off,
-                               "note": "the status was set by hand, so no pack operation changed it", "cause": "set_by_hand"})
+                               "note": f"the status was set by hand and the skill stays {'off' if off else 'on'}", "cause": "set_by_hand"})
     return {"on": on, "held": held, "written": written, "left_alone": left_alone}
+
+
+def exceptions(summary: dict[str, Any]) -> str:
+    """Identify skills the pack could not switch or that the owner controls."""
+    return "".join(f" {item['path']}: {item['note']}." for item in summary["left_alone"])
 
 
 def _read_skill(root: Path, path: str, identity: str | None) -> tuple[str, str, vault.PathGuard] | None:

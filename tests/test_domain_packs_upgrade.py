@@ -199,6 +199,7 @@ def test_a_collection_change_that_existing_rows_refuse_is_held_and_the_collectio
     result = confirmed_upgrade(service, write_folder(tmp_path, needs_author, "v2"))
 
     assert result["held"] == ["books"]
+    assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
     reason = entry_of(service).parts["books"].held
     assert reason["reason"] == "revise_refused" and "author" in reason["note"]
     assert not schema_of(service, "Books")["fields"]["author"].get("required")
@@ -342,12 +343,14 @@ def test_a_stop_between_two_collection_revisions_resumes_without_redoing_the_fir
     unfinished = entry_of(service)
     assert unfinished.state == "upgrading" and unfinished.version == "1.1.0" and unfinished.plan_id == plan_id
     assert (service.root / unfinished.source).is_file()
+    assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
 
     result = upgrade(service, source, None, plan_id)
 
     assert result["outcome"].startswith("Upgraded Reading list from 1.0.0 to 1.1.0")
     assert "year" in collection_text(service, "Books") and "long-sittings" in collection_text(service, "Reading sessions")
     assert entry_of(service).state == "installed" and titles(service) == sorted(THE_TITLES)
+    assert not front_of(service.root, SKILL_PAGE).get("status")
 
 
 def test_an_install_of_a_higher_version_names_the_upgrade_operation(service, tmp_path):  # noqa: F811

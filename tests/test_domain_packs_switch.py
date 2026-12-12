@@ -18,6 +18,7 @@ from evermatter import (
     lifecycle_statuses,
     memory_refs,
     record_memory,
+    request_budget,
     vault,
 )
 from evermatter.cli_ops import OpError
@@ -104,7 +105,7 @@ def test_disable_switches_the_skill_off_even_when_the_kept_source_is_gone(vault,
     off = pack_disable.disable(vault, "note-pack")
 
     assert status_of(vault) == lifecycle_statuses.pack_status_for_class("retired") and record_of(vault).state == "disabled"
-    assert off["outcome"].startswith("Switched off note-pack")
+    assert "Note pack" in off["outcome"] and "off" in off["outcome"]
 
 
 def test_disable_says_so_when_a_status_set_by_hand_keeps_the_skill_on(vault, tmp_path):
@@ -144,7 +145,7 @@ def test_enable_with_a_held_part_clears_the_mark_and_keeps_the_skill_off(vault, 
 
     assert record_of(vault).state == "installed" and enabled["held"] == ["notes"]
     assert status_of(vault) == lifecycle_statuses.pack_status_for_class("retired")
-    assert enabled["outcome"].startswith("Note pack is enabled, but its skills stay off")
+    assert "skills stay off" in enabled["outcome"] and "notes" in enabled["outcome"]
 
 
 def skill_without_status(status_line: bytes) -> dict:
@@ -495,3 +496,47 @@ def test_a_pack_whose_unfinished_install_was_dropped_stays_off_until_a_higher_ve
 
     assert refused.value.code == "PACK_DROPPED" and "raise its version" in refused.value.fix
     assert record_of(vault).dropped == "install"
+
+
+def test_a_switch_paused_at_the_delivery_reserve_can_resume_or_be_superseded(vault, tmp_path):
+    install(vault, tmp_path)
+    with request_budget.bound_to(1):
+        first = pack_disable.disable(vault, "note-pack")
+    assert first["paused"] and "pack.disable" in first["outcome"]
+    assert status_of(vault) == "active" and record_of(vault).switch_pending == "disable"
+    pack_disable.disable(vault, "note-pack")
+    assert record_of(vault).state == "disabled" and status_of(vault) == switch.off_status()
+    with request_budget.bound_to(1):
+        assert pack_disable.enable(vault, "note-pack")["paused"]
+    pack_disable.disable(vault, "note-pack")
+    assert record_of(vault).switch_pending is None and status_of(vault) == switch.off_status()
+
+
+def test_a_mapping_proposes_the_new_version_and_never_extends_consent_to_a_changed_field(vault, tmp_path):
+    my_notes(vault)
+    install(vault, tmp_path, {"notes": {"map": MY_NOTES}})
+    files = {**NOTES_PACK, "pack.yaml": NOTES_PACK["pack.yaml"].replace(b"1.0.0", b"1.1.0"),
+             "collections/notes.md": NOTES_PACK["collections/notes.md"].replace(b"mood: {type: string}", b"mood: {type: integer}")}
+    source = write_folder(tmp_path, files, "new")
+    shown = pack_plan.preview(vault, source, {"notes": {"take_pack": True}}, surface="local")
+    notes = next(part for part in shown["parts"] if part["part"] == "notes")
+    assert notes["held"]["proposed"] == {"mood": {"type": "integer"}} and notes["optional_fields"] == ["mood"]
+
+    original = write_folder(tmp_path, NOTES_PACK, "first")
+    consent = {"notes": {"accept_differences": True}}
+    first = pack_plan.preview(vault, original, consent, surface="local")
+    pack_install.install(vault, original, consent, first["plan_id"], surface="local")
+    assert status_of(vault) == "active"
+    second = pack_plan.preview(vault, source, surface="local")
+    result = pack_upgrade.upgrade(vault, source, plan_id=second["plan_id"], surface="local")
+    assert result["held"] == ["notes"] and status_of(vault) == switch.off_status()
+
+
+def test_preview_rejects_duplicate_names_among_new_skills(vault, tmp_path):
+    files = {**NOTES_PACK, "skills/other/SKILL.md": NOTES_PACK["skills/keeper/SKILL.md"],
+             "pack.yaml": NOTES_PACK["pack.yaml"] + b"  - {id: other, kind: skill, file: skills/other/SKILL.md, path: Skills/other}\n"}
+    source = write_folder(tmp_path, files)
+    shown = pack_plan.preview(vault, source, surface="local")
+    assert not shown["plan_id"] and "keeper" in shown["needs"][0]["fix"] and "other" in shown["needs"][0]["fix"]
+    assert shown["skills"][0]["frontmatter"]["name"] == "note-keeper"
+    assert pack_plan.preview(vault, source, {"other": {"skip": True}}, surface="local")["plan_id"]
