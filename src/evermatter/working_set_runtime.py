@@ -50,7 +50,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -2780,8 +2780,13 @@ def title_listing(
 
 def prefer_named_task_notes(
     root: Path, turn: str, candidates: list[dict[str, Any]], routed: set[str], current: set[str],
+    turn_terms: Set[str],
 ) -> None:
-    """Use released titles to move current named notes ahead of incidental leads."""
+    """Use released titles to move current named notes ahead of incidental leads.
+
+    `turn_terms` are the stems the turn's keyword reading kept (`working_set.task_candidates`). Only
+    they can name a title, so none is named when that reading did not complete.
+    """
     from . import note_types
 
     sentences = _positioned_units(working_set_index.subject_text(turn))
@@ -2791,7 +2796,7 @@ def prefer_named_task_notes(
         if item["source_ref"] in routed:
             return 0
         if (item["source_ref"] in current and basis.selects(item.get("carrier"), note_types.compiled)
-                and _names_title(sentences, item.get("title", ""))):
+                and _names_title(sentences, item.get("title", ""), counted=turn_terms)):
             return 1
         return 2
 
@@ -2801,8 +2806,13 @@ def prefer_named_task_notes(
 def _names_title(
     sentences,
     title: str,
+    *,
+    counted: Set[str] | None = None,
 ) -> bool:
-    """Two distinct title units contact distinct turn units in one window."""
+    """Two distinct title units contact distinct turn units in one window.
+
+    With `counted`, a turn unit contacts a title only through those stems; without it, every stem counts.
+    """
     from . import bm25 as bm25_module
     from . import lexstore
 
@@ -2819,6 +2829,9 @@ def _names_title(
             if not terms:
                 continue
             stems = frozenset(row[0] for row in terms)
+            if counted is not None:
+                # A common word says nothing about which page the turn means: only the reading's kept words name one.
+                stems &= counted
             matches = {
                 title_id for title_id, own in enumerate(title_stems)
                 if title_terms[title_id] and len(stems & own) >= title_terms[title_id][0][2]

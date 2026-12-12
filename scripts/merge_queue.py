@@ -194,19 +194,23 @@ def _time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-# GitHub returns at most 100 contexts a page. A head with more checks than that
-# can put the queue's own status on a later page, so every page is read.
-_CONTEXTS = """contexts(first: 100, after: $contexts) {
-  pageInfo { hasNextPage endCursor }
-  nodes {
-    __typename
-    ... on CheckRun { name conclusion checkSuite { createdAt workflowRun { workflow { name } } } }
-    ... on StatusContext { context state description createdAt targetUrl }
+# A head can have more than 100 checks. Read every page for check results
+# and use the named status lookup for queue state, independently of paging.
+_CHECKS_FRAGMENT = """
+fragment Checks on Commit {
+  statusCheckRollup {
+    contexts(first: 100, after: $contexts) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        ... on CheckRun { name conclusion checkSuite { createdAt workflowRun { workflow { name } } } }
+      }
+    }
   }
-}"""
+}
+"""
 
 _OPEN_PULLS = """
-query($owner: String!, $name: String!, $cursor: String, $contexts: String) {
+query($owner: String!, $name: String!, $cursor: String, $contexts: String, $queueContext: String!) {
   repository(owner: $owner, name: $name) {
     ref(qualifiedName: "refs/heads/main") { target { oid } }
     pullRequests(states: OPEN, baseRefName: "main", first: 50, after: $cursor) {
@@ -215,20 +219,28 @@ query($owner: String!, $name: String!, $cursor: String, $contexts: String) {
         number title isDraft isCrossRepository headRefOid headRefName
         labels(first: 20) { nodes { name } }
         autoMergeRequest { enabledAt }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup { CONTEXTS } } } }
+        commits(last: 1) {
+          nodes {
+            commit {
+              oid
+              status { context(name: $queueContext) { state description createdAt targetUrl } }
+              ...Checks
+            }
+          }
+        }
       }
     }
   }
 }
-""".replace("CONTEXTS", _CONTEXTS)
+""" + _CHECKS_FRAGMENT
 
 _MORE_CONTEXTS = """
 query($owner: String!, $name: String!, $oid: GitObjectID!, $contexts: String) {
   repository(owner: $owner, name: $name) {
-    object(oid: $oid) { ... on Commit { statusCheckRollup { CONTEXTS } } }
+    object(oid: $oid) { ...Checks }
   }
 }
-""".replace("CONTEXTS", _CONTEXTS)
+""" + _CHECKS_FRAGMENT
 
 
 def all_contexts(owner: str, name: str, oid: str, page: dict) -> list[dict]:
@@ -247,7 +259,10 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
     owner, name = repository().split("/")
     pulls, cursor, main = [], None, ""
     while True:
-        args = ["gh", "api", "graphql", "-f", f"query={_OPEN_PULLS}", "-f", f"owner={owner}", "-f", f"name={name}"]
+        args = [
+            "gh", "api", "graphql", "-f", f"query={_OPEN_PULLS}", "-f", f"owner={owner}", "-f", f"name={name}",
+            "-f", f"queueContext={CONTEXT}",
+        ]
         if cursor:
             args += ["-f", f"cursor={cursor}"]
         data = json.loads(run(*args))["data"]["repository"]
@@ -256,16 +271,19 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
         for node in page["nodes"]:
             commits = node["commits"]["nodes"]
             # Statuses are written to the head, so read them only from the head.
-            current = commits and commits[0]["commit"]["oid"] == node["headRefOid"]
-            rollup = commits[0]["commit"]["statusCheckRollup"] if current else None
+            commit = commits[0]["commit"] if commits else {}
+            current = commit if commit.get("oid") == node["headRefOid"] else {}
+            rollup = current.get("statusCheckRollup")
             contexts = all_contexts(owner, name, node["headRefOid"], rollup["contexts"]) if rollup else []
             passed = {c.get("name") for c in contexts if c.get("conclusion") == "SUCCESS"}
-            statuses = [c for c in contexts if c.get("context") == CONTEXT]
+            status = (current.get("status") or {}).get("context")
             queue = None
             # An EXPECTED placeholder only says the status is missing.
-            if statuses and statuses[0]["state"] != "EXPECTED":
-                c = statuses[0]
-                queue = Status(c["state"].lower(), c.get("description") or "", _time(c["createdAt"]), c.get("targetUrl") or "")
+            if status and status["state"] != "EXPECTED":
+                queue = Status(
+                    status["state"].lower(), status.get("description") or "", _time(status["createdAt"]),
+                    status.get("targetUrl") or "",
+                )
             auto = node["autoMergeRequest"]
             # ci.yml starts a new check suite each time a head enters the pull request, and a rerun keeps
             # its suite, so its newest suite dates the latest push, even of a commit pushed before. Any of
