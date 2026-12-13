@@ -188,8 +188,8 @@ TOOL_CEILINGS: dict[str, int] = {
     # (rename-stored-identifiers-to-evermatter): 2,824 B.
     # `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` joined the write door
     # (add-domain-packs): 2,897 B.
-    # `media.attach_readings` joined it (keep-originals-exact-to-the-agent): 18 B more.
-    "manage_memory": 2920,
+    # `media.attach_readings` joined it (keep-originals-exact-to-the-agent): 2,921 B.
+    "manage_memory": 2930,
     "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

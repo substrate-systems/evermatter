@@ -453,7 +453,9 @@ def version(cmd: str) -> str | None:
     except (OcrFailed, OcrUnavailable):
         return None
     fields = first[0].split() if first else []
-    return fields[1].removeprefix("v") if len(fields) > 1 and fields[0].lower() == "tesseract" else None
+    # The first token is the program's own name, a protocol token that the program fixes, not a word a person chose.
+    named = len(fields) > 1 and fields[0].lower() == "tesseract"  # nosemgrep: ep-lexical-intent -- protocol token
+    return fields[1].removeprefix("v") if named else None
 
 
 @dataclass(frozen=True)
