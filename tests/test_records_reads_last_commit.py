@@ -94,7 +94,8 @@ def with_spans(work):
 
 
 def a_release_policy_past_its_bounded_check(root):
-    """More governance entries than the bounded release-policy check counts: a Records read queues to prove the policy."""
+    """More governance entries than the bounded release-policy check counts: a read decides under the whole policy and
+    rechecks it in two phases at its release (task 4.6)."""
     from evermatter.governance import policy
 
     plans = policy.governance_root(root) / "structured-files"
@@ -103,10 +104,29 @@ def a_release_policy_past_its_bounded_check(root):
         (plans / f"plan-{number}.json").write_text("{}", encoding="utf-8")
 
 
-def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service):
+def rows_kept_in_typed_v1(monkeypatch):
+    """Keep the store collection's rows in the older typed-v1 encoding when they migrate: the snapshot route leaves such
+    a collection to the queue until S3. Call it before the `service` fixture builds the vault."""
+    from evermatter.collection_store import typed_storage
+
+    migrate = typed_storage.migrate_batch
+
+    def older_encoding(writer, collection_id, fields, **options):
+        options["encoding"] = typed_storage.TYPED_V1
+        return migrate(writer, collection_id, fields, **options)
+
+    monkeypatch.setattr(typed_storage, "migrate_batch", older_encoding)
+
+
+@pytest.fixture
+def typed_v1(monkeypatch):
+    """The service's store collection in the typed-v1 encoding; a test requests it before `service`."""
+    rows_kept_in_typed_v1(monkeypatch)
+
+
+def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(typed_v1, service):
     """The route and the reason of every store read are in its spans, so a drill counts queued reads by reason."""
     root, server = service.root, runtime._server(service.root)
-    a_release_policy_past_its_bounded_check(root)
     with store_thread_held(server) as (_holder, release):
         threading.Timer(0.3, release.set).start()
         reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
@@ -115,7 +135,7 @@ def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service):
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     assert names["store.read_beside"]["fields"]["served"] == 0, "the read answered on the queue route"
     assert names["store.call"]["fields"]["read"] == 1
-    assert "store.read_exit.release_policy_unproven" in names
+    assert "store.read_exit.collection_not_served" in names
 
 
 def test_authority_that_changes_twice_during_a_read_answers_query_release_changed(service, monkeypatch):
@@ -321,7 +341,7 @@ def test_store_reads_answer_when_the_governance_folder_outgrows_the_release_poli
     """Defect: once `_Governance` held more entries than the bounded release-policy check
     counts, such as one receipt per structured-files plan, every store read refused as retryable
     `QUERY_TIMEOUT`, and no retry could clear it. A read whose release the check cannot prove
-    queues, as before this change."""
+    decides under the whole policy (task 4.6)."""
     from evermatter.governance import policy
 
     root = service.root
@@ -2313,22 +2333,11 @@ def test_a_restricted_read_that_an_interim_exit_queues_never_waits_on_the_store_
     from test_collection_field_admission import GUEST
     from test_records_read_routes_agree import a_rule_that_withholds_one_row
 
-    from evermatter import access, request_budget
-    from evermatter.collection_store import connection
+    from evermatter import request_budget
 
     root, server = service.root, runtime._server(service.root)
     a_rule_that_withholds_one_row(root)
-    caller, inside = threading.get_ident(), threading.Event()
-    note_read_inside, policy_state, send = connection.note_read_inside, access.bounded_policy_state, server.call
-
-    def rerun_noted(reason):
-        inside.set()
-        note_read_inside(reason)
-
-    def unproven_on_the_rerun(vault_root):
-        # The first try proves the Access rules; its rerun inside the snapshot cannot, so it queues.
-        return None if inside.is_set() and threading.get_ident() == caller else policy_state(vault_root)
-
+    send = server.call
     carried = []
 
     def queued(work, **options):
@@ -2336,15 +2345,37 @@ def test_a_restricted_read_that_an_interim_exit_queues_never_waits_on_the_store_
             carried.append(request_budget.current_checkpoint())
         return send(work, **options)
 
-    monkeypatch.setattr(connection, "note_read_inside", rerun_noted)
-    monkeypatch.setattr(access, "bounded_policy_state", unproven_on_the_rerun)
+    a_session_part_unproven_on_the_rerun(monkeypatch)
     monkeypatch.setattr(server, "call", queued)
     answer, spans = with_spans(lambda: read_as(root, GUEST, QUERY))
     names = {span["name"].split("@", 1)[0] for span in spans}
-    assert {"store.read_inside.restricted_release", "store.read_exit.access_policy_unproven"} <= names, names
+    assert {"store.read_inside.restricted_release", "store.read_exit.release_policy_unproven"} <= names, names
     assert answer["rows"] and "Private row" not in {row["title"] for row in answer["rows"]}, answer
     (check,) = carried
     assert check.queued and not check.wait_for_coordinator_slot, vars(check)
+
+
+def a_session_part_unproven_on_the_rerun(monkeypatch):
+    """The caller's rerun of a restricted read meets a session part that no fixed value names, as a delegated session
+    with more grants than a stamp holds does, so the rerun queues (`release_policy_unproven`, task 4.7). The first try
+    proves its stamp, and the queued read on the store thread loads the whole policy and never asks."""
+    from evermatter.collection_store import connection
+    from evermatter.governance import policy
+
+    caller, inside = threading.get_ident(), threading.Event()
+    note_read_inside, stamp = connection.note_read_inside, policy.disclosure_authority_stamp
+
+    def rerun_noted(reason):
+        inside.set()
+        note_read_inside(reason)
+
+    def unproven_on_the_rerun(*args, **options):
+        if options.get("session_unproven") and inside.is_set() and threading.get_ident() == caller:
+            raise policy.SessionReleaseUnproven()
+        return stamp(*args, **options)
+
+    monkeypatch.setattr(connection, "note_read_inside", rerun_noted)
+    monkeypatch.setattr(policy, "disclosure_authority_stamp", unproven_on_the_rerun)
 
 
 def probe_first_in_the_queued_read(server, monkeypatch, probe):
@@ -2365,15 +2396,14 @@ def probe_first_in_the_queued_read(server, monkeypatch, probe):
     monkeypatch.setattr(server, "call", queued)
 
 
-def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store_thread_at_the_governance_store_lock(
-        service, monkeypatch):
+def test_a_restricted_records_read_of_a_collection_off_the_route_never_holds_the_store_thread_at_the_governance_store_lock(
+        typed_v1, service, monkeypatch):
     """A Records read that the snapshot cannot serve runs as an ordinary query on the store thread. There it never
     waits for another write's lock on the governance store, since every write queued behind it would wait too: its
     governance read refuses at once."""
     from evermatter.governance import store as governance_store
 
     root, server = service.root, runtime._server(service.root)
-    a_release_policy_past_its_bounded_check(root)
     governance_store.open_connection(root).close()
     probed = []
 
@@ -2387,20 +2417,19 @@ def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store
                 probed.append(("refused", time.monotonic() - started))
 
     probe_first_in_the_queued_read(server, monkeypatch, check_the_policy_guard_while_a_write_holds_the_lock)
-    reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
-    assert "store.read_exit.release_policy_unproven" in {span["name"].split("@", 1)[0] for span in spans}
+    reply, spans = with_spans(lambda: guest_query(root))
+    assert "store.read_exit.collection_not_served" in {span["name"].split("@", 1)[0] for span in spans}
     outcome, seconds = probed[0]
     assert outcome == "refused" and seconds < 0.5, probed
     assert [row["title"] for row in reply["rows"]] == ["Canonical"]
 
 
-def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store_thread_at_the_coordinator_slot(
-        service, monkeypatch):
+def test_a_restricted_records_read_of_a_collection_off_the_route_never_holds_the_store_thread_at_the_coordinator_slot(
+        typed_v1, service, monkeypatch):
     """A Records read that the snapshot cannot serve runs as an ordinary query on the store thread. There its
     coordinator sample takes the sole passive slot without waiting for it, so a coordinator that has stalled another
     read's sample never holds the thread: the sample refuses at once."""
     root, server = service.root, runtime._server(service.root)
-    a_release_policy_past_its_bounded_check(root)
     client, slot = service.manager.client, writer_lease._PASSIVE_COORDINATOR_READ
     stalled, read_json = threading.Event(), client._read_json
 
@@ -2426,15 +2455,15 @@ def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store
 
     monkeypatch.setattr(client, "_read_json", the_coordinator_answers_slowly)
     probe_first_in_the_queued_read(server, monkeypatch, sample_the_lease_while_the_coordinator_stalls_another_sample)
-    reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
-    assert "store.read_exit.release_policy_unproven" in {span["name"].split("@", 1)[0] for span in spans}
+    reply, spans = with_spans(lambda: guest_query(root))
+    assert "store.read_exit.collection_not_served" in {span["name"].split("@", 1)[0] for span in spans}
     code, seconds = sampled[0]
     assert code == "WRITER_COORDINATOR_UNAVAILABLE" and seconds < 0.5, sampled
     assert [row["title"] for row in reply["rows"]] == ["Canonical"]
 
 
-def test_a_records_read_queued_to_prove_the_release_policy_never_waits_for_a_reader_that_the_governance_store_lock_keeps_out(
-        service, monkeypatch):
+def test_a_restricted_records_read_of_a_collection_off_the_route_never_waits_for_a_reader_that_the_governance_store_lock_keeps_out(
+        typed_v1, service, monkeypatch):
     """A reader on its own thread waits, within its deadline, for another write's lock on the governance store. It waits
     outside the store's identity guard, which every reader of the store takes, so a Records read queued for the store
     thread never waits behind that reader: its own governance read refuses at once at the lock."""
@@ -2442,7 +2471,6 @@ def test_a_records_read_queued_to_prove_the_release_policy_never_waits_for_a_rea
     from evermatter.governance import store as governance_store
 
     root, server = service.root, runtime._server(service.root)
-    a_release_policy_past_its_bounded_check(root)
     governance_store.open_connection(root).close()
     reading, waited, probed = threading.Event(), [], []
 
@@ -2468,29 +2496,28 @@ def test_a_records_read_queued_to_prove_the_release_policy_never_waits_for_a_rea
         reader.join()
 
     probe_first_in_the_queued_read(server, monkeypatch, check_the_policy_guard_while_another_reader_waits_for_the_lock)
-    reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
-    assert "store.read_exit.release_policy_unproven" in {span["name"].split("@", 1)[0] for span in spans}
+    reply, spans = with_spans(lambda: guest_query(root))
+    assert "store.read_exit.collection_not_served" in {span["name"].split("@", 1)[0] for span in spans}
     outcome, seconds = probed[0]
     assert outcome == "refused" and seconds < 0.5, probed
     assert waited and waited[0] > 1.0, waited  # the reader waited for the lock, and read once it ended
     assert [row["title"] for row in reply["rows"]] == ["Canonical"]
 
 
-def test_a_records_read_queued_to_prove_the_release_policy_leaves_at_the_queue_bound_with_the_queues_answer(
-        service, monkeypatch):
+def test_a_restricted_records_read_of_a_collection_off_the_route_leaves_at_the_queue_bound_with_the_queues_answer(
+        typed_v1, service, monkeypatch):
     """A Records read that the snapshot cannot serve waits for the store thread only until the queue's bound, as any
     unchecked read does. A caller that the store thread has not answered by then leaves with the queue's busy answer,
     never with a query timeout, which would tell it to narrow a query that only waited."""
     from evermatter import request_budget
 
     root, server = service.root, runtime._server(service.root)
-    a_release_policy_past_its_bounded_check(root)
     leave = threading.Event()
     probe_first_in_the_queued_read(server, monkeypatch, lambda: leave.wait(10))
 
     def query():
         try:
-            return call(root, "record_memory", **QUERY)
+            return guest_query(root)
         except OpError as error:
             return {"refused": error.code, "message": str(error)}
 
@@ -2503,7 +2530,7 @@ def test_a_records_read_queued_to_prove_the_release_policy_leaves_at_the_queue_b
     finally:
         request_budget.reset_current(token)
         leave.set()
-    assert "store.read_exit.release_policy_unproven" in {span["name"].split("@", 1)[0] for span in spans}
+    assert "store.read_exit.collection_not_served" in {span["name"].split("@", 1)[0] for span in spans}
     assert reply.get("refused") == "COLLECTION_STORE_BUSY", reply
     assert "did not finish this read within its completion deadline" in reply["message"], reply
     assert waited < 8.0, waited  # the caller left at the bound, while the store thread still ran the read
@@ -2512,34 +2539,18 @@ def test_a_records_read_queued_to_prove_the_release_policy_leaves_at_the_queue_b
 def test_a_restricted_records_read_whose_rerun_queues_to_prove_the_release_policy_waits_for_the_store_thread(
         service, monkeypatch, _query_deadline_off_the_runner_clock):
     """A guest's Records read under a release rule reruns on the ordinary release path, and that rerun queues when it
-    cannot prove the policy's stamp. While a job holds the store thread past the Records wall, the read waits in the
-    queue and answers with the rows that the rule releases, as any queued Records read does.
+    cannot prove the session's part of the policy's stamp. While a job holds the store thread past the Records wall,
+    the read waits in the queue and answers with the rows that the rule releases, as any queued Records read does.
 
     Defect: the rerun queued under the Records wall that started before it, so the read answered `QUERY_TIMEOUT`."""
     from test_collection_field_admission import GUEST
     from test_records_read_routes_agree import a_rule_that_withholds_one_row
 
-    from evermatter.collection_store import connection
-    from evermatter.governance import policy
     from evermatter.query_engine import runtime as query_runtime
 
     root, server = service.root, runtime._server(service.root)
     a_rule_that_withholds_one_row(root)
-    caller, inside = threading.get_ident(), threading.Event()
-    note_read_inside, stamp = connection.note_read_inside, policy.disclosure_authority_stamp
-
-    def rerun_noted(reason):
-        inside.set()
-        note_read_inside(reason)
-
-    def unproven_on_the_rerun(*args, **kwargs):
-        # The first try proves the rule; its rerun cannot prove the stamp, as past the signature's entry cap, so it
-        # queues. Only the caller's rerun is refused: the queued read on the store thread loads the whole policy and
-        # never calls the stamp.
-        return None if inside.is_set() and threading.get_ident() == caller else stamp(*args, **kwargs)
-
-    monkeypatch.setattr(connection, "note_read_inside", rerun_noted)
-    monkeypatch.setattr(policy, "disclosure_authority_stamp", unproven_on_the_rerun)
+    a_session_part_unproven_on_the_rerun(monkeypatch)
     # The test suite extends every query profile. Exercise the service's own Records deadline here.
     monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
     with store_thread_held(server) as (_holder, release):
@@ -2878,6 +2889,14 @@ def read_as(root, who, query=QUERY):
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
     with request_scope(who):
         return writer_lease.invoke_command(command, root, **query)
+
+
+def guest_query(root):
+    """The guest's Records query: its release can withhold a row, so a query of a collection off the route takes the
+    Records queue branch, where the store thread runs it as an ordinary query."""
+    from test_collection_field_admission import GUEST
+
+    return read_as(root, GUEST, QUERY)
 
 
 @contextmanager

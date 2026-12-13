@@ -3473,43 +3473,6 @@ def test_a_held_records_query_queues_when_policy_emptiness_cannot_be_proved(
             active.result(timeout=5)
 
 
-def test_a_held_records_query_refuses_oversized_access_before_loading_it(service, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-
-    from evermatter import access
-
-    root, server = service.root, runtime._server(service.root)
-    caller = threading.get_ident()
-    entered, release = threading.Event(), threading.Event()
-    path = access.access_config_path(root)
-    read_bytes = Path.read_bytes
-
-    def occupy():
-        entered.set()
-        assert release.wait(5)
-
-    def read_file(target):
-        if target == path and threading.get_ident() == caller:
-            pytest.fail("the detached caller tried an unbounded access policy read")
-        return read_bytes(target)
-
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        active = worker.submit(server.call, occupy, wake_maintenance=False)
-        try:
-            assert entered.wait(2)
-            path.write_bytes(b"#" * (access.PUBLICATION_POLICY_MAX_BYTES + 1))
-            with monkeypatch.context() as guarded:
-                guarded.setattr(Path, "read_bytes", read_file)
-                guarded.setattr(service.manager, "_mutation_timeout_seconds", 0.3)
-                with pytest.raises(OpError) as refused:
-                    call(root, "record_memory", action="query", collection=CID, columns=["title"])
-            assert refused.value.code == "COLLECTION_STORE_BUSY"
-            assert not active.done()
-        finally:
-            release.set()
-            active.result(timeout=5)
-
-
 def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

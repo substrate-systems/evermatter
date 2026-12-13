@@ -42,6 +42,7 @@ from test_collection_store_writer import manifest_path, manifest_text
 from test_records_reads_last_commit import (
     hold_a_candidate,
     read_as,
+    rows_kept_in_typed_v1,
     store_read_slots_held,
     store_thread_held,
     with_spans,
@@ -321,15 +322,7 @@ def off_the_route(request, monkeypatch):
     """Which collection the snapshot route leaves to the queue until S3: the service's store collection kept in
     the older typed-v1 encoding when its rows migrate, or a derived collection that the test creates."""
     if request.param == "typed-v1":
-        from evermatter.collection_store import typed_storage
-
-        migrate = typed_storage.migrate_batch
-
-        def older_encoding(writer, collection_id, fields, **options):
-            options["encoding"] = typed_storage.TYPED_V1
-            return migrate(writer, collection_id, fields, **options)
-
-        monkeypatch.setattr(typed_storage, "migrate_batch", older_encoding)
+        rows_kept_in_typed_v1(monkeypatch)
     return request.param
 
 
