@@ -222,10 +222,11 @@ def test_a_hand_edited_declaration_that_cannot_be_read_stays_on_the_page_when_th
     relative, binary, sidecar = recording(vault, "interview.m4a")
     commands.op_process_media(vault, path=relative, operation="process", tracks=HOST_AND_GUEST)
     work(vault)
-    mistyped = [{"name": "Host", "stream": "one"}]
+    mistyped = "Host on stream 0\nGuest on stream 1\n"
     page = sidecar.read_text(encoding="utf-8")
     [line] = [line for line in page.splitlines() if line.startswith("speech_tracks:")]
-    sidecar.write_text(page.replace(line, f"speech_tracks: {json.dumps(mistyped)}"), encoding="utf-8")
+    sidecar.write_text(page.replace(line, "speech_tracks: |\n  Host on stream 0\n  Guest on stream 1"), encoding="utf-8")
+    identity = parse_frontmatter(page)[0]["evermatter_id"]
 
     binary.write_bytes(b"the same interview, re-exported")
     media_processing.reconcile_media(vault, binary)
@@ -233,6 +234,12 @@ def test_a_hand_edited_declaration_that_cannot_be_read_stays_on_the_page_when_th
     assert pinned(sidecar) == mistyped
     work(vault)
     assert engine.asked[-1] == mistyped  # the extraction reads it, and its refusal names the mistake
+
+    # The repair that the refusal asks for replaces the whole value, and the page stays sound.
+    commands.op_process_media(vault, path=relative, operation="reprocess", tracks=HOST_AND_GUEST)
+    work(vault)
+    assert pinned(sidecar) == PINNED
+    assert parse_frontmatter(sidecar.read_text(encoding="utf-8"))[0]["evermatter_id"] == identity
 
 
 @pytest.mark.parametrize(
