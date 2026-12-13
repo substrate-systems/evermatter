@@ -1627,6 +1627,10 @@ def _session_release_authority(conn: sqlite3.Connection, session, audience: str,
     return authorization_session_authority.session_release_stamp(conn, context=session, audience=audience, now=now)
 
 
+#: What `note_session_decision` records for a decision whose session part it could not read: it equals no stamp.
+_UNRECORDED_SESSION_DECISION = object()
+
+
 @contextmanager
 def recording_session_decisions() -> Iterator[list]:
     """Collect the session part that each release decision of one read reads (`note_session_decision`).
@@ -1652,8 +1656,9 @@ def note_session_decision(conn: sqlite3.Connection, session, audience: str, now:
     try:
         decided.append(_session_release_authority(conn, session, audience, now))
     except (AuthorizationSessionUnavailable, sqlite3.Error):
-        # The decision reads the same transaction, so it fails on the same read and withholds what it decides.
-        pass
+        # The decision's own grant read has no count cap, so it can decide where this read fails, as with one grant
+        # past the stamp's cap. A part that equals no stamp withholds what it decided.
+        decided.append(_UNRECORDED_SESSION_DECISION)
 
 
 def session_decisions_current(stamp, decided: list) -> bool:

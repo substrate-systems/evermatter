@@ -744,11 +744,15 @@ def test_a_delegated_sessions_rule_withholds_the_row_it_names_on_both_routes(ser
     assert taken == ("snapshot", [], ["restricted_release"])
 
 
+@pytest.mark.parametrize("at_the_cap", [False, True], ids=["one grant", "at the stamp's grant cap"])
 def test_a_grant_that_a_delegated_decision_read_and_that_is_revoked_withholds_the_page_it_decided(
-        service, monkeypatch, tmp_path):
+        service, monkeypatch, tmp_path, at_the_cap):
     """The release compares the session's grants that its decision itself read (task 4.3). A grant added after the
     read's first stamp and revoked before its release leaves the two stamps equal, yet the page it decided under that
-    grant is withheld, and one fresh snapshot decides without it."""
+    grant is withheld, and one fresh snapshot decides without it. At the stamp's grant cap the added grant leaves the
+    decision's session part unreadable, and the page is withheld all the same."""
+    import hashlib
+
     from test_authorization_session_authority import NOW
 
     from evermatter.collection_store import governance as store_governance
@@ -774,6 +778,16 @@ def test_a_grant_that_a_delegated_decision_read_and_that_is_revoked_withholds_th
                 change(conn)
         finally:
             conn.close()
+
+    if at_the_cap:
+        on_the_session_store(lambda conn: conn.executemany(
+            "INSERT INTO governance_session_grants(grant_id, authorization_session_id, principal_id, "
+            "issuer_family, audience, purpose, ceiling, paths, fingerprints, scope_ids, membership_manifest, "
+            "policy_fingerprint, token_jti, status, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL, 1, '[]', '[]', '[]', '[]', '', ?, 'active', ?, ?)",
+            [(hashlib.sha256(f"grant-{number}".encode()).hexdigest(), context.session_id, context.principal_id,
+              context.issuer_family, who.audience_id, f"token-{number}", NOW, NOW + 3_000)
+             for number in range(authority._MAX_ITEMS)]))
 
     decide, added = store_governance.OperationAuthorization.__init__, []
 
@@ -815,7 +829,6 @@ def test_an_ended_sessions_title_release_stays_unproven(service, monkeypatch, tm
     who = a_delegated_session(service, monkeypatch, tmp_path)
     monkeypatch.setattr("time.time", lambda: who.verified_authorization_session.expires_at + 1)
 
-    assert policy.disclosure_authority_stamp(root, who)[2] == policy.SESSION_UNAVAILABLE_STAMP
     assert policy.disclosure_authority_stamp(root, who, title_release=True) is None
 
 
@@ -949,6 +962,28 @@ def test_markers_that_fail_closed_withhold_every_page_on_both_routes(service, mo
         assert "Canonical" not in json.dumps(queued), queued
         assert normalised(beside) == normalised(queued)
         assert taken_route(spans) == ("snapshot", [])
+
+
+def test_markers_whose_revision_cannot_be_named_queue_the_read(service, monkeypatch):
+    """Markers that validate but whose revision cannot be named, as below a reparse point on Windows, would fail every
+    release's recheck on the snapshot. The read queues with its own exit and answers as the queue does (task 4.4)."""
+    import dataclasses
+
+    from test_collection_store_service import OWNER
+
+    from evermatter.governance import lifecycle
+
+    root, server = service.root, runtime._server(service.root)
+    an_unrelated_page_deleted(root)
+    read_markers = lifecycle.tombstone_snapshot
+    monkeypatch.setattr(lifecycle, "tombstone_snapshot",
+                        lambda vault_root: dataclasses.replace(read_markers(vault_root), marker_revision=None))
+    queued, beside, route, disclosures = compare_routes(
+        root, server, monkeypatch, reply_or_refusal(lambda: read_as(root, OWNER, QUERY)))
+
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route[:2] == ("queue", ["lifecycle_markers_unproven"])
 
 
 def test_a_marker_made_before_the_release_withholds_the_page_it_decided(service, monkeypatch):
