@@ -141,7 +141,9 @@ unattended_refuse_after_stop() {
 unattended_write_index_settings() {
     local name file="" directory="${XDG_RUNTIME_DIR:-}"
     [[ -n "$directory" && -d "$directory" ]] || directory="$RUNTIME_DIR"
-    for name in UV_DEFAULT_INDEX UV_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL; do
+    # Every uv setting that names where packages come from, with the per-index credentials uv reads.
+    for name in UV_DEFAULT_INDEX UV_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL UV_FIND_LINKS UV_NO_INDEX UV_CONFIG_FILE \
+        $(compgen -e | grep -E '^UV_INDEX_[A-Z0-9_]+_(USERNAME|PASSWORD)$' || true); do
         [[ -n "${!name+x}" ]] || continue
         if [[ -z "$file" ]]; then
             file="$(umask 077 && mktemp "$directory/evermatter-unattended-index.XXXXXX")" || return 1
@@ -466,23 +468,20 @@ unattended_defer_legacy_refresh() {
 # worker's own lock can differ: it may come from a locally staged wheel with the same version.
 # `--dry-run` changes nothing in the launcher: it reads the lock from the artifact in a scratch venv.
 unattended_install_launcher() {
-    local lock probe
+    local lock status
     if [[ "${1:-}" != --dry-run ]]; then
         evermatter_install_managed "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$@"
         return
     fi
-    probe="$UNATT_SCRATCH/lock-probe"
-    rm -rf -- "$probe"
-    uv venv --quiet --python "$VENV_PYTHON" "$probe" \
-        && uv pip install --quiet --python "$probe/bin/python" --no-deps "$LAUNCHER_REQUIREMENT" \
-        && lock="$("$probe/bin/python" -I "$REPO_ROOT/src/evermatter/install_info.py" "$PROFILE")" \
+    mkdir -p -- "$UNATT_SCRATCH/probe" || return 1
+    lock="$(evermatter_release_lock_probe "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$UNATT_SCRATCH/probe")" \
         && if [[ -n "$lock" ]]; then
             evermatter_install_lock "$VENV_PYTHON" "$lock" --dry-run
         else
             uv pip install --dry-run --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT"
         fi
-    local status=$?
-    rm -rf -- "$probe"
+    status=$?
+    rm -rf -- "$UNATT_SCRATCH/probe"
     return "$status"
 }
 
@@ -549,8 +548,8 @@ unattended_preconditions() {
     unattended_step precondition:launcher_install_resolves
     command -v uv >/dev/null 2>&1 || unattended_die unchanged "install uv or put it on PATH" "uv was not found on PATH"
     unattended_install_launcher --dry-run >/dev/null 2>&1 \
-        || unattended_die unchanged "check that $LAUNCHER_REQUIREMENT resolves from the package index" \
-            "the serving release does not resolve as a launcher install: $LAUNCHER_REQUIREMENT"
+        || unattended_die unchanged "check that $LAUNCHER_REQUIREMENT and its dependency lock resolve from the package index: rerun the probe with uv pip install --dry-run" \
+            "the serving release, or the dependency lock its artifact carries, does not resolve as a launcher install: $LAUNCHER_REQUIREMENT"
 
     # The launcher already holds its own packages, so uv would read no cache for a dry run. A real offline
     # install into a throwaway venv proves that the local cache can rebuild the launcher if the install fails.

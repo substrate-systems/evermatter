@@ -84,6 +84,7 @@ EXOMEM_SERVICE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-receipt.py"
 EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/managed_stop.py"
 EXOMEM_SERVICE_STATE_BINDING_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/service_state_binding.py"
+EXOMEM_INSTALL_INFO_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/install_info.py"
 
 evermatter_lock_managed_operator() {
     evermatter_lock_file "$1/operator.lock" "$2"
@@ -1198,15 +1199,33 @@ evermatter_install_lock() {
     uv pip install "$@" --python "$python" --requirements "$lock" --compile-bytecode
 }
 
-# A fresh environment has no release metadata until the package itself is installed.
+# The lock that a release artifact carries for a profile, read from a scratch venv so that a failed
+# read changes nothing in the target. Prints the lock's path inside $4, or nothing for a release
+# without locks. The caller removes $4.
+evermatter_release_lock_probe() {
+    local python="$1" profile="$2" requirement="$3" scratch="$4"
+    uv venv --quiet --python "$python" "$scratch/lock-probe" \
+        && uv pip install --quiet --python "$scratch/lock-probe/bin/python" --no-deps "$requirement" \
+        && "$scratch/lock-probe/bin/python" -I "$EXOMEM_INSTALL_INFO_TOOL" "$profile"
+}
+
+# Install a release with the lock its own artifact carries. The lock is read before the target changes.
 evermatter_install_managed() {
-    local python="$1" profile="$2" requirement="$3" lock
+    local python="$1" profile="$2" requirement="$3" scratch lock status
     shift 3
-    uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode || return 1
-    lock="$("$python" -I "$REPO_ROOT/src/evermatter/install_info.py" "$profile")" || return 1
-    if [[ -n "$lock" ]]; then
-        evermatter_install_lock "$python" "$lock"
-    else
-        uv pip install --python "$python" "$requirement" --compile-bytecode
+    scratch="$(mktemp -d)" || return 1
+    if ! lock="$(evermatter_release_lock_probe "$python" "$profile" "$requirement" "$scratch")"; then
+        echo "could not read the dependency lock of $requirement" >&2
+        rm -rf -- "$scratch"
+        return 1
     fi
+    uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode \
+        && if [[ -n "$lock" ]]; then
+            evermatter_install_lock "$python" "$lock"
+        else
+            uv pip install --python "$python" "$requirement" --compile-bytecode
+        fi
+    status=$?
+    rm -rf -- "$scratch"
+    return "$status"
 }

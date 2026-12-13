@@ -56,12 +56,12 @@ The next staging run reports the profile, dependency source and lock digest on s
 A release without a lock resolves dependencies from its package metadata.
 
 The managed Linux installer, launcher refresh and rehearsal use the same profile locks.
-For a package mirror, set `UV_DEFAULT_INDEX` or `UV_INDEX_URL`.
-Releases with a hashed requirements export use it to fetch the pinned files through that index.
-Older locks contain direct download URLs.
+Configure a package mirror as uv reads it: in `uv.toml`, or with `UV_DEFAULT_INDEX`, `UV_INDEX` or find-links.
+When uv reports a source other than PyPI and every pin of the release's hashed requirements export resolves through it, the install uses that export.
+Otherwise it uses the lock with direct download URLs, which older releases also carry.
 The mirror must serve the pinned wheels, including the CUDA build for profiles that use PyTorch.
 For GPU work on Linux, check that the driver supports the CUDA version of the wheel.
-The current Linux lock selects CUDA 13.2.
+The Linux lock selects the CUDA build of torch that `pyproject.toml` pins.
 
 For a personal candidate that has not been published, the staging module also
 accepts a local wheel directly. Supply the full source commit that produced the

@@ -393,7 +393,14 @@ def test_a_launcher_wheel_is_what_the_copys_launcher_installs(world, monkeypatch
 
     rehearsal.main(world.args("--launcher-wheel", str(wheel), "--serving-version", "0.215.0"))
 
-    launcher, worker = (call for call in world.calls("uv") if "--no-deps" in call)
+    # A lock probe installs the same artifact into its own scratch venv first; pick each target's install.
+    launcher, worker = (
+        next(
+            call for call in world.calls("uv")
+            if "--no-deps" in call and f"--python {world.scratch / which / 'bin' / 'python'} " in call
+        )
+        for which in ("launcher", "worker")
+    )
     for which in ("launcher", "worker"):
         assert any(
             str(world.scratch / which / "bin" / "python") in call and "pylock.standard.toml" in call

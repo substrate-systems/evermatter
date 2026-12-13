@@ -1147,6 +1147,33 @@ def test_a_mirror_set_only_in_uv_toml_installs_the_hashed_export(tmp_path, monke
     )
 
 
+def test_an_extra_source_that_cannot_serve_every_pin_keeps_the_direct_lock(tmp_path, monkeypatch):
+    """PyPI may stay the default while the operator adds an extra index or find-links that serves only some
+    packages. The hashed export carries no index, so it cannot reach the pinned CUDA torch. Fails when any
+    non-PyPI source alone selects the export, which breaks installs that worked with the direct lock."""
+    from evermatter import service_upgrade
+
+    direct = b'lock-version = "1.0"\ncreated-by = "test"\nrequires-python = ">=3.11"\npackages = []\n'
+    unservable = b"fixture-unserved==1 --hash=sha256:" + b"0" * 64 + b"\n"
+    wheel = _wheel(
+        tmp_path / "exomem-9.9.9-py3-none-any.whl",
+        files={
+            "evermatter/_release_lock/pylock.lean.toml": direct,
+            "evermatter/_release_lock/pylock.lean.txt": unservable,
+        },
+    )
+    partial_mirror = tmp_path / "partial-mirror"
+    partial_mirror.mkdir()
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("UV_NO_INDEX", "1")
+    monkeypatch.setenv("UV_FIND_LINKS", str(partial_mirror))
+
+    target = service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "", wheel, "a" * 40)
+
+    dependencies = json.loads((Path(target["python"]).parents[2] / "dependencies.json").read_text(encoding="utf-8"))
+    assert dependencies["lock_sha256"] == hashlib.sha256(direct).hexdigest()
+
+
 def test_wheel_install_refuses_a_different_recorded_wheel_path(tmp_path: Path) -> None:
     from evermatter import service_upgrade
 

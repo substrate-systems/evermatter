@@ -488,10 +488,15 @@ def _run_uv(command: list[str]) -> None:
 
 
 def _release_lock(python: Path, profile: str, uv: str) -> Path | None:
+    # The probe may resolve every pin of the hashed export through a mirror, so it gets an install's time.
     result = subprocess.run(
         [str(python), "-I", str(Path(__file__).with_name("install_info.py")), profile, uv],
-        check=True, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=60,
+        check=False, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=600,
     )
+    if result.returncode != 0:
+        # The probe's last line names what to change; keep it for the operator.
+        lines = result.stderr.strip().splitlines()
+        raise RuntimeError(f"could not read the release's dependency lock: {lines[-1] if lines else 'no detail'}")
     path = result.stdout.rstrip("\n")
     return Path(path) if path else None
 
