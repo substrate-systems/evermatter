@@ -106,7 +106,7 @@ A read-only invocation routed to a collection store, such as a Records, Planning
 
 ### Requirement: A Snapshot Read Releases Only What The Rules Permit At Its Commit
 
-A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before it returns a page it SHALL recheck writer authority, the policy and Access fingerprint of its decision and its contributors, and SHALL commit any required disclosure receipt. A change MUST withhold the page.
+A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before it returns a page it SHALL recheck writer authority, its contributors and each of those inputs as its decision read them, and SHALL commit any required disclosure receipt. A change MUST withhold the page.
 
 #### Scenario: A restricted caller reads while the store thread is held
 
@@ -120,6 +120,18 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 - **THEN** the read withholds the page
 - **AND** it can read one fresh snapshot within its original budget
 - **AND** a second change answers `QUERY_RELEASE_CHANGED`
+
+#### Scenario: A lifecycle marker is made after the decision
+
+- **WHEN** a governed deletion of a page that the read reads begins after the read decided and before it returns
+- **THEN** the read withholds the page
+- **AND** its one fresh snapshot withholds the deleted page, as a read that starts after the deletion does
+
+#### Scenario: A delegated session expires after the decision
+
+- **WHEN** the delegated authorization session of a read expires after the read decided and before it returns
+- **THEN** the read withholds the page
+- **AND** its one fresh snapshot answers as a read that starts after the expiry does
 
 #### Scenario: A restricted read over a large collection
 
