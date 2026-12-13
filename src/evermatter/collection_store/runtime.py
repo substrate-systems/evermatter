@@ -2133,6 +2133,12 @@ class _Call:
         #: abandoned, so a later refusal of this request keeps its input.
         self.attempt = active_store_attempt()
         self.work = work
+        if not read_only:
+            # A write never joins the caller's pinned snapshot on this thread: the pin refuses it once
+            # anything has committed past it, its own commit included. Cleared at the leak, not per command.
+            from ..vault_store import read as vault_store_read
+
+            self.context.run(vault_store_read.leave_request_scope)
         self.wake_maintenance = wake_maintenance
         self.read_only = read_only
         self.checkpoint = request_budget.current_checkpoint() if read_only else None

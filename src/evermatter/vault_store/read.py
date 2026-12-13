@@ -1163,6 +1163,16 @@ def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) 
         scope.close_views()
 
 
+def leave_request_scope() -> None:
+    """End the request scope on this context, for a copy of a caller's context that runs a write elsewhere.
+
+    A write that another thread runs for the caller joins no pinned view: the store thread's ``snapshot``
+    reads the latest revision and refuses ``VAULT_STORE_SNAPSHOT_CHANGED`` against a pin that anything has
+    committed past, its own commit included.
+    """
+    _REQUEST.set(None)
+
+
 @contextmanager
 def system_view(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
     """Bind the explicit system view to `view`'s connection, for a background builder that reads its own snapshot.
