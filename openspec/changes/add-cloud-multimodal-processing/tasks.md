@@ -38,7 +38,6 @@ Automatic ingestion is delivered. Manual `process_media` exposure is decided in 
 - [x] 3.5 Resolve HEIC decoder licensing before adding its dependency. Verify a real HEIC sample through the image gate and document the supported format.
 - [ ] 3.6 Record whether to ship optional frozen captions under design D5. If selected, verify their independent switch, default-off behavior and sidecar search.
 - [x] 3.7 Recheck disabled and empty image lanes without loading the query encoder. Verify neither state reports warming or degradation.
-- [ ] 3.8 Gate Cloud keyframe parity on Cloud image-search acceptance: `keep-every-slide-change` reaches Cloud cells only after image search passes its acceptance there. Verify the Cloud image keeps today's keyframe cap until a cell enables image search.
 
 HEIC uses the shared pinned decoder and the generated `ocr-eng.heic` sample.
 `tests/test_heic.py` verifies real decoding at the OCR and image-embedding boundaries.

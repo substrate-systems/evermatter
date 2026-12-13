@@ -33,6 +33,9 @@ The planned node-local storage reserves twice the largest cell per concurrent ba
 - Moving notes, sidecars, indexes or datasets off the volume.
 - A server-side model. Speech engine selection stays in `add-cloud-multimodal-processing`.
 - The local (non-Cloud) product. A local vault keeps originals on its own disk; the filesystem store exists for tests.
+- Confidential (operator-blind) cells, which `make-cloud-cells-operator-resistant` D8 also leaves out of scope. A later change that adds them must meet this constraint, agreed for that mode:
+  "For M2 vaults, every decryption of an original, including export packing of evicted originals, runs inside the cell. The media edge never holds a media key for an M2 vault."
+  In the quote, "M2" names that operator-blind mode, not eviction rule M2 of D3. For such vaults, D5's mint and delivery path and D8's pause, pack and upload Jobs do not apply as written: export staging, packing and every hydration run inside the vault's own attested VM, and only that VM unwraps the media key. That change amends the `cloud-media-store` and `hosted-vault-portability` specs; this change leaves them as they are.
 
 ## Decisions
 
@@ -160,10 +163,6 @@ The media bundle shares the backup and volume keys' cell root and has no separat
 The platform can unwrap that root in standard mode.
 In tenant-locked mode, the tenant holds the root; media work reports `locked` until the tenant unlocks it.
 This contract does not imply that tenant lock or its delivery channel is implemented.
-
-**Operator-blind vaults (B-M1).** The operator-blind mode (M2) runs each vault in its own confidential VM, and keys reach only an attested VM. It binds this change:
-"For M2 vaults, every decryption of an original, including export packing of evicted originals, runs inside the cell. The media edge never holds a media key for an M2 vault."
-So for an M2 vault, hydration and the export pack (D8) run inside that vault's confidential VM, not in a separate Job pod. The edge serves only ciphertext, as in every mode.
 
 ### Who can read an original
 

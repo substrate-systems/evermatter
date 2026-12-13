@@ -257,8 +257,6 @@
   - [x] 5.5.8 The census and the drain step of the retained store (task 5.4.15) count and hydrate the evicted originals that a move or a trash left in Trash, and the census clears the ledger row of an original whose companion is gone or holds no reference, as `forget_original` leaves it, so a deleted original never stays counted. The census cannot count an original that has no ledger row and a damaged companion; D12 records that accepted gap, and the verify below does not cover it. Verify with a retained store that holds an evicted original in Trash: the census counts it, and the drain step hydrates it or reports it above the hydration capacity.
   - [ ] 5.5.9 Operator-gated rehearsal: on one TopoLVM cell and one Hetzner cell, measure the staging claim's create and attach time and the copy rate, and record whether the pause stays within a few minutes. Set the copy-rate floor from the measurement. Verify: design.md records both measurements.
 
-- [ ] 5.6 For an operator-blind (M2) vault, run hydration and the export pack inside the vault's confidential VM, under B-M1 (D5). Verify: an M2 export packs an evicted original with no media key in any pod outside that VM, and the edge holds none.
-
 ## 6. Rollout (D11)
 
 - [x] 6.1 Rehearse on a rehearsal cell: capture, offload, evict, hydrate, play, download, export, turn off and drain, then delete the cell. Verify: the evidence is recorded in this change.
