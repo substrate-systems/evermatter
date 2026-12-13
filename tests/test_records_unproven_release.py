@@ -21,7 +21,6 @@ from test_collection_field_admission import GUEST
 from test_collection_store_migration import env as env  # noqa: F401  (the pytest fixture)
 from test_collection_store_service import KEY, OWNER, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
-from test_collection_store_writer import manifest_path
 from test_governance_egress import SCOPE_ID
 from test_records_read_routes_agree import (
     a_rule_that_withholds_one_row,
@@ -49,8 +48,7 @@ def the_policy_past_the_bounded_check(root):
     """A release rule that withholds one row from the guest, in a governance folder past the check's entry cap."""
     a_rule_that_withholds_one_row(root)
     a_release_policy_past_its_bounded_check(root)
-    with policy.bounded_empty_release_policy(root) as empty:
-        assert empty is None, "the bounded check proved the policy, so this case reads by the proven path"
+    assert policy.disclosure_authority_stamp(root, OWNER) is None, "the bounded check proved the policy's stamp"
 
 
 def an_access_file_past_its_size_cap(root, excluded="Private/Secret.md"):
@@ -100,25 +98,26 @@ def test_a_read_under_a_release_policy_past_the_bounded_check_answers_on_its_sna
 
 def test_a_read_under_an_access_file_past_the_bounded_check_answers_on_its_snapshot(service, monkeypatch):
     """Defect: a read whose `_access.yaml` passed the bounded check's size cap queued for the store thread. It reads
-    the whole file on its own snapshot: the file's exclusion withholds the collection from the owner's inventory as on
-    the queue, and a guest's query of another collection answers the queue's rows."""
+    the whole file on its own snapshot: the file's exclusion withholds a collection from the owner's inventory as on
+    the queue, and a guest's query of the store collection answers the queue's rows."""
+    from test_collection_store_service import A_PATH, CID
+
     from evermatter.kbdir import managed_split
 
     root, server = service.root, runtime._server(service.root)
     call(root, "record_memory", action="append", collection=KEY, item={"title": "Filed row"}, why="a visible row")
-    an_access_file_past_its_size_cap(root, managed_split(manifest_path()))
+    an_access_file_past_its_size_cap(root, managed_split(A_PATH))
     inventory = {"action": "inspect"}
-    other = {"action": "query", "collection": KEY, "columns": ["title"], "limit": 10}
-    for who, arguments, inside in ((OWNER, inventory, []), (GUEST, other, ["restricted_release"])):
+    for who, arguments, inside in ((OWNER, inventory, []), (GUEST, QUERY, ["restricted_release"])):
         queued, beside, route, disclosures = both_routes(
             root, server, monkeypatch, lambda who=who, arguments=arguments: read_as(root, who, arguments))
         assert normalised(beside) == normalised(queued)
         assert disclosures[1] == disclosures[0]
         assert route == ("snapshot", [], inside)
         if arguments is inventory:
-            assert {row["collection_id"]: row["committed"] for row in queued["collections"]} == {KEY: 1}
+            assert [row["collection_id"] for row in queued["collections"]] == [CID], "the exclusion withholds KEY"
         else:
-            assert [row["title"] for row in queued["rows"]] == ["Filed row"]
+            assert [row["title"] for row in queued["rows"]] == ["Canonical"]
 
 
 def unavailable_custody(root, monkeypatch, tmp_path):
