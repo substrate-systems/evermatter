@@ -1619,7 +1619,9 @@ def _session_release_authority(conn: sqlite3.Connection, session, audience: str,
     )
 
     try:
-        authorization_session_authority.active_session_purpose(conn, context=session, audience=audience, now=now)
+        # The session's own row alone: a purpose or grant that fails validation must not read as an ended session,
+        # since a request that declares its purpose still decides with the grants.
+        authorization_session_authority._active_context(conn, session, now=now)
     except AuthorizationSessionUnreadable:
         raise
     except AuthorizationSessionUnavailable:
@@ -1654,11 +1656,14 @@ def note_session_decision(conn: sqlite3.Connection, session, audience: str, now:
     if decided is None:
         return
     try:
-        decided.append(_session_release_authority(conn, session, audience, now))
+        part = _session_release_authority(conn, session, audience, now)
     except (AuthorizationSessionUnavailable, sqlite3.Error):
         # The decision's own grant read has no count cap, so it can decide where this read fails, as with one grant
         # past the stamp's cap. A part that equals no stamp withholds what it decided.
-        decided.append(_UNRECORDED_SESSION_DECISION)
+        part = _UNRECORDED_SESSION_DECISION
+    if part not in decided:
+        # One read decides many times with the same session part, which can hold up to `_MAX_ITEMS` grant ids.
+        decided.append(part)
 
 
 def session_decisions_current(stamp, decided: list) -> bool:
