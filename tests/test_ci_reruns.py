@@ -15,6 +15,7 @@ import shlex
 import string
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -98,7 +99,7 @@ def _shard_flags(job: str) -> list[str]:
     The rerun flags sit in a quoted string of a GitHub expression, which shlex keeps whole.
     """
     words = _words(job, "Run tests")
-    reruns = [word.split() for word in words if word.startswith("--reruns ")]
+    reruns = [word.split() for word in words if "--reruns" in word.split()]
     assert len(reruns) == 1, f"{job}: the test step no longer names its rerun flags once"
     flags: list[str] = []
     for at, word in enumerate(words):
@@ -113,8 +114,10 @@ def _shard_flags(job: str) -> list[str]:
 def _project(tmp_path: Path, module: str) -> tuple[Path, dict[str, str]]:
     project = tmp_path / "project"
     project.mkdir()
-    # Its own ini file makes the scratch project the rootdir, whatever lies above it.
-    (project / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    # Its own ini file makes the scratch project the rootdir, whatever lies above it. It carries the
+    # repository's addopts, which block the rerun plugin, so the shard's flags must enable it.
+    addopts = tomllib.loads((REPOSITORY / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]["addopts"]
+    (project / "pytest.ini").write_text(f"[pytest]\naddopts = {addopts}\n", encoding="utf-8")
     (project / "conftest.py").write_text(CONFTEST, encoding="utf-8")
     (project / "test_module.py").write_text(module, encoding="utf-8")
     env = {**os.environ, "FLAKE_FLAG": str(tmp_path / "flag")}

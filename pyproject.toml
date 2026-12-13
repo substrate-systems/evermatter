@@ -326,7 +326,9 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not frame_codecs'"
+# pytest-rerunfailures opens a listening socket and a thread in every pytest process once xdist is
+# installed, which breaks descriptor-limit tests; only the CI shards that rerun enable it.
+addopts = "-ra -m 'not frame_codecs' -p no:rerunfailures"
 timeout = 60
 timeout_method = "thread"
 markers = [

@@ -15,7 +15,7 @@ The merge queue and main's Full runs are serial gates, and flaky tests slow both
 
 ## Impact
 
-- `pyproject.toml` and `uv.lock`: pytest-rerunfailures joins the dev group.
+- `pyproject.toml` and `uv.lock`: pytest-rerunfailures joins the dev group, blocked by default in the pytest config; the rerunning shards enable it.
 - `.github/workflows/ci.yml`: the core and harness test steps pass `--reruns 1` on non-pull-request first attempts, and a new step reruns each reran test in a new process.
 - `tests/ci_reruns.py` (new) records reran tests; `scripts/ci_rerun_check.py` (new) runs them in a new process and writes the job summary.
 - `infra/cellctl/uv.lock` records the root package's new dev dependency.
