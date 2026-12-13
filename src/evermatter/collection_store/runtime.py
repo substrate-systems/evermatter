@@ -3032,6 +3032,7 @@ class StoreServer:
         borrow = borrow and not records_query
         snapshot_release = not borrow and not records_query and title_preflight is None
         restricted = False
+        unproven = None
         with ExitStack() as scope:
             scope.enter_context(state_paths.resolution_scope())
             if not borrow and not title_preflight:
@@ -3040,38 +3041,48 @@ class StoreServer:
                 from ..governance.principal import effective_principal
 
                 access_state = access.bounded_policy_state(self.root)
+                # A check that ran out of time raises from its own checkpoint. True names a proved empty
+                # policy, False known governance and None a policy that the check could not prove, such as
+                # past its entry cap or at an unfamiliar entry.
                 empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
-                # A check that ran out of time raises from its own checkpoint. One that could
-                # not prove the policy, such as past its entry cap or at an unfamiliar entry,
-                # fails the same way on every try, so the read queues, where the store thread
-                # loads the whole policy (design D5).
-                if empty_policy is None:
-                    return ordinary(scope, "release_policy_unproven",
-                                    rules_changed="the release policy changed while this read ran")
-                if access_state is None:
-                    return ordinary(scope, "access_policy_unproven",
-                                    rules_changed="the Access rules changed while this read ran")
                 who = effective_principal()
                 wire = current_records_release() if records_query else None
                 # A release that can differ by row, by path or by connector reads by the ordinary release path,
                 # on the read's own snapshot (design D5): the Records snapshot proof covers only the owner's
-                # uniform release. A delegated session and a lifecycle marker read there too. The read first takes
-                # the owner's admission and collection check below.
-                restricted = records_query and (empty_policy is False or access_state[1]["excluded"]
+                # uniform release. A delegated session, a lifecycle marker and a policy or Access rules that the
+                # bounded check cannot prove read there too. The read first takes the owner's admission and
+                # collection check below.
+                restricted = records_query and (empty_policy is not True or access_state is None
+                                                or access_state[1]["excluded"]
                                                 or not self.permits_records_snapshot()
                                                 or wire is not None and not wire.before[1]
                                                 or not lifecycle.receipt_markers_absent(self.root,
                                                                                         request_budget.checkpoint))
-                scope.enter_context(access.bind_bounded_policy(self.root, access_state))
+                if access_state is not None:
+                    scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if snapshot_release:
+                    from . import unproven_release
+
                     connector_stamp = connector_boundary.release_stamp(self.root)
-                    # A release policy is part of what the release decided: its stamp is compared again
-                    # under the receipt's transaction (design D4).
-                    policy_stamp = policy.disclosure_authority_stamp(self.root, who) if empty_policy is False \
-                        else None
-                    if empty_policy is False and policy_stamp is None:
+                    try:
+                        # A release policy is part of what the release decided: its stamp is compared again
+                        # under the receipt's transaction (design D4).
+                        policy_stamp = (policy.disclosure_authority_stamp(self.root, who, session_unproven=True)
+                                        if empty_policy is False else None)
+                        policy_unproven = empty_policy is None or empty_policy is False and policy_stamp is None
+                        # A policy or Access rules that the bounded check cannot prove decide under the whole
+                        # policy and Access file, and the release proves them in two phases (design D4).
+                        unproven = (scope.enter_context(unproven_release.decide(
+                            self.root, who, policy_unproven=policy_unproven, access_state=access_state))
+                            if policy_unproven or access_state is None else None)
+                    except policy.SessionReleaseUnproven:
+                        # A session part that no fixed value names fails alike on every try, so the read queues,
+                        # where the store thread decides (task 4.7).
                         return ordinary(scope, "release_policy_unproven",
                                         rules_changed="the release policy changed while this read ran")
+                    if unproven is not None and unproven.access_state is not None:
+                        access_state = unproven.access_state
+                        scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                     session_decisions = scope.enter_context(policy.recording_session_decisions())
             checkout = scope.enter_context(ExitStack())
             handle = None
@@ -3282,9 +3293,21 @@ class StoreServer:
                     raise connection.settling_busy()
                 drain_awaited = True
 
+            def prove_unproven_walk():
+                """The first phase of a release that the bounded check could not prove (design D4): the walk of the
+                policy files and the read of the Access file, before the receipt and outside the release pin."""
+                if unproven is None:
+                    return
+                with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
+                      policy.outside_request_policy_snapshot()):
+                    current = unproven.walk_current()
+                if not current:
+                    raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
+
             def release_drain():
                 """Wait out a settlement's drain before the release's receipt append, which holds
                 the vault's receipt lock: the pin taken inside the append then waits no more."""
+                prove_unproven_walk()
                 with lock_waits.holding(manager._lock):
                     await_settlement_drain()
 
@@ -3311,8 +3334,11 @@ class StoreServer:
             snapshot_released = False
 
             def release_policy_current():
-                """Whether the release policy is the one this read decided under: the empty policy, or the
-                same stamp read through the receipt's own transaction when the receipt holds one."""
+                """Whether the release policy is the one this read decided under: the empty policy, the same
+                stamp read through the receipt's own transaction when the receipt holds one, or the fixed
+                inputs of a policy that the bounded check could not prove."""
+                if unproven is not None and unproven.policy is not None:
+                    return unproven.policy_current(session_decisions)
                 if policy_stamp is None:
                     with policy.bounded_empty_release_policy(self.root) as empty:
                         return bool(empty)
@@ -3323,12 +3349,17 @@ class StoreServer:
                 )
                 return stamp == policy_stamp and policy.session_decisions_current(stamp, session_decisions)
 
+            def access_current():
+                if unproven is not None and unproven.access_state is not None:
+                    return unproven.access_current()
+                current = access.publication_policy_snapshot(self.root)
+                return current is not None and current.fingerprint == access_state[0]
+
             def recheck_snapshot_release():
                 with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
                       policy.outside_request_policy_snapshot()):
-                    current_access = access.publication_policy_snapshot(self.root) if release_policy_current() \
-                        else None
-                    if (current_access is None or current_access.fingerprint != access_state[0]
+                    if (not release_policy_current() or not access_current()
+                            or unproven is not None and not unproven.areas_current()
                             or connector_boundary.release_stamp(self.root) != connector_stamp
                             or not lifecycle.pinned_tombstones_current(self.root, tombstones)):
                         raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
@@ -3341,6 +3372,7 @@ class StoreServer:
             @contextmanager
             def admit_snapshot_release(read_scope):
                 nonlocal snapshot_released
+                prove_unproven_walk()  # once, before the pin, where the receipt found no drain to run it
                 with pin_release():
                     request_budget.checkpoint()
                     # The login lookup may wait while the local policy, lease or store advances,

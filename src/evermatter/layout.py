@@ -695,6 +695,23 @@ def _read_areas(root: Path, previous: Areas | None) -> Areas:
     return Areas(frozenset(names))
 
 
+def area_registry_stamps(root: Path) -> tuple:
+    """The stats, following links, of the two registries that name the areas: the note-type overlay and the
+    home registry. A release compares them at fixed cost to prove that the areas it read under still hold.
+    A registry that is absent, or whose path or stat cannot be read, has a value of its own."""
+
+    def stamp(path_of):
+        try:
+            status = Path(path_of(root)).stat()
+        except FileNotFoundError:
+            return "absent"
+        except (OSError, vocabulary_registry.RegistryError) as error:
+            return f"unreadable:{type(error).__name__}"
+        return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns, status.st_size
+
+    return stamp(note_types.overlay_path), stamp(homes.registry_path)
+
+
 @lru_cache(maxsize=256)
 def _read_selectors(values: tuple[str, ...], areas: Areas) -> tuple[str, ...]:
     return tuple(translate_path(value, Layout.ROOT, areas) for value in values)

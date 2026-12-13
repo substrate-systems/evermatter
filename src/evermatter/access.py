@@ -170,6 +170,30 @@ def bind_bounded_policy(vault_root: Path, state: _PolicyState) -> Iterator[None]
         _BOUND_ACCESS_POLICY.reset(token)
 
 
+def unbounded_policy_state(vault_root: Path) -> _PolicyState:
+    """The Access state that `access_tier` reads, from the file whatever its size and outside any bound state.
+
+    A snapshot read whose Access rules the bounded check cannot prove decides under it, as the store
+    thread would (design D4): invalid YAML gives no rules, and a failed read the degraded state.
+    """
+    token = _BOUND_ACCESS_POLICY.set(None)
+    try:
+        return _policy_state(vault_root)
+    finally:
+        _BOUND_ACCESS_POLICY.reset(token)
+
+
+def policy_file_stamp(vault_root: Path) -> _PolicySignature | str:
+    """The stat of `_access.yaml`, following links, for a recheck at fixed cost. Absence and a failed stat
+    are values of their own."""
+    try:
+        return _policy_signature(access_config_path(vault_root))
+    except FileNotFoundError:
+        return MISSING_POLICY_FINGERPRINT
+    except OSError as error:
+        return f"unreadable:{error.errno}"
+
+
 def _publication_policy_evidence(vault_root: Path) -> tuple[PublicationPolicySnapshot, bytes | None] | None:
     root = Path(vault_root)
     path = access_config_path(root)
