@@ -125,17 +125,21 @@ def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> 
 
     Such a call keeps its meaning and needs no resolver: a path that exists is never a title. A file
     the caller may not see counts as no file, so that a title shaped like its path is judged as it
-    would be in a vault without the file. The answer is the spelling that matched, not `raw`: a caller
-    that resolves the path against the vault root, as original recovery does, cannot supply the
-    managed-root prefix that `raw` may leave out.
+    would be in a vault without the file. The answer is `raw` under the root at which a spelling
+    matched: a caller that resolves the path against the vault root, as original recovery does,
+    cannot supply the managed-root prefix that `raw` may leave out.
     """
     from .vault_store import read
 
+    spellings = path_spellings(raw)
+    bases = ("", managed_join(""))
     with egress.decide_without_receipt(root):
-        for candidate in path_spellings(raw):
+        for index, candidate in enumerate(spellings):
             try:
                 if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
-                    return candidate
+                    # Never the matched `.md` spelling itself: a pooled or evicted original has no file at its
+                    # own path, so its companion page matches, and answering that would read the page instead.
+                    return f"{bases[index * len(bases) // len(spellings)]}{raw}"
             except (OSError, ValueError):
                 return None
     return None
