@@ -34,12 +34,15 @@ import os
 import re
 import sqlite3
 import stat
+import sys
 import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
+
+import yaml
 
 from . import (
     capture_dates,
@@ -2255,7 +2258,9 @@ def keep_speech_tracks_pin(content: str, page: str) -> str:
     pinned = speech_tracks_pin(page)
     if pinned is None:
         return content
-    return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, json.dumps(pinned, ensure_ascii=False, default=str))
+    # YAML, not JSON: a hand-edited value can hold what only YAML writes, such as a date as a key.
+    written = yaml.safe_dump(pinned, default_flow_style=True, allow_unicode=True, sort_keys=False, width=sys.maxsize)
+    return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, written.removesuffix("...\n").strip())
 
 
 def set_diarize_pin(content: str, diarize: bool | None) -> str:
