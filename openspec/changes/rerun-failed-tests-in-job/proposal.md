@@ -19,5 +19,5 @@ The merge queue and main's Full runs are serial gates, and flaky tests slow both
 - `.github/workflows/ci.yml`: the core and harness test steps pass `--reruns 1` on non-pull-request first attempts, and a new step reruns each reran test in a new process.
 - `tests/ci_reruns.py` (new) records reran tests; `scripts/ci_rerun_check.py` (new) runs them in a new process and writes the job summary.
 - `infra/cellctl/uv.lock` records the root package's new dev dependency.
-- `software-release` spec: the Full scenario on cases that run exactly once allows the rerun, and a new requirement states the rerun.
+- `software-release` spec: the Full scenario on cases that run exactly once allows the rerun, and two new requirements state the rerun and the new-process run.
 - A flake on main that passes its rerun no longer opens the `ci-main-failing` issue. The flake appears only in the run's job summary and junit.
