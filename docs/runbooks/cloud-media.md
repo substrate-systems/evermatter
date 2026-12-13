@@ -102,7 +102,7 @@ Cloud runs it as a pinned fp32 ONNX build, with the vision tower and its project
 The build reproduces the PyTorch vectors at cosine 0.9999 or above, so stored vectors stay valid and nothing is re-encoded.
 The image vector sidecar records the vector space it holds and refuses vectors from another space.
 Image tags need the PyTorch text tower, so they stay unavailable in the Cloud image.
-Cloud keeps image search disabled with `EVERMATTER_DISABLE_CLIP` until its separate acceptance passes. cellctl unsets that variable for a cell selected for hosted face search, and an operator can set it per cell through `model_env`.
+Cloud keeps image search disabled with `EVERMATTER_DISABLE_CLIP` until its separate acceptance passes. cellctl unsets that variable only for the cells in `cellctl.facesHostedCellIds`, which also turns on hosted face search there. `model_env` reaches every cell, so setting the switch there turns image search on across the fleet at once.
 
 The [media model manifest](../../src/evermatter/media_models.json) records source revisions, recipe versions and artifact digests.
 The Cloud build fetches those pinned release artifacts before its offline load gates.

@@ -35,7 +35,7 @@ The planned node-local storage reserves twice the largest cell per concurrent ba
 - The local (non-Cloud) product. A local vault keeps originals on its own disk; the filesystem store exists for tests.
 - Confidential (operator-blind) cells, which `make-cloud-cells-operator-resistant` D8 also leaves out of scope. A later change that adds them must meet this constraint, agreed for that mode:
   "For M2 vaults, every decryption of an original, including export packing of evicted originals, runs inside the cell. The media edge never holds a media key for an M2 vault."
-  In the quote, "M2" names that operator-blind mode, not eviction rule M2 of D3. For such vaults, D5's mint and delivery path and D8's pause, pack and upload Jobs do not apply as written: export staging, packing and every hydration run inside the vault's own attested VM, and only that VM unwraps the media key. That change amends the `cloud-media-store` and `hosted-vault-portability` specs; this change leaves them as they are.
+  In the quote, "M2" names that operator-blind mode, not one of the eviction rules M1 to M4. For such vaults, D5's mint and delivery path and D8's pause, pack and upload Jobs do not apply as written: export staging, packing and every hydration run inside the vault's own attested VM, and only that VM unwraps the media key. That change amends the `cloud-media-store` and `hosted-vault-portability` specs; this change leaves them as they are.
 
 ## Decisions
 
