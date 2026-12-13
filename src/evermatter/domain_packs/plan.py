@@ -29,7 +29,7 @@ from ..cli_ops import OpError
 from ..collection_profiles import RECORDS_PROFILE
 from ..collection_store import admission, reference_declarations
 from ..structured_collections import CollectionError, parse_manifest_bytes
-from . import apply, build, canonical, collisions, mapped, symbols, vocab, yaml_text
+from . import apply, build, canonical, collisions, mapped, switch, symbols, vocab, yaml_text
 from . import record as record_mod
 from .errors import WAY_OUT, PackError
 from .format import KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY, Pack, Part
@@ -203,9 +203,6 @@ def recorded_plan(root: Path, pack: Pack, entry: record_mod.PackRecord, resolved
         detail = {key: raw[key] for key in _RECORDED_DETAILS if key in raw}
         if raw["action"] == RESOLVE:
             detail["resolution"] = recorded[raw["id"]][0]
-            if "optional_fields" in detail:
-                fields = mapped.confirmed_fields(pack.part(raw["id"]).frontmatter, detail["optional_fields"])
-                detail["proposed"] = mapped._plain(fields)
         landed = entry.parts.get(raw["id"])
         already_landed = raw["action"] == CREATE and landed is not None and landed.disposition == record_mod.CREATED
         if already_landed and not entry.switch_pending and landed.kind != KIND_VOCABULARY:
@@ -219,6 +216,10 @@ def recorded_plan(root: Path, pack: Pack, entry: record_mod.PackRecord, resolved
         plan.parts.append(PartPlan(raw["id"], raw["kind"], raw["action"], landed.target if already_landed else raw["target"],
                                    raw["page"], detail, already_landed=already_landed))
     assign_symbols(plan)
+    for item in plan.parts:
+        if "optional_fields" in item.detail:  # after assign_symbols: show the definitions resolved, as the write takes them
+            front = build.resolved_front(pack.part(item.id), plan.identities, plan.methods, plan.links)
+            item.detail["proposed"] = mapped._plain(mapped.confirmed_fields(front, item.detail["optional_fields"]))
     if plan.needs:
         plan.plan_id = None
     plan.notes.append(f"An {action} of {pack.id} {pack.version} is unfinished. The original plan continues after the parts that landed.")
@@ -737,6 +738,8 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
     else:
         outcome = (f"Installing {pack.title} {pack.version} would create {counts[KIND_COLLECTION]} collection(s) and "
                    f"{counts[KIND_SKILL]} skill(s) and add vocabulary where {counts[KIND_VOCABULARY]} part(s) have new keys.")
+    if plan.observed.get("skill_names_checked") is False:  # absent on a resumed plan, which ran no new check
+        outcome += " " + switch.NAME_CHECK_INCOMPLETE
     if plan.preconditions:
         first = plan.preconditions[0]
         outcome += (" It cannot install on this vault: " + first["reason"] if not first["installable"]

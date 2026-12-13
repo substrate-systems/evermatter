@@ -158,9 +158,12 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
     return {"on": on, "held": held, "written": written, "left_alone": left_alone, "name_check_complete": live.checked}
 
 
+NAME_CHECK_INCOMPLETE = "The catalogue could not check every skill name for duplicates."
+
+
 def exceptions(summary: dict[str, Any]) -> str:
     """Identify skills the pack could not switch or that the owner controls."""
-    warning = "" if summary["name_check_complete"] else " The catalogue could not check every skill name for duplicates."
+    warning = "" if summary["name_check_complete"] else " " + NAME_CHECK_INCOMPLETE
     return warning + "".join(f" {item['path']}: {item['note']}." for item in summary["left_alone"])
 
 

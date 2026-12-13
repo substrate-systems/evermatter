@@ -11,6 +11,7 @@ from test_collection_store_service import service as service  # noqa: F401
 from evermatter import kbdir, record_memory, writer_lease
 from evermatter.domain_packs import plan as pack_plan
 from evermatter.domain_packs.errors import PackError
+from evermatter.domain_packs.switch import NAME_CHECK_INCOMPLETE
 
 SKILL_PAGE = "Knowledge Base/Skills/reading-list/SKILL.md"
 
@@ -93,6 +94,22 @@ def test_skill_only_preview_finds_a_live_name_elsewhere_without_a_collection_cen
     assert result["plan_id"] is None
     assert parts_by_id(result)["reading"]["collision"]["existing"]["path"] == other_path
     assert "map" in result["needs"][0]["fix"] and "skip" in result["needs"][0]["fix"]
+    assert result["diagnostics"]["skill_name_check"] == "checked" and NAME_CHECK_INCOMPLETE not in result["outcome"]
+
+
+def test_preview_tells_the_owner_when_the_catalogue_could_not_check_skill_names(vault, tmp_path):
+    files = {
+        "pack.yaml": (
+            b"pack_format: 1\nid: reading\nversion: 1.0.0\ntitle: Reading\ndescription: Helps with a reading log.\n"
+            b"parts:\n  - {id: reading, kind: skill, file: SKILL.md, path: Skills/reading-list}\n"
+        ),
+        "SKILL.md": b"---\nname: reading\ndescription: Help log reading.\n---\n\nLog a session.\n",
+    }
+
+    result = pack_plan.preview(vault, write_folder(tmp_path, files), surface="local")
+
+    assert result["diagnostics"]["skill_name_check"] == "not checked"
+    assert NAME_CHECK_INCOMPLETE in result["outcome"]
 
 
 def test_a_mapped_or_skipped_skill_resolves_its_collision(service, tmp_path):  # noqa: F811

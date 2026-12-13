@@ -132,7 +132,7 @@ def assessment(pack: Mapping[str, Any], current: Mapping[str, Any], accepted: li
 
 
 def confirmed_fields(pack: Mapping[str, Any], names: list[str]) -> dict[str, Any]:
-    """Use the original typed declarations for exactly the names bound to the confirmed plan."""
+    """The typed declarations in ``front``, the resolved pack manifest, for exactly the names bound to the confirmed plan."""
     fields = _fields(pack)
     return {name: fields[name] for name in names}
 

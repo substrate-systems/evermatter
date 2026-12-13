@@ -79,6 +79,10 @@ def status_of(vault_root: Path) -> str | None:
     return vault.parse_frontmatter((vault_root / SKILL_PAGE).read_text(), strict=False)[0].get("status") or None
 
 
+def manifest_of(vault_root: Path, page: str) -> dict:
+    return vault.parse_frontmatter((vault_root / page).read_text(), strict=False)[0]
+
+
 def record_of(vault_root: Path):
     return pack_record.read(vault_root, "note-pack").entry
 
@@ -720,6 +724,23 @@ def test_a_mapping_proposes_the_new_version_and_never_extends_consent_to_a_chang
     second = pack_plan.preview(vault, source, surface="local")
     result = pack_upgrade.upgrade(vault, source, plan_id=second["plan_id"], surface="local")
     assert result["held"] == ["notes"] and status_of(vault) == switch.off_status()
+
+
+def test_take_pack_on_a_mapped_collection_writes_the_field_definitions_preview_showed(vault, tmp_path):
+    files = {**NOTES_PACK, "collections/notes.md": NOTES_PACK["collections/notes.md"].replace(
+        b"mood: {type: string}", b"mood: {type: string, description: 'Mood, see [[@keeper]]'}")}
+    my_notes(vault)
+    install(vault, tmp_path, {"notes": {"map": MY_NOTES}}, files)
+    source = write_folder(tmp_path, files, "again")
+    choice = {"notes": {"take_pack": True}}
+
+    shown = pack_plan.preview(vault, source, choice, surface="local")
+    pack_install.install(vault, source, choice, shown["plan_id"], surface="local")
+
+    proposed = next(part for part in shown["parts"] if part["part"] == "notes")["held"]["proposed"]["mood"]
+    assert "@keeper" not in proposed["description"]
+    written = manifest_of(vault, MY_NOTES)["item_schema"]["fields"]["mood"]
+    assert written == proposed
 
 
 def test_preview_rejects_duplicate_names_among_new_skills(vault, tmp_path):

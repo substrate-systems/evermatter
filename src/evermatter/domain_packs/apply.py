@@ -183,7 +183,9 @@ def revise_collection(root: Path, collection_id: str, part: Part, bindings: Bind
                 or (expected_hash is not None and vault.content_hash(text) != expected_hash)):
             return Refused("PACK_PART_CHANGED", "the collection changed after the pack checked it")
         if optional_fields is not None:
-            revised = automatic_collection.with_added_fields(text, mapped.confirmed_fields(part.frontmatter, optional_fields))
+            # The resolved front, as preview showed it: a raw pack definition would carry its symbols into the owner's manifest.
+            front = build.resolved_front(part, bindings.identities, bindings.methods, bindings.links)
+            revised = automatic_collection.with_added_fields(text, mapped.confirmed_fields(front, optional_fields))
         else:
             revised = build.revision_text(part, text, identities=bindings.identities, methods=bindings.methods, links=bindings.links)
         checked = record_memory.record_memory(root, action="validate", collection=manifest.path, manifest_text=revised)
