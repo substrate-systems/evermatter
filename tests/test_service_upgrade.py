@@ -1112,6 +1112,41 @@ def test_mirror_install_uses_the_hashed_export_instead_of_direct_downloads(tmp_p
     )
 
 
+def test_a_mirror_set_only_in_uv_toml_installs_the_hashed_export(tmp_path, monkeypatch, capsys):
+    """An operator may configure the mirror in uv.toml alone, with no index variable set. Fails when staging
+    then picks the lock that downloads from public URLs, which a mirror-only network cannot reach."""
+    from evermatter import service_upgrade
+
+    mirror = tmp_path / "mirror"
+    dependency = _wheel(mirror / "fixture_dep-1-py3-none-any.whl", name="fixture-dep", version="1")
+    digest = hashlib.sha256(dependency.read_bytes()).hexdigest()
+    lock = f"fixture-dep==1 --hash=sha256:{digest}\n".encode()
+    wheel = _wheel(
+        tmp_path / "exomem-9.9.9-py3-none-any.whl",
+        files={
+            "evermatter/_release_lock/pylock.lean.toml": b"unusable direct lock",
+            "evermatter/_release_lock/pylock.lean.txt": lock,
+        },
+    )
+    config = tmp_path / "config"
+    (config / "uv").mkdir(parents=True)
+    (config / "uv" / "uv.toml").write_text(f"no-index = true\nfind-links = [{str(mirror)!r}]\n", encoding="utf-8")
+    for name in ("UV_DEFAULT_INDEX", "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_NO_INDEX", "UV_FIND_LINKS",
+                 "UV_CONFIG_FILE", "UV_NO_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.chdir(tmp_path)
+
+    target = service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "", wheel, "a" * 40)
+
+    assert hashlib.sha256(lock).hexdigest() in capsys.readouterr().err
+    subprocess.run(
+        [target["python"], "-I", "-c", "from importlib.metadata import version; assert version('fixture-dep') == '1'"],
+        check=True,
+    )
+
+
 def test_wheel_install_refuses_a_different_recorded_wheel_path(tmp_path: Path) -> None:
     from evermatter import service_upgrade
 

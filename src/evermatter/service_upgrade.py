@@ -487,9 +487,9 @@ def _run_uv(command: list[str]) -> None:
             raise RuntimeError(f"release staging failed (uv exit {result.returncode}){detail}")
 
 
-def _release_lock(python: Path, profile: str) -> Path | None:
+def _release_lock(python: Path, profile: str, uv: str) -> Path | None:
     result = subprocess.run(
-        [str(python), "-I", str(Path(__file__).with_name("install_info.py")), profile],
+        [str(python), "-I", str(Path(__file__).with_name("install_info.py")), profile, uv],
         check=True, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=60,
     )
     path = result.stdout.rstrip("\n")
@@ -533,7 +533,7 @@ def _stage_into(
     # set CI tested. Resolving the extras here instead would take whatever the index serves today.
     _run_uv([uv, "pip", "install", "--refresh-package", distribution, *python, "--no-deps", requirement,
              "--compile-bytecode"])
-    lock = _release_lock(target_python, profile)
+    lock = _release_lock(target_python, profile, uv)
     if lock is not None:
         hashes = ["--require-hashes"] if lock.suffix == ".txt" else []
         _run_uv([uv, "pip", "install", *python, *hashes, "--requirements", str(lock), "--compile-bytecode"])

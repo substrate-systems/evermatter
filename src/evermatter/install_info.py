@@ -313,14 +313,12 @@ def package_identity(package_mode: str, *, role: str) -> dict:
     }
 
 
-def release_lock(profile: str) -> Path | None:
+def release_lock(profile: str, uv: str = "uv") -> Path | None:
     """Locate the installed profile through RECORD, even before dependencies are present."""
     files = installed_distribution().files or ()
     # A pylock names download URLs directly. The hashed export of the same pins lets
     # uv fetch through the operator's index, including on mirror-only networks.
-    mirror = os.environ.get("UV_DEFAULT_INDEX") or os.environ.get("UV_INDEX_URL")
-    use_mirror = mirror and urlsplit(mirror).hostname != "pypi.org"
-    candidates = ("txt", "toml") if use_mirror else ("toml",)
+    candidates = ("txt", "toml") if _uses_a_mirror(uv) else ("toml",)
     for extension in candidates:
         for entry in files:
             if entry.name == f"pylock.{profile}.{extension}":
@@ -331,6 +329,37 @@ def release_lock(profile: str) -> Path | None:
     return None
 
 
+def _uses_a_mirror(uv: str) -> bool:
+    """Whether uv, configured as the install will run it, reads packages from anywhere but PyPI.
+
+    uv reports its effective indexes and find-links from every source it reads (uv.toml,
+    UV_INDEX, UV_DEFAULT_INDEX and the rest), so this check never re-implements uv's
+    configuration. The command reads no network and prints URLs with any credentials, so
+    they stay in this process.
+    """
+    import subprocess
+
+    command = [uv, "pip", "compile", "-", "--no-deps", "--emit-index-url", "--emit-find-links", "--no-header",
+               "--quiet", "--offline"]
+    result = subprocess.run(
+        command, input="", capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("uv could not report its package sources; run `uv pip compile --emit-index-url` to see why")
+    # uv writes each source as one requirements-file option line.
+    indexes = []
+    for line in result.stdout.splitlines():
+        option, _, value = line.partition(" ")
+        if option == "--find-links":
+            return True
+        if option in {"--index-url", "--extra-index-url"}:
+            indexes.append(urlsplit(value.strip()).hostname)
+    if not indexes:
+        raise RuntimeError("uv reported no package index; run `uv pip compile --emit-index-url` to see why")
+    return any(host != "pypi.org" for host in indexes)
+
+
 if __name__ == "__main__":
     # Run the operator's probe in the target interpreter, which can predate lock support.
-    print(release_lock(sys.argv[1]) or "")
+    # The caller names the uv it installs with, when that is not the one on PATH.
+    print(release_lock(sys.argv[1], *sys.argv[2:3]) or "")

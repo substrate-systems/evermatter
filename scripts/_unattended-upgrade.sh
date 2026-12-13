@@ -136,11 +136,42 @@ unattended_refuse_after_stop() {
     die "an earlier launcher refresh left $SERVICE_ID stopped (receipt: $receipt); this run changed nothing and kept its report. Correct the cause, then finish that refresh with: $(unattended_resume_command)"
 }
 
+# uv's index settings, as one private file of `export` lines that bash reads back exactly. Prints its path, or
+# nothing when none is set.
+unattended_write_index_settings() {
+    local name file="" directory="${XDG_RUNTIME_DIR:-}"
+    [[ -n "$directory" && -d "$directory" ]] || directory="$RUNTIME_DIR"
+    for name in UV_DEFAULT_INDEX UV_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL; do
+        [[ -n "${!name+x}" ]] || continue
+        if [[ -z "$file" ]]; then
+            file="$(umask 077 && mktemp "$directory/evermatter-unattended-index.XXXXXX")" || return 1
+        fi
+        printf 'export %s=%q\n' "$name" "${!name}" >>"$file" || { rm -f -- "$file"; return 1; }
+    done
+    printf '%s' "$file"
+}
+
+# In the transient unit: take the forwarded index settings and delete their file. Reads only a regular file
+# that this user owns and nobody else can read, since bash runs what it reads.
+unattended_load_index_settings() {
+    local file="${EVERMATTER_UNATTENDED_INDEX_FILE:-}"
+    unset EVERMATTER_UNATTENDED_INDEX_FILE
+    [[ -n "$file" ]] || return 0
+    if [[ -f "$file" && ! -L "$file" && -O "$file" && "$(stat -c %a -- "$file")" == 600 ]]; then
+        # shellcheck source=/dev/null
+        source "$file"
+        rm -f -- "$file"
+    else
+        rm -f -- "$file"
+        die "the package index settings at $file are not a private file of this user; run the upgrade again"
+    fi
+}
+
 # Re-execute this script as a transient user unit, with the arguments given here, and wait for it. No
 # --collect, so a failed run stays a failed unit until the next run resets it. No --pipe, so a caller that
 # ends leaves the run going.
 unattended_in_transient_unit() {
-    local unit name state empty=0 setenv=() outcome backup_config caller_directory
+    local unit name state empty=0 setenv=() outcome backup_config caller_directory index_file
     unit="$(unattended_unit_name)"
     command -v systemd-run >/dev/null 2>&1 || die "systemd-run not found; the unattended install needs a systemd user manager"
     # A run that started before a move to the new names (or its undo) still runs under the other side's names.
@@ -158,11 +189,16 @@ unattended_in_transient_unit() {
     setenv=(--setenv="EVERMATTER_UNATTENDED_RUN=$SERVICE_ID" --setenv="EVERMATTER_VAULT_BACKUP_CONFIG=$backup_config")
     # The user manager's environment is not this shell's. Forward what the run reads from it.
     for name in PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
-        XDG_BIN_HOME UV_CACHE_DIR UV_DEFAULT_INDEX UV_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL UV_TOOL_DIR UV_TOOL_BIN_DIR \
+        XDG_BIN_HOME UV_CACHE_DIR UV_TOOL_DIR UV_TOOL_BIN_DIR \
         EVERMATTER_MANAGED_INSTALL_MANIFEST EVERMATTER_TRANSITION_RECEIPT_ROOT $(compgen -e | grep -E '^(EVERMATTER|EXOMEM)_UNATTENDED_' || true); do
-        [[ "$name" != EVERMATTER_UNATTENDED_BACKUP_CWD && "$name" != EXOMEM_UNATTENDED_BACKUP_CWD && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
+        [[ "$name" != EVERMATTER_UNATTENDED_BACKUP_CWD && "$name" != EXOMEM_UNATTENDED_BACKUP_CWD \
+            && "$name" != EVERMATTER_UNATTENDED_INDEX_FILE && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
     done
     setenv+=(--setenv="EVERMATTER_UNATTENDED_BACKUP_CWD=$caller_directory")
+    # An index URL can carry a mirror's credentials, and --setenv shows it in the process list and the unit's
+    # properties. The run reads these from a private file instead, and deletes it.
+    index_file="$(unattended_write_index_settings)" || die "could not write the package index settings for the run"
+    [[ -z "$index_file" ]] || setenv+=(--setenv="EVERMATTER_UNATTENDED_INDEX_FILE=$index_file")
     # The run takes the unit-name lock itself, so a closed terminal cannot free it mid-run; this caller only waits.
     if [[ -n "$MANAGED_UNIT_LOCK_FD" ]]; then
         exec {MANAGED_UNIT_LOCK_FD}>&-
@@ -172,7 +208,7 @@ unattended_in_transient_unit() {
         --description="Unattended Evermatter upgrade of $SERVICE_ID" \
         --working-directory="$REPO_ROOT" "${setenv[@]}" \
         -- bash "$SCRIPT_DIR/upgrade.sh" "$@" \
-        || die "could not start the transient unit $unit"
+        || { [[ -z "$index_file" ]] || rm -f -- "$index_file"; die "could not start the transient unit $unit"; }
     echo "Unattended install running as $unit; follow it with: journalctl --user -u $unit -f"
     while :; do
         state="$(systemctl --user show "$unit" --property ActiveState --value 2>/dev/null || true)"
@@ -183,6 +219,8 @@ unattended_in_transient_unit() {
         esac
         sleep "$UNATTENDED_POLL"
     done
+    # The run deletes the file when it reads it. A run that never got that far leaves it.
+    [[ -z "$index_file" ]] || rm -f -- "$index_file"
     evermatter_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" || true
     outcome="$(json_get "$(cat "$RUNTIME_DIR/$EXOMEM_UNATTENDED_REPORT_NAME" 2>/dev/null || echo '{}')" 'print(s.get("outcome", ""))' 2>/dev/null || true)"
     [[ "$state" != "failed" && "$outcome" == "completed" ]] && exit 0
@@ -424,18 +462,28 @@ unattended_defer_legacy_refresh() {
     echo "Launcher refresh deferred: $cause. Staging through the ordinary handoff instead."
 }
 
-# Refresh always installs the serving version. Use its lock for the preflight and the real install.
+# Install the launcher from the serving version's artifact, with the lock that artifact carries. The serving
+# worker's own lock can differ: it may come from a locally staged wheel with the same version.
+# `--dry-run` changes nothing in the launcher: it reads the lock from the artifact in a scratch venv.
 unattended_install_launcher() {
-    local lock
-    lock="$("$ACTIVE_PYTHON" -I "$REPO_ROOT/src/evermatter/install_info.py" "$PROFILE")" || return 1
-    if [[ -z "$lock" ]]; then
-        uv pip install "$@" --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" --compile-bytecode
+    local lock probe
+    if [[ "${1:-}" != --dry-run ]]; then
+        evermatter_install_managed "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$@"
         return
     fi
-    uv pip install "$@" --python "$VENV_PYTHON" --no-deps "$LAUNCHER_REQUIREMENT" --compile-bytecode || return 1
-    local dry=()
-    [[ "$1" != --dry-run ]] || dry=(--dry-run)
-    evermatter_install_lock "$VENV_PYTHON" "$lock" "${dry[@]}"
+    probe="$UNATT_SCRATCH/lock-probe"
+    rm -rf -- "$probe"
+    uv venv --quiet --python "$VENV_PYTHON" "$probe" \
+        && uv pip install --quiet --python "$probe/bin/python" --no-deps "$LAUNCHER_REQUIREMENT" \
+        && lock="$("$probe/bin/python" -I "$REPO_ROOT/src/evermatter/install_info.py" "$PROFILE")" \
+        && if [[ -n "$lock" ]]; then
+            evermatter_install_lock "$VENV_PYTHON" "$lock" --dry-run
+        else
+            uv pip install --dry-run --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT"
+        fi
+    local status=$?
+    rm -rf -- "$probe"
+    return "$status"
 }
 
 # D3: every precondition of the stop. A failed one stops nothing.
