@@ -480,6 +480,17 @@ def test_moving_a_protected_note_without_its_original_names_the_original(vault: 
     assert original in refused.value.reason
 
 
+def test_a_protected_note_whose_original_is_no_file_is_not_told_to_restore_it(vault: Path) -> None:
+    """Defect: a folder at the original's path drew "restore it", a step that cannot clear the refusal."""
+    original, note = _field_log(vault)
+    (vault / original).unlink()
+    (vault / original).mkdir()
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert refused.value.code == "MOVE_FAILED"
+    assert original in refused.value.reason and "restore" not in refused.value.reason
+
+
 def test_a_restricted_undo_of_a_capture_move_keeps_the_original_path_it_vacates(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

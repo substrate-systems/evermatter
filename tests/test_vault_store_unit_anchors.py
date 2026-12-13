@@ -701,7 +701,9 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
 
     home = "Knowledge Base/Notes/Observations/Compass.md"
     source = (
-        b"---\ntitle: Compass\ntype: insight\nstatus: active\n---\n\n# Compass\n\n"
+        # The id lets the page record a reviewed-none decision, which an edit of a page that links nowhere needs.
+        b"---\ntitle: Compass\ntype: insight\nstatus: active\nexomem_id: 00000000-0000-4000-8000-000000000071\n---\n\n"
+        b"# Compass\n\n"
         b"- [rule] Check the compass.\n"
     )
     with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
@@ -729,9 +731,10 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
             "why": "Update the checklist.", "expected_revision": 0,
         })
         anchor = after["unit_ref"].partition("#")[2]
+        # The page links nowhere; the reason settles that review, so each preview judges only the anchor.
         removal = {
             "action": "replace_text", "note": home, "old_text": f" ^{anchor}", "new_text": "",
-            "why": "Remove the block name.", "preview": True,
+            "why": "Remove the block name.", "unlinked_reason": "A checklist kept on its own.", "preview": True,
         }
         refused = _tool(mcp, "edit_note", removal)
         allowed = _tool(mcp, "edit_note", {**removal, "retire_units": [after["unit_ref"]]})

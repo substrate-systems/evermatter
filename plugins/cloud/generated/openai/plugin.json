@@ -94,7 +94,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Updates the Dot E branding and memory workflow guidance. Connect an existing Evermatter account through OAuth. Includes skills and the remote MCP connection, without lifecycle hooks or local service credentials."
+        "release_notes": "Brings Evermatter's memory skills and tools to ChatGPT. Connect an existing Evermatter account through OAuth. Includes skills and the remote MCP connection, without lifecycle hooks or local service credentials."
       }
     }
   }

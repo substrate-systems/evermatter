@@ -321,19 +321,33 @@ def _markdown_capture(
         except ValueError:
             continue
         except reserved_paths.ReservedPathLeafError as error:
-            raise _unreadable_half(error, "capture note") from error
+            raise _unreadable_half(error, "capture note", root, candidate) from error
         return (candidate, binding.path) if present(binding.path) else None
     return None
 
 
-def _unreadable_half(error: reserved_paths.ReservedPathLeafError, half: str) -> MoveFileError:
+def _catalog_text(data: bytes) -> str | None:
+    """A Markdown original's text as the catalog hashes it, or None for bytes that are no UTF-8 text."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _unreadable_half(
+    error: reserved_paths.ReservedPathLeafError, half: str, vault_root: Path, rel: str
+) -> MoveFileError:
     """The refusal for a capture half that exists but cannot be read through the vault's file guard."""
+    from .governance import egress
+
     if error.code in reserved_paths.CHANGE_CODES:
         return MoveFileError("SOURCE_CHANGED", f"the {half} changed while the move read it; retry the move")
-    # Moving the other half alone would split the capture, so the refusal names the file to repair.
+    # Moving the other half alone would split the capture, so the refusal names the file to repair. A
+    # restricted caller hears no path: the half may be withheld from it.
+    named = half if egress.caller_restricted(vault_root) else f"{half}, {rel},"
     return MoveFileError(
         "MOVE_FAILED",
-        f"the vault refused to read the {half} ({error.code}). Make it one ordinary file, not a link, "
+        f"the vault refused to read the {named} ({error.code}). Make it one ordinary file, not a link, "
         "then retry the move",
     )
 
@@ -1262,6 +1276,8 @@ def _move_file_local(
     # the semantic write machinery below is written for — and the bytes are
     # renamed alongside it inside the same transaction.
     paired_binary: tuple[str, str] | None = None
+    # A Markdown original's bytes, read once: the catalog publishes them at the new path.
+    markdown_original: bytes | None = None
     # A digest-addressed original moves by repointing its companion; no bytes are renamed or fetched.
     addressed_binary = False
     paired_page = None
@@ -1306,6 +1322,12 @@ def _move_file_local(
                 if egress.caller_restricted(vault_root):
                     # A restricted caller hears nothing about a half that may be withheld from it.
                     raise MoveFileError("WRITE_REFUSED", "the other half of the capture is unavailable") from error
+                if error.code != "NOT_FOUND":
+                    raise MoveFileError(
+                        "MOVE_FAILED",
+                        f"the other half of this capture, {sibling}, is not one ordinary file ({error.code}); "
+                        "make it one, then move the capture",
+                    ) from error
                 raise MoveFileError(
                     "MISSING_ORIGINAL" if sibling == binary_rel else "WRITE_REFUSED",
                     f"the other half of this capture, {sibling}, is not a file this vault holds; restore it, then move the capture",
@@ -1337,10 +1359,10 @@ def _move_file_local(
             if not originals.is_note_path(paired_binary[1]):
                 raise MoveFileError("INVALID_PATH", "keep the Markdown extension of the original")
             try:
-                original = reserved_paths.read_generic_bytes(vault_root, binary_rel).data
+                markdown_original = reserved_paths.read_generic_bytes(vault_root, binary_rel).data
             except reserved_paths.ReservedPathLeafError as error:
-                raise _unreadable_half(error, "Markdown original") from error
-            _admit_publication(vault_root, paired_binary[1], original)
+                raise _unreadable_half(error, "Markdown original", vault_root, binary_rel) from error
+            _admit_publication(vault_root, paired_binary[1], markdown_original)
         collection_authority.refuse_view_paths(
             vault_root, (old_rel, new_rel, *paired_binary), MoveFileError
         )
@@ -2052,11 +2074,14 @@ def _move_file_local(
                         content_hash(source),
                     )
                 ]
+                # A Markdown original is a catalog page: the catalog replaces it by its exact bytes.
+                # A binary original has no Markdown predecessor, and the catalog refuses its move.
+                original_text = None if markdown_original is None else _catalog_text(markdown_original)
                 if paired_binary is not None:
                     catalog_removals.append(
                         catalog_publication.CatalogRemoval(
                             paired_binary[0],
-                            None,
+                            None if original_text is None else content_hash(original_text),
                         )
                     )
                 catalog_writes = [
@@ -2065,6 +2090,17 @@ def _move_file_local(
                         path=new_abs,
                         content=moved_source,
                         create_only=True,
+                    ),
+                    *(
+                        ()
+                        if original_text is None or paired_binary is None
+                        else (
+                            PlannedWrite(
+                                path=vault_root / paired_binary[1],
+                                content=original_text,
+                                create_only=True,
+                            ),
+                        )
                     ),
                     *writes,
                     *extra_writes,
@@ -2082,6 +2118,12 @@ def _move_file_local(
                             after_corpus=preflight.after_corpus,
                             writes=tuple(catalog_writes),
                             semantic_states=graph_states,
+                            # The preflight moves only the note; the original leaves its old path too.
+                            removed_paths=(
+                                ()
+                                if original_text is None or paired_binary is None
+                                else (paired_binary[0],)
+                            ),
                         )
 
                     return catalog_publication.prepare_catalog_membership_batch(

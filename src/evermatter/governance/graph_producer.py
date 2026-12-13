@@ -239,12 +239,24 @@ def replacements_for_semantic_transition(
     writes: tuple[vault.PlannedWrite, ...],
     semantic_states: Mapping[str, semantic_contract.SemanticPageState] | None = None,
     language_registry: semantic_language_registry.SemanticLanguageRegistry | None = None,
+    removed_paths: tuple[str, ...] = (),
 ) -> tuple[catalog_publication.GraphMeasurementReplacement, ...]:
-    """Build replacements from exact detached before/after semantic corpora."""
+    """Build replacements from exact detached before/after semantic corpora.
+
+    `removed_paths` leave the after corpus before `writes` overlay it: a page that a transition moves
+    beside its own, such as a capture's Markdown original, must not stay a link target at its old path.
+    The patch keeps the after corpus's prior-path claims, which the transition's commit leaves, and
+    re-derives only the links that the removed pages reach. The overlay of `writes` that follows
+    re-derives with the claims from before the commit (D18 kept debt).
+    """
 
     root = Path(vault_root)
     if before_corpus.vault_root != root or after_corpus.vault_root != root:
         raise GraphProducerError("graph producer corpus belongs to another vault")
+    if removed_paths:
+        after_corpus = after_corpus.with_pages(
+            {path: None for path in removed_paths}, prior_claims=after_corpus.prior_claims
+        )
     if (
         before_corpus.registry.core_version,
         before_corpus.registry.extension_hash,
