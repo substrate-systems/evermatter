@@ -468,20 +468,26 @@ unattended_defer_legacy_refresh() {
 # worker's own lock can differ: it may come from a locally staged wheel with the same version.
 # `--dry-run` changes nothing in the launcher: it reads the lock from the artifact in a scratch venv.
 unattended_install_launcher() {
-    local lock status
+    local status
     if [[ "${1:-}" != --dry-run ]]; then
-        evermatter_install_managed "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$@"
+        # The preflight already read this artifact's lock; the stopped unit does not wait for a second probe.
+        if [[ "${UNATT_LAUNCHER_LOCK_READ:-0}" == 1 ]]; then
+            evermatter_install_release "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" "$UNATT_LAUNCHER_LOCK" "$@"
+        else
+            evermatter_install_managed "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$@"
+        fi
         return
     fi
+    # The probe stays in the run's scratch, which the run removes, so the install can use its lock.
     mkdir -p -- "$UNATT_SCRATCH/probe" || return 1
-    lock="$(evermatter_release_lock_probe "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$UNATT_SCRATCH/probe")" \
-        && if [[ -n "$lock" ]]; then
-            evermatter_install_lock "$VENV_PYTHON" "$lock" --dry-run
+    UNATT_LAUNCHER_LOCK="$(evermatter_release_lock_probe "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$UNATT_SCRATCH/probe")" \
+        && if [[ -n "$UNATT_LAUNCHER_LOCK" ]]; then
+            evermatter_install_lock "$VENV_PYTHON" "$UNATT_LAUNCHER_LOCK" --dry-run
         else
             uv pip install --dry-run --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT"
         fi
     status=$?
-    rm -rf -- "$UNATT_SCRATCH/probe"
+    [[ "$status" != 0 ]] || UNATT_LAUNCHER_LOCK_READ=1
     return "$status"
 }
 
@@ -547,7 +553,8 @@ unattended_preconditions() {
 
     unattended_step precondition:launcher_install_resolves
     command -v uv >/dev/null 2>&1 || unattended_die unchanged "install uv or put it on PATH" "uv was not found on PATH"
-    unattended_install_launcher --dry-run >/dev/null 2>&1 \
+    # uv's own reason goes to the journal; the report keeps no index URL.
+    unattended_install_launcher --dry-run >/dev/null \
         || unattended_die unchanged "check that $LAUNCHER_REQUIREMENT and its dependency lock resolve from the package index: rerun the probe with uv pip install --dry-run" \
             "the serving release, or the dependency lock its artifact carries, does not resolve as a launcher install: $LAUNCHER_REQUIREMENT"
 
@@ -1328,7 +1335,7 @@ unattended_run() {
     UNATT_STEP="start"; UNATT_UNIT_STATE="unchanged"; UNATT_NEXT=""; UNATT_TRIGGERS=""
     [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] || UNATT_UNIT_STATE="stopped"
     UNATT_REFRESHED=0; UNATT_ROLLBACK_VERSION=""; UNATT_ROLLBACK_CACHE=""; UNATT_RESTORED_VERSION=""; UNATT_WARM=""
-    UNATT_SCRATCH=""; UNATT_BACKUP_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0
+    UNATT_SCRATCH=""; UNATT_BACKUP_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0; UNATT_LAUNCHER_LOCK=""; UNATT_LAUNCHER_LOCK_READ=0
     UNATT_STARTED_MAIN=0; UNATT_VERIFIED_WORKER=""
     UNATT_OPERATOR_FD=""; UNATT_STOP_FD=""; UNATT_STOP_ATTEMPT=""; UNATT_STOP_BINDING=""
     UNATT_STOP_PHASE=""; UNATT_STOP_GROUP=""; UNATT_STOP_BOOT=""; UNATT_STOP_EXACT_WORKER=False; UNATT_STOP_WORKER=""

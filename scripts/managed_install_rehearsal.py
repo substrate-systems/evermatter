@@ -543,7 +543,7 @@ def build_copy(
         run(
             [
                 "bash", "-c",
-                'REPO_ROOT="$1"; . "$1/scripts/_service-common.sh" && evermatter_install_managed "$2" "$3" "$4"',
+                '. "$1/scripts/_service-common.sh" && evermatter_install_managed "$2" "$3" "$4"',
                 "rehearsal", str(SCRIPTS.parent), str(plan.python(which)), args.profile, requirement,
             ],
             env=env,

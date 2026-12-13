@@ -716,6 +716,20 @@ def test_a_refresh_installs_the_lock_of_the_artifact_it_installs(tmp_path: Path)
     assert not any(serving_lock in line for line in installs)
 
 
+def test_a_refresh_reads_the_launcher_lock_once_before_the_stop(tmp_path: Path) -> None:
+    """The preflight reads the artifact's lock while the unit still serves. Fails when the install probes the
+    artifact again after the stop, which adds a venv, a download and a resolution to the downtime."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path, release_lock=str(tmp_path / "pylock.standard.toml"))
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    probes = [line for line in world.lines("uv venv") if "lock-probe" in line]
+    assert len(probes) == 1
+    trace = world.trace()
+    assert world.stops() and trace.index(probes[0]) < trace.index(world.stops()[0])
+
+
 def test_the_run_gets_the_package_index_without_it_reaching_the_unit_arguments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

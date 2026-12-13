@@ -497,6 +497,8 @@ def _release_lock(python: Path, profile: str, uv: str) -> Path | None:
         # The probe's last line names what to change; keep it for the operator.
         lines = result.stderr.strip().splitlines()
         raise RuntimeError(f"could not read the release's dependency lock: {lines[-1] if lines else 'no detail'}")
+    if result.stderr:
+        sys.stderr.write(result.stderr)  # the probe's notice of which lock it chose and why
     path = result.stdout.rstrip("\n")
     return Path(path) if path else None
 

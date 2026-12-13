@@ -1147,7 +1147,7 @@ def test_a_mirror_set_only_in_uv_toml_installs_the_hashed_export(tmp_path, monke
     )
 
 
-def test_an_extra_source_that_cannot_serve_every_pin_keeps_the_direct_lock(tmp_path, monkeypatch):
+def test_an_extra_source_that_cannot_serve_every_pin_keeps_the_direct_lock(tmp_path, monkeypatch, capsys):
     """PyPI may stay the default while the operator adds an extra index or find-links that serves only some
     packages. The hashed export carries no index, so it cannot reach the pinned CUDA torch. Fails when any
     non-PyPI source alone selects the export, which breaks installs that worked with the direct lock."""
@@ -1172,6 +1172,9 @@ def test_an_extra_source_that_cannot_serve_every_pin_keeps_the_direct_lock(tmp_p
 
     dependencies = json.loads((Path(target["python"]).parents[2] / "dependencies.json").read_text(encoding="utf-8"))
     assert dependencies["lock_sha256"] == hashlib.sha256(direct).hexdigest()
+    assert "does not resolve through the configured package sources" in capsys.readouterr().err, (
+        "a mirror-only host must learn why the direct lock was chosen"
+    )
 
 
 def test_wheel_install_refuses_a_different_recorded_wheel_path(tmp_path: Path) -> None:
