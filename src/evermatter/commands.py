@@ -118,6 +118,7 @@ from . import link_summary as link_summary_module
 from . import list_directory as list_directory_module
 from . import list_inbound_links as list_inbound_links_module
 from . import list_trash as list_trash_module
+from . import media_readings as media_readings_module
 from . import memory_context as memory_context_module
 from . import memory_refs as memory_refs_module
 from . import memory_schema as memory_schema_module
@@ -9118,6 +9119,35 @@ def _source_of_part(vault_root: Path, path: str) -> str:
     return source.relative_to(vault_root).as_posix()
 
 
+#: The fields of a read that name the whole stored page; a read that serves part of it drops them, so it can
+#: never guard a write of the whole body.
+_WHOLE_PAGE_ONLY = ("content_hash", "evidence_version")
+_READINGS_LEFT_OUT = (
+    "This read leaves out the page's readings block. Read with include_raw for the whole page, or view the image "
+    "for the readings of each part."
+)
+
+
+def _without_readings(result: dict) -> dict:
+    """A default read of a media Source page, without its readings block.
+
+    The reader sees the extracted text; `include_raw` returns the block, and a view of the image lists the readings
+    of each part it shows. Without the block the body is part of the page, so the read drops what names the whole
+    page, as a window does: a whole-body edit from it would otherwise delete the readings.
+    """
+    body, frontmatter = result.get("body"), result.get("frontmatter")
+    if not (isinstance(body, str) and isinstance(frontmatter, dict) and media_readings_module.on_page_of_original(frontmatter)):
+        return result
+    kept = media_readings_module.without_block(body)
+    if kept == body:
+        return result
+    return {
+        **{key: value for key, value in result.items() if key not in _WHOLE_PAGE_ONLY},
+        "body": kept,
+        "readings_note": _READINGS_LEFT_OUT,
+    }
+
+
 def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -> dict:
     """Return one window of a long Source's extracted text instead of its whole body.
 
@@ -9186,9 +9216,8 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
         raise ValueError(
             "PART_MISSING: part of the extracted text is missing; reconcile the vault to rebuild it"
         ) from error
-    whole_page_only = ("content_hash", "evidence_version")
     return {
-        **{key: value for key, value in result.items() if key not in whole_page_only},
+        **{key: value for key, value in result.items() if key not in _WHOLE_PAGE_ONLY},
         "body": window.text,
         "body_truncated": True,
         "window": {
@@ -9466,7 +9495,7 @@ def read_memory_stored(
 
             result["embeds"] = unit_embeds.expand(vault_root, result["path"], result["body"])
     if not (frontmatter_only or include_raw):
-        result = _window_extracted_text(vault_root, result, offset)
+        result = _without_readings(_window_extracted_text(vault_root, result, offset))
     elif offset is not None:
         raise ValueError("INVALID_OFFSET: offset applies to the extracted text, which this read does not return")
     if include_history and "content_hash" in result:
@@ -11573,7 +11602,7 @@ def op_process_media(
     Process or reprocess with `tracks` declares which audio streams or channels of one recording are
     separate microphones; the recording keeps the declaration, and each line of its transcript names its track.
     Attach-readings saves text that a client or a person read in regions of one image, with the original's
-    SHA-256 and size; search reads it in place of the OCR words in its region. A reading revises an earlier
+    SHA-256 and size; search finds it beside the text, and no longer the OCR words it covers. A reading revises an earlier
     one by id, and retract withdraws readings from search while the page keeps them.
 
     Args:
@@ -12316,7 +12345,7 @@ def _show_images(
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     shown = result.images
-    pages: dict[str, str | None] = {}
+    pages: dict[str, media_readings_module.PageReadings | None] = {}
     images = [_shown_image_entry(vault_root, item, pages) for item in shown]
     cause = "ran out of request time" if result.not_shown_reason == "time" else "did not fit in this call"
     # A tile call names one image; the time can run out before its first tile, so name it from the request.
@@ -12366,7 +12395,7 @@ def _show_images(
     )
 
 
-def _shown_image_entry(vault_root: Path, item, pages: dict[str, str | None]) -> dict:
+def _shown_image_entry(vault_root: Path, item, pages: dict[str, media_readings_module.PageReadings | None]) -> dict:
     """What one shown image is of: its original, the box and scale, its codecs, whether it is exact, and its readings.
 
     `pages` holds each Source page this call has read, so the tiles of one image read their page once.
@@ -12406,20 +12435,24 @@ def _shown_image_entry(vault_root: Path, item, pages: dict[str, str | None]) -> 
     return entry
 
 
-def _shown_readings(vault_root: Path, item, pages: dict[str, str | None]) -> dict:
-    """The readings of the original that overlap the shown part; an unreadable page says so, never 'no readings'."""
-    from . import media_processing, media_readings, originals
+def _shown_readings(vault_root: Path, item, pages: dict[str, media_readings_module.PageReadings | None]) -> dict:
+    """The readings of the original that overlap the shown part; an unreadable page says so, never 'no readings'.
+
+    `pages` keeps each page's readings, read once for every tile of its image that the call shows."""
+    from . import media_processing, originals
 
     if item.path not in pages:
         try:
             state = originals.original_state(vault_root, item.path)
-            pages[item.path] = media_processing._read_sidecar_text(Path(vault_root).resolve(), state.sidecar_path)  # noqa: SLF001 - the one reader that confines a sidecar to the vault
+            content = media_processing._read_sidecar_text(Path(vault_root).resolve(), state.sidecar_path)  # noqa: SLF001 - the one reader that confines a sidecar to the vault
         except (OSError, ValueError, media_processing.MediaProcessingError):
             pages[item.path] = None
-    content = pages[item.path]
-    if content is None:
+        else:
+            pages[item.path] = media_readings_module.PageReadings(content)
+    readings = pages[item.path]
+    if readings is None:
         return {"readings": [], "readings_state": "unavailable"}
-    return media_readings.shown(content, item.original_sha256, item.part.box, item.original_pixels)
+    return readings.shown(item.original_sha256, item.part.box, item.original_pixels)
 
 
 def _tile_outcome(shown, result, cause: str) -> str:

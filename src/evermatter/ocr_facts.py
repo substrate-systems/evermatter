@@ -14,8 +14,9 @@ MAX_EXTRACTION_ENGINE_BYTES = 256
 #: Server readings an image keeps: a dense printed page has a few hundred words. A pass that reads more keeps
 #: none, and its text then counts as text without boxes (`media_readings`).
 MAX_SERVER_WORDS = 2000
-#: The encoded words of one pass, so that a job result keeps its existing slack beside its two texts.
-MAX_SERVER_WORD_BYTES = 192 * 1024
+#: The encoded words of one pass, in the job result and on the page (`media_readings.server_batch`), so that a job
+#: result keeps its existing slack beside its two texts. A page row holds no text, so words within it fit the page.
+MAX_SERVER_WORD_BYTES = 160 * 1024
 #: One OCR word; Tesseract splits text at spaces, so a longer one is no word.
 MAX_WORD_CHARS = 256
 _ENGINE_CHARS = 64

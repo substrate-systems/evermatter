@@ -118,6 +118,14 @@ def _block(page: Path) -> media_readings.Block:
     return block
 
 
+def _server_words(page: Path) -> list[media_readings.Word]:
+    """The server words as a view or search reads them: their text comes from the page's extracted text."""
+    content = page.read_text(encoding="utf-8")
+    block = _block(page)
+    [server] = [batch for batch in block.batches if batch.kind == "server"]
+    return media_readings.server_words_in_text(content, block, server.sha256) or []
+
+
 def test_a_clients_reading_replaces_the_misread_word_in_search_and_a_revision_and_retraction_keep_history(
     vault: Path,
 ) -> None:
@@ -125,7 +133,7 @@ def test_a_clients_reading_replaces_the_misread_word_in_search_and_a_revision_an
     sidecar = page.relative_to(vault).as_posix()
     [server] = _block(page).batches
     assert (server.kind, server.engine, server.version) == ("server", "tesseract", "5.3.4-example")
-    assert [(unit.text, unit.confidence) for unit in server.units][:2] == [("harbour", 0.96), ("lanturn", 0.88)]
+    assert [(word.text, word.confidence) for word in _server_words(page)][:2] == [("harbour", 0.96), ("lanturn", 0.88)]
     assert _found(vault, "lanturn") == [sidecar]
 
     read = _attach(vault, path, data, readings=[
@@ -133,7 +141,7 @@ def test_a_clients_reading_replaces_the_misread_word_in_search_and_a_revision_an
     ])
 
     assert read["outcome"] == "saved" and read["base_text_narrowed"] is True
-    assert read["readings"] == [{"id": "c1", "text": "lantern", "base_words_replaced": 1}]
+    assert read["readings"] == [{"id": "c1", "state": "current", "text": "lantern", "base_words_replaced": 1}]
     assert _found(vault, "lanturn") == [] and _found(vault, "lantern") == [sidecar]
     assert _found(vault, "lanterns") == [], "an alternative is kept, not searched"
     assert _found(vault, "harbour") == [sidecar], "a word outside the region stays searchable"
@@ -141,7 +149,9 @@ def test_a_clients_reading_replaces_the_misread_word_in_search_and_a_revision_an
     revised = _attach(vault, path, data, reader="person", engine="owner", readings=[
         {"region": MISREAD, "text": "beacon", "revises": "c1"},
     ])
-    assert revised["readings"] == [{"id": "c2", "revises": "c1", "text": "beacon", "base_words_replaced": 1}]
+    assert revised["readings"] == [
+        {"id": "c2", "revises": "c1", "state": "current", "text": "beacon", "base_words_replaced": 1},
+    ]
     assert _found(vault, "beacon") == [sidecar] and _found(vault, "lantern") == []
 
     retracted = _attach(vault, path, data, reader="person", engine="owner", retract=["c2"])
@@ -150,11 +160,53 @@ def test_a_clients_reading_replaces_the_misread_word_in_search_and_a_revision_an
 
     shown = commands.op_read_memory(vault, path=sidecar, include_raw=True)
     held = media_readings.read(shown["content"], shown["frontmatter"])
-    assert held is not None and [unit.id for _batch, unit in held.units() if unit.id[0] == "c"] == ["c1", "c2", "c3"]
+    assert held is not None and [unit.id for _batch, unit in held.units()] == ["c1", "c2", "c3"]
     attached = {unit.id: (batch.engine, batch.kind, unit.text, unit.alternatives) for batch, unit in held.units()}
     assert attached["c1"] == ("example-vision-model", "client", "lantern", ("lanterns",))
     assert attached["c2"] == ("owner", "person", "beacon", ())
-    assert shown["frontmatter"][media_readings.COUNT_FIELD] == len(server.units) + 3
+    assert shown["frontmatter"][media_readings.COUNT_FIELD] == len(server.words) + 3
+
+
+def test_attaching_a_withdrawn_or_revised_reading_again_saves_it_and_search_finds_it(vault: Path) -> None:
+    """Catches a repeat check that answers 'unchanged' for a reading that is no longer searched."""
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+    lantern = [{"region": MISREAD, "text": "lantern"}]
+    _attach(vault, path, data, readings=lantern)
+    _attach(vault, path, data, reader="person", engine="owner", retract=["c1"])
+
+    restored = _attach(vault, path, data, readings=lantern)
+
+    assert restored["outcome"] == "saved" and restored["current_readings"] == 1
+    assert restored["readings"] == [{"id": "c3", "state": "current", "text": "lantern", "base_words_replaced": 1}]
+    assert _found(vault, "lantern") == [sidecar]
+    _attach(vault, path, data, reader="person", engine="owner", readings=[
+        {"region": MISREAD, "text": "beacon", "revises": "c3"},
+    ])
+    assert _attach(vault, path, data, readings=lantern)["readings"][0] == {
+        "id": "c5", "state": "current", "text": "lantern", "base_words_replaced": 1,
+    }
+    assert _found(vault, "lantern") == [sidecar] and _found(vault, "beacon") == [sidecar]
+    again = _attach(vault, path, data, readings=lantern)
+    assert again["outcome"] == "unchanged" and again["readings"][0]["id"] == "c5"
+
+
+def test_a_plain_read_of_the_source_page_holds_the_text_and_the_page_stores_no_server_word_twice(vault: Path) -> None:
+    """Catches a read that puts the readings block ahead of the text, and server words stored as text again."""
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+    _attach(vault, path, data, readings=[{"region": MISREAD, "text": "lantern"}])
+    content = page.read_text(encoding="utf-8")
+
+    plain = commands.op_read_memory(vault, path=sidecar)
+    whole = commands.op_read_memory(vault, path=sidecar, include_raw=True)
+
+    assert media_readings.HEADING not in plain["body"] and "harbour lanturn was repaired" in plain["body"]
+    assert "include_raw" in plain["readings_note"] and "content_hash" not in plain
+    assert media_readings.HEADING in whole["content"]
+    # Each server word is a row of numbers: its text is the extracted text's, stored once.
+    start, end = _block(page).span
+    assert not any(word in content[start:end] for word in ("harbour", "lanturn", "repaired"))
 
 
 def test_readings_stay_current_after_a_reprocess_and_the_old_server_words_stay_with_the_old_text(
@@ -172,8 +224,10 @@ def test_readings_stay_current_after_a_reprocess_and_the_old_server_words_stay_w
     assert media_jobs.status(vault)["jobs"] == []
     (link,) = prior_extraction.links_of(now)
     prior = (vault / f"{link}.md").read_text(encoding="utf-8")
-    [old_server] = media_readings.read(prior, parse_frontmatter(prior)[0]).batches
-    assert old_server.kind == "server" and "lanturn" in [unit.text for unit in old_server.units]
+    old = media_readings.read(prior, parse_frontmatter(prior)[0])
+    [old_server] = old.batches
+    assert old_server.kind == "server"
+    assert "lanturn" in [word.text for word in media_readings.server_words_in_text(prior, old, old_server.sha256) or ()]
     kinds = [batch.kind for batch in _block(page).batches]
     assert kinds == ["client", "server"], "the reading stays on the Source; the new pass has its own words"
     assert _found(vault, "lantern") == [sidecar]
@@ -218,8 +272,102 @@ def test_a_reading_on_text_without_word_boxes_is_added_beside_it_and_the_reply_s
     read = _attach(vault, path, data, readings=[{"region": MISREAD, "text": "lantern"}])
 
     assert read["base_text_narrowed"] is False and "no word boxes" in read["note"]
-    assert read["readings"] == [{"id": "c1", "text": "lantern", "base_words_replaced": None}]
+    assert read["readings"] == [{"id": "c1", "state": "current", "text": "lantern", "base_words_replaced": None}]
     assert _found(vault, "lantern") == [sidecar] and _found(vault, "lanturn") == [sidecar]
+
+
+def test_a_refused_attach_records_no_format(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches an attach that records the readings format before it knows the call is valid."""
+    monkeypatch.setattr(extract, "extract_text", lambda *_a, **_k: extract.ExtractResult(
+        text="harbour lanturn was repaired", media_type="image", engine="example-second-reader",
+        ocr=OcrFacts(confidence=90.0, low_confidence_text="", text_available=True),
+    ))
+    path, _page, data = _read_label(vault)
+
+    with pytest.raises(OpError) as unknown:
+        _attach(vault, path, data, retract=["c9"])
+
+    assert unknown.value.code == "READING_UNKNOWN"
+    recorded = state_migration.recorded_descriptor_ids(vault) or ()
+    assert state_migration.MEDIA_READINGS_COMPATIBILITY_ID not in recorded
+
+
+def test_when_the_state_cannot_record_the_format_the_text_lands_without_readings_and_an_attach_asks_for_a_retry(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches an extraction that writes a readings block that an older release could not refuse."""
+    def busy(*_args, **_kwargs):
+        raise TimeoutError("the state lock is held")
+
+    monkeypatch.setattr(state_migration, "record_media_readings_compatibility", busy)
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+    content = page.read_text(encoding="utf-8")
+
+    assert media_readings.HEADING not in content and media_readings.COUNT_FIELD not in parse_frontmatter(content)[0]
+    assert state_migration.MEDIA_READINGS_COMPATIBILITY_ID not in (state_migration.recorded_descriptor_ids(vault) or ())
+    assert _found(vault, "lanturn") == [sidecar]
+    with pytest.raises(OpError) as busy_state:
+        _attach(vault, path, data, readings=[{"region": MISREAD, "text": "lantern"}])
+    assert busy_state.value.code == "READINGS_STATE_BUSY" and "call again" in busy_state.value.message
+
+
+def test_server_words_past_the_bound_or_that_a_job_result_cannot_carry_leave_the_text_without_boxes(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches one odd word box costing an image its text, and server words stored past their bound."""
+    script = tmp_path / "tesseract"
+    # Tesseract reports a box that runs past the image's right edge.
+    script.write_text(script.read_text().replace('("repaired", "91.0", 155, 20, 40, 20)', '("repaired", "91.0", 155, 20, 60, 20)'))
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+
+    assert "harbour lanturn was repaired" in page.read_text(encoding="utf-8")
+    assert _found(vault, "lanturn") == [sidecar]
+    assert media_readings.HEADING not in page.read_text(encoding="utf-8")
+    monkeypatch.setattr(media_readings, "MAX_SERVER_WORD_BYTES", 64)
+    script.write_text(script.read_text().replace('("repaired", "91.0", 155, 20, 60, 20)', '("repaired", "91.0", 155, 20, 40, 20)'))
+    assert commands.op_process_media(vault, path=path, operation="reprocess")["requeued"] == 1
+    _run_to_idle(vault, media_worker.MediaWorker(vault, execution_mode="process"))
+
+    read = _attach(vault, path, data, readings=[{"region": MISREAD, "text": "lantern"}])
+    assert read["base_text_narrowed"] is False and sidecar in _found(vault, "lanturn")
+
+
+def test_a_reading_that_holds_markup_is_searched_as_plain_words(vault: Path) -> None:
+    """Catches a reading's text forming a comment, a link, a fence or a heading in the searched body."""
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+    text = "glintwick <!-- exomem-origin [[Elsewhere]]\n# Heading\n```"
+
+    _attach(vault, path, data, readings=[{"region": MISREAD, "text": text}])
+
+    content = page.read_text(encoding="utf-8")
+    frontmatter, body, _ = parse_frontmatter(content)
+    searched = media_readings.searched_body(body, frontmatter)
+    page_alone = media_readings.without_block(body)
+    assert "glintwick" in searched and "Elsewhere" in searched
+    # The page's own comments and headings stay; the reading adds none.
+    assert all(searched.count(mark) == page_alone.count(mark) for mark in ("<!--", "[[", "```", "\n#"))
+    assert _found(vault, "glintwick") == [sidecar] and _found(vault, "harbour") == [sidecar]
+
+
+def test_a_full_image_says_whether_fewer_readings_fit_or_none_can(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a READINGS_FULL refusal that names no way forward."""
+    monkeypatch.setattr(media_readings, "MAX_ATTACHED_UNITS", 2)
+    path, page, data = _read_label(vault)
+    _attach(vault, path, data, readings=[{"region": MISREAD, "text": "lantern"}])
+
+    with pytest.raises(OpError) as too_many:
+        _attach(vault, path, data, readings=[{"region": MISREAD, "text": "beacon"}, {"region": MISREAD, "text": "flare"}])
+    _attach(vault, path, data, readings=[{"region": MISREAD, "text": "beacon"}])
+    written = page.read_bytes()
+    with pytest.raises(OpError) as at_bound:
+        _attach(vault, path, data, readings=[{"region": MISREAD, "text": "flare"}])
+
+    assert too_many.value.code == "READINGS_FULL" and "Send fewer readings" in too_many.value.message
+    assert at_bound.value.code == "READINGS_FULL" and "no more readings fit" in at_bound.value.message
+    assert page.read_bytes() == written
 
 
 def test_a_repeat_writes_nothing_and_a_stale_or_foreign_target_is_refused_with_what_to_do(vault: Path) -> None:
@@ -244,6 +392,9 @@ def test_a_repeat_writes_nothing_and_a_stale_or_foreign_target_is_refused_with_w
     with pytest.raises(OpError) as outside:
         _attach(vault, path, data, readings=[{"region": [0.9, 0.0, 0.2, 0.5], "text": "glintwick"}])
     assert outside.value.code == "READING_REGION_INVALID"
+    with pytest.raises(OpError) as too_thin:
+        _attach(vault, path, data, readings=[{"region": [0.3, 0.2, 0.000004, 0.5], "text": "glintwick"}])
+    assert too_thin.value.code == "READING_REGION_INVALID" and "0.00001" in too_thin.value.message
     assert _found(vault, "glintwick") == []
 
 
@@ -261,6 +412,30 @@ def test_a_block_that_a_hand_edit_broke_leaves_search_and_refuses_an_attach_unti
     assert _found(vault, "lantern") == [], "a block that does not read is withheld, never half read"
     assert _found(vault, "lanturn") == [sidecar], "the text it no longer narrows is searched whole"
     assert "beacon" not in page.read_text(encoding="utf-8")
+
+
+def test_a_block_without_its_count_or_below_the_text_is_withheld_from_search_and_left_as_it_is(vault: Path) -> None:
+    """Catches search reading a raw block, retracted text and alternatives included, once its count or place is lost."""
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+    _attach(vault, path, data, readings=[{"region": MISREAD, "text": "lantern", "alternatives": ["lanterns"]}])
+    _attach(vault, path, data, reader="person", engine="owner", retract=["c1"])
+    content = page.read_text(encoding="utf-8")
+    block = _block(page)
+    start, end = block.span
+    uncounted = content.replace(f"{media_readings.COUNT_FIELD}: ", "former_count: ")
+    heading = "## Extracted text"
+    moved = content[:start] + content[end:]
+    moved = moved.replace(heading, heading + "\n\n" + content[start:end].rstrip("\n"), 1)
+
+    for edited in (uncounted, moved):
+        page.write_text(edited, encoding="utf-8")
+        assert _found(vault, "lantern") == [] and _found(vault, "lanterns") == []
+        assert _found(vault, "lanturn") == [sidecar], "the text it no longer narrows is searched whole"
+        with pytest.raises(OpError) as damaged:
+            _attach(vault, path, data, readings=[{"region": MISREAD, "text": "beacon"}])
+        assert damaged.value.code == "READINGS_DAMAGED"
+        assert page.read_text(encoding="utf-8") == edited
 
 
 def test_the_first_reading_records_its_format_so_an_older_runtime_refuses_the_vault(

@@ -37,8 +37,10 @@ def test_server_and_client_readings_round_trip_through_the_store(stored, store_t
     worker._process(job)
     worker._drain_parent_results()
     page = stored_sidecar(stored, LABEL).decode("utf-8")
-    [server] = media_readings.read(page, parse_frontmatter(page)[0]).batches
-    assert server.kind == "server" and "lanturn" in [unit.text for unit in server.units]
+    block = media_readings.read(page, parse_frontmatter(page)[0])
+    [server] = block.batches
+    words = media_readings.server_words_in_text(page, block, server.sha256) or []
+    assert server.kind == "server" and "lanturn" in [word.text for word in words]
 
     read = commands.op_process_media(
         stored, path=LABEL, operation="attach-readings", binary_sha256=hashlib.sha256(data).hexdigest(),
@@ -56,7 +58,9 @@ def test_server_and_client_readings_round_trip_through_the_store(stored, store_t
     assert retracted["readings"] == [{"id": "c2", "revises": "c1", "retracted": True}]
     shown = commands.op_read_memory(stored, path=sidecar_of(LABEL), include_raw=True)
     held = media_readings.read(shown["content"], shown["frontmatter"])
-    assert held is not None and [unit.id for _batch, unit in held.units() if unit.id[0] == "c"] == ["c1", "c2"]
+    assert held is not None and [unit.id for _batch, unit in held.units()] == ["c1", "c2"]
     assert shown["content"].encode("utf-8") == stored_sidecar(stored, LABEL)
+    plain = commands.op_read_memory(stored, path=sidecar_of(LABEL))
+    assert "include_raw" in plain["readings_note"] and media_readings.HEADING not in plain["body"]
     assert [hit.path for hit in find(stored, query="lanturn", mode="keyword")] == [sidecar_of(LABEL)]
     assert find(stored, query="lantern", mode="keyword") == [], "a retracted reading leaves search"

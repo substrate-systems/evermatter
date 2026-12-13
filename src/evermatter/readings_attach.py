@@ -4,7 +4,8 @@ The call binds to the original by SHA-256 and size, as an attached speech result
 retractions append one batch to the page's readings block (`media_readings`); nothing earlier is rewritten. A
 revision names the reading it corrects, which must be the latest of its chain; a retraction withdraws a chain's
 text from search and keeps its history. Server readings are the OCR's own words: a caller corrects them by
-attaching a reading for their region, which outranks them there. A repeat of the same call writes nothing.
+attaching a reading for their region, which outranks them there. A repeat of the same call writes nothing while
+what it saved is still current; once a reading it saved was revised or retracted, the same call saves it again.
 """
 
 from __future__ import annotations
@@ -60,8 +61,14 @@ def attach(
     ).hexdigest()
     source = _image(vault, path)
     bind(vault, source, binary_sha256, binary_size)
+    # The call's own checks run before the format is recorded, so a refused call records nothing. The guarded
+    # unit runs them again on the page as it then stands.
+    block = _readable(read_guarded_text(vault, source.sidecar)[0])
+    if _repeated(block, digest, source.sha256) is None:
+        _check_room(block, _batch(block, request, source, digest))
     try:
-        # Recorded before the first block exists, so no managed downgrade runs a release that drops it.
+        # Recorded before the first block exists, so no managed downgrade runs a release that drops it. A repeat
+        # records it too: its page holds a block, as a page restored from an export does before any write.
         media_readings.enrol(vault, lock_timeout=_ENROL_SECONDS)
     except TimeoutError as error:
         raise refuse("READINGS_STATE_BUSY", "the vault's state is busy with another change; call again") from error
@@ -72,20 +79,14 @@ def attach(
         current = _image(vault, path)
         bind(vault, current, binary_sha256, binary_size)
         before, guard = read_guarded_text(vault, current.sidecar)
-        block = media_readings.read(before, parse_frontmatter(before)[0]) or Block((), None)
-        if block.damaged is not None:
-            raise refuse(
-                "READINGS_DAMAGED",
-                f"{block.damaged}. Restore the page's readings block from its history before attaching readings.",
-            )
-        # A retry of a call that was saved, even one whose readings were revised since, saves nothing again.
-        earlier = next((batch for batch in block.batches if batch.digest == digest), None)
+        block = _readable(before)
+        earlier = _repeated(block, digest, current.sha256)
         if earlier is not None:
             return _reply(current, before, block, earlier, outcome="unchanged")
         batch = _batch(block, request, current, digest)
+        _check_room(block, batch)
         attached = [b for b in block.batches if b.kind in ATTACHED_KINDS]
         server = [b for b in block.batches if b.kind not in ATTACHED_KINDS]
-        _check_room([*attached, batch])
         page = media_readings.with_block(before, [*attached, batch, *server])
         after = media_readings.read(page, parse_frontmatter(page)[0])
         if after is None or after.damaged is not None:
@@ -99,6 +100,30 @@ def attach(
 
 def _image(vault: Path, path: str) -> Source:
     return resolve(vault, path, engine=media_engines.OCR, what="an image")
+
+
+def _readable(page: str) -> Block:
+    """The page's readings; an attach is refused while its block does not read."""
+    block = media_readings.read(page, parse_frontmatter(page)[0]) or Block((), None)
+    if block.damaged is not None:
+        raise refuse(
+            "READINGS_DAMAGED",
+            f"{block.damaged}. Restore the page's readings block from its history before attaching readings.",
+        )
+    return block
+
+
+def _repeated(block: Block, digest: str, sha256: str) -> Batch | None:
+    """The batch an earlier identical call saved, while every reading it saved is still current; else None.
+
+    A retraction stays in force, since no reading revises one. Once a reading the call saved was revised or
+    retracted, the call is not a retry: it saves its readings again, which restores their text.
+    """
+    earlier = next((batch for batch in reversed(block.batches) if batch.digest == digest), None)
+    if earlier is None:
+        return None
+    current = {unit.id for _batch, unit in block.current(sha256)}
+    return earlier if all(unit.retracted or unit.id in current for unit in earlier.units) else None
 
 
 def _request(
@@ -134,12 +159,12 @@ def _item(index: int, item: Mapping[str, Any]) -> dict[str, Any]:
         "region", "text", "confidence", "alternatives", "revises",
     }:
         raise refuse("READINGS_ARGUMENTS", f"{where} holds region and text, and may hold confidence, alternatives and revises")
-    region = item["region"]
-    if not media_readings.is_region(region) or region[2] <= 0 or region[3] <= 0:
+    region = media_readings.attached_region(item["region"])
+    if region is None:
         raise refuse(
             "READING_REGION_INVALID",
             f"{where}.region must be left, top, width, height as fractions of the upright image, "
-            "with a width and height above 0 that stay inside it",
+            f"with a width and height of at least {media_readings.MIN_SIDE:.5f} that stay inside it",
         )
     text, alternatives = item["text"], list(item.get("alternatives") or ())
     if not _is_text(text) or len(alternatives) > MAX_ALTERNATIVES or not all(_is_text(alt) for alt in alternatives):
@@ -158,7 +183,7 @@ def _item(index: int, item: Mapping[str, Any]) -> dict[str, Any]:
             "for their region",
         )
     return {
-        "region": [round(float(value), 5) for value in region],
+        "region": list(region),
         "text": text,
         "confidence": None if confidence is None else float(confidence),
         "alternatives": alternatives,
@@ -211,19 +236,45 @@ def _batch(block: Block, request: Mapping[str, Any], source: Source, digest: str
     return Batch(source.sha256, source.size, request["engine"], request["reader"], None, tuple(new), digest)
 
 
-def _check_room(attached: Sequence[Batch]) -> None:
-    count = sum(len(batch.units) for batch in attached)
-    if count > media_readings.MAX_ATTACHED_UNITS or media_readings.encoded_size(attached) > media_readings.MAX_ATTACHED_BYTES:
-        raise refuse(
-            "READINGS_FULL",
-            f"an image keeps at most {media_readings.MAX_ATTACHED_UNITS} attached readings, revisions and retractions "
-            f"included, in {media_readings.MAX_ATTACHED_BYTES // 1024} KiB; this call would pass that",
-        )
+def _check_room(block: Block, batch: Batch) -> None:
+    """Refuse `batch` when the image's current bytes would hold more attached units than the page keeps.
+
+    Only readings of the current bytes count: readings of earlier bytes stay on the page as history, and no call
+    can revise or retract them, so counting them would close the image to readings for good.
+    """
+    held = [b for b in block.batches if b.kind in ATTACHED_KINDS and b.sha256 == batch.sha256]
+    units = sum(len(b.units) for b in held)
+    size = media_readings.encoded_size(held)
+    if units + len(batch.units) <= media_readings.MAX_ATTACHED_UNITS \
+            and size + media_readings.encoded_size([batch]) <= media_readings.MAX_ATTACHED_BYTES:
+        return
+    bound = (
+        f"An image keeps at most {media_readings.MAX_ATTACHED_UNITS} attached readings, revisions and retractions "
+        f"in {media_readings.MAX_ATTACHED_BYTES // 1024} KiB, and this image holds {units}."
+    )
+    if units < media_readings.MAX_ATTACHED_UNITS and size < media_readings.MAX_ATTACHED_BYTES:
+        raise refuse("READINGS_FULL", f"{bound} Send fewer readings, or shorter ones, in one call.")
+    raise refuse(
+        "READINGS_FULL",
+        f"{bound} It is at its bound: no more readings fit, and a revision or retraction would not free room, "
+        "since every reading stays on the page.",
+    )
+
+
+def _state(unit: Unit, revised: Mapping[str, Unit]) -> dict[str, Any]:
+    """Whether a reading is searched now (`current`), or which later unit of its chain `revised` or `retracted` it."""
+    head = unit
+    while head.id in revised:
+        head = revised[head.id]
+    if head is unit:
+        return {"state": "current"}
+    return {"state": "retracted" if head.retracted else "revised", "by": head.id}
 
 
 def _reply(source: Source, content: str, block: Block, batch: Batch, *, outcome: str) -> dict[str, Any]:
     """The reply, read from the page as it stands: each reading of this call, and whether it narrowed the text."""
     words = media_readings.server_words_in_text(with_newline(content, "\n"), block, source.sha256)
+    revised = {unit.revises: unit for _batch, unit in block.units() if unit.revises is not None}
     entries = []
     for unit in batch.units:
         entry: dict[str, Any] = {"id": unit.id}
@@ -232,9 +283,10 @@ def _reply(source: Source, content: str, block: Block, batch: Batch, *, outcome:
         if unit.retracted:
             entry["retracted"] = True
         else:
+            entry.update(_state(unit, revised))
             entry["text"] = unit.text
             entry["base_words_replaced"] = (
-                None if words is None else sum(1 for word, _s, _e in words if media_readings.covered(word.region, unit.region))
+                None if words is None else sum(1 for word in words if media_readings.covered(word.region, unit.region))
             )
         entries.append(entry)
     narrowed = words is not None

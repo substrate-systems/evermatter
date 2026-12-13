@@ -2,21 +2,24 @@
 
 A reading unit names the bytes it read (`original`), its region as upright fractions `[x, y, w, h]`, its text,
 a confidence in [0, 1] or null when the reader measured none, bounded alternatives, and who read it (`reader`:
-an engine, which is data, and a kind). Server units are the words of the OCR pass whose text the page searches,
-each with its box and where it stands in that text. Client and person units are what a caller attached.
+an engine, which is data, and a kind). Client and person units are what a caller attached. Server readings are
+the words of the OCR pass whose text the page searches: one row per word, with its box and where it stands in
+that text, so the text itself is never stored twice.
 
 Units only append. A revision is a new unit that `revises` the head of its chain; a retraction is a new unit that
 marks the chain `retracted`. Every earlier unit stays readable in the page.
 
 The page holds every unit in one fenced JSON block under `## Readings`, before `## Extracted text`, so an
 extraction that rewrites the text keeps the block. The front matter counts the units (`reading_units`), so a block
-that a hand edit shortened reads as damaged, never as fewer readings. Search reads the block only through
-`searched_body`: each chain's latest unretracted client or person text, which removes the server words whose
-boxes lie inside its region. Alternatives, superseded and retracted text, and server units stay unsearched.
+that a hand edit shortened reads as damaged, never as fewer readings; so does a block found anywhere else on the
+page. Search reads the block only through `searched_body`: each chain's latest unretracted client or person text
+beside the extracted text, which no longer holds the server words whose boxes lie inside its region.
+Alternatives, superseded and retracted text, and server rows stay unsearched.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -25,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ocr_models, preserve, state_migration
-from .ocr_facts import OcrWords
+from .ocr_facts import MAX_SERVER_WORD_BYTES, MAX_SERVER_WORDS, OcrWords
 from .readings_schema import MAX_ALTERNATIVES, MAX_ID_DIGITS, MAX_TEXT_CHARS
 from .speech_attach_schema import MAX_ENGINE_CHARS
 from .vault import document_newline, parse_frontmatter, with_newline
@@ -33,7 +36,7 @@ from .vault import document_newline, parse_frontmatter, with_newline
 log = logging.getLogger(__name__)
 
 HEADING = "## Readings"
-#: The number of units the block holds, in the page's front matter.
+#: The number of units the block holds, in the page's front matter: each attached unit and each server word.
 COUNT_FIELD = "reading_units"
 _OPEN = f"{HEADING}\n\n```json\n"
 _CLOSE = "\n```\n"
@@ -46,23 +49,29 @@ KINDS = (SERVER, CLIENT, PERSON)
 #: The kinds a caller attaches; their readings outrank server text in their region.
 ATTACHED_KINDS = (CLIENT, PERSON)
 
-#: The client and person units one page keeps, revisions and retractions included, and their encoded size.
+#: The client and person units one page keeps for the image's current bytes, revisions and retractions included,
+#: and their encoded size.
 MAX_ATTACHED_UNITS = 256
 MAX_ATTACHED_BYTES = 256 * 1024
-#: The encoded server batch; an OCR pass past it keeps no server readings, and its text counts as text without boxes.
-MAX_SERVER_BYTES = 160 * 1024
 #: Decimals of a region fraction: under a pixel on a side of 100,000 pixels.
 _DIGITS = 5
+#: The smallest side of an attached region, the step of a rounded fraction.
+MIN_SIDE = 10**-_DIGITS
 #: A box edge may pass the image edge by this much after rounding.
 _EDGE = 1e-4
+#: A server row: the word's confidence 0-100, its box in the batch's pixels, and its span in the extracted text.
+_ROW = 7
 
-# Characters that a page parser reads as structure (a heading, a tag, a link, a sentinel, a fence). The block
-# writes them as JSON escapes inside its strings, so no reading's text can end the block or reach a parser.
-_ESCAPES = str.maketrans({"#": "\\u0023", "<": "\\u003c", ">": "\\u003e", "`": "\\u0060", "[": "\\u005b", "]": "\\u005d"})
+# Characters that a page parser reads as structure (a heading, a tag, a link, a sentinel, a fence).
+_STRUCTURE = "#<>`[]"
+# The block writes them as JSON escapes inside its strings, so no reading's text can end the block or reach a parser.
+_ESCAPES = str.maketrans({ch: f"\\u{ord(ch):04x}" for ch in _STRUCTURE})
+# Search reads them as spaces, as its tokenizer does, so no reading's text forms structure in the searched body.
+_NEUTRAL = str.maketrans({ch: " " for ch in _STRUCTURE + "\r\n"})
 
 
 class ReadingsDamaged(ValueError):
-    """The page's readings block does not read: its JSON, its shape or its count is wrong."""
+    """The page's readings block does not read: its JSON, its shape, its count or its place is wrong."""
 
 
 @dataclass(frozen=True)
@@ -76,8 +85,6 @@ class Unit:
     alternatives: tuple[str, ...] = ()
     revises: str | None = None
     retracted: bool = False
-    #: A server word's place in the page's extracted text; None for a word the text does not hold.
-    span: tuple[int, int] | None = None
 
     def as_json(self) -> dict[str, object]:
         value: dict[str, object] = {
@@ -89,9 +96,20 @@ class Unit:
             value["revises"] = self.revises
         if self.retracted:
             value["retracted"] = True
-        if self.span is not None:
-            value["span"] = list(self.span)
         return value
+
+
+@dataclass(frozen=True)
+class Word:
+    """A server word as the page's extracted text holds it now."""
+
+    id: str
+    region: tuple[float, float, float, float]
+    text: str
+    confidence: float
+    #: Offsets in the text the word was found in.
+    start: int
+    end: int
 
 
 @dataclass(frozen=True)
@@ -103,13 +121,22 @@ class Batch:
     engine: str
     kind: str
     version: str | None
-    units: tuple[Unit, ...]
+    #: An attached batch's units; a server batch has none.
+    units: tuple[Unit, ...] = ()
     #: The attach call's digest, so that a repeated call changes nothing.
     digest: str | None = None
-    #: The upright image's width and height, which a server batch's boxes were measured in.
+    #: A server batch's upright image width and height, which its boxes count in.
     pixels: tuple[int, int] | None = None
+    #: A server batch's rows: confidence 0-100, left, top, width, height, start, end.
+    words: tuple[tuple[int, ...], ...] = ()
+    #: The SHA-256 of the extracted text that a server batch's spans count in.
+    text_sha256: str | None = None
 
-    def as_json(self) -> dict[str, object]:
+    @property
+    def count(self) -> int:
+        return len(self.units) + len(self.words)
+
+    def head(self) -> dict[str, object]:
         reader: dict[str, object] = {"engine": self.engine, "kind": self.kind}
         if self.version is not None:
             reader["version"] = self.version
@@ -118,6 +145,8 @@ class Batch:
             value["digest"] = self.digest
         if self.pixels is not None:
             value["pixels"] = list(self.pixels)
+        if self.text_sha256 is not None:
+            value["text_sha256"] = self.text_sha256
         return value
 
 
@@ -130,6 +159,7 @@ class Block:
     damaged: str | None = None
 
     def units(self) -> Iterator[tuple[Batch, Unit]]:
+        """Every attached unit, in block order."""
         for batch in self.batches:
             for unit in batch.units:
                 yield batch, unit
@@ -147,11 +177,19 @@ class Block:
         ]
 
 
+def on_page_of_original(frontmatter: Mapping[str, object]) -> bool:
+    """Whether a page can hold readings: a media Source page, the prior-extraction page of one, or a page that counts them.
+
+    A note that only looks like a block keeps its text: the block's heading and fence are ordinary Markdown.
+    """
+    return bool(frontmatter.get("media_type")) or COUNT_FIELD in frontmatter or preserve.OCR_CONFIDENCE_FIELD in frontmatter
+
+
 def read(text: str, frontmatter: Mapping[str, object]) -> Block | None:
     """The readings of a page: `text` is its content or body, `frontmatter` its parsed front matter.
 
-    None when the page declares no readings and holds no block. A block that does not read, or whose count differs
-    from the front matter's, comes back damaged with no batches.
+    None when the page declares no readings and holds no block. A block that does not read, that sits after the
+    extracted text, or whose count differs from the front matter's, comes back damaged with no batches.
     """
     text = with_newline(text, "\n")
     found = _find(text)
@@ -160,48 +198,59 @@ def read(text: str, frontmatter: Mapping[str, object]) -> Block | None:
         return None
     if found is None:
         return Block((), None, f"the front matter counts readings in `{COUNT_FIELD}` but the page holds no block")
-    span, payload = found
+    span, payload, displaced = found
+    if displaced:
+        return Block((), span, f"the readings block sits after `{preserve._EXTRACTED_HEADING}`, not before it")
     if payload is None:
         return Block((), span, "the readings block has no closing fence")
     try:
         batches = _batches(json.loads(payload))
     except (ValueError, TypeError) as error:
         return Block((), span, f"the readings block does not read: {error}")
-    units = sum(len(batch.units) for batch in batches)
+    units = sum(batch.count for batch in batches)
     if type(count) is not int or count != units:
         return Block((), span, f"the readings block holds {units} units but `{COUNT_FIELD}` says {count!r}")
     return Block(batches, span)
 
 
-def _find(text: str) -> tuple[tuple[int, int], str | None] | None:
-    """The block's span and its JSON, from the part of `text` before `## Extracted text`; None when there is none."""
-    limit = text.find(preserve._EXTRACTED_HEADING)
-    head = text if limit == -1 else text[:limit]
-    if head.startswith(_OPEN):
+def _find(text: str) -> tuple[tuple[int, int], str | None, bool] | None:
+    """The block's span, its JSON (None without a closing fence), and whether it sits after `## Extracted text`.
+
+    The block is looked for on the whole page, so a block that a hand edit moved is still found, and withheld.
+    """
+    if text.startswith(_OPEN):
         start = 0
     else:
-        at = head.find("\n" + _OPEN)
+        at = text.find("\n" + _OPEN)
         if at == -1:
             return None
         start = at + 1
+    limit = text.find(preserve._EXTRACTED_HEADING)
+    displaced = limit != -1 and start > limit
+    # In its place, the fence closes before the extracted text: a fence in that text never closes the block.
+    head = text if limit == -1 or displaced else text[:limit]
     opened = start + len(_OPEN)
     close = head.find(_CLOSE, opened - 1)
     if close == -1:
-        return (start, len(head)), None
+        return (start, len(head)), None, displaced
     end = close + len(_CLOSE)
     if text.startswith("\n", end):
         end += 1
-    return (start, end), text[opened:close]
+    return (start, end), text[opened:close], displaced
 
 
 def render(batches: Sequence[Batch]) -> str:
-    """The block that holds `batches`: one batch's reader on a line, then each of its units on a line."""
+    """The block that holds `batches`: an attached batch's reader on a line, then each of its units on a line;
+    a server batch on one line."""
     rendered = [_batch_text(batch) for batch in batches]
     return _OPEN + "[\n" + ",\n".join(rendered) + "\n]" + _CLOSE + "\n"
 
 
 def _batch_text(batch: Batch) -> str:
-    head = _encode(batch.as_json())[:-1]
+    head = _encode(batch.head())[:-1]
+    if batch.kind == SERVER:
+        rows = ",".join("[" + ",".join(str(value) for value in row) + "]" for row in batch.words)
+        return f'{head},"words":[{rows}]}}'
     units = ",\n".join(_encode(unit.as_json()) for unit in batch.units)
     return f'{head},"units":[\n{units}\n]}}'
 
@@ -233,7 +282,7 @@ def with_block(content: str, batches: Sequence[Batch]) -> str:
         heading = text.find("\n" + preserve._EXTRACTED_HEADING)
         text = text[: heading + 1] + block + text[heading + 1 :] if heading != -1 else text.rstrip("\n") + "\n\n" + block
     if batches:
-        text = preserve._set_frontmatter_field(text, COUNT_FIELD, str(sum(len(batch.units) for batch in batches)))
+        text = preserve._set_frontmatter_field(text, COUNT_FIELD, str(sum(batch.count for batch in batches)))
     else:
         text = preserve._remove_frontmatter_fields(text, lambda key: key == COUNT_FIELD)
     return with_newline(text, newline)
@@ -256,56 +305,72 @@ def with_server_words(content: str, words: OcrWords | None) -> str:
     batches = [*kept, *([server] if server is not None else [])]
     if (block is None and not batches) or (block is not None and tuple(batches) == block.batches):
         return content
-    return with_block(content, batches)
+    page = with_block(content, batches)
+    after = read(page, parse_frontmatter(with_newline(page, "\n"))[0])
+    if after is None or after.damaged is not None:
+        # A defect: the page must never take a block that would then read as damaged. The text still lands.
+        log.error("kept the earlier readings block: the one rendered does not read: %s", after and after.damaged)
+        return content
+    return page
 
 
 def server_batch(text: str, frontmatter: Mapping[str, object], words: OcrWords | None) -> Batch | None:
     """The server readings of the extracted text that `text` holds, from the words of the pass that read it.
 
-    A word stands at its place in the text only when every word the pass kept is found there in order; else no
-    word has a place, and no reading can narrow a text it would misplace. None without words, without the
-    original's identity on the page, or past the server bound.
+    Only the words that text holds are kept, each found at its place in it. None without words, without the
+    original's identity on the page, when a kept word is not found at its place in order (no reading may narrow a
+    text it would misplace), or past the server bound, which the job result shares.
     """
     sha256, size = frontmatter.get("binary_sha256"), frontmatter.get("binary_size")
     if words is None or not _is_sha256(sha256) or type(size) is not int or size < 0:
         return None
-    kept = [index for index, word in enumerate(words.words) if word.span is not None]
-    spans = ocr_models.word_spans(preserve.extracted_text(text), [words.words[i].text for i in kept]) if kept else None
-    placed = dict(zip(kept, spans, strict=True)) if spans else {}
-    width, height = words.pixels
-    units = tuple(
-        Unit(
-            f"s{index + 1}",
-            _fractions(word.box, width, height),
-            word.text,
-            round(word.confidence / 100, 2),
-            span=placed.get(index),
-        )
-        for index, word in enumerate(words.words)
+    extracted = preserve.extracted_text(text)
+    kept = [word for word in words.words if word.span is not None]
+    spans = ocr_models.word_spans(extracted, [word.text for word in kept]) if kept else None
+    if not spans:
+        return None
+    rows = tuple(
+        (round(word.confidence), *(int(value) for value in word.box), start, end)
+        for word, (start, end) in zip(kept, spans, strict=True)
     )
-    batch = Batch(str(sha256), size, words.engine, SERVER, words.version, units, pixels=words.pixels)
-    return batch if encoded_size([batch]) <= MAX_SERVER_BYTES else None
+    batch = Batch(
+        str(sha256), size, words.engine, SERVER, words.version, pixels=words.pixels, words=rows,
+        text_sha256=_digest(extracted),
+    )
+    return batch if encoded_size([batch]) <= MAX_SERVER_WORD_BYTES else None
 
 
-def _fractions(box: tuple[int, int, int, int], width: int, height: int) -> tuple[float, float, float, float]:
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _fractions(box: Sequence[int], width: int, height: int) -> tuple[float, float, float, float]:
     left, top, w, h = box
     return (round(left / width, _DIGITS), round(top / height, _DIGITS), round(w / width, _DIGITS), round(h / height, _DIGITS))
 
 
-def server_words_in_text(text: str, block: Block, sha256: object) -> list[tuple[Unit, int, int]] | None:
-    """The server words of the extracted text that `text` holds, each with its offsets in `text`.
+def server_words_in_text(text: str, block: Block, sha256: object) -> list[Word] | None:
+    """The server words of the extracted text that `text` holds, with their offsets in `text`.
 
-    None when the text has no boxes: no server batch for this original, no word with a place, or a word that no
-    longer stands at its place, as after a hand edit of the text.
+    None when the text has no boxes: no server batch for this original, or an extracted text other than the one
+    the words were found in, as after a hand edit of the text.
     """
     server = block.server(sha256)
     bounds = preserve.extracted_text_bounds(text)
-    if server is None or bounds is None:
+    if server is None or server.pixels is None or bounds is None:
         return None
-    placed = [(unit, bounds[0] + unit.span[0], bounds[0] + unit.span[1]) for unit in server.units if unit.span]
-    if not placed or any(end > bounds[1] or text[start:end] != unit.text for unit, start, end in placed):
+    start, end = bounds
+    extracted = text[start:end]
+    if _digest(extracted) != server.text_sha256:
         return None
-    return placed
+    width, height = server.pixels
+    return [
+        Word(
+            f"s{index + 1}", _fractions(row[1:5], width, height), extracted[row[5] : row[6]], row[0] / 100,
+            start + row[5], start + row[6],
+        )
+        for index, row in enumerate(server.words)
+    ]
 
 
 def covered(word: Sequence[float], region: Sequence[float]) -> bool:
@@ -320,14 +385,21 @@ def covered(word: Sequence[float], region: Sequence[float]) -> bool:
     return across * down >= 0.5 * w * h
 
 
+def neutral(text: str) -> str:
+    """A reading's text as the searched body holds it: one line, with no character that a page parser reads as
+    structure, so a reading never forms a heading, a fence, a link or a sentinel there."""
+    return text.translate(_NEUTRAL)
+
+
 def searched_body(body: str, frontmatter: Mapping[str, object]) -> str:
     """`body` as search reads it: the block replaced by the current client and person texts, one per line.
 
-    Where the extracted text has word boxes, each current reading removes the server words inside its region and
-    no others. A damaged block is withheld whole and changes nothing else. Box tests per page are at most the
-    server words times the current readings.
+    Each current reading stands beside the extracted text, not inside it, so a phrase that runs across a corrected
+    word does not match. Where the extracted text has word boxes, each current reading removes the server words
+    inside its region and no others. A damaged or displaced block is withheld whole and changes nothing else. Box
+    tests per page are at most the server words times the current readings.
     """
-    if COUNT_FIELD not in frontmatter:
+    if not on_page_of_original(frontmatter):
         return body
     text = with_newline(body, "\n")
     block = read(text, frontmatter)
@@ -339,55 +411,70 @@ def searched_body(body: str, frontmatter: Mapping[str, object]) -> str:
     sha256 = frontmatter.get("binary_sha256")
     heads = block.current(sha256)
     words = server_words_in_text(text, block, sha256) if heads else None
-    for _unit, word_start, word_end in sorted(
-        (placed for placed in words or () if any(covered(placed[0].region, unit.region) for _b, unit in heads)),
-        key=lambda placed: placed[1], reverse=True,
-    ):
-        text = text[:word_start] + " " + text[word_end:]
-    overlay = "".join(f"{unit.text}\n" for _batch, unit in heads)
-    return text[:start] + (f"{overlay}\n" if overlay else "") + text[end:]
+    removed = [word for word in words or () if any(covered(word.region, unit.region) for _b, unit in heads)]
+    overlay = "".join(f"{neutral(unit.text)}\n" for _batch, unit in heads)
+    # The server words lie in the extracted text, after the block, in reading order: one pass removes them.
+    pieces = [text[:start], f"{overlay}\n" if overlay else ""]
+    cursor = end
+    for word in removed:
+        pieces += [text[cursor : word.start], " "]
+        cursor = word.end
+    pieces.append(text[cursor:])
+    return "".join(pieces)
 
 
 #: The readings one shown image lists: the current client and person readings first, then the server words.
 MAX_SHOWN = 100
 
 
-def shown(content: str, sha256: str, box: Sequence[int], pixels: Sequence[int]) -> dict[str, object]:
-    """The readings of the original `sha256` whose regions overlap `box`, a shown part in upright pixels.
+class PageReadings:
+    """The readings of one page, read once for every part of its original that one call shows."""
 
-    Each names its reader, its text, its confidence or null, its alternatives and its box in upright pixels.
-    The list is bounded; `readings_omitted` counts the rest. A damaged block is stated, never read as no readings.
-    """
-    block = read(content, parse_frontmatter(with_newline(content, "\n"))[0])
-    if block is None:
-        return {"readings": []}
-    if block.damaged is not None:
-        return {"readings": [], "readings_state": "damaged", "readings_note": block.damaged}
-    width, height = pixels
-    left, top, w, h = box
-    part = (left / width, top / height, w / width, h / height)
-    server = block.server(sha256)
-    found = [*block.current(sha256), *((server, unit) for unit in (server.units if server else ()))]
-    overlapping = [(batch, unit) for batch, unit in found if _overlaps(unit.region, part)]
-    entries = []
-    for batch, unit in overlapping[:MAX_SHOWN]:
-        x, y, rw, rh = unit.region
-        entry: dict[str, object] = {
-            "id": unit.id, "kind": batch.kind, "engine": batch.engine, "text": unit.text,
-            "confidence": unit.confidence,
-            "box": [round(x * width), round(y * height), round(rw * width), round(rh * height)],
-        }
-        if batch.version is not None:
-            entry["engine_version"] = batch.version
-        if unit.alternatives:
-            entry["alternatives"] = list(unit.alternatives)
-        if unit.revises is not None:
-            entry["revises"] = unit.revises
-        entries.append(entry)
-    result: dict[str, object] = {"readings": entries}
-    if len(overlapping) > MAX_SHOWN:
-        result["readings_omitted"] = len(overlapping) - MAX_SHOWN
-    return result
+    def __init__(self, content: str) -> None:
+        self._text = with_newline(content, "\n")
+        self._block = read(self._text, parse_frontmatter(self._text)[0])
+        self._words: dict[str, list[Word] | None] = {}
+
+    def shown(self, sha256: str, box: Sequence[int], pixels: Sequence[int]) -> dict[str, object]:
+        """The readings of the original `sha256` whose regions overlap `box`, a shown part in upright pixels.
+
+        Each names its reader, its text, its confidence or null, its alternatives and its box in upright pixels.
+        The list is bounded; `readings_omitted` counts the rest. A damaged block is stated, never read as no readings.
+        """
+        block = self._block
+        if block is None:
+            return {"readings": []}
+        if block.damaged is not None:
+            return {"readings": [], "readings_state": "damaged", "readings_note": block.damaged}
+        if sha256 not in self._words:
+            self._words[sha256] = server_words_in_text(self._text, block, sha256)
+        width, height = pixels
+        left, top, w, h = box
+        part = (left / width, top / height, w / width, h / height)
+        server = block.server(sha256)
+        found = [
+            *((batch, unit, unit.confidence) for batch, unit in block.current(sha256)),
+            *((server, word, word.confidence) for word in self._words[sha256] or ()),
+        ]
+        overlapping = [item for item in found if _overlaps(item[1].region, part)]
+        entries = []
+        for batch, unit, confidence in overlapping[:MAX_SHOWN]:
+            x, y, rw, rh = unit.region
+            entry: dict[str, object] = {
+                "id": unit.id, "kind": batch.kind, "engine": batch.engine, "text": unit.text, "confidence": confidence,
+                "box": [round(x * width), round(y * height), round(rw * width), round(rh * height)],
+            }
+            if batch.version is not None:
+                entry["engine_version"] = batch.version
+            if isinstance(unit, Unit) and unit.alternatives:
+                entry["alternatives"] = list(unit.alternatives)
+            if isinstance(unit, Unit) and unit.revises is not None:
+                entry["revises"] = unit.revises
+            entries.append(entry)
+        result: dict[str, object] = {"readings": entries}
+        if len(overlapping) > MAX_SHOWN:
+            result["readings_omitted"] = len(overlapping) - MAX_SHOWN
+        return result
 
 
 def _overlaps(region: Sequence[float], part: Sequence[float]) -> bool:
@@ -429,10 +516,21 @@ def carried(rendered: str, original: str) -> str:
 
 
 def without_block(body: str) -> str:
-    """`body` without its readings block."""
+    """`body` without its readings block, wherever on the page it stands."""
     text = with_newline(body, "\n")
     found = _find(text)
     return body if found is None else text[: found[0][0]] + text[found[0][1] :]
+
+
+def attached_region(value: object) -> tuple[float, float, float, float] | None:
+    """An attached reading's region as the block stores it, rounded; None unless it lies in the image and each side
+    is at least `MIN_SIDE` after rounding, so a stored region always covers something."""
+    if not is_region(value):
+        return None
+    rounded = tuple(round(float(v), _DIGITS) for v in value)  # type: ignore[union-attr]
+    if not is_region(rounded) or rounded[2] < MIN_SIDE or rounded[3] < MIN_SIDE:
+        return None
+    return rounded  # type: ignore[return-value]
 
 
 def _is_sha256(value: object) -> bool:
@@ -466,54 +564,76 @@ def _batches(value: object) -> tuple[Batch, ...]:
                 if target is None or target.retracted or unit.revises in revised:
                     raise ReadingsDamaged(f"{unit.id} revises {unit.revises}, which is no earlier head of a chain")
                 revised.add(unit.revises)
-            if batch.kind in ATTACHED_KINDS:
-                attached[unit.id] = unit
+            attached[unit.id] = unit
     return batches
 
 
 def _batch(value: object) -> Batch:
-    if not isinstance(value, dict) or not {"original", "reader", "units"} <= set(value) <= {
-        "original", "reader", "units", "digest", "pixels",
-    }:
-        raise ReadingsDamaged("a batch holds its original, its reader and its units")
-    original, reader, units = value["original"], value["reader"], value["units"]
+    if not isinstance(value, dict) or not isinstance(value.get("reader"), dict):
+        raise ReadingsDamaged("a batch holds its original, its reader and its readings")
+    original, reader = value.get("original"), value["reader"]
     if not isinstance(original, dict) or set(original) != {"sha256", "size"} or not _is_sha256(original["sha256"]) \
             or not _is_count(original["size"]):
         raise ReadingsDamaged("a batch's original is its sha256 and size")
-    if not isinstance(reader, dict) or not {"engine", "kind"} <= set(reader) <= {"engine", "kind", "version"} \
+    if not {"engine", "kind"} <= set(reader) <= {"engine", "kind", "version"} \
             or not _is_line(reader["engine"], MAX_ENGINE_CHARS) or reader["kind"] not in KINDS \
             or not (reader.get("version") is None or _is_line(reader["version"], MAX_ENGINE_CHARS)):
         raise ReadingsDamaged("a batch's reader is its engine, its kind and its version if any")
     kind = reader["kind"]
-    digest, pixels = value.get("digest"), value.get("pixels")
-    if digest is not None and (kind == SERVER or not _is_sha256(digest)):
-        raise ReadingsDamaged("only an attached batch has a digest")
-    if pixels is not None and (kind != SERVER or not isinstance(pixels, list) or len(pixels) != 2
-                               or not all(_is_count(p) and p > 0 for p in pixels)):
-        raise ReadingsDamaged("only a server batch states the image's pixels")
+    if kind == SERVER:
+        return _server(value, original, reader)
+    if not {"original", "reader", "units"} <= set(value) <= {"original", "reader", "units", "digest"}:
+        raise ReadingsDamaged("an attached batch holds its original, its reader, its units and its digest if any")
+    units, digest = value["units"], value.get("digest")
+    if digest is not None and not _is_sha256(digest):
+        raise ReadingsDamaged("an attached batch's digest is a SHA-256")
     if not isinstance(units, list) or not units:
         raise ReadingsDamaged("a batch holds at least one unit")
     return Batch(
         original["sha256"], original["size"], reader["engine"], kind, reader.get("version"),
-        tuple(_unit(item, kind) for item in units), digest, (pixels[0], pixels[1]) if pixels else None,
+        tuple(_unit(item) for item in units), digest,
     )
 
 
-def _unit(value: object, kind: str) -> Unit:
-    server = kind == SERVER
-    optional = {"span"} if server else {"alternatives", "revises", "retracted"}
+def _server(value: dict, original: dict, reader: dict) -> Batch:
+    if set(value) != {"original", "reader", "pixels", "text_sha256", "words"}:
+        raise ReadingsDamaged("a server batch holds its original, its reader, its pixels, its text's SHA-256 and its words")
+    pixels, text_sha256, words = value["pixels"], value["text_sha256"], value["words"]
+    if not (isinstance(pixels, list) and len(pixels) == 2 and all(_is_count(p) and p > 0 for p in pixels)):
+        raise ReadingsDamaged("a server batch states the image's width and height")
+    if not _is_sha256(text_sha256):
+        raise ReadingsDamaged("a server batch names the SHA-256 of the text its words were found in")
+    if not isinstance(words, list) or not 0 < len(words) <= MAX_SERVER_WORDS:
+        raise ReadingsDamaged(f"a server batch holds 1 to {MAX_SERVER_WORDS} words")
+    width, height = pixels
+    rows = []
+    end = 0
+    for row in words:
+        if not (isinstance(row, list) and len(row) == _ROW and all(_is_count(v) for v in row)):
+            raise ReadingsDamaged("a server word is its confidence, its box and its span, as whole numbers")
+        confidence, left, top, w, h, start, stop = row
+        if confidence > 100 or left + w > width or top + h > height or not end <= start < stop:
+            raise ReadingsDamaged("a server word's confidence is 0-100, its box lies in the image, and its span follows the last")
+        rows.append(tuple(row))
+        end = stop
+    return Batch(
+        original["sha256"], original["size"], reader["engine"], SERVER, reader.get("version"),
+        pixels=(width, height), words=tuple(rows), text_sha256=text_sha256,
+    )
+
+
+def _unit(value: object) -> Unit:
     if not isinstance(value, dict) or not {"id", "region", "text", "confidence"} <= set(value) <= {
-        "id", "region", "text", "confidence", *optional,
+        "id", "region", "text", "confidence", "alternatives", "revises", "retracted",
     }:
         raise ReadingsDamaged("a unit holds its id, region, text and confidence")
     unit_id, region, text, confidence = value["id"], value["region"], value["text"], value["confidence"]
-    if not isinstance(unit_id, str) or unit_id[:1] != ("s" if server else "c") or not unit_id[1:].isdigit() \
+    if not isinstance(unit_id, str) or unit_id[:1] != "c" or not unit_id[1:].isdigit() \
             or len(unit_id) > 1 + MAX_ID_DIGITS:
-        raise ReadingsDamaged(f"the unit id {unit_id!r} is not an id of its kind")
+        raise ReadingsDamaged(f"the unit id {unit_id!r} is not an attached reading's id")
     retracted = value.get("retracted", False)
     revises = value.get("revises")
     alternatives = value.get("alternatives", [])
-    span = value.get("span")
     if not is_region(region) or not isinstance(text, str) or len(text) > MAX_TEXT_CHARS or (not text and not retracted):
         raise ReadingsDamaged(f"{unit_id} needs a region in the image and its text")
     if not (confidence is None or (type(confidence) in (int, float) and 0 <= confidence <= 1)):
@@ -526,12 +646,9 @@ def _unit(value: object, kind: str) -> Unit:
         isinstance(item, str) and 0 < len(item) <= MAX_TEXT_CHARS for item in alternatives
     ):
         raise ReadingsDamaged(f"{unit_id}'s alternatives are a short list of texts")
-    if span is not None and not (isinstance(span, list) and len(span) == 2 and all(_is_count(v) for v in span)
-                                 and span[0] < span[1]):
-        raise ReadingsDamaged(f"{unit_id}'s span is two offsets")
     return Unit(
         unit_id, tuple(float(v) for v in region), text, None if confidence is None else float(confidence),  # type: ignore[arg-type]
-        tuple(alternatives), revises, retracted, (span[0], span[1]) if span else None,
+        tuple(alternatives), revises, retracted,
     )
 
 

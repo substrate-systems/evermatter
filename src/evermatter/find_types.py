@@ -61,8 +61,8 @@ def without_low_confidence_ocr(body: str, frontmatter: Mapping[str, Any]) -> str
 
 
 def searched_media_body(body: str, frontmatter: Mapping[str, Any]) -> str:
-    """`body` as every search field reads a media page: without the withheld OCR words, and with its readings
-    in place of the base words they correct (`media_readings.searched_body`)."""
+    """`body` as every search field reads a media page: without the withheld OCR words, and with its current
+    readings beside the text, which no longer holds the base words they correct (`media_readings.searched_body`)."""
     from . import media_readings
 
     return media_readings.searched_body(without_low_confidence_ocr(body, frontmatter), frontmatter)

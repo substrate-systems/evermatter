@@ -1542,15 +1542,16 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
 def _boxed_words(reading: OcrReading, text: str, pixels: tuple[int, int]) -> OcrWords | None:
     """Each word of `reading` with its box and where it stands in `text`, the pass's text as search keeps it.
 
-    None when a word has no box, or the pass is past the server-reading bounds: the text then has no boxes.
-    A word under the confidence floor has no place in `text`. When the kept words cannot all be placed, no
-    word has one, so no reading can narrow the text it would misplace.
+    None when a word has no box, or the words are outside what a job result may carry (`OcrWords.from_payload`):
+    the text then has no boxes, and the result still carries it. A word under the confidence floor has no place
+    in `text`. When the kept words cannot all be placed, no word has one, so no reading can narrow the text it
+    would misplace.
     """
     from . import ocr_models
-    from .ocr_facts import MAX_SERVER_WORD_BYTES, MAX_SERVER_WORDS, MAX_WORD_CHARS, BoxedWord
+    from .ocr_facts import BoxedWord
 
     words = reading.words
-    if not words or len(words) > MAX_SERVER_WORDS or any(w.box is None or len(w.text) > MAX_WORD_CHARS for w in words):
+    if not words or any(w.box is None for w in words):
         return None
     # `split` keeps the whole text unless it withheld words; then it kept exactly those at or over the floor.
     floor = ocr_models.word_floor()
@@ -1562,7 +1563,11 @@ def _boxed_words(reading: OcrReading, text: str, pixels: tuple[int, int]) -> Ocr
         "tesseract", ocr_models.version(cmd) if cmd else None, pixels,
         tuple(BoxedWord(w.text, w.confidence, w.box, placed.get(i)) for i, w in enumerate(words)),  # type: ignore[arg-type]
     )
-    return found if found.encoded_bytes() <= MAX_SERVER_WORD_BYTES else None
+    try:
+        # The consumer's own check, so that words it would refuse never cost the result its text.
+        return OcrWords.from_payload(found.as_payload())
+    except ValueError:
+        return None
 
 
 def page_marker(number: int) -> str:
