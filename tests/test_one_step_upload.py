@@ -1095,7 +1095,8 @@ def test_a_spent_ticket_cannot_reopen_parts_for_changed_bytes_or_an_ended_login(
 
 def test_a_session_refused_after_the_spend_tells_the_agent_to_call_the_save_again(
         upload_env, source_schema, monkeypatch):  # noqa: F811
-    # Failure caught: the refusal asked for a new handoff, which no save-bound caller can request.
+    # Failures caught: the refusal asked for a new handoff, which no save-bound caller can request; and its first
+    # line, which the agent repeats, told the person to call a save, a step that is the agent's alone.
     def unconfirmed(*_args, **_kwargs):
         raise OSError("the session store did not answer")
 
@@ -1104,8 +1105,11 @@ def test_a_session_refused_after_the_spend_tells_the_agent_to_call_the_save_agai
     refused = _open_session(upload_env, _ticket(reply), upload_sessions.ticket_request_max_bytes() + 1)
 
     assert refused.status_code == 503 and refused.json()["handoff_spent"] is True, refused.text
-    assert refused.json()["outcome"].endswith(upload_handoff.BOUND_SPENT_REMEDY), refused.text
+    assert refused.json()["reason"].endswith(upload_handoff.BOUND_SPENT_REMEDY), refused.text
+    assert upload_handoff.BOUND_SPENT_REMEDY not in refused.json()["outcome"], refused.text
     assert "handoff" not in refused.json()["outcome"], refused.text
+    # The agent still reads the one-new-save rule, in the run text of the reply it ran the line from.
+    assert "call the same save once more" in reply["send"]["run"], reply["send"]["run"]
 
 
 def test_a_quota_refusal_at_session_open_spends_nothing(upload_env, source_schema, monkeypatch):  # noqa: F811
@@ -1248,8 +1252,8 @@ def test_a_refusal_that_reports_its_save_committed_answers_saved(upload_env, sou
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "saved"
 
 
-def _busy(files: list[object]) -> OpError:
-    with pytest.raises(OpError) as raised, client_artifacts.batch_refusal(files):
+def _busy(files: list[object], adoption: object = None) -> OpError:
+    with pytest.raises(OpError) as raised, client_artifacts.batch_refusal(files, adoption):
         raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
                       details={"status": "retryable", "committed": False})
     return raised.value
@@ -1260,6 +1264,13 @@ def test_a_store_busy_refusal_of_one_file_stays_a_refusal_that_kept_nothing() ->
     lose the retry; among several files an earlier one may have landed, so only that case stays `null`."""
     assert _busy([object()]).details["committed"] is False
     assert _busy([object(), object()]).details["committed"] is None
+
+
+def test_a_store_busy_refusal_of_an_adoption_call_stays_a_refusal_that_kept_nothing() -> None:
+    """Defect: an adoption call sends every file of its list but stores only the file it selects, so counting the
+    list made its busy refusal "not known yet" although no earlier file could have landed."""
+    adoption = {"key": "k", "trigger": "t", "selected_file_id": "a"}
+    assert _busy([object(), object()], adoption).details["committed"] is False
 
 
 def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(
@@ -1327,6 +1338,29 @@ def test_an_uncertain_save_that_committed_reads_saved_with_no_file_left_to_save(
     status = _status(upload_env, reply["diagnostics"]["status"])
     assert status["state"] == "saved", status
     assert not {"next", "file", "kept_as"} & status.keys(), status
+
+
+def test_a_refused_save_whose_hold_is_gone_answers_not_known_and_its_status_reads_unknown(
+        upload_env, source_schema, monkeypatch):  # noqa: F811
+    """Defect: a refusal answers "held, redeem it" only while the hold is there. A hold that went with the refusal (a
+    save that spent it, or a sweep) left nothing to redeem, so the person heard of a file no call could save, and the
+    status read held. Both fall back to not known, and the status says to save the file again."""
+    def refuse_and_lose_the_hold(*_args, **_kwargs):
+        for record in held_uploads._store(upload_env[0]).iterdir():
+            record.unlink()
+        # A fault with no code keeps no input row, so the refusal rests on the hold alone.
+        raise OSError("the disk is full")
+
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+    with monkeypatch.context() as patched:
+        _replace_leaf(patched, "capture_source", refuse_and_lose_the_hold)
+        sent = _send(upload_env, _ticket(reply), b"the lost bytes")
+
+    assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
+    # An unknown save names no redeem: the hold may still have been spent by a save that committed.
+    assert "next" not in sent.json()["diagnostics"], sent.text
+    status = _status(upload_env, reply["diagnostics"]["status"])
+    assert (status["state"], status["next"]) == ("unknown", upload_handoff._SAVE_AGAIN), status
 
 
 def test_a_held_status_reads_failed_only_once_its_hold_expired_with_no_save_running(

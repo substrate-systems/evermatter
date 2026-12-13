@@ -2147,8 +2147,8 @@ def _require_edit_request(
             f"validate_only previews a supersede or assess; preview {op} as operation validate",
         )
     # Unlike the drift guards below, the vault mode gates no later check of an insert, so a call
-    # that cannot read the mode still checks the rest of its arguments; the commit refuses the
-    # insert in a file-mode vault first.
+    # that cannot read the mode still checks the rest of its arguments. A file-mode vault refuses
+    # the insert before any argument, so a caller that can read the mode passes it.
     if op == "insert" and store_edges is False:
         raise ObserveMemoryError(
             "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
@@ -2258,10 +2258,28 @@ def _require_edit_request(
     return True
 
 
+def _store_edges_for_insert(vault_root: Path | None, op: str) -> bool | None:
+    """The vault's store mode for an insert, whose mode refusal precedes its argument refusals.
+
+    None for any other operation, with no vault, or when the mode cannot be read:
+    the commit then decides.
+    """
+    if op != "insert" or vault_root is None:
+        return None
+    try:
+        return store_mode.store_mode_for_reads(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable mode leaves the refusal to the commit, as no vault does
+        return None
+
+
 def argument_refusal(
-    arguments: Mapping[str, Any], *, include_compact: bool = True,
+    arguments: Mapping[str, Any], *, include_compact: bool = True, vault_root: Path | None = None,
 ) -> ObserveMemoryError | OpError | None:
-    """Return the shared request refusal, with core compact guidance when the caller has no page."""
+    """Return the shared request refusal, with core compact guidance when the caller has no page.
+
+    Given the vault, an insert in a file-mode vault hears the mode refusal first,
+    as the commit gives it. Every other check reads the call alone.
+    """
     op = str(arguments.get("operation") or "").strip().lower()
     try:
         _require_operation(op)
@@ -2269,7 +2287,8 @@ def argument_refusal(
             _require_relocation_request(op, arguments)
             return None
         complete = _require_edit_request(
-            op, store_edges=None, validate_only=bool(arguments.get("validate_only")),
+            op, store_edges=_store_edges_for_insert(vault_root, op),
+            validate_only=bool(arguments.get("validate_only")),
             unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
             span=arguments.get("span"),
             expected_hash=arguments.get("expected_hash"),

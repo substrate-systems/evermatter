@@ -929,8 +929,11 @@ _RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout.
         'attempt may have saved the file, read inspect_memory operation="uploads.status" with diagnostics.status '
         "before you answer or follow a recovery step; its `outcome` is then the outcome. "
         "When the file is still available, save it with the step that diagnostics `next` names. Tell the person "
-        "only the final outcome and any refusal reason. Leave out the steps, the command, its output, and the "
-        "file's hash and size.")
+        "only the final outcome and any refusal reason. After you read the status or save the held file, never "
+        "repeat the first line or say that an earlier attempt was lost. Leave out the steps, the command, its "
+        "output, and the file's hash and size. If the first line says the upload was not sent and diagnostics "
+        "`reason` says this upload is used, call the same save once more for a new upload and run its line. If "
+        "that line is refused too, tell the person the file was not sent.")
 _RUN_PERSONAL = _RUN + " If the line is cut, run it again; it resumes."
 _RUN_CLOUD = (_RUN + " The JSON in diagnostics may have a more specific refusal reason in its `outcome`; "
               "use that reason if the save remains refused. If the line is cut, run it once more. It sends the "
@@ -1874,6 +1877,14 @@ def restore_ticket(vault_root: Path, ticket: dict, *, refusal_code: str | None) 
             return True
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def person_reason(reason: str) -> str:
+    """A refusal's reason as the person hears it: a bound send's new-save step is the agent's.
+
+    The run text and `reason` carry that step, so the first line, which the agent repeats, ends at the cause.
+    """
+    return reason.removesuffix(f" {BOUND_SPENT_REMEDY}").rstrip(". ") + "."
 
 
 def say_ticket(reason: str, *, usable: bool, bound: bool = False) -> str:

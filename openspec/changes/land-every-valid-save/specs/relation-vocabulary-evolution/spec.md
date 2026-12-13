@@ -17,7 +17,7 @@ A `GENERIC_RELATION_REFUSED` message SHALL tell the writer to name a specific re
 
 ### Requirement: A disposition refusal names what links the page
 
-A `RELATION_DISPOSITION_MISSING` finding SHALL carry that registry list as its options, and the agent reply SHALL list them as its candidates. The reply and the finding's remediation SHALL name a prose link, a specific relation that the evidence states and the reviewed-none retry. The remediation text SHALL name the first three relations of the list. For an existing page whose identity is its path, the remediation SHALL name a qualifying typed relation and the identity backfill instead.
+A `RELATION_DISPOSITION_MISSING` finding SHALL carry the registry list as its options and leave it out of a serialised finding list; the agent reply SHALL list it as candidates. The reply and the remediation SHALL name a prose link, a specific relation that the evidence states and the reviewed-none retry. The remediation text SHALL name the first three relations. For an existing page whose identity is its path, it SHALL name a qualifying typed relation and the identity backfill instead.
 
 #### Scenario: A page that links to no other page is told what qualifies
 

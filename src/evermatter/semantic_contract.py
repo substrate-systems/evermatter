@@ -757,6 +757,7 @@ class ContractFinding:
     contracts: tuple[str, ...] = ()
     provenance: tuple[tuple[str, str, str, str], ...] = ()
     #: The relation keys that settle the finding, best first, for an agent reply to list; most findings have none.
+    #: It stays off `as_dict`: a finding list shares a byte budget, and each copy of the names would cost rows.
     options: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -797,8 +798,6 @@ class ContractFinding:
                 }
                 for contract, path, raw_element, scope in self.provenance
             ],
-            # Only a finding that has options carries the key, so every other finding keeps its shape.
-            **({"options": list(self.options)} if self.options else {}),
         }
 
 

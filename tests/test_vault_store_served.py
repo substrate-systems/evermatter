@@ -1803,6 +1803,8 @@ def test_a_save_that_wrote_nothing_answers_retry_when_its_reply_cannot_be_releas
         assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
         # Nothing is left to save, so the answer keeps no input that a resend could never settle.
         assert "kept" not in error_dict(refused.value)
+        # The file was kept by the first call, so the answer must not say that nothing was saved.
+        assert "nothing new was saved" in str(refused.value) and "nothing was saved" not in str(refused.value)
     else:
         assert refused.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
         assert refused.value.details["withheld"] == {"state": "unavailable", "reason": "terminal_filter_failed"}
@@ -4989,9 +4991,10 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
     carries no `files` row, so an empty lookup read the committed save as `failed` and the person
     heard "Not saved". The commit is the outcome: the send answers saved, and the status reads the
     receipt from the save's own replay record, never from a lookup that could name another page."""
+    from exomem.governance import principal
+
     from evermatter import schema as schema_module
     from evermatter import upload_handoff
-    from exomem.governance import principal
 
     root, who, app = upload_env
     worker_writes(monkeypatch)
@@ -5041,9 +5044,10 @@ def test_a_reused_source_capture_whose_reply_is_withheld_answers_already_saved_w
     fail, and the status read held, then failed; after a read fault it read unknown for good. The save's own replay
     record names the page that keeps the file, so the send answers already saved with that page by its own title,
     and the status reads saved with it."""
+    from exomem.governance import principal
+
     from evermatter import schema as schema_module
     from evermatter import upload_handoff
-    from exomem.governance import principal
 
     root, who, app = upload_env
     worker_writes(monkeypatch)
@@ -5083,6 +5087,43 @@ def test_a_reused_source_capture_whose_reply_is_withheld_answers_already_saved_w
     assert status["receipt"]["page"] == kept["page"], status
     # A spent hold has nothing to redeem: the status names neither the held file nor a save step.
     assert "file" not in status and "next" not in status, status
+
+
+def test_a_reused_evidence_save_whose_reply_is_withheld_names_the_file_it_kept(stored, upload_env, monkeypatch):  # noqa: F811
+    """Defect: an Evidence reuse answered "Already saved; this save's details were not added." with no place, so the
+    person could not tell which file kept it. The arrival names the earlier Evidence page by its own title, as a
+    Source reuse does, even when the reply of the reusing save is withheld."""
+    from evermatter import upload_handoff
+    from evermatter.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            arguments = {"scope": "northwind-hp7", "category": "warranty", "upload": {"path": "/data/label.png"}}
+            first = commands.op_preserve_artifacts(root, **arguments)
+            second = commands.op_preserve_artifacts(root, **arguments)
+        arrived_first = _send(app, _bound_ticket(first), lane="evidence")
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, _bound_ticket(second), lane="evidence")
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, second["diagnostics"]["status"])
+
+    assert arrived_first.status_code == 201, arrived_first.text
+    kept = arrived_first.json()["diagnostics"]
+    assert arrived.status_code == 201, arrived.text
+    assert arrived.json() == {
+        "outcome": "Already saved as Evidence: label.png; this save's details were not added.",
+        "diagnostics": {"status": second["diagnostics"]["status"], "ref": kept["ref"], "cite": kept["cite"],
+                        "state": "already_stored"},
+    }, arrived.json()
+    assert status["state"] == "saved" and status["receipt"]["state"] == "already_stored", status
 
 
 def test_a_plain_upload_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811

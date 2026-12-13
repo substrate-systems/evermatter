@@ -1740,8 +1740,8 @@ def test_an_insert_with_an_invalid_canonical_argument_is_refused_at_the_call_as_
     invalid: dict,
 ) -> None:
     """Defect: an insert writes a new unit as an add does, but the call left its arguments to the
-    replay, so a bad one queued behind a busy boundary. The call reads no vault mode; a valid
-    insert still passes it (`test_vault_store_unit_anchors`)."""
+    replay, so a bad one queued behind a busy boundary. Given no vault the call reads no mode; a
+    valid insert still passes it (`test_vault_store_unit_anchors`)."""
     add = {"operation": "add", "category": "rule", "content": "A rule", **invalid}
 
     from_the_call = observe_memory.argument_refusal(
@@ -1750,6 +1750,22 @@ def test_an_insert_with_an_invalid_canonical_argument_is_refused_at_the_call_as_
 
     assert from_the_call is not None
     assert str(from_the_call.leaf_error()) == str(observe_memory.argument_refusal(add).leaf_error())
+
+
+def test_an_insert_in_a_file_mode_vault_hears_the_mode_refusal_before_an_invalid_argument(
+    tmp_path: Path,
+) -> None:
+    """Defect: the call checked an insert's arguments first, so a person who fixed a bad tag then
+    heard that a file-mode vault takes no insert. The commit refuses the mode first."""
+    insert = {"operation": "insert", "unit": "first-rule", "category": "rule", "content": "A rule",
+              "tags": ["bad tag!"]}
+
+    mode_first = observe_memory.argument_refusal(insert, vault_root=tmp_path)
+    add = observe_memory.argument_refusal(
+        {**insert, "operation": "add", "unit": None}, vault_root=tmp_path)
+
+    assert mode_first is not None and mode_first.code == "UNIT_STORE_MODE_REQUIRED"
+    assert add is not None and add.code == "INVALID_SEMANTIC_TAG"
 
 
 @pytest.mark.parametrize("stated", [

@@ -32,7 +32,7 @@
 ## 4. Notice placement
 
 - [x] 4.1 Prove the read rule for the caller's own registration, which makes `keep-every-write-attempt` task 8.27 consistent with `name-every-failed-save`. Verify: in `tests/test_write_intake_notice.py`, an unrestricted login's next `search_memory` reply after its failed save carries the count line and names the save; a login with a connector restriction carries "1 save failed; see review." with no title or reference.
-- [ ] 4.2 State in the pull request body that task 8.27's first clause holds for a login with a connector restriction only, and cite 4.1's tests. Verify: the pull request body carries that line.
+- [x] 4.2 State in the pull request body that task 8.27's first clause holds for a login with a connector restriction only, and cite 4.1's tests. Verify: the pull request body carries that line.
 - [x] 4.3 Phrase the first sentence of a failed save's named line as a fact for the person about an earlier save. Leave the text after it as "A named line says only what the agent can do" requires. Verify: in `tests/test_write_intake_notice.py`, a reply of the same registration that saved nothing since opens the line with a sentence that an earlier save failed, and the rest of the line is unchanged.
 
 ## 5. Real-model proof

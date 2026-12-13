@@ -1003,14 +1003,15 @@ def store_busy_refusal(error: OpError, *, several: bool = True) -> OpError:
 
 
 @contextmanager
-def batch_refusal(files: object) -> Iterator[None]:
+def batch_refusal(files: object, adoption: object = None) -> Iterator[None]:
     """Answer a refusal of a capture batch the way its command does, for `capture_source` and `preserve_artifacts`.
 
     A store-busy refusal gets its resend answer (`store_busy_refusal`). Several files commit one by one, so one
     that fails after a commit leaves which of them it stored unconfirmed (`writer_lease.parts_unconfirmed`). That
     wrap stays outside the capture's own refusal, which the intake seam reads as its cause to keep the other files.
+    An adoption call sends the whole list but stores only the file it selects, so its list is never several parts.
     """
-    several = isinstance(files, list) and len(files) > 1
+    several = isinstance(files, list) and len(files) > 1 and adoption is None
     with parts_unconfirmed() if several else nullcontext():
         try:
             yield

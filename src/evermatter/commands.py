@@ -9970,7 +9970,7 @@ def op_observe_memory(
         "relation_disposition": relation_disposition, "relation_review_hash": relation_review_hash,
         "relation_review_reason": relation_review_reason, "target_fingerprints": target_fingerprints,
         "validate_only": validate_only,
-    }, include_compact=False)
+    }, include_compact=False, vault_root=vault_root)
     if refusal is not None:
         raise refusal.leaf_error() if isinstance(refusal, observe_memory_module.ObserveMemoryError) else refusal
 
@@ -10535,7 +10535,7 @@ def op_capture_source(
                 vault_root, source_schema=source_schema, title=title, correction=correction, **source_fields,
             )
         else:
-            with client_artifacts.batch_refusal(files):
+            with client_artifacts.batch_refusal(files, adoption):
                 captured = client_artifacts.capture_source_artifacts(
                     vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
                     correction=plan, import_key=import_key, transcriptions=transcriptions, **source_fields,
@@ -11158,7 +11158,7 @@ def op_preserve_artifacts(
 
     # One invocation preserves N artifacts. The batch scope is what keeps that
     # one counters block rather than N: see `due_state.batch_scope`.
-    with due_state_module.batch_scope(vault_root), client_artifacts.batch_refusal(files):
+    with due_state_module.batch_scope(vault_root), client_artifacts.batch_refusal(files, adoption):
         result = client_artifacts.preserve_artifacts(
             vault_root,
             scope=scope,
@@ -17552,11 +17552,11 @@ def _arguments_with_defaults(operation: Callable[..., Any], arguments: Mapping[s
     return {**defaults, **arguments}
 
 
-def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+def _observation_argument_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     arguments = _arguments_with_defaults(op_observe_memory, arguments)
     if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
         return outside
-    error = observe_memory_module.argument_refusal(arguments)
+    error = observe_memory_module.argument_refusal(arguments, vault_root=vault_root)
     if error is None:
         # The commit reads the kept text, and a page cannot change the lines it renders of a compact add.
         error = observe_memory_module.one_line_refusal(
@@ -17852,11 +17852,11 @@ def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exce
 
 
 #: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
-#: are the registry's own command names. A check decides from the arguments alone; a refusal may read the
-#: vault only to list the caller's choices.
+#: are the registry's own command names. A check decides from the arguments alone, except the one cached read of
+#: an insert's vault mode; a refusal may read the vault only to list the caller's choices.
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
     "remember": lambda _vault, arguments: _note_argument_refusal(arguments),
-    "observe_memory": lambda _vault, arguments: _observation_argument_refusal(arguments),
+    "observe_memory": _observation_argument_refusal,
     "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
     operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
@@ -17881,8 +17881,9 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
 
     A write that waits, in the intake queue or behind a long write on the store thread, reaches a
     caller whose wait ran out as an unknown outcome. So the intake and the store-thread hop both ask
-    here first. Each check decides from the arguments alone, so a save that depends on an earlier
-    queued save is never refused for what that save has not written yet.
+    here first. Each check decides from the arguments alone (an insert also reads the vault's store mode, which
+    no queued save changes), so a save that depends on an earlier queued save is never refused for what that
+    save has not written yet.
     """
     # The tool's own presentation arguments (`response_detail`) sit beside the leaf's arguments on the wire, and
     # the leaf never sees them, so no early check may read them as a leaf argument.

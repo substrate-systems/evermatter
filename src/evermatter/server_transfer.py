@@ -1264,7 +1264,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if status != 201:
         # A save-bound ticket's remedy is the save call again; a `destination` ticket's is upload_files.
         reason = upload_handoff.say_ticket(body["reason"], usable=restored, bound="save" in ticket)
-        body = {"outcome": upload_handoff.outcome_sentence(f"Not sent: {reason}"),
+        body = {"outcome": upload_handoff.outcome_sentence(f"Not sent: {upload_handoff.person_reason(reason)}"),
                 **body, "reason": reason}
     diagnostics = body.get("diagnostics") if isinstance(body.get("diagnostics"), Mapping) else {}
     save = diagnostics.get("save")
@@ -2145,7 +2145,7 @@ _NEW_HANDOFF_REMEDY = "Request a new handoff before trying again"
 def _tus_refusal(code: str, reason: str, status: int, *, handoff_spent: bool = False, **extra: str) -> JSONResponse:
     """A session route's refusal; `handoff_spent` marks one whose `reason` already names the spent ticket's remedy."""
     body: dict[str, str | bool] = {
-        "outcome": upload_handoff.outcome_sentence(f"Not sent: {reason.rstrip('.')}."),
+        "outcome": upload_handoff.outcome_sentence(f"Not sent: {upload_handoff.person_reason(reason)}"),
         "code": code, "reason": reason,
     }
     if handoff_spent:
