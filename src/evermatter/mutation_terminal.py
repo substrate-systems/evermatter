@@ -26,6 +26,7 @@ from . import (
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
 from .operation_entries import OutcomeVerb
+from .readings_schema import ATTACH_READINGS_OPERATION
 from .speech_attach_schema import SPEECH_OPERATIONS
 
 log = logging.getLogger(__name__)
@@ -185,6 +186,11 @@ _SPEECH_REPLY_FIELDS = (
     "operation", "outcome", "media_type", "state", "sidecar_path", "extracted_by", "attached_digest",
     "speakers", "speaker_verification", "names_not_carried", "prior_extraction", "speech_job", "renamed",
     "next_action",
+)
+#: The fields of an attach-readings reply, which the agent reads as built: the ids it revises or retracts later.
+#: `readings_attach` bounds the list by the call's own items.
+_READINGS_REPLY_FIELDS = (
+    "operation", "outcome", "sidecar_path", "readings", "current_readings", "base_text_narrowed", "note",
 )
 #: The media operations whose result reports how many jobs they requeued.
 MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
@@ -3018,6 +3024,8 @@ def project_terminal(
             compact["outcome"] = stated_outcome
     elif isinstance(leaf, Mapping) and leaf.get("operation") in SPEECH_OPERATIONS:
         compact.update({key: leaf[key] for key in _SPEECH_REPLY_FIELDS if key in leaf})
+    elif isinstance(leaf, Mapping) and leaf.get("operation") == ATTACH_READINGS_OPERATION:
+        compact.update({key: leaf[key] for key in _READINGS_REPLY_FIELDS if key in leaf})
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "configure_memory":
         # The configuration contract is metadata-only and bounded by the
         # canonical prominence vocabulary. Keep the newly effective contract

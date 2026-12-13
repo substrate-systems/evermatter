@@ -1869,6 +1869,8 @@ def ensure_artifact_page(
 #: The heading of the caption section of an Evidence page: the writer emits it and the duplicate lookup reads it back.
 DESCRIPTION_HEADING = "## Description"
 _EXTRACTED_HEADING = "## Extracted text"
+#: How long an extraction waits for the state lock to record the readings format before it keeps no word boxes.
+_READINGS_ENROL_SECONDS = 2.0
 #: The section after the extracted text that holds the OCR words under the confidence floor. It
 #: stays in the sidecar, and no search field reads it (`without_low_confidence_ocr`).
 LOW_CONFIDENCE_OCR_HEADING = "## Low-confidence OCR"
@@ -1931,13 +1933,22 @@ def extracted_text(content: str) -> str:
     The low-confidence OCR section is not part of it: it is the words the extraction withheld.
     """
     content = with_newline(content, "\n")
+    bounds = extracted_text_bounds(content)
+    return "" if bounds is None else content[bounds[0] : bounds[1]]
+
+
+def extracted_text_bounds(content: str) -> tuple[int, int] | None:
+    """Where `extracted_text` stands in `content`, which holds LF line endings; None when it has no such section."""
     heading = content.find(_EXTRACTED_HEADING)
     if heading == -1:
-        return ""
+        return None
     start = heading + len(_EXTRACTED_HEADING)
     end = _extraction_end(content, start)[0]
     section = _low_confidence_start(content, start, end)
-    return content[start : end if section is None else section].strip()
+    stop = end if section is None else section
+    raw = content[start:stop]
+    lead = len(raw) - len(raw.lstrip())
+    return start + lead, start + lead + len(raw.strip())
 
 
 def machine_text_span(content: str) -> tuple[int, int]:
@@ -2135,6 +2146,17 @@ def sidecar_extraction_writes(
     parts = _parts_module()
     pieces = parts.split(text)
     metadata = parse_frontmatter(before)[0]
+    ocr = fields.get("ocr")
+    if isinstance(ocr, OcrFacts) and ocr.words is not None:
+        from . import media_readings, state_migration
+
+        try:
+            media_readings.enrol(vault_root, lock_timeout=_READINGS_ENROL_SECONDS)
+        except (state_migration.StateMigrationOfflineRequired, state_migration.StateMigrationManifestError,
+                TimeoutError) as error:
+            # The text still lands; only its word boxes wait for the next extraction.
+            log.warning("kept no server readings for %s: %s", sidecar_path.name, error)
+            fields["ocr"] = replace(ocr, words=None)
     plan = parts.plan(
         vault_root,
         sidecar_path,
@@ -2372,6 +2394,10 @@ def render_sidecar_extraction(
     content = _set_extracted_text(
         content, text, _cap_low_confidence_text(ocr.low_confidence_text) if ocr is not None else ""
     )
+    from . import media_readings
+
+    # The words of the earlier text no longer describe this one; client and person readings stay.
+    content = media_readings.with_server_words(content, ocr.words if ocr is not None else None)
     return with_newline(content, newline)
 
 

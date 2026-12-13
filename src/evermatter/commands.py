@@ -142,6 +142,7 @@ from . import provenance as provenance_module
 from . import public_tools as public_tools_module
 from . import query_data as query_data_module
 from . import readiness as readiness_module
+from . import readings_schema as readings_schema_module
 from . import recall_timing as recall_timing_module
 from . import reconcile as reconcile_module
 from . import record_memory as record_memory_module
@@ -11531,7 +11532,7 @@ def op_transfer_artifact(
 
 
 ProcessMediaOperation = Literal[
-    "process", "status", "retry", "reprocess", "replicate", "attach-speech", "rename-speakers"
+    "process", "status", "retry", "reprocess", "replicate", "attach-speech", "rename-speakers", "attach-readings"
 ]
 
 
@@ -11554,8 +11555,11 @@ def op_process_media(
     replace_labelled: bool = False,
     renames: speech_attach_schema_module.Renames | None = None,
     tracks: speech_attach_schema_module.Tracks | None = None,
+    readings: readings_schema_module.Readings = (),
+    retract: readings_schema_module.Retract = (),
+    reader: readings_schema_module.Reader | None = None,
 ) -> dict:
-    """Check governed media; retry after remediation; extract again; replicate originals; attach speech.
+    """Check governed media; retry after remediation; extract again; replicate originals; attach speech or readings.
 
     Status reads; other operations change extraction state. Extraction normally runs
     automatically. Reprocess keeps the old text on a prior page. Replicate (owner
@@ -11568,6 +11572,9 @@ def op_process_media(
     changes the speaker labels of one recording to the names a person gave; it keeps no voice.
     Process or reprocess with `tracks` declares which audio streams or channels of one recording are
     separate microphones; the recording keeps the declaration, and each line of its transcript names its track.
+    Attach-readings saves text that a client or a person read in regions of one image, with the original's
+    SHA-256 and size; search reads it in place of the OCR words in its region. A reading revises an earlier
+    one by id, and retract withdraws readings from search while the page keeps them.
 
     Args:
         path: Governed KB media path; omit for bounded all-media work. Attach-speech and rename-speakers take one recording.
@@ -11576,16 +11583,19 @@ def op_process_media(
         multilingual: Detect language per window (slower).
         store: Replicate only: the name of a store the vault declares.
         diarize: Request or skip speaker labels on selected audio or video. Omit to keep the item's preference.
-        binary_sha256: Attach-speech: SHA-256 of the recording's original, as its Source records it.
-        binary_size: Attach-speech: byte size of the recording's original.
+        binary_sha256: Attach-speech and attach-readings: SHA-256 of the original, as its Source records it.
+        binary_size: Attach-speech and attach-readings: byte size of the original.
         segments: Attach-speech: the transcribed speech.
         turns: Attach-speech: who spoke when; omit when the result has no speakers.
-        engine: Attach-speech: the engine and model that produced the result.
+        engine: Attach-speech and attach-readings: the engine and model that produced the result, or what a person used.
         asr: Attach-speech: facts the engine reported (language and speech seconds).
         names: Attach-speech: names for labels of `turns`.
         replace_labelled: Attach-speech: replace a result that has speaker labels or names; the old one stays on a prior page.
         renames: Rename-speakers: each label as the page shows it, mapped to a person's name.
         tracks: Process or reprocess one recording: its separate microphones, each with a name and its audio stream or channel.
+        readings: Attach-readings: text read from regions of the image.
+        retract: Attach-readings: ids of readings to withdraw from search.
+        reader: Attach-readings: client or person.
     """
     from . import due_state as due_state_module
     from . import media_processing
@@ -11593,6 +11603,16 @@ def op_process_media(
     from .cli_ops import OpError
 
     validate_process_media_operation(operation)
+    if operation == readings_schema_module.ATTACH_READINGS_OPERATION:
+        if any(value is not None for value in (paths, language, store, diarize, tracks, segments, asr, renames)) \
+                or multilingual or turns or names or replace_labelled:
+            raise OpError("READINGS_ARGUMENTS", f"{operation} takes one path and its own fields only")
+        return _readings_media(
+            vault_root, path=path, binary_sha256=binary_sha256, binary_size=binary_size, readings=readings,
+            retract=retract, engine=engine, reader=reader,
+        )
+    if readings or retract or reader is not None:
+        raise OpError("READINGS_ARGUMENTS", "readings, retract and reader belong to attach-readings")
     if operation in {"attach-speech", "rename-speakers"}:
         if any(value is not None for value in (paths, language, store, diarize, tracks)) or multilingual:
             raise OpError("MEDIA_SPEECH_ARGUMENTS", f"{operation} takes one path and its own fields only")
@@ -11717,19 +11737,9 @@ def _speech_media(
     from . import due_state as due_state_module
     from . import media_processing, speaker_rename, speech_attach
     from .cli_ops import OpError
-    from .writer_lease import active_manager, active_mutation_request_id
 
     vault_root = Path(vault_root).resolve()
-    manager = active_manager()
-
-    def commit_guard():
-        return manager.mutation_guard(
-            vault_root,
-            request_id=active_mutation_request_id(),
-            operation=f"process_media_{operation}_commit",
-            holder_kind="command",
-        )
-
+    commit_guard = _media_commit_guard(vault_root, operation)
     attaching = operation == speech_attach_schema_module.ATTACH_OPERATION
     # The door's per-operation row lists the same fields; a direct caller is held to the required ones here.
     required = (
@@ -11749,6 +11759,61 @@ def _speech_media(
                 )
             else:
                 result = speaker_rename.rename(vault_root, path, renames, commit_guard=commit_guard)
+    except media_processing.MediaProcessingError as error:
+        raise OpError(error.code, error.reason) from error
+    if result["outcome"] == "unchanged":
+        # A repeat wrote nothing, so it settles as a reuse instead of waiting for a commit that will not come.
+        result = mutation_terminal_module.as_reused(result)
+    return _carrying_batch_advisories(vault_root, result)
+
+
+def _media_commit_guard(vault_root: Path, operation: str):
+    """The mutation guard that one media page commit takes, and no wider boundary."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    manager = active_manager()
+
+    def commit_guard():
+        return manager.mutation_guard(
+            vault_root,
+            request_id=active_mutation_request_id(),
+            operation=f"process_media_{operation}_commit",
+            holder_kind="command",
+        )
+
+    return commit_guard
+
+
+def _readings_media(
+    vault_root: Path,
+    *,
+    path: str | None,
+    binary_sha256: str | None,
+    binary_size: int | None,
+    readings: Any,
+    retract: Any,
+    engine: str | None,
+    reader: str | None,
+) -> dict:
+    """Attach readings to one image's Source; the page commits under the mutation guard alone, and a repeat writes nothing."""
+    from . import due_state as due_state_module
+    from . import media_processing, readings_attach
+    from .cli_ops import OpError
+
+    vault_root = Path(vault_root).resolve()
+    operation = readings_schema_module.ATTACH_READINGS_OPERATION
+    # The door's per-operation row lists the same fields; a direct caller is held to the required ones here.
+    required = {"path": path, "binary_sha256": binary_sha256, "binary_size": binary_size, "engine": engine, "reader": reader}
+    missing = [name for name, value in required.items() if value is None]
+    if missing:
+        raise OpError("READINGS_ARGUMENTS", f"{operation} needs {', '.join(missing)}")
+    try:
+        with due_state_module.batch_scope(vault_root):
+            result = readings_attach.attach(
+                vault_root, path, binary_sha256=binary_sha256, binary_size=binary_size, readings=list(readings or ()),
+                retract=list(retract or ()), engine=engine, reader=reader,
+                commit_guard=_media_commit_guard(vault_root, operation),
+            )
     except media_processing.MediaProcessingError as error:
         raise OpError(error.code, error.reason) from error
     if result["outcome"] == "unchanged":
@@ -12251,7 +12316,8 @@ def _show_images(
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     shown = result.images
-    images = [_shown_image_entry(vault_root, item) for item in shown]
+    pages: dict[str, str | None] = {}
+    images = [_shown_image_entry(vault_root, item, pages) for item in shown]
     cause = "ran out of request time" if result.not_shown_reason == "time" else "did not fit in this call"
     # A tile call names one image; the time can run out before its first tile, so name it from the request.
     shown_path = shown[0].path if shown else selected[0]
@@ -12300,8 +12366,11 @@ def _show_images(
     )
 
 
-def _shown_image_entry(vault_root: Path, item) -> dict:
-    """What one shown image is of: its original, the box and scale, its codecs, and whether it is exact."""
+def _shown_image_entry(vault_root: Path, item, pages: dict[str, str | None]) -> dict:
+    """What one shown image is of: its original, the box and scale, its codecs, whether it is exact, and its readings.
+
+    `pages` holds each Source page this call has read, so the tiles of one image read their page once.
+    """
     from . import image_view
 
     part = item.part
@@ -12333,7 +12402,24 @@ def _shown_image_entry(vault_root: Path, item) -> dict:
         link = _original_link(vault_root, item.path)
         if link is not None:
             entry["original_link"] = link
+    entry.update(_shown_readings(vault_root, item, pages))
     return entry
+
+
+def _shown_readings(vault_root: Path, item, pages: dict[str, str | None]) -> dict:
+    """The readings of the original that overlap the shown part; an unreadable page says so, never 'no readings'."""
+    from . import media_processing, media_readings, originals
+
+    if item.path not in pages:
+        try:
+            state = originals.original_state(vault_root, item.path)
+            pages[item.path] = media_processing._read_sidecar_text(Path(vault_root).resolve(), state.sidecar_path)  # noqa: SLF001 - the one reader that confines a sidecar to the vault
+        except (OSError, ValueError, media_processing.MediaProcessingError):
+            pages[item.path] = None
+    content = pages[item.path]
+    if content is None:
+        return {"readings": [], "readings_state": "unavailable"}
+    return media_readings.shown(content, item.original_sha256, item.part.box, item.original_pixels)
 
 
 def _tile_outcome(shown, result, cause: str) -> str:
@@ -17175,7 +17261,8 @@ def validate_process_media_operation(operation: Any) -> None:
 
         raise OpError(
             "INVALID_MEDIA_OPERATION",
-            "process_media operation must be process, status, retry, reprocess, replicate, attach-speech, or rename-speakers",
+            "process_media operation must be process, status, retry, reprocess, replicate, attach-speech, "
+            "rename-speakers, or attach-readings",
         )
 
 

@@ -7994,6 +7994,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "replicate": "mutation",
         "attach-speech": "mutation",
         "rename-speakers": "mutation",
+        "attach-readings": "mutation",
     },
     ("observe_memory", "operation"): {
         "add": "mutation",

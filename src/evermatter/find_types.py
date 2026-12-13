@@ -60,6 +60,14 @@ def without_low_confidence_ocr(body: str, frontmatter: Mapping[str, Any]) -> str
     return preserve.without_low_confidence_ocr(body)
 
 
+def searched_media_body(body: str, frontmatter: Mapping[str, Any]) -> str:
+    """`body` as every search field reads a media page: without the withheld OCR words, and with its readings
+    in place of the base words they correct (`media_readings.searched_body`)."""
+    from . import media_readings
+
+    return media_readings.searched_body(without_low_confidence_ocr(body, frontmatter), frontmatter)
+
+
 @dataclass
 class ParsedPage:
     path: Path
@@ -246,11 +254,12 @@ class ParsedPage:
         Every audience is served from these fields, so a carrier a hand edit
         pushed into code is withheld too (`provenance.withheld_prose`). A media
         sidecar keeps the OCR words under the confidence floor in a section of its
-        own, which no search field reads.
+        own, which no search field reads, and its readings in a block that search
+        reads only as their current text.
         """
         from . import passage_evidence, provenance
 
-        body = without_low_confidence_ocr(self.body, self.frontmatter)
+        body = searched_media_body(self.body, self.frontmatter)
         body = passage_evidence.without_passage_keys(body, self.frontmatter, self.vault_root)
         return provenance.withheld_prose(body, owner_path=self.rel_path)
 

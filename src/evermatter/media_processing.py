@@ -1907,6 +1907,8 @@ def _render_pending_sidecar(
     provenance: _BinaryProvenance,
     original: str | None,
 ) -> str:
+    from . import media_readings, transcript_links
+
     preserve = _preserve_module()
     existing_id: str | None = None
     preserved_notes: str | None = None
@@ -1938,8 +1940,9 @@ def _render_pending_sidecar(
                 if unread == original:
                     return unread
             return render(provenance)
+        # The readings block moves as it stands (`media_readings.carried`); as notes, its history would be searched.
         preserved_notes = _preservable_notes(
-            body if raw_frontmatter is not None else original
+            media_readings.without_block(body if raw_frontmatter is not None else original)
         )
 
     tree, scope, category = preserve.artifact_location(provenance.relative_path)
@@ -1966,9 +1969,8 @@ def _render_pending_sidecar(
         rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
         # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
         rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
-        from . import transcript_links
-
         rendered = transcript_links.with_kept_links(rendered, original)
+        rendered = media_readings.carried(rendered, original)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (
